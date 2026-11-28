@@ -85,6 +85,10 @@ The events are switches under **Tell me when**. With no destination the section 
 | **A certificate is about to expire** | A domain's certificate expires within 14 days, and again within 3. | On |
 | **A token is about to expire or is refused** | A GitHub, GitLab or Cloudflare token, a registry sign-in or an API token in use: 3 weeks, a week and a day before it expires (an API token a week and a day before), once it has, and the moment its service refuses it. | On |
 | **Docker's disk gets full** | Free space drops under the warning line (see [Disk](#disk)), again when it's so low Gitberth stops pulling images, and once there's room again. | On |
+| **An automatic backup fails** | A scheduled backup or **Back up now** didn't reach its destination: once, again when the reason changes or a day later, and once a backup works again (see [Automatic backups](#automatic-backups)). | On |
+| **A new version is out** | A new version of Gitberth (see [Updates](#updates)), or a newer image of an app set to **Tell me**: once for each; and how an update of Gitberth itself ended. | On |
+| **An app's CPU or memory stays high** | Above the line of [Health alerts](#health-alerts) (or the app's own) for its minutes, and once it's back under. | On |
+| **Gitberth restarts an unhealthy app** | Each restart of an app Docker says is unhealthy, and once more if Gitberth stops trying after 3 in an hour (see [Keep apps running](#keep-apps-running)). | On |
 | **Previews too** | Deploys of previews as well. | Off |
 
 Each destination's row shows where it goes without its secret (`https://discord.com/…`), and how its last message went: **Sent 2 min ago** or **Failed 2 min ago** with the reason. An app's own **Notifications** switch (its Settings tab, **General**) leaves it out; the line under the switches counts the apps left out.
@@ -109,7 +113,19 @@ Each saved sign-in shows its registry, user name, when it was added, and **signe
 
 ## Updates
 
-How often images are checked for a newer version, and when apps may update on their own. See [Image updates](../guides/updates.md).
+Gitberth's own new versions, how often images are checked for a newer version, and when apps may update on their own. See [Updating Gitberth](../guides/updating-gitberth.md) and [Image updates](../guides/updates.md).
+
+**Gitberth** comes first: the version this Gitberth runs (and its commit), the newest release and when it came out, **What's new in …** with the release's notes, and how the last update of Gitberth ended (**Updated to 1.10.0.**, or why it went back).
+
+| Field or button | What it does | Default |
+|---|---|---|
+| **Check now** | Asks GitHub for Gitberth's newest release now. Gitberth also asks a few minutes after it starts and then every 6 hours. | |
+| **Update to …** | Shown when a newer version is out and this Gitberth can replace itself (it runs in a container from its published image). Pulls the new version (a failed pull changes nothing), keeps a copy of Gitberth's databases and keys, and starts the update; each step shows as it runs, and the page comes back by itself on the new version. Refused while a deploy, a backup or a restore runs. | |
+| **When a new version comes out** | **Tell me**: a notification once for each new version, and **Update to …** here. **Update by itself**: between 03:00 and 05:00 in Gitberth's time zone, once no deploy, backup or restore runs. **Do nothing**: the new version only shows here. | **Tell me** |
+
+A Gitberth that can't replace itself (one you built yourself, one pinned by digest, one not in a container) says why, and still tells you about new versions.
+
+**Apps' images** follow:
 
 ![Settings, Updates](../images/settings-updates.webp)
 
@@ -177,8 +193,22 @@ stopped, in Gitberth or with `docker stop`, stays stopped. See
 | **Bring apps back by themselves** | Every 30 seconds Gitberth looks at every app that's meant to run and brings back one that stopped by itself: up to 4 tries in a row (at once, then 1, 5 and 15 minutes after the try before), then it tells you and only tries every 6 hours. Off, every stopped app is left as it is. Saved at once. | On |
 | **Gitberth stopped bringing these back** | Shown only when there are some: each app it gave up on, why, and when. **Start** starts it as its own Start button does; its tries count from the first again. | |
 | The line under them | How many times Gitberth brought an app back in the last 24 hours, and which apps, like **Brought back 3 times in the last 24 hours: orders-api and website.** | |
+| **Restart apps that turn unhealthy** | Every 30 seconds Gitberth restarts a running container Docker says is unhealthy: at most 3 times in an hour, then it tells you and leaves it as it is until its health check passes again or someone restarts it. An app can be left out on its Settings tab. The apps it stopped restarting are named under the switch. Saved at once. See [When an app turns unhealthy](../guides/health-and-monitoring.md#when-an-app-turns-unhealthy). | On |
 
-Every change of the switch is recorded in the audit log.
+Every change of the switches is recorded in the audit log.
+
+## Health alerts
+
+A notification, an entry in the app's Activity, and a banner on the dashboard when an app's CPU or memory stays high, and again once it's back under. See [Health alerts](../guides/health-and-monitoring.md#health-alerts).
+
+| Field or button | What it does | Default |
+|---|---|---|
+| **Alert on high CPU and memory** | On or off, for every app. | On |
+| **CPU above** and **For** | The line: the app's average CPU over that many minutes, as a share of its CPU limit, or of the host's CPUs when it has none. 10 to 100%, 1 to 60 minutes. | 90% for 10 minutes |
+| **Memory above** and **For** | The same for memory, against its memory limit, or the host's memory. | 90% for 5 minutes |
+| **Save** | Saves the four numbers and the switch. | |
+
+The line under the fields names the apps that are high now, and how many have numbers of their own or no alerts (each app's **Settings** tab, **Health alerts and restarts**). Every change is recorded in the audit log.
 
 ## Network
 
@@ -263,6 +293,26 @@ role of its own, or a Redis. See [Databases](../guides/databases.md).
 
 Choosing the default and setting up a server are recorded in the audit log.
 
+## Automatic backups
+
+Backups on a schedule, to a folder on this host, a network share, an FTP server or an S3 bucket, encrypted so only your
+passphrase opens them. See [Automatic backups](../guides/automatic-backups.md).
+
+| Field or button | What it does | Default |
+|---|---|---|
+| The status lines | The last backup (when, its size and how long it took, or why it failed), and when the next runs. While one is made, its progress. | |
+| **Back up now** | Makes one now, to the destination as saved. Not while a backup downloads to your browser or a restore runs. | |
+| **Passphrase** and **Passphrase again**, **Set passphrase** | Makes the key pair backups are locked with. Gitberth keeps the public key and the private key sealed with the passphrase, never the passphrase. **Change passphrase…** makes a new pair for new backups; older ones keep opening with theirs. | None: backups can't run until one is set |
+| **When** | **Off**, **Every day** or **Every week** at a time (and day), or **Every N hours** (1 to 168), in Gitberth's time zone. A backup missed while Gitberth was down runs 5 minutes after it starts. | Off |
+| **Where** | **A folder on this host** (its whole path), **A network share (SMB)** (`//server/share[/folder]`, user, password, domain), **An FTP server** (`ftp://server/folder` or `ftps://…`, user, password; TLS whenever the server offers it) or **An S3 bucket** (endpoint, region, bucket, folder, access key, secret key, path-style addresses). Passwords and secret keys are kept encrypted; left empty, the saved one stays. | A folder on this host |
+| **Test the destination** | Writes a small file there, lists it, reads it back and removes it, with the settings as typed. | |
+| **Keep the last** | How many of this Gitberth's automatic backups stay at the destination; older ones go after each backup. Nothing else there is touched. | 7 |
+| **What's saved** | The same list as **Save a backup**'s. What you untick is kept as left out, so a new app is saved by itself. | Everything the list ticks |
+| **Stop everything while saving** | As under **Save a backup**. | Off |
+| **The last runs** | The last 20 backups: when, how each started, its size and time, or why it failed. | |
+
+Every change, test and backup is recorded in the [audit log](../guides/audit-log.md).
+
 ## Save and restore
 
 One file with everything this host runs, compressed and encrypted with a passphrase, to bring it all back here or on
@@ -289,6 +339,7 @@ Under **Restore from a file**, offered in any Gitberth (while a restore runs, it
 | **Restore the picked items** | Asks first (type `restore` when one replaces what's here), then opens the **Restoring** page: its steps and live log. There's no restart, and nothing else here changes. |
 | **Restore everything…** | Only on a Gitberth with no apps yet, with the warnings for this host. Asks you to type `restore`, then brings back all of it and opens the **Restoring** page. Gitberth restarts on the saved data partway through; afterwards you sign in with the admin password of the machine the backup was saved on. A warning in red keeps it off until it's dealt with. |
 | **Remove the file** | Deletes the uploaded file without restoring it. |
+| **List them** and **Use this one** | Once automatic backups have a destination: the backups there with their date, size, host and key; **Use this one** fetches one into Gitberth as an upload would, then **Its passphrase** and **Open the file** as above. |
 
 While this Gitberth has no apps, the dashboard says **Moving from another machine? Restore a backup.**, and while a
 restore runs, **A restore is running** with a link to its page.
@@ -347,7 +398,7 @@ What this Gitberth installation is talking to. Nothing here can be changed.
 | **git** | The version of git Gitberth uses, or **Not found**. |
 | **Railpack** | The version of Railpack in this image, and the state of gitberth-buildkit, where its builds run: `0.43.0 · builds in gitberth-buildkit (running)`, `(stopped until a build needs it)` or `(made on the first Railpack build)`. **Not in this image** for an image built without it. See [Railpack builds](railpack.md#which-builder-runs-it). |
 | **Data folder** | Where Gitberth keeps its data inside its container, `/data` in the published image. |
-| **Version** | Gitberth's version, and the commit a published image was built from, like `1.9.0 (3f9c2ab)`. |
+| **Version** | Gitberth's version, and the commit a published image was built from, like `1.10.0 (3f9c2ab)`. |
 
 ## Related
 

@@ -305,7 +305,7 @@ class TestScopes:
         # The parent's name in it links to the parent's Settings tab.
         assert banner.locator(".gb-banner-sub a").get_attribute("href") == f"apps/{w.app.key}/settings"
         tabs = gitberth.tabs(page)
-        assert "Environment" not in tabs and tabs == ["Overview", "Network", "Logs", "Activity"], tabs
+        assert "Environment" not in tabs and tabs == ["Overview", "Network", "Logs", "Terminal", "Files", "Activity"], tabs
         # Its /environment shows its Overview: no variables to edit there.
         gitberth.open(page, f"/apps/{w.preview_container}/environment")
         page.locator(".gb-banner", has_text="Preview of").wait_for()
