@@ -291,7 +291,7 @@ class TestOpenedPullRequest:
         assert f"Its settings come from {w.app.name}, and so do its variables for previews." in text_of(banner.locator(".gb-banner-sub"))
         assert banner.get_by_role("link", name="Pull request").get_attribute("href") == pull_url
         assert page.locator(".gb-crumbs").get_by_role("link", name=w.app.name, exact=True).get_attribute("href") == f"apps/{w.app.key}/previews"
-        assert gitberth.tabs(page) == ["Overview", "Network", "Logs", "Activity"]
+        assert gitberth.tabs(page) == ["Overview", "Network", "Logs", "Terminal", "Files", "Activity"]
 
         # Back to the parent's previews by the banner's button, then the preview's deploy log by its Log button.
         banner.get_by_role("link", name="All previews").click()

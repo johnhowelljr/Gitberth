@@ -607,6 +607,20 @@ public sealed class AutoBackupTests
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
+
+    [Fact]
+    public void Helpers_of_Gitberths_own_image_keep_its_VOLUME_in_a_tmpfs_so_no_anonymous_volume_is_left()
+    {
+        // A helper with only other binds: /data (the image's VOLUME) gets a tmpfs, so Docker makes no anonymous volume.
+        var measure = HostFolders.Body("gitberth:local", ["/srv/photos:/h/0:ro"], "backup", ["sleep", "600"]);
+        Assert.Equal("", measure["HostConfig"]!["Tmpfs"]!["/data"]!.GetValue<string>());
+        var volume = BackupService.HelperBody("gitberth:local", "gb-site-data:/v");
+        Assert.Equal("", volume["HostConfig"]!["Tmpfs"]!["/data"]!.GetValue<string>());
+        // One that binds something at /data itself (the update's copy helper) gets none: the two would clash.
+        var copy = HostFolders.Body("gitberth:local", ["/var/lib/docker/volumes/gitberth-data/_data:/data:ro", "gitberth-data-before-1.9.0:/copy"], "update");
+        Assert.Null(copy["HostConfig"]!["Tmpfs"]);
+        Assert.Null(HostFolders.OwnDataTmpfs(["/x:/data/"]));
+    }
 }
 
 /// <summary>A destination in memory: files by name, and a failure the test sets, refused before anything is kept.</summary>

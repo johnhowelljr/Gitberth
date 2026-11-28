@@ -274,60 +274,96 @@
 
     // ---- An app's files (B3): uploads into the folder shown, and downloads, each with a one-time URL from the page ----
 
-    function uploadFiles(files, zone) {
-        const state = zone.gbFiles;
-        if (!state || files.length === 0 || state.busy) return;
+    // A zone's connection to the page (bind), and what waits to go up, by the zone's id: they outlive the element, which
+    // Blazor may draw again.
+    const filesZones = new Map();
+    const pendingFiles = new Map();
+
+    function uploadFiles(files, zoneId) {
+        if (files.length === 0) return;
+        const state = filesZones.get(zoneId);
+        // Chosen or dropped before the page has bound the tab (a quick hand, or a slow connection), or while an upload
+        // runs: kept, and sent next. Nothing chosen is dropped silently.
+        if (!state || state.busy) {
+            pendingFiles.set(zoneId, (pendingFiles.get(zoneId) ?? []).concat(files));
+            return;
+        }
         state.busy = true;
         const { dotnet } = state;
+        const done = () => {
+            state.busy = false;
+            const next = pendingFiles.get(zoneId);
+            if (next?.length && filesZones.get(zoneId) === state) {
+                pendingFiles.delete(zoneId);
+                uploadFiles(next, zoneId);
+            }
+        };
         dotnet.invokeMethodAsync('UploadUrl').then(url => {
             const form = new FormData();
             for (const f of files) form.append('file', f, f.name);
             const xhr = new XMLHttpRequest();
             const end = () => {
-                state.busy = false;
-                dotnet.invokeMethodAsync('Uploaded', xhr.status >= 200 && xhr.status < 300, xhr.status, (xhr.responseText || '').slice(0, 4000)).catch(() => { });
+                dotnet.invokeMethodAsync('Uploaded', xhr.status >= 200 && xhr.status < 300, xhr.status, (xhr.responseText || '').slice(0, 4000))
+                    .catch(() => { }).finally(done);
             };
             xhr.onload = end;
             xhr.onerror = end;
             xhr.open('POST', url);
             xhr.send(form);
-        }).catch(() => { state.busy = false; });
+        }).catch(done);
     }
 
+    // The Files tab's drop zone and its file picker listen through the document, so they work from the moment the tab is
+    // drawn, before bind() has run.
+    const filesZoneOf = el => el instanceof Element ? el.closest('.gb-files-drop[id]') : null;
+
+    document.addEventListener('change', e => {
+        const input = e.target;
+        if (!(input instanceof HTMLInputElement) || input.type !== 'file') return;
+        const zone = filesZoneOf(input);
+        if (!zone) return;
+        const files = Array.from(input.files ?? []);
+        input.value = '';
+        uploadFiles(files, zone.id);
+    });
+    document.addEventListener('dragover', e => {
+        const zone = filesZoneOf(e.target);
+        if (!zone) return;
+        e.preventDefault();
+        zone.classList.add('gb-dropzone--over');
+    });
+    document.addEventListener('dragleave', e => {
+        const zone = filesZoneOf(e.target);
+        if (zone && !zone.contains(e.relatedTarget)) zone.classList.remove('gb-dropzone--over');
+    });
+    document.addEventListener('drop', e => {
+        const zone = filesZoneOf(e.target);
+        if (!zone) return;
+        e.preventDefault();
+        zone.classList.remove('gb-dropzone--over');
+        const files = Array.from(e.dataTransfer?.items ?? [])
+            .filter(i => i.kind === 'file' && !i.webkitGetAsEntry?.()?.isDirectory)
+            .map(i => i.getAsFile()).filter(Boolean);
+        uploadFiles(files, zone.id);
+    });
+
     window.gitberthFiles = {
-        // The Files tab's drop zone and its file picker: what's dropped or chosen goes into the folder shown.
+        // Connects the Files tab's drop zone to the page: what's dropped or chosen goes into the folder shown, and what
+        // was chosen before this goes now.
         bind(zoneId, inputId, dotnet) {
-            const zone = document.getElementById(zoneId);
-            const input = document.getElementById(inputId);
-            if (!zone) return;
-            if (zone.gbFiles) {
-                zone.gbFiles.dotnet = dotnet;
-                return;
+            const state = filesZones.get(zoneId);
+            if (state) state.dotnet = dotnet;
+            else filesZones.set(zoneId, { dotnet, busy: false });
+            const waiting = pendingFiles.get(zoneId);
+            if (waiting?.length && !filesZones.get(zoneId).busy) {
+                pendingFiles.delete(zoneId);
+                uploadFiles(waiting, zoneId);
             }
-            zone.gbFiles = { dotnet, busy: false };
-            input?.addEventListener('change', () => {
-                const files = Array.from(input.files ?? []);
-                input.value = '';
-                uploadFiles(files, zone);
-            });
-            zone.addEventListener('dragover', e => {
-                e.preventDefault();
-                zone.classList.add('gb-dropzone--over');
-            });
-            zone.addEventListener('dragleave', () => zone.classList.remove('gb-dropzone--over'));
-            zone.addEventListener('drop', e => {
-                e.preventDefault();
-                zone.classList.remove('gb-dropzone--over');
-                const files = Array.from(e.dataTransfer?.items ?? [])
-                    .filter(i => i.kind === 'file' && !i.webkitGetAsEntry?.()?.isDirectory)
-                    .map(i => i.getAsFile()).filter(Boolean);
-                uploadFiles(files, zone);
-            });
         },
 
         unbind(zoneId) {
-            const zone = document.getElementById(zoneId);
-            if (zone) zone.gbFiles = null;
+            filesZones.delete(zoneId);
+            pendingFiles.delete(zoneId);
         },
 
         pick(inputId) {

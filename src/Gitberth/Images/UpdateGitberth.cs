@@ -485,7 +485,8 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
         {
             ["Image"] = image, ["Cmd"] = new JsonArray("--version"), ["NetworkDisabled"] = true,
             ["Labels"] = new JsonObject { [HostScanHelper.Label] = UpdateGitberthRules.HelperKind },
-            ["HostConfig"] = new JsonObject { ["NetworkMode"] = "none" },
+            // Its VOLUME /data in a tmpfs: no anonymous volume is left behind.
+            ["HostConfig"] = new JsonObject { ["NetworkMode"] = "none", ["Tmpfs"] = new JsonObject { [Backup.HostFolders.OwnDataPath] = "" } },
         }, ct);
         try
         {

@@ -278,7 +278,7 @@ class TestWhatAPreviewCopies:
         assert text_of(banner.locator(".gb-banner-sub")).startswith(
             f"Its settings come from {w.app.name}, and so do its variables for previews. {w.app.name}'s host folder ({w.folder}) isn't mounted: "
             "a preview never writes into production's files."), text_of(banner.locator(".gb-banner-sub"))
-        assert gitberth.tabs(page) == ["Overview", "Network", "Logs", "Activity"]
+        assert gitberth.tabs(page) == ["Overview", "Network", "Logs", "Terminal", "Files", "Activity"]
         # Its Overview: its own volumes and no host folder, and the parent's limits and command.
         mine, parents = overview(page, gitberth, p.container), overview(page, gitberth, w.app.key)
         slug = p.row["Slug"]

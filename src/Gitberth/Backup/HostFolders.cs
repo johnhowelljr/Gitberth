@@ -67,13 +67,16 @@ public static class HostFolders
     /// <summary>A helper's create body: Gitberth's own image, its binds, no network; a command, or asleep for execs.</summary>
     internal static JsonObject Body(string image, IEnumerable<string> binds, string kind, IReadOnlyList<string>? command = null)
     {
+        var list = binds.ToList();
+        var host = new JsonObject { ["Binds"] = new JsonArray([.. list.Select(b => (JsonNode?)b)]), ["NetworkMode"] = "none" };
+        if (OwnDataTmpfs(list) is { } tmpfs) host["Tmpfs"] = tmpfs;
         var body = new JsonObject
         {
             ["Image"] = image,
             ["User"] = "0:0",
             ["Labels"] = new JsonObject { [HostScanHelper.Label] = kind },
             ["NetworkDisabled"] = true,
-            ["HostConfig"] = new JsonObject { ["Binds"] = new JsonArray([.. binds.Select(b => (JsonNode?)b)]), ["NetworkMode"] = "none" },
+            ["HostConfig"] = host,
         };
         if (command is not null)
         {
@@ -82,6 +85,17 @@ public static class HostFolders
         }
         return body;
     }
+
+    /// <summary>
+    /// Gitberth's own image declares VOLUME /data. A helper made from it with nothing at /data would make Docker create an
+    /// anonymous volume for it each time, and removing the helper leaves that volume behind. So /data gets a tmpfs
+    /// instead, unless one of <paramref name="binds"/> puts something there (null then).
+    /// </summary>
+    internal static JsonObject? OwnDataTmpfs(IEnumerable<string> binds) =>
+        binds.Any(b => b.Split(':') is { Length: >= 2 } parts && parts[1].TrimEnd('/') == OwnDataPath) ? null : new JsonObject { [OwnDataPath] = "" };
+
+    /// <summary>The VOLUME Gitberth's own image declares (the Dockerfile's VOLUME /data).</summary>
+    internal const string OwnDataPath = "/data";
 
     internal static string HelperName(string kind) => $"{HostScanHelper.NamePrefix}{kind}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant()}";
 

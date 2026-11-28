@@ -495,15 +495,23 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
         }
     }
 
-    /// <summary>A helper container's create body: Gitberth's own image, never started, no network, the volume bound.</summary>
-    internal static JsonObject HelperBody(string image, string bind) => new()
+    /// <summary>
+    /// A helper container's create body: Gitberth's own image, never started, no network, the volume bound, and a tmpfs at
+    /// the image's own /data so Docker makes no anonymous volume for it (see <see cref="HostFolders.OwnDataTmpfs"/>).
+    /// </summary>
+    internal static JsonObject HelperBody(string image, string bind)
     {
-        ["Image"] = image,
-        ["User"] = "0:0",
-        ["Labels"] = new JsonObject { [HostScanHelper.Label] = "backup" },
-        ["NetworkDisabled"] = true,
-        ["HostConfig"] = new JsonObject { ["Binds"] = new JsonArray(bind), ["NetworkMode"] = "none" },
-    };
+        var host = new JsonObject { ["Binds"] = new JsonArray(bind), ["NetworkMode"] = "none" };
+        if (HostFolders.OwnDataTmpfs([bind]) is { } tmpfs) host["Tmpfs"] = tmpfs;
+        return new()
+        {
+            ["Image"] = image,
+            ["User"] = "0:0",
+            ["Labels"] = new JsonObject { [HostScanHelper.Label] = "backup" },
+            ["NetworkDisabled"] = true,
+            ["HostConfig"] = host,
+        };
+    }
 
     private static bool UsesVolume(JsonObject inspect, string volume) =>
         (inspect["Mounts"] as JsonArray ?? []).OfType<JsonObject>().Any(m => BackupInventory.Str(m, "Type") == "volume" && BackupInventory.Str(m, "Name") == volume);
