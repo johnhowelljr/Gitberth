@@ -192,6 +192,107 @@ public class UpdateGitberthTests
         Assert.Equal((false, "It stopped right after it started (exit code 3): Gitberth 9.9.2 refuses to start."), (result.Ok, result.Why));
         Assert.Equal(1, docker.Restored);
     }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task A_new_version_that_never_ran_puts_nothing_back(bool createFails, bool startFails)
+    {
+        // Docker couldn't make its container, or made it and couldn't start it: no new version touched anything.
+        var docker = new FakeDocker(OldGitberth()) { CreateFails = createFails, StartFails = startFails };
+
+        var result = await Updater(docker, url => url.Contains("172.18.0.2") ? "1.9.0" : null).RunAsync(Plan(), default);
+
+        Assert.False(result.Ok);
+        Assert.Equal(0, docker.Restored);
+        Assert.Equal(createFails
+            ? ["stop gitberth", "rename gitberth gitberth-before-1.9.0", "rename gitberth-before-1.9.0 gitberth", "start gitberth"]
+            : ["stop gitberth", "rename gitberth gitberth-before-1.9.0", $"create gitberth {Published}:1.10.0", "start gitberth", "stop gitberth", "remove gitberth",
+                "rename gitberth-before-1.9.0 gitberth", "start gitberth"], docker.Calls);
+    }
+
+    [Fact]
+    public async Task A_rollback_puts_back_only_the_databases_and_keys_and_touches_nothing_else()
+    {
+        // The updater's own shell, as it runs in Gitberth's (Linux) image.
+        if (!OperatingSystem.IsLinux()) return;
+        var root = Directory.CreateTempSubdirectory("gitberth-rollback-");
+        try
+        {
+            var (data, copy) = (Path.Combine(root.FullName, "data"), Path.Combine(root.FullName, "copy"));
+            // What the new version left: its databases (one with its write-ahead log), a key of its own; and what the apps and
+            // Gitberth's other jobs have under the same folder.
+            Write(data, "gitberth.db", "new");
+            Write(data, "gitberth.db-wal", "new log");
+            Write(data, "gitberth.db-shm", "new index");
+            Write(data, "stats.db", "new stats");
+            Write(data, "keys/key-new.xml", "new key");
+            string[] untouched = ["compose/web/data/pgdata/base", "uploads/site/index.html", "configs/app.conf", "logs/deploy-1.log", "work/clone/README",
+                "restore/before/gitberth.db", "update/plan.json"];
+            foreach (var path in untouched) Write(data, path, path);
+            var stamp = File.GetLastWriteTimeUtc(Path.Combine(data, untouched[0]));
+            // The copy: the four databases and the keys from before the update.
+            foreach (var db in Backup.BackupPaths.DataFiles) Write(copy, db, "old " + db);
+            Write(copy, "keys/key-old.xml", "old key");
+
+            var r = await ProcessRunner.RunAsync("sh", ["-c", UpdateGitberthRules.RestoreScript, "sh", data, copy]);
+
+            Assert.True(r.Ok, r.StdOut + r.StdErr);
+            foreach (var db in Backup.BackupPaths.DataFiles) Assert.Equal("old " + db, File.ReadAllText(Path.Combine(data, db)));
+            Assert.False(File.Exists(Path.Combine(data, "gitberth.db-wal")) || File.Exists(Path.Combine(data, "gitberth.db-shm")));
+            Assert.Equal(["key-old.xml"], Directory.GetFiles(Path.Combine(data, "keys")).Select(Path.GetFileName));
+            foreach (var path in untouched) Assert.Equal(path, File.ReadAllText(Path.Combine(data, path)));
+            Assert.Equal(stamp, File.GetLastWriteTimeUtc(Path.Combine(data, untouched[0])));
+            // Nothing of its own is left behind.
+            Assert.DoesNotContain(Directory.GetFileSystemEntries(data).Select(Path.GetFileName),
+                name => name!.EndsWith(".restore", StringComparison.Ordinal) || name is "keys.new" or "keys.old");
+
+            // A data folder it can't open: nothing is put back, and it says so.
+            var gone = await ProcessRunner.RunAsync("sh", ["-c", UpdateGitberthRules.RestoreScript, "sh", Path.Combine(root.FullName, "missing"), copy]);
+            Assert.False(gone.Ok);
+            Assert.Contains("nothing was put back", gone.StdOut);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task The_updates_copy_holds_only_the_database_snapshots_and_the_keys()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var root = Directory.CreateTempSubdirectory("gitberth-copy-");
+        try
+        {
+            var (data, copy) = (Path.Combine(root.FullName, "data"), Path.Combine(root.FullName, "copy"));
+            foreach (var db in Backup.BackupPaths.DataFiles) Write(data, "update/snap/" + db, "snapshot of " + db);
+            Write(data, "gitberth.db", "live");
+            Write(data, "keys/key-1.xml", "key");
+            foreach (var path in new[] { "compose/web/data/pgdata/base", "uploads/site/index.html", "logs/deploy-1.log", "work/clone/README", "restore/upload.gbak" })
+                Write(data, path, path);
+            Directory.CreateDirectory(copy);
+
+            var r = await ProcessRunner.RunAsync("sh", ["-c", UpdateGitberthRules.CopyScript, "sh", data, copy]);
+
+            Assert.True(r.Ok, r.StdOut + r.StdErr);
+            Assert.Equal(Backup.BackupPaths.DataFiles.Append("keys").Order(StringComparer.Ordinal), Directory.GetFileSystemEntries(copy).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+            Assert.Equal("snapshot of gitberth.db", File.ReadAllText(Path.Combine(copy, "gitberth.db")));
+            Assert.Equal("key", File.ReadAllText(Path.Combine(copy, "keys", "key-1.xml")));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static void Write(string dir, string path, string text)
+    {
+        var full = Path.Combine(dir, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllText(full, text);
+    }
+
     [Fact]
     public async Task A_new_version_that_answers_as_another_goes_too()
     {
@@ -283,7 +384,7 @@ public class UpdateGitberthTests
         Assert.Equal("The update to 1.10.0 failed and Gitberth went back to 1.9.0: It didn't answer within 3 minutes.", entry.Summary);
         var told = Assert.Single(rig.Notices());
         Assert.Equal((NotifyEvent.GitberthUpdateFailed, NoticeLevel.Critical), (told.Event, told.Level));
-        Assert.Contains("went back to 1.9.0, with its data as it was before", told.Text);
+        Assert.Contains("went back to 1.9.0; the apps kept running, their data untouched", told.Text);
     }
 
     [Fact]
@@ -387,6 +488,8 @@ public class UpdateGitberthTests
         public string NewLogs { get; init; } = "";
         public bool RenameFails { get; init; }
         public bool NewRestarts { get; init; }
+        public bool CreateFails { get; init; }
+        public bool StartFails { get; init; }
 
         private JsonObject? Find(string idOrName) =>
             _containers.TryGetValue(idOrName, out var c) ? c : _containers.Values.FirstOrDefault(c => (string?)c["Name"] == "/" + idOrName);
@@ -415,11 +518,12 @@ public class UpdateGitberthTests
 
         public Task<string> CreateContainerAsync(string name, JsonObject body, CancellationToken ct)
         {
+            if (CreateFails) throw new DockerApiException(500, "Conflict with something");
             Calls.Add($"create {name} {(string?)body["Image"]}");
             const string id = "new0123456789abcdef";
             _containers[id] = new JsonObject
             {
-                ["Id"] = id, ["Name"] = "/" + name, ["State"] = new JsonObject { ["Running"] = false, ["ExitCode"] = 0 },
+                ["Id"] = id, ["Name"] = "/" + name, ["State"] = new JsonObject { ["Running"] = false, ["ExitCode"] = 0, ["StartedAt"] = "0001-01-01T00:00:00Z" },
                 ["NetworkSettings"] = new JsonObject { ["Networks"] = new JsonObject { ["gitberth_default"] = new JsonObject { ["IPAddress"] = "172.18.0.9" } } },
             };
             return Task.FromResult(id);
@@ -430,8 +534,10 @@ public class UpdateGitberthTests
             Calls.Add("start " + NameOf(idOrName));
             var c = Find(idOrName)!;
             var isNew = ((string)c["Id"]!).StartsWith("new", StringComparison.Ordinal);
+            if (isNew && StartFails) throw new DockerApiException(500, "driver failed programming external connectivity");
             c["State"] = new JsonObject { ["Running"] = !isNew || NewRuns || NewRestarts, ["Restarting"] = isNew && NewRestarts, ["ExitCode"] = isNew && (!NewRuns || NewRestarts) ? 3 : 0 };
             if (isNew && NewRestarts) c["RestartCount"] = 2;
+            c["State"]!["StartedAt"] = "2026-11-28T03:00:00Z";
             return Task.CompletedTask;
         }
 

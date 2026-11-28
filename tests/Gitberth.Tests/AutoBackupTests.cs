@@ -422,12 +422,21 @@ public sealed class AutoBackupTests
         using var rig = new AutoRig();
         await rig.Auto.SetPassphraseAsync(Passphrase, Passphrase);
         await rig.Auto.SaveAsync(new AutoBackupConfig { Schedule = AutoSchedule.Daily, At = "03:00", Folder = "/mnt/backups", Keep = 2 }, null, null);
-        foreach (var old in new[] { "gitberth-auto-homelab-20261101-030000.gbak", "gitberth-auto-homelab-20261102-030000.gbak", "gitberth-auto-other-20261101-030000.gbak" })
-            rig.Destination.Files[old] = [1, 2, 3];
+        // Someone else's: another host's file, and one named like this host's (dated in the future) that Gitberth never wrote.
+        string[] planted = ["gitberth-auto-homelab-20991231-235959.gbak", "gitberth-auto-other-20261101-030000.gbak"];
+        foreach (var name in planted) rig.Destination.Files[name] = [1, 2, 3];
 
-        var run = await rig.Auto.RunAsync(manual: true, default);
-        Assert.True(run.Ok, run.Problem);
-        Assert.Equal(["gitberth-auto-homelab-20261102-030000.gbak", run.File!, "gitberth-auto-other-20261101-030000.gbak"], rig.Destination.Files.Keys.Order(StringComparer.Ordinal));
+        var made = new List<AutoBackupRun>();
+        for (var i = 0; i < 3; i++)
+        {
+            made.Add(await rig.Auto.RunAsync(manual: true, default));
+            Assert.True(made[^1].Ok, made[^1].Problem);
+            rig.Clock.Now += TimeSpan.FromDays(1);
+        }
+        var run = made[^1];
+        // The newest two it wrote stay and its oldest goes; what it didn't write is neither counted nor removed.
+        Assert.Equal(planted.Append(made[1].File!).Append(run.File!).Order(StringComparer.Ordinal), rig.Destination.Files.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal([made[1].File!, run.File!], (await rig.Auto.StatusAsync()).State.Written);
         var file = rig.Destination.Files[run.File!];
         Assert.Equal(file.Length, run.Bytes);
         var (header, _) = await BackupReader.ReadHeaderAsync(new MemoryStream(file));
@@ -516,6 +525,39 @@ public sealed class AutoBackupTests
         await Assert.ThrowsAsync<ArgumentException>(() => rig.Auto.SaveAsync(s3 with { Schedule = AutoSchedule.Daily }, null, null));
         Assert.DoesNotContain(rig.Audit.Entries, e => e.Summary.Contains("s3cr3t-api-key", StringComparison.Ordinal)
             || e.Changes.Any(c => c.To?.Contains("s3cr3t-api-key", StringComparison.Ordinal) == true));
+    }
+
+    [Fact]
+    public async Task A_saved_secret_goes_only_to_the_server_it_was_saved_for()
+    {
+        using var rig = new AutoRig();
+        var smb = new AutoBackupConfig { Where = AutoDestinationKind.Smb, SmbShare = "//nas/backups", SmbUser = "gitberth" };
+        await rig.Auto.SaveAsync(smb, "s3cr3t-api-key", null);
+        // Another share or folder on the same server keeps it.
+        await rig.Auto.SaveAsync(smb with { SmbShare = "//NAS/other/gitberth" }, null, null);
+        Assert.NotNull((await rig.Auto.ConfigAsync()).SmbPassword);
+        // Another server gets it only once it's typed again: neither Test nor Save sends the old one there.
+        var elsewhere = smb with { SmbShare = "//elsewhere/backups" };
+        Assert.Equal("Enter the share's password.", (await rig.Auto.TestAsync(elsewhere, null, null)).Problem);
+        Assert.Equal("Enter the share's password.", (await Assert.ThrowsAsync<ArgumentException>(() => rig.Auto.SaveAsync(elsewhere, null, null))).Message);
+        Assert.Equal("//NAS/other/gitberth", (await rig.Auto.ConfigAsync()).SmbShare);
+
+        var ftp = new AutoBackupConfig { Where = AutoDestinationKind.Ftp, FtpAddress = "ftp://nas/backups", FtpUser = "gitberth" };
+        await rig.Auto.SaveAsync(ftp, null, null, ftpPassword: "s3cr3t-api-key");
+        await rig.Auto.SaveAsync(ftp with { FtpAddress = "ftps://nas/other" }, null, null);
+        Assert.NotNull((await rig.Auto.ConfigAsync()).FtpPassword);
+        Assert.Equal("Enter the FTP password.", (await rig.Auto.TestAsync(ftp with { FtpAddress = "ftp://nas:2121/backups" }, null, null)).Problem);
+        Assert.Equal("Enter the FTP password.", (await rig.Auto.TestAsync(ftp with { FtpAddress = "ftp://other/backups" }, null, null)).Problem);
+
+        var s3 = new AutoBackupConfig { Where = AutoDestinationKind.S3, S3Endpoint = "http://minio:9000", S3Region = "us-east-1", S3Bucket = "backups", S3AccessKey = "gitberth" };
+        await rig.Auto.SaveAsync(s3, null, "s3cr3t-api-key");
+        await rig.Auto.SaveAsync(s3 with { S3Prefix = "gitberth", S3Region = "eu-west-1" }, null, null);
+        Assert.NotNull((await rig.Auto.ConfigAsync()).S3Secret);
+        Assert.Equal("Enter the secret key.", (await rig.Auto.TestAsync(s3 with { S3Endpoint = "http://elsewhere:9000" }, null, null)).Problem);
+        Assert.Equal("Enter the secret key.", (await rig.Auto.TestAsync(s3 with { S3Bucket = "theirs" }, null, null)).Problem);
+        // Typed again, it goes there.
+        await rig.Auto.SaveAsync(s3 with { S3Bucket = "theirs" }, null, "tok-9f8e7d6c5b4a");
+        Assert.Equal("tok-9f8e7d6c5b4a", rig.Host.Protector.Unprotect((await rig.Auto.ConfigAsync()).S3Secret!));
     }
 
     [Fact]

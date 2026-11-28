@@ -16,8 +16,9 @@ namespace Gitberth.Sources;
 /// the file (one archive) or the folder's files (each named by its path in the folder). With ?app=&lt;key&gt; it's a new
 /// version of that uploaded app, deployed at once ({deployment_id}); without, it's staged for New app ({id, name, …}). A
 /// refusal answers one plain sentence.</item>
-/// <item>POST /api/v1/apps/{name}/upload, for scripts: an API token (<c>curl -F file=@site.zip</c>). An app's new version
-/// needs Operate; an upload for a name no app has makes that app, which needs Admin, as create_app does.</item>
+/// <item>POST /api/v1/apps/{name}/upload, for scripts: an API token (<c>curl -F file=@site.zip</c>). A single container's
+/// new version needs Operate; a Compose app's needs Admin (its Compose file runs as it's written); an upload for a name no
+/// app has makes that app, which needs Admin, as create_app does. A new version never changes what kind of app it is.</item>
 /// </list>
 /// </summary>
 public static class UploadEndpoints
@@ -180,6 +181,14 @@ public static class UploadEndpoints
                 $"{view.Summary.Title} isn't an uploaded app, so it takes no upload. Upload to a name no app has to make a new one.");
             return;
         }
+        // A Compose app's new version runs the Compose file in the upload as it's written (privileges, the host's folders,
+        // Docker's socket are its owner's choice there), so it takes Admin, as making an app does. A single container's
+        // new version stays one: it's built from the upload and run with the app's own settings, whatever the upload holds.
+        if (view?.Row is { IsCompose: true } && !caller.May(ApiAccess.Admin))
+        {
+            await RefuseAsync(context, caller, ApiAccess.Admin, audit, denials, compose: view.Summary.Title);
+            return;
+        }
         if (view is null)
         {
             if (!caller.May(ApiAccess.Admin))
@@ -259,9 +268,13 @@ public static class UploadEndpoints
     }
 
     // As a tool's refusal: the token's access and what's needed, recorded at most once a minute per token.
-    private static async Task RefuseAsync(HttpContext context, ApiCaller caller, ApiAccess needed, Audit.AuditLog audit, ToolDenials denials, string? making = null)
+    private static async Task RefuseAsync(HttpContext context, ApiCaller caller, ApiAccess needed, Audit.AuditLog audit, ToolDenials denials, string? making = null,
+        string? compose = null)
     {
-        var message = $"The token {caller.Name} has {caller.Access} access, and {(making is null ? "an upload" : $"an upload that makes a new app ({making})")} needs {needed}. " +
+        var what = making is not null ? $"an upload that makes a new app ({making})"
+            : compose is not null ? $"a new version of a Compose app ({compose}), which runs its Compose file as it's written,"
+            : "an upload";
+        var message = $"The token {caller.Name} has {caller.Access} access, and {what} needs {needed}. " +
             $"A person can make a token with {needed} access in Gitberth's Settings › AI agents and API.";
         if (denials.ShouldRecord(caller.TokenId, "upload") is int unrecorded)
             audit.Record(new Audit.AuditEntry("auth.token.denied", $"Refused an upload to the token {caller.Name}: it has {caller.Access} access, and it needs {needed}."

@@ -174,7 +174,8 @@ public sealed class AppFilesTests
         Assert.Equal("none", (string)body["HostConfig"]!["NetworkMode"]!);
         Assert.True((bool)body["NetworkDisabled"]!);
         Assert.Equal(["ALL"], body["HostConfig"]!["CapDrop"]!.AsArray().Select(n => (string)n!));
-        Assert.DoesNotContain("SYS_ADMIN", body["HostConfig"]!["CapAdd"]!.AsArray().Select(n => (string)n!));
+        // Only what reading, writing and giving files their owners takes: never DAC_READ_SEARCH (open_by_handle_at) or SYS_ADMIN.
+        Assert.Equal(["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID"], body["HostConfig"]!["CapAdd"]!.AsArray().Select(n => (string)n!));
         Assert.True((bool)body["HostConfig"]!["ReadonlyRootfs"]!);
         Assert.Equal("files", (string)body["Labels"]![HostScanHelper.Label]!);
         var write = AppFiles.HelperBody("sha256:abc", new FileMount(null, "/srv/media", "/media", false), write: true);

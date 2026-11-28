@@ -139,28 +139,32 @@ public sealed class AutoBackups(BackupService backup, RestoreService restore, Re
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
-    // The form's settings over what's saved: the key pair stays; a secret given replaces the saved one, else it's kept.
+    // The form's settings over what's saved: the key pair stays; a secret given replaces the saved one, else it's kept, but
+    // only for the server it was saved for (another server gets it only once it's typed again).
     private AutoBackupConfig Merge(AutoBackupConfig current, AutoBackupConfig next, string? smbPassword, string? s3Secret, string? ftpPassword = null) => next with
     {
         FtpAddress = string.IsNullOrWhiteSpace(next.FtpAddress) ? null : next.FtpAddress.Trim(),
         FtpUser = next.FtpUser?.Trim(),
-        FtpPassword = ftpPassword is { Length: > 0 } f ? protector.Protect(f) : current.FtpPassword,
+        FtpPassword = ftpPassword is { Length: > 0 } f ? protector.Protect(f) : Kept(current.FtpPassword, current, next, AutoDestinationKind.Ftp),
         Key = current.Key,
         SetAt = current.SetAt,
         Folder = next.Folder?.Trim(),
         SmbShare = next.SmbShare?.Trim(),
         SmbUser = next.SmbUser?.Trim(),
         SmbDomain = string.IsNullOrWhiteSpace(next.SmbDomain) ? null : next.SmbDomain.Trim(),
-        SmbPassword = smbPassword is { Length: > 0 } p ? protector.Protect(p) : current.SmbPassword,
+        SmbPassword = smbPassword is { Length: > 0 } p ? protector.Protect(p) : Kept(current.SmbPassword, current, next, AutoDestinationKind.Smb),
         S3Endpoint = string.IsNullOrWhiteSpace(next.S3Endpoint) ? null : next.S3Endpoint.Trim(),
         S3Region = next.S3Region?.Trim(),
         S3Bucket = next.S3Bucket?.Trim(),
         S3Prefix = next.S3Prefix?.Trim().Trim('/'),
         S3AccessKey = next.S3AccessKey?.Trim(),
-        S3Secret = s3Secret is { Length: > 0 } s ? protector.Protect(s) : current.S3Secret,
+        S3Secret = s3Secret is { Length: > 0 } s ? protector.Protect(s) : Kept(current.S3Secret, current, next, AutoDestinationKind.S3),
         Excluded = [.. next.Excluded.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
         Added = [.. next.Added.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
     };
+
+    private static string? Kept(string? secret, AutoBackupConfig current, AutoBackupConfig next, AutoDestinationKind kind) =>
+        secret is not null && AutoBackupRules.SameServer(current, next, kind) ? secret : null;
 
     private static bool HasDestination(AutoBackupConfig c) => c.Where switch
     {
@@ -333,11 +337,17 @@ public sealed class AutoBackups(BackupService backup, RestoreService restore, Re
             var key = BackupKey.ForNewFile(pair);
             var made = await StreamAsync(destination, file, key, config, manual, ct);
             bytes = made;
+            var state = await StateAsync(ct);
+            state.Wrote(file);
             try
             {
                 var files = await destination.ListAsync(headers: false, ct);
-                foreach (var old in AutoBackupRules.ToPrune(files.Select(f => f.Name), host, config.Keep).Where(n => n != file))
+                // Only the files Gitberth recorded writing count and go: one named like them by someone else stays, uncounted.
+                foreach (var old in AutoBackupRules.ToPrune(files.Select(f => f.Name).Where(state.Written.Contains), host, config.Keep).Where(n => n != file))
+                {
                     await destination.DeleteAsync(old, ct);
+                    state.Written.Remove(old);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {

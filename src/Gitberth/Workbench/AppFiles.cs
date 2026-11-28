@@ -333,7 +333,8 @@ public sealed class AppFiles(DockerApi api, SelfContainer self, GitberthOptions 
                 : $"{mount.Source}:/mnt:{(write ? "rw" : "ro")}"),
             ["NetworkMode"] = "none",
             ["CapDrop"] = new JsonArray("ALL"),
-            ["CapAdd"] = new JsonArray("CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "FSETID"),
+            // DAC_OVERRIDE reads and searches everything already: DAC_READ_SEARCH would only add open_by_handle_at, a way out.
+            ["CapAdd"] = new JsonArray("CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID"),
             ["SecurityOpt"] = new JsonArray("no-new-privileges"),
             ["ReadonlyRootfs"] = true,
             ["Tmpfs"] = new JsonObject((imageVolumes ?? []).Where(v => v.TrimEnd('/') is not ("/mnt" or "/tmp" or ""))

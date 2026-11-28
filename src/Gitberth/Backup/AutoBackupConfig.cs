@@ -131,6 +131,21 @@ public sealed class AutoBackupState
 
     public const int KeptRuns = 20;
 
+    /// <summary>
+    /// The files Gitberth wrote, by name, newest last: keep-N counts and removes only these, so a file someone else named like
+    /// one of Gitberth's (dated in the future, say) never pushes a real backup out. At most <see cref="KeptWritten"/>.
+    /// </summary>
+    public List<string> Written { get; set; } = [];
+
+    public const int KeptWritten = AutoBackupRules.MaxKeep + 35;
+
+    public void Wrote(string name)
+    {
+        Written.Remove(name);
+        Written.Add(name);
+        if (Written.Count > KeptWritten) Written.RemoveRange(0, Written.Count - KeptWritten);
+    }
+
     public string ToJson() => JsonSerializer.Serialize(this, AutoBackupConfig.Json);
 
     public static AutoBackupState Parse(string? json)
@@ -425,6 +440,28 @@ public static partial class AutoBackupRules
         if (string.IsNullOrWhiteSpace(c.S3AccessKey) || c.S3AccessKey.Trim().Any(char.IsWhiteSpace)) return "Enter the access key.";
         return null;
     }
+
+    /// <summary>
+    /// Where a destination's password or secret key goes: the SMB server, the FTP server (and a port given), the S3
+    /// endpoint's host and the bucket (AWS when there's no endpoint); null when there's none to read.
+    /// </summary>
+    public static string? SecretServer(AutoBackupConfig c, AutoDestinationKind kind) => kind switch
+    {
+        AutoDestinationKind.Smb => SmbTarget(c.SmbShare) is { } s ? s.Service.Split('/', StringSplitOptions.RemoveEmptyEntries)[0].ToLowerInvariant() : null,
+        AutoDestinationKind.Ftp => Ftp(c.FtpAddress) is { } f ? $"{f.Host}:{f.Port?.ToString(CultureInfo.InvariantCulture)}" : null,
+        AutoDestinationKind.S3 => string.IsNullOrWhiteSpace(c.S3Bucket) ? null
+            : (string.IsNullOrWhiteSpace(c.S3Endpoint) ? "aws"
+                : Uri.TryCreate(c.S3Endpoint.Trim(), UriKind.Absolute, out var u) ? u.Authority.ToLowerInvariant() : c.S3Endpoint.Trim().ToLowerInvariant())
+              + "/" + c.S3Bucket.Trim(),
+        _ => null,
+    };
+
+    /// <summary>
+    /// Whether a saved password or secret key may stay for the destination as it is now: only for the server it was saved
+    /// for. Another server gets it only once it's typed again, so neither Test nor Save sends the old one somewhere new.
+    /// </summary>
+    public static bool SameServer(AutoBackupConfig saved, AutoBackupConfig next, AutoDestinationKind kind) =>
+        SecretServer(saved, kind) is { } was && string.Equals(was, SecretServer(next, kind), StringComparison.Ordinal);
 
     /// <summary>The passphrase for automatic backups as typed twice: what's wrong with it, or null.</summary>
     public static string? PassphraseProblem(string? passphrase, string? again) =>

@@ -35,11 +35,12 @@ internal sealed class DockerUpdater(DockerApi api) : IUpdaterDocker
 
 /// <summary>
 /// The updater: Gitberth's new version, run in a container of its own (dotnet Gitberth.dll --self-update plan.json) with
-/// Gitberth's Docker access, its data at /data and the copy of its data at /copy. It stops the old Gitberth, keeps it as
-/// gitberth-before-&lt;version&gt;, makes the new one under the old name with the old one's whole config, and waits up to 3
-/// minutes for its /healthz to answer the new version. Then the old one goes. If the new one doesn't answer (or stops), it
-/// goes instead: the data is put back from the copy (the new version may have changed it), the old one gets its name back
-/// and starts. Either way the result is written to /data/update/result.json, which Gitberth reads when it starts.
+/// Gitberth's Docker access, its data at /data and the copy of its databases and keys at /copy. It stops the old Gitberth,
+/// keeps it as gitberth-before-&lt;version&gt;, makes the new one under the old name with the old one's whole config, and
+/// waits up to 3 minutes for its /healthz to answer the new version. Then the old one goes. If the new one doesn't answer
+/// (or stops), it goes instead: when it ran at all, Gitberth's databases and keys are put back from the copy (it may have
+/// migrated them; nothing else under /data, the apps' data least of all, is touched), the old one gets its name back and
+/// starts. Either way the result is written to /data/update/result.json, which Gitberth reads when it starts.
 /// </summary>
 internal sealed class GitberthUpdater(IUpdaterDocker docker, Func<string, CancellationToken, Task<string?>> healthz, Func<CancellationToken, Task<string?>> restoreData,
     Func<string, string, CancellationToken, Task> composeEnv, TextWriter log, TimeProvider? time = null)
@@ -113,6 +114,9 @@ internal sealed class GitberthUpdater(IUpdaterDocker docker, Func<string, Cancel
         {
             var why = ex is UpdateRefusedException ? ex.Message : Sentence(ex.Message);
             Say($"{plan.To} didn't take over: {why} Putting {plan.From} back.");
+            // Made, though the call that made it failed: it goes all the same.
+            newId ??= await LeftoverAsync(plan.Name, oldId);
+            var ran = newId is not null && await EverRanAsync(newId);
             if (newId is not null)
             {
                 try
@@ -132,8 +136,15 @@ internal sealed class GitberthUpdater(IUpdaterDocker docker, Func<string, Cancel
                     Say($"Removing {plan.To}: {remove.Message}");
                 }
             }
-            // The new version may have changed the data (a migration): it's put back as it was.
-            if (await restoreData(CancellationToken.None) is { } notBack) Say("The data couldn't be put back from its copy: " + notBack);
+            // Only a new version that ran may have changed Gitberth's own data (a migration): its databases and keys are put
+            // back from their copy. Nothing else under /data is touched, so running apps keep their data whatever happened.
+            if (!ran) Say($"{plan.To} never ran, so Gitberth's data is as {plan.From} left it.");
+            else if (await restoreData(CancellationToken.None) is { } notBack)
+            {
+                Say("Gitberth's databases and keys couldn't all be put back from their copy: " + notBack);
+                why = $"{why.TrimEnd('.')}. Its databases and keys couldn't all be put back from their copy: {notBack.TrimEnd('.')}.";
+            }
+            else Say("Gitberth's databases and keys are back as they were before the update.");
             await docker.RenameContainerAsync(oldId, plan.Name, CancellationToken.None);
             await docker.StartContainerAsync(oldId, CancellationToken.None);
             try
@@ -146,6 +157,36 @@ internal sealed class GitberthUpdater(IUpdaterDocker docker, Func<string, Cancel
                 Say($"{plan.From} doesn't answer yet: {again.Message}");
             }
             return Result(plan, false, why);
+        }
+    }
+
+    // A container under the new one's name that isn't the old Gitberth: made by a create whose answer was lost.
+    private async Task<string?> LeftoverAsync(string name, string oldId)
+    {
+        try
+        {
+            return await docker.InspectContainerAsync(name, CancellationToken.None) is { } c && Str(c, "Id") is { Length: > 0 } id && id != oldId ? id : null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Say($"Looking for {name}: {ex.Message}");
+            return null;
+        }
+    }
+
+    // Whether the new container ever started (Docker stamps its first start); when Docker can't say, it may have.
+    private async Task<bool> EverRanAsync(string id)
+    {
+        try
+        {
+            return await docker.InspectContainerAsync(id, CancellationToken.None) is not { } c
+                   || !DateTime.TryParse(Str(c["State"], "StartedAt"), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at)
+                   || at.Year > 1;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Say($"Reading whether {id} ran: {ex.Message}");
+            return true;
         }
     }
 
@@ -280,11 +321,14 @@ public static class UpdateGitberthRunner
         }
     }
 
-    // Gitberth's data as it was: everything but the update's own folder emptied, then the copy put back (owners and modes kept).
+    // Gitberth's own data as it was: its databases and keys put back from the copy (UpdateGitberthRules.RestoreScript), and
+    // nothing else touched. Null when it worked, else where it stopped and what /data holds now.
     private static async Task<string?> RestoreDataAsync(CancellationToken ct)
     {
-        var r = await ProcessRunner.RunAsync("sh", ["-c", "set -e; find /data -mindepth 1 -maxdepth 1 ! -name update -exec rm -rf {} +; cp -a /copy/. /data/"], null, ct);
-        return r.Ok ? null : r.ErrorText;
+        var r = await ProcessRunner.RunAsync("sh", ["-c", UpdateGitberthRules.RestoreScript, "sh", "/data", "/copy"], null, ct);
+        if (r.Ok) return null;
+        var said = r.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault();
+        return said ?? r.ErrorText;
     }
 
     // Compose's .env moved to the new image, when it pinned the old one.

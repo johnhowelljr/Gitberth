@@ -231,7 +231,9 @@ Its output is in the deploy log, with secret values masked like the rest of the 
 
 Every app can have one, whatever its source. A Git or uploaded app runs it on each deploy of a new version. A
 [Compose app](compose-apps.md) runs it with `docker compose run` in a one-off container of its web service, or of the
-service you pick, after starting the services it depends on. An app that runs an image runs it before an
+service you pick. The services it depends on are used as they run: they change only once the new release takes over, so
+a release command that fails leaves them as they were. On the app's first deploy, or when one of them isn't running,
+they're started first. An app that runs an image runs it before an
 [update](updates.md), a rollback or a new image or tag replaces its container.
 
 ### Set a release command

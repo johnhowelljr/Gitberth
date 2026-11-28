@@ -4,11 +4,12 @@
   compose.e2e.yml). The scenario builds gitberth:9.9.1, the same build saying it's 9.9.1 (GITBERTH_TEST_VERSION, which
   only the rig's timings let it say, and the image's version label), and the GitHub stand-in names v9.9.1 Gitberth's
   newest release. Check now shows it with its notes; Update to 9.9.1 pulls (Docker Hub has no such image, so the host's is
-  used), copies Gitberth's data, and starts the updater, which swaps the containers: the page comes back by itself on
-  9.9.1 and says Updated to 9.9.1. A container of the scenario's own kept running throughout, the choice made before the
-  update (Do nothing) is still there, and the copy of the data is kept as gitberth-data-before-<the e2e version>.
+  used), copies Gitberth's databases and keys, and starts the updater, which swaps the containers: the page comes back by
+  itself on 9.9.1 and says Updated to 9.9.1. A container of the scenario's own kept running throughout, the choice made
+  before the update (Do nothing) is still there, and the copy is kept as gitberth-data-before-<the e2e version>.
 - A broken 9.9.2 (it exits as it starts, but runs the updater): Update to 9.9.2 starts it, it stops, and the updater puts
-  9.9.1 back with its data as it was; the card says why.
+  9.9.1 back with its databases and keys as they were; the card says why. A Compose app's data folder under Gitberth's
+  data volume (compose/<app>/data) is never touched, and the copy holds Gitberth's databases and keys only.
 - At the end Gitberth goes back to gitberth:e2e the same way (the updater, run by the scenario), and what the scenario
   made goes: its container, the two images, the copies of the data.
 
@@ -17,6 +18,7 @@ About 3 minutes: three swaps of Gitberth's container.
 import json
 import os
 import secrets
+import shutil
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -143,6 +145,7 @@ def world(gitberth, engine, standins):
         docker("image", "rm", "-f", f"gitberth:{GOOD}", f"gitberth:{BROKEN}", check=False)
         for v in engine.volumes(prefix="gitberth-data-before-"):
             docker("volume", "rm", "-f", v, check=False)
+        shutil.rmtree(os.path.join(config.GBDATA, "compose", w.name), ignore_errors=True)
         # Tell me again, as a fresh Gitberth has it.
         page = gitberth.new_page()
         try:
@@ -188,6 +191,13 @@ def test_a_version_that_doesnt_start_is_undone(page, gitberth, engine, standins,
     if version(gitberth) != GOOD:
         pytest.skip(f"needs Gitberth on {GOOD} (the scenario before)")
     release(standins, f"v{BROKEN}", "- A broken build.")
+    # A Compose app's data lives in Gitberth's data volume, under compose/<app>/data: a rollback must never touch it.
+    data = os.path.join(config.GBDATA, "compose", world.name, "data")
+    os.makedirs(data, exist_ok=True)
+    marker = os.path.join(data, "marker.txt")
+    with open(marker, "w", encoding="utf-8") as f:
+        f.write(world.tag)
+    stamp = os.stat(marker).st_mtime_ns
     section = card(gitberth, page)
     check_now(section, f"Gitberth {BROKEN} is out")
     section.get_by_role("button", name=f"Update to {BROKEN}").click()
@@ -204,3 +214,9 @@ def test_a_version_that_doesnt_start_is_undone(page, gitberth, engine, standins,
     assert page.locator("#gitberth-update").get_by_role("radio", name="Do nothing").is_checked()
     assert engine.volume_exists(f"gitberth-data-before-{GOOD}")
     assert engine.inspect(world.name)["State"]["StartedAt"] == world.started
+    # The app's data is as it was, and the copy holds only Gitberth's databases and keys.
+    with open(marker, encoding="utf-8") as f:
+        assert f.read() == world.tag
+    assert os.stat(marker).st_mtime_ns == stamp
+    held = docker("run", "--rm", "-v", f"gitberth-data-before-{GOOD}:/c:ro", ALPINE, "ls", "-A", "/c").split()
+    assert "gitberth.db" in held and "keys" in held and set(held) <= {"gitberth.db", "stats.db", "uptime.db", "audit.db", "keys"}, held

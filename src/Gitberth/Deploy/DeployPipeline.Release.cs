@@ -35,4 +35,18 @@ public sealed partial class DeployPipeline
     /// </summary>
     private static bool RunsComposeRelease(AppDefinition app, DeployRequest request, Deployment dep) =>
         app.ReleaseCommand is { Length: > 0 } && (request.Build || dep.Trigger == DeployTrigger.Rollback);
+
+    /// <summary>
+    /// Whether a Compose app's release command runs with --no-deps: an earlier release runs, and every service the
+    /// command's service depends on is up. Then compose neither starts nor recreates them from the new file first, so a
+    /// release command that fails leaves them as they were. On a first deploy, or when one of them isn't running (the app
+    /// was stopped, or this release adds it), compose starts them before the command.
+    /// </summary>
+    private async Task<bool> ComposeDependenciesUpAsync(AppDefinition app, Compose.ComposePlan plan, bool released)
+    {
+        if (!released || ReleaseCommands.ServiceOf(app) is not { } service) return false;
+        foreach (var dependency in ReleaseCommands.DependenciesOf(plan.Model, service))
+            if (plan.Members.GetValueOrDefault(dependency) is not { } member || await docker.InspectStateAsync(member) is not { Running: true }) return false;
+        return true;
+    }
 }

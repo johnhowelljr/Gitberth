@@ -131,7 +131,7 @@
                         <Field Label="User" For="ab-smb-user" Tip="settings.backup.auto.smb-user">
                             <input id="ab-smb-user" class="gb-input gb-input--mono" value="@draft.SmbUser" spellcheck="false" autocomplete="off" @oninput="e => draft = draft with { SmbUser = e.Value?.ToString() }" />
                         </Field>
-                        <Field Label="Password" For="ab-smb-pass" Tip="settings.backup.auto.smb-password" Help="@(saved?.SmbPassword is not null ? "Saved, encrypted: leave it empty to keep it." : "Kept encrypted.")">
+                        <Field Label="Password" For="ab-smb-pass" Tip="settings.backup.auto.smb-password" Help="@SecretHelp(AutoDestinationKind.Smb)">
                             <input id="ab-smb-pass" type="password" class="gb-input" value="@smbPassword" autocomplete="new-password" @oninput="e => smbPassword = e.Value?.ToString()" />
                         </Field>
                         <Field Label="Domain (optional)" For="ab-smb-domain" Tip="settings.backup.auto.smb-domain">
@@ -148,7 +148,7 @@
                         <Field Label="User" For="ab-ftp-user" Tip="settings.backup.auto.ftp-user">
                             <input id="ab-ftp-user" class="gb-input gb-input--mono" value="@draft.FtpUser" spellcheck="false" autocomplete="off" @oninput="e => draft = draft with { FtpUser = e.Value?.ToString() }" />
                         </Field>
-                        <Field Label="Password" For="ab-ftp-pass" Tip="settings.backup.auto.ftp-password" Help="@(saved?.FtpPassword is not null ? "Saved, encrypted: leave it empty to keep it." : "Kept encrypted.")">
+                        <Field Label="Password" For="ab-ftp-pass" Tip="settings.backup.auto.ftp-password" Help="@SecretHelp(AutoDestinationKind.Ftp)">
                             <input id="ab-ftp-pass" type="password" class="gb-input" value="@ftpPassword" autocomplete="new-password" @oninput="e => ftpPassword = e.Value?.ToString()" />
                         </Field>
                     </div>
@@ -171,7 +171,7 @@
                         <Field Label="Access key" For="ab-s3-key" Tip="settings.backup.auto.s3-access-key">
                             <input id="ab-s3-key" class="gb-input gb-input--mono" value="@draft.S3AccessKey" spellcheck="false" autocomplete="off" @oninput="e => draft = draft with { S3AccessKey = e.Value?.ToString() }" />
                         </Field>
-                        <Field Label="Secret key" For="ab-s3-secret" Tip="settings.backup.auto.s3-secret" Help="@(saved?.S3Secret is not null ? "Saved, encrypted: leave it empty to keep it." : "Kept encrypted.")">
+                        <Field Label="Secret key" For="ab-s3-secret" Tip="settings.backup.auto.s3-secret" Help="@SecretHelp(AutoDestinationKind.S3)">
                             <input id="ab-s3-secret" type="password" class="gb-input" value="@s3Secret" autocomplete="new-password" @oninput="e => s3Secret = e.Value?.ToString()" />
                         </Field>
                     </div>
@@ -303,9 +303,9 @@
             if (AutoBackupRules.ScheduleProblem(draft with { Key = saved?.Key }) is { } schedule) return schedule;
             var secret = draft.Where switch
             {
-                AutoDestinationKind.Smb => !string.IsNullOrEmpty(smbPassword) || saved?.SmbPassword is not null,
-                AutoDestinationKind.S3 => !string.IsNullOrEmpty(s3Secret) || saved?.S3Secret is not null,
-                AutoDestinationKind.Ftp => !string.IsNullOrEmpty(ftpPassword) || saved?.FtpPassword is not null,
+                AutoDestinationKind.Smb => !string.IsNullOrEmpty(smbPassword) || Keeps(AutoDestinationKind.Smb),
+                AutoDestinationKind.S3 => !string.IsNullOrEmpty(s3Secret) || Keeps(AutoDestinationKind.S3),
+                AutoDestinationKind.Ftp => !string.IsNullOrEmpty(ftpPassword) || Keeps(AutoDestinationKind.Ftp),
                 _ => true,
             };
             if (draft.Schedule == AutoSchedule.Off && !Typed(draft)) return null;
@@ -318,6 +318,20 @@
         }
     }
 
+    // A saved password or secret key, and whether it stays: only for the server it was saved for.
+    private bool HasSaved(AutoDestinationKind kind) => kind switch
+    {
+        AutoDestinationKind.Smb => saved?.SmbPassword is not null,
+        AutoDestinationKind.S3 => saved?.S3Secret is not null,
+        _ => saved?.FtpPassword is not null,
+    };
+
+    private bool Keeps(AutoDestinationKind kind) => HasSaved(kind) && AutoBackupRules.SameServer(saved!, draft, kind);
+
+    private string SecretHelp(AutoDestinationKind kind) =>
+        !HasSaved(kind) ? "Kept encrypted."
+        : Keeps(kind) ? "Saved, encrypted: leave it empty to keep it."
+        : "The server changed, so the saved one isn't sent there: enter it again.";
     private static bool Typed(AutoBackupConfig c) => c.Where switch
     {
         AutoDestinationKind.Folder => !string.IsNullOrWhiteSpace(c.Folder),

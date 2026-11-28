@@ -666,7 +666,7 @@ settings.updates.gitberth:
   title: Gitberth
   text: >-
     The version this Gitberth runs and the newest release, asked of GitHub a few minutes after Gitberth starts and then
-    every 6 hours. A newer one shows with its notes, and Gitberth can update itself to it: it keeps a copy of its data and
+    every 6 hours. A newer one shows with its notes, and Gitberth can update itself to it: it keeps a copy of its databases and
     goes back by itself if the new version doesn't start.
   more: guides/updating-gitberth#update-from-gitberth
 
@@ -679,9 +679,9 @@ settings.updates.gitberth.check:
 settings.updates.gitberth.update-now:
   title: Update Gitberth
   text: >-
-    Pulls the new version, checks that it's that version, copies Gitberth's data into a volume of its own (like
+    Pulls the new version, checks that it's that version, copies Gitberth's databases and keys into a volume of its own (like
     gitberth-data-before-1.9.0), and starts the updater, which swaps Gitberth's container. Your apps keep running, and this page comes back by itself. If
-    the new version doesn't start within 3 minutes, the old one comes back with its data as it was.
+    the new version doesn't start within 3 minutes, the old one comes back with its databases as they were.
   more: guides/updating-gitberth#update-from-gitberth
 
 settings.updates.gitberth.policy:

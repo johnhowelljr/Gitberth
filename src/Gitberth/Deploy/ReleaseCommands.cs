@@ -112,22 +112,53 @@ public sealed class ReleaseCommands(IDbContextFactory<GitberthDb> dbFactory, One
         Ended(app, result, limit, log);
     }
 
-    /// <summary>A Compose app's deploy: docker compose run of its release service (its web one unless it chose), from the release's file.</summary>
-    public async Task RunForComposeAsync(AppDefinition app, Compose.ComposeRunner composer, string file, string projectDir, DeployLog log, CancellationToken ct)
+    /// <summary>The service a Compose app's release command runs in: the one it chose, else its web service.</summary>
+    public static string? ServiceOf(AppDefinition app) => app.ReleaseService ?? app.WebService;
+
+    /// <summary>The services <paramref name="service"/> depends on in a Compose file, and the ones they depend on in turn.</summary>
+    internal static IReadOnlyList<string> DependenciesOf(JsonObject model, string service)
+    {
+        var services = model["services"] as JsonObject;
+        var found = new List<string>();
+        var next = new Queue<string>([service]);
+        while (next.TryDequeue(out var current))
+        {
+            IEnumerable<string> names = ((services?[current] as JsonObject)?["depends_on"]) switch
+            {
+                JsonObject map => map.Select(p => p.Key),
+                JsonArray list => list.Select(n => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null).OfType<string>(),
+                _ => [],
+            };
+            foreach (var name in names)
+                if (name != service && !found.Contains(name))
+                {
+                    found.Add(name);
+                    next.Enqueue(name);
+                }
+        }
+        return found;
+    }
+
+    /// <summary>
+    /// A Compose app's deploy: docker compose run of its release service (its web one unless it chose), from the release's
+    /// file. With <paramref name="noDeps"/> (the services it depends on run already), they're used as they run: nothing is
+    /// started or recreated from the new file before the command, so one that fails leaves the app as it was.
+    /// </summary>
+    public async Task RunForComposeAsync(AppDefinition app, Compose.ComposeRunner composer, string file, string projectDir, DeployLog log, CancellationToken ct,
+        bool noDeps = false)
     {
         var command = app.ReleaseCommand!;
-        var service = app.ReleaseService ?? app.WebService ?? throw new DeployException("The app has no web service to run its release command in.");
+        var service = ServiceOf(app) ?? throw new DeployException("The app has no web service to run its release command in.");
         var limit = TimeoutOf(app);
         log.Step($"Running the release command in a one-off {service} of the new release, before it takes over: {Security.Masking.Text(command)}");
+        if (noDeps) log.Line("It uses the services it depends on as they run now: the new release changes them only once it takes over.");
         var name = HostScanHelper.NewName(OneOffRunner.HelperKind);
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timer.CancelAfter(limit);
         OneOffResult result;
         try
         {
-            var r = await composer.RunAsync(app.ComposeProject, file, projectDir,
-                ["run", "--rm", "-T", "--name", name, "--label", $"{HostScanHelper.Label}={OneOffRunner.HelperKind}", "--entrypoint", "/bin/sh", service, "-c", command],
-                log.Line, timer.Token);
+            var r = await composer.RunAsync(app.ComposeProject, file, projectDir, RunArgs(name, service, command, noDeps), log.Line, timer.Token);
             result = r.ExitCode == 0 ? new OneOffResult(CommandRunStatus.Succeeded, 0, "", null)
                 : r.ExitCode == -1 ? new OneOffResult(CommandRunStatus.Failed, null, "", r.ErrorText)
                 : new OneOffResult(CommandRunStatus.Failed, r.ExitCode, "", OneOffRunner.NoShell(r.StdOut + r.StdErr));
@@ -143,6 +174,15 @@ public sealed class ReleaseCommands(IDbContextFactory<GitberthDb> dbFactory, One
             await runner.RemoveAsync(name);
         }
         Ended(app, result, limit, log);
+    }
+
+    /// <summary>docker compose run's arguments for the release command: a one-off <paramref name="service"/>, labelled as Gitberth's helper.</summary>
+    internal static List<string> RunArgs(string name, string service, string command, bool noDeps)
+    {
+        List<string> args = ["run", "--rm", "-T"];
+        if (noDeps) args.Add("--no-deps");
+        args.AddRange(["--name", name, "--label", $"{HostScanHelper.Label}={OneOffRunner.HelperKind}", "--entrypoint", "/bin/sh", service, "-c", command]);
+        return args;
     }
 
     // The deploy goes on when it worked; it stops, the running version kept, when it didn't.

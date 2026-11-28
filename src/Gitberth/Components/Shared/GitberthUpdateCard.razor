@@ -118,7 +118,7 @@
     private static string PolicyHelp(GitberthUpdateStatus s) => s.State.Policy switch
     {
         GitberthUpdatePolicy.Auto => s.CantUpdate is null
-            ? $"Between 03:00 and 05:00 ({UpdateWatcher.ZoneName()}), once no deploy, backup or restore runs. A copy of its data is kept, and it goes back by itself if the new version doesn't answer."
+            ? $"Between 03:00 and 05:00 ({UpdateWatcher.ZoneName()}), once no deploy, backup or restore runs. A copy of its databases and keys is kept, and it goes back by itself if the new version doesn't answer."
             : "This Gitberth can't replace itself, so it tells you instead.",
         GitberthUpdatePolicy.Nothing => "The new version shows here, with no notification.",
         _ => "A notification once for each new version (Settings › Notifications, A new version is out), and Update now here.",

@@ -120,7 +120,7 @@ Gitberth's own new versions, how often images are checked for a newer version, a
 | Field or button | What it does | Default |
 |---|---|---|
 | **Check now** | Asks GitHub for Gitberth's newest release now. Gitberth also asks a few minutes after it starts and then every 6 hours. | |
-| **Update to …** | Shown when a newer version is out and this Gitberth can replace itself (it runs in a container from its published image). Pulls the new version, keeps a copy of Gitberth's data, and starts the update; each step shows as it runs, and the page comes back by itself on the new version. Refused while a deploy, a backup or a restore runs. | |
+| **Update to …** | Shown when a newer version is out and this Gitberth can replace itself (it runs in a container from its published image). Pulls the new version (a failed pull changes nothing), keeps a copy of Gitberth's databases and keys, and starts the update; each step shows as it runs, and the page comes back by itself on the new version. Refused while a deploy, a backup or a restore runs. | |
 | **When a new version comes out** | **Tell me**: a notification once for each new version, and **Update to …** here. **Update by itself**: between 03:00 and 05:00 in Gitberth's time zone, once no deploy, backup or restore runs. **Do nothing**: the new version only shows here. | **Tell me** |
 
 A Gitberth that can't replace itself (one you built yourself, one pinned by digest, one not in a container) says why, and still tells you about new versions.
@@ -398,7 +398,7 @@ What this Gitberth installation is talking to. Nothing here can be changed.
 | **git** | The version of git Gitberth uses, or **Not found**. |
 | **Railpack** | The version of Railpack in this image, and the state of gitberth-buildkit, where its builds run: `0.43.0 · builds in gitberth-buildkit (running)`, `(stopped until a build needs it)` or `(made on the first Railpack build)`. **Not in this image** for an image built without it. See [Railpack builds](railpack.md#which-builder-runs-it). |
 | **Data folder** | Where Gitberth keeps its data inside its container, `/data` in the published image. |
-| **Version** | Gitberth's version, and the commit a published image was built from, like `1.9.0 (3f9c2ab)`. |
+| **Version** | Gitberth's version, and the commit a published image was built from, like `1.10.0 (3f9c2ab)`. |
 
 ## Related
 

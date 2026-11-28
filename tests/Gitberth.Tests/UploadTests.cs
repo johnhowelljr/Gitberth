@@ -273,6 +273,164 @@ public sealed class UploadTests : IDisposable
         Assert.Contains("damaged", refused.Message);
     }
 
+    // ---- what .NET's readers would take into memory, refused from the archive's own headers first ----
+
+    // A tar header as GNU tar writes one: its name, type and size (octal), and its checksum.
+    private static byte[] TarHeader(string name, char type, long size)
+    {
+        var block = new byte[512];
+        Encoding.ASCII.GetBytes(name).CopyTo(block, 0);
+        Encoding.ASCII.GetBytes("0000644\0" + "0000000\0" + "0000000\0").CopyTo(block, 100);
+        Encoding.ASCII.GetBytes(Convert.ToString(size, 8).PadLeft(11, '0') + "\0" + "00000000000\0").CopyTo(block, 124);
+        block[156] = (byte)type;
+        Encoding.ASCII.GetBytes("ustar  \0").CopyTo(block, 257);
+        "        "u8.CopyTo(block.AsSpan(148));
+        Encoding.ASCII.GetBytes(Convert.ToString(block.Sum(b => (int)b), 8).PadLeft(6, '0') + "\0 ").CopyTo(block, 148);
+        return block;
+    }
+
+    [Fact]
+    public async Task A_tgz_with_a_64_MiB_long_name_is_refused_from_its_header_without_reading_it()
+    {
+        // 64 MiB of long name, a few dozen KB gzipped: .NET's reader would take all of it into memory, twice over.
+        var path = Path.Combine(_dir, "long-name.tgz");
+        await using (var file = File.Create(path))
+        await using (var gzip = new GZipStream(file, CompressionLevel.SmallestSize))
+        {
+            gzip.Write(TarHeader("././@LongLink", 'L', 64L * 1024 * 1024));
+            var chunk = new byte[1024 * 1024];
+            Array.Fill(chunk, (byte)'a');
+            for (var i = 0; i < 64; i++) gzip.Write(chunk);
+            gzip.Write(TarHeader("a.txt", '0', 0));
+            gzip.Write(new byte[1024]);
+        }
+        Assert.True(new FileInfo(path).Length < 256 * 1024, $"{new FileInfo(path).Length} bytes");
+        // Once, for the code to be there before it's measured.
+        await UploadArchives.CheckTarHeadersAsync(Tar("warm.tgz", true, new T(TarEntryType.RegularFile, "a.txt", "a")), true, UnpackLimits.Default, CancellationToken.None);
+
+        var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var refused = await Assert.ThrowsAsync<UploadRefusedException>(() => UploadArchives.CheckTarHeadersAsync(path, true, UnpackLimits.Default, CancellationToken.None));
+        timer.Stop();
+        var allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
+
+        Assert.Equal("An entry's long name takes 64 MiB, more than the 64 KiB any real archive needs, so the upload isn't unpacked.", refused.Message);
+        // Its header is all that's read: nothing near the 64 MiB (the process's other tests count here too).
+        Assert.True(allocated < 32L * 1024 * 1024, $"{allocated} bytes allocated");
+        Assert.True(timer.Elapsed < TimeSpan.FromSeconds(5), $"{timer.Elapsed}");
+        // And the unpack refuses the upload with it, leaving nothing.
+        Assert.Equal(refused.Message, (await RefusedAsync(path, UploadKind.TarGz)).Message);
+    }
+
+    [Fact]
+    public async Task Extended_attributes_larger_than_any_real_archives_are_refused_and_real_long_names_are_kept()
+    {
+        var pax = Path.Combine(_dir, "attributes.tar");
+        await using (var file = File.Create(pax))
+        await using (var tar = new TarWriter(file, TarEntryFormat.Pax))
+            await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.RegularFile, "a.txt", new Dictionary<string, string> { ["comment"] = new string('x', 70_000) })
+            {
+                DataStream = new MemoryStream("a"u8.ToArray()),
+            });
+        Assert.Contains("extended attributes take", (await RefusedAsync(pax, UploadKind.Tar)).Message);
+
+        // A long name as GNU tar writes it (an 'L' entry before the file's own), and one as PAX does: both unpack.
+        var name = string.Join('/', Enumerable.Repeat("a-folder-with-a-long-name", 8)) + "/index.html";
+        foreach (var format in new[] { TarEntryFormat.Gnu, TarEntryFormat.Pax })
+        {
+            var path = Path.Combine(_dir, $"long-{format}.tgz");
+            await using (var file = File.Create(path))
+            await using (var gzip = new GZipStream(file, CompressionLevel.Fastest))
+            await using (var tar = new TarWriter(gzip, format, leaveOpen: true))
+            {
+                TarEntry entry = format == TarEntryFormat.Gnu ? new GnuTarEntry(TarEntryType.RegularFile, name) : new PaxTarEntry(TarEntryType.RegularFile, name);
+                entry.Mode = (UnixFileMode)0x1A4;
+                entry.DataStream = new MemoryStream("<p>hi</p>"u8.ToArray());
+                await tar.WriteEntryAsync(entry);
+            }
+            var unpacked = await UploadArchives.UnpackAsync(path, UploadKind.TarGz, Out($"long-{format}"), CancellationToken.None);
+            Assert.Equal(1, unpacked.Files);
+        }
+    }
+
+    [Fact]
+    public void A_tar_headers_numbers_and_a_pax_headers_size_are_read_as_tar_writes_them()
+    {
+        Assert.Equal(67_108_864L, UploadArchives.TarNumber("00400000000\0"u8));
+        Assert.Equal(12L, UploadArchives.TarNumber("     14 \0\0\0\0"u8));
+        // GNU's base-256: the top bit, then the number, big-endian.
+        Assert.Equal(1L << 40, UploadArchives.TarNumber([0x80, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]));
+        Assert.Null(UploadArchives.TarNumber([0xC0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]));
+        Assert.Null(UploadArchives.TarNumber("12x45678901\0"u8));
+
+        Assert.Equal(1234L, UploadArchives.PaxSize("18 path=a/b/c.txt\n13 size=1234\n"u8.ToArray()));
+        Assert.Null(UploadArchives.PaxSize("18 path=a/b/c.txt\n"u8.ToArray()));
+        Assert.Null(UploadArchives.PaxSize("99 size=1234\n"u8.ToArray()));
+    }
+
+    // The zip with zip64's end records before its end record, which says to read them: they say its directory holds `entries`.
+    private static byte[] Zip64Claiming(byte[] zip, long entries)
+    {
+        var end = zip.Length - 22;
+        using var output = new MemoryStream();
+        output.Write(zip, 0, end);
+        var record = new byte[56];
+        BitConverter.GetBytes(0x06064b50u).CopyTo(record, 0);
+        BitConverter.GetBytes(44L).CopyTo(record, 4);
+        BitConverter.GetBytes((ushort)45).CopyTo(record, 12);
+        BitConverter.GetBytes((ushort)45).CopyTo(record, 14);
+        BitConverter.GetBytes(entries).CopyTo(record, 24);
+        BitConverter.GetBytes(entries).CopyTo(record, 32);
+        BitConverter.GetBytes((long)BitConverter.ToUInt32(zip, end + 12)).CopyTo(record, 40);
+        BitConverter.GetBytes((long)BitConverter.ToUInt32(zip, end + 16)).CopyTo(record, 48);
+        var at = output.Position;
+        output.Write(record);
+        var locator = new byte[20];
+        BitConverter.GetBytes(0x07064b50u).CopyTo(locator, 0);
+        BitConverter.GetBytes(at).CopyTo(locator, 8);
+        BitConverter.GetBytes(1u).CopyTo(locator, 16);
+        output.Write(locator);
+        var last = zip.AsSpan(end, 22).ToArray();
+        BitConverter.GetBytes(ushort.MaxValue).CopyTo(last, 8);
+        BitConverter.GetBytes(ushort.MaxValue).CopyTo(last, 10);
+        BitConverter.GetBytes(uint.MaxValue).CopyTo(last, 12);
+        BitConverter.GetBytes(uint.MaxValue).CopyTo(last, 16);
+        output.Write(last);
+        return output.ToArray();
+    }
+
+    [Fact]
+    public async Task A_zip_whose_directory_claims_too_much_is_refused_before_its_entries_are_read()
+    {
+        // Each holds one entry: .NET, reading the directory first, would find one and call the zip damaged. These are
+        // refused from its end records alone.
+        var claims = Zip("claims.zip", ("a.txt", "a"));
+        var bytes = File.ReadAllBytes(claims);
+        BitConverter.GetBytes((ushort)3).CopyTo(bytes, bytes.Length - 22 + 8);
+        BitConverter.GetBytes((ushort)3).CopyTo(bytes, bytes.Length - 22 + 10);
+        File.WriteAllBytes(claims, bytes);
+        Assert.Contains("more than 2 entries", (await RefusedAsync(claims, UploadKind.Zip, UnpackLimits.Default with { MaxEntries = 2 })).Message);
+
+        var zip64 = Path.Combine(_dir, "zip64.zip");
+        File.WriteAllBytes(zip64, Zip64Claiming(File.ReadAllBytes(Zip("one.zip", ("a.txt", "a"))), 10_000_000));
+        Assert.Equal("The archive has more than 200,000 entries, so it isn't unpacked.", (await RefusedAsync(zip64, UploadKind.Zip)).Message);
+
+        // A directory that starts 33 MiB before the end (the file is sparse: nothing much is written).
+        var large = Path.Combine(_dir, "large-directory.zip");
+        await using (var file = File.Create(large))
+        {
+            file.SetLength(33L * 1024 * 1024);
+            file.Position = file.Length;
+            var last = new byte[22];
+            BitConverter.GetBytes(0x06054b50u).CopyTo(last, 0);
+            BitConverter.GetBytes((ushort)1).CopyTo(last, 8);
+            BitConverter.GetBytes((ushort)1).CopyTo(last, 10);
+            BitConverter.GetBytes((uint)(33 * 1024 * 1024)).CopyTo(last, 12);
+            file.Write(last);
+        }
+        Assert.StartsWith("The zip's directory is larger than 32 MiB", (await RefusedAsync(large, UploadKind.Zip)).Message);
+    }
+
     [Fact]
     public void Links_are_followed_as_the_system_follows_them()
     {

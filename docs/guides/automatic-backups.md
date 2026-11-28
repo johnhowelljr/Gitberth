@@ -66,6 +66,8 @@ AWS S3, Backblaze B2, Wasabi, MinIO or Cloudflare R2:
 
 A backup goes up as a multipart upload, in parts of 32 MiB as it's made, each signed. If anything fails, the upload is cancelled, so nothing half-written stays in the bucket.
 
+A saved password or secret key is used only with the server it was saved for: change the SMB server, the FTP server or its port, or the S3 endpoint or bucket, and the form asks for it again, so neither **Test the destination** nor **Save** sends it anywhere new.
+
 ## The passphrase
 
 Automatic backups are encrypted with your passphrase, which Gitberth never keeps:
@@ -96,7 +98,7 @@ When an app comes back from a backup, its folders come back too:
 
 ## Keep the last N
 
-After each backup, Gitberth removes this host's older automatic backups at the destination, so the newest N stay (1 to 365; 7 unless you change it). Only files named `gitberth-auto-<this host>-…` count: another Gitberth's backups at the same place, and any file of your own, are never removed.
+After each backup, Gitberth removes this host's older automatic backups at the destination, so the newest N stay (1 to 365; 7 unless you change it). Only the files Gitberth wrote there itself count, which it keeps a list of: another Gitberth's backups at the same place, any file of your own, and a file someone else named like Gitberth's are never counted or removed.
 
 ## When a backup fails
 

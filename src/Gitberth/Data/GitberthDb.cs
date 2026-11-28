@@ -152,7 +152,7 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
             e.HasIndex(t => t.TokenHash).IsUnique();
             e.Property(t => t.Access).HasConversion<string>();
         });
-        // An app's scheduled commands (its Jobs card) and their runs, and its config files: each goes with its app. The
+        // An app's scheduled commands (its Scheduled commands card) and their runs, and its config files: each goes with its app. The
         // tables that have the keys change, not Apps.
         b.Entity<ScheduledCommand>(e =>
         {

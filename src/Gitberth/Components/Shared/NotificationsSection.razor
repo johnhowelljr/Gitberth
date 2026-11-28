@@ -80,7 +80,7 @@
                    Sub="Docker said its health check kept failing and Gitberth restarted it; and once more if it stops trying after 3 restarts in an hour." />
         @* [builder B, B2] *@
         <SwitchRow @key="@($"jb{switchKey}")" Title="A scheduled command fails" Value="@Notify.IsOn(NotifyEvent.JobFailed)" ValueChanged="v => SetAsync(NotifyEvent.JobFailed, v)" Disabled="busy" Tip="jobs.notify"
-                   Sub="A command on an app's Jobs card ends with an error or runs too long; and once it passes again." />
+                   Sub="A command on an app's Scheduled commands card ends with an error or runs too long; and once it passes again." />
         <SwitchRow @key="@($"pv{switchKey}")" Title="Previews too" Value="@Notify.Previews" ValueChanged="SetPreviewsAsync" Disabled="busy" Tip="settings.notifications.previews"
                    Sub="Deploys of previews. Off, only production apps are told about." />
         <p class="gb-help">

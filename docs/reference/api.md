@@ -667,8 +667,11 @@ curl -X POST -H "Authorization: Bearer $GITBERTH_TOKEN" -F file=@site.zip \
   http://192.168.50.10:8080/api/v1/apps/gb-site/upload
 ```
 
-- **An uploaded app's name or key** takes a new version, deployed at once. It needs **Operate**. Another kind of app (a
-  Git app, an image app) is refused with 409.
+- **An uploaded app's name or key** takes a new version, deployed at once. It needs **Operate** for an app that runs one
+  container, and **Admin for a Compose app's new version**: its Compose file runs as it's written, and could give its
+  services the host's folders or Docker's socket. An Operate token is refused with 403 there, and the refusal is in the
+  audit log. A new version never changes what kind of app it is: a Compose file in an upload for an app that runs one
+  container is built as that one container. Another kind of app (a Git app, an image app) is refused with 409.
 - **A name no app has** makes that app from the upload, as New app would (its most likely app, with New app's
   defaults), and deploys it. It needs **Admin**, as `create_app` does. One Gitberth can't tell how to build is refused
   with 400, saying what would make it work.
@@ -677,6 +680,7 @@ curl -X POST -H "Authorization: Bearer $GITBERTH_TOKEN" -F file=@site.zip \
 The answer is `{"app", "key", "created", "deployment_id", "upload": {"name", "sha", "size"}, "message"}`, with `deploy`
 in place of `deployment_id` when it waited. A refused upload is `{"error": "…"}` with 400, saying why (a path that leaves
 its folder, a link outside it, a file over the limits).
+
 ## Related
 
 - [AI agents and the API](../guides/ai-agents.md): making a token and connecting Claude Code, VS Code, Cursor, Claude Desktop or a script.

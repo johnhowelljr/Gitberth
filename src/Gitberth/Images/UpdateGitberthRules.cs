@@ -81,7 +81,7 @@ public sealed class GitberthUpdatePlan
     public string From { get; set; } = "";
     public string To { get; set; } = "";
 
-    /// <summary>The volume holding the copy of Gitberth's data from before, mounted in the updater at /copy.</summary>
+    /// <summary>The volume holding the copy of Gitberth's databases and keys from before, mounted in the updater at /copy.</summary>
     public string CopyVolume { get; set; } = "";
 
     /// <summary>The network the updater shares with the new container (its address there answers /healthz); "host" for the host's.</summary>
@@ -257,8 +257,46 @@ public static class UpdateGitberthRules
     /// <summary>"gitberth-before-1.9.0": the old container while the new one starts.</summary>
     public static string BeforeName(string version) => "gitberth-before-" + Safe(version);
 
-    /// <summary>"gitberth-data-before-1.9.0": the copy of Gitberth's data from before.</summary>
+    /// <summary>"gitberth-data-before-1.9.0": the copy of Gitberth's databases and keys from before.</summary>
     public static string CopyName(string version) => "gitberth-data-before-" + Safe(version);
+
+    // The databases a new version may migrate, as a shell list: gitberth.db stats.db uptime.db audit.db.
+    private static readonly string Databases = string.Join(' ', Backup.BackupPaths.DataFiles);
+
+    /// <summary>
+    /// The copy an update keeps of what a new version can change, made by a helper with Gitberth's data at $1 (read-only) and
+    /// the copy at $2: the databases' snapshots (taken into update/snap beforehand, consistent while Gitberth runs) and
+    /// keys/. Nothing of the apps' (compose/, uploads/…), nor logs/, work/ or restore/: a rollback never puts those back.
+    /// </summary>
+    public static readonly string CopyScript = """
+        set -e
+        cp -a "$1/update/snap/." "$2/"
+        if [ -d "$1/keys" ]; then cp -a "$1/keys" "$2/keys"; fi
+        """;
+
+    /// <summary>
+    /// A rollback, run by the updater with Gitberth's data at $1 and the copy at $2: each database's copy goes in beside it
+    /// first (name.restore), then its log files go (-wal, -shm, -journal: the new version's) and the copy takes its name;
+    /// keys/ is copied in as keys.new and swapped in. Nothing is deleted before its replacement is in place, and nothing else
+    /// under the data folder is touched: the apps' data, uploads, logs, work, restore and update stay as they are. It stops
+    /// at the first step that fails and says, as its last line, what the data folder holds then.
+    /// </summary>
+    public static readonly string RestoreScript = """
+        cd "$1" || { echo "The data folder couldn't be opened, so nothing was put back."; exit 1; }
+        for f in DATABASES; do
+          [ -e "$2/$f" ] || continue
+          if ! cp -a "$2/$f" "$f.restore"; then rm -f "$f.restore"; echo "$f couldn't be copied back, so it and what follows are as the new version left them."; exit 1; fi
+          rm -f "$f-wal" "$f-shm" "$f-journal"
+          if ! mv -f "$f.restore" "$f"; then echo "$f.restore couldn't take $f's place: $f is the new version's without its log, and $f.restore beside it is the copy."; exit 1; fi
+        done
+        if [ -d "$2/keys" ]; then
+          rm -rf keys.new
+          if ! cp -a "$2/keys" keys.new; then rm -rf keys.new; echo "keys couldn't be copied back, so it's as the new version left it; the databases are back."; exit 1; fi
+          if [ -e keys ] && ! mv keys keys.old; then echo "keys couldn't be set aside: it's the new version's, and keys.new beside it is the copy."; exit 1; fi
+          if ! mv keys.new keys; then echo "keys.new couldn't take its place: the copy is keys.new and the new version's is keys.old."; exit 1; fi
+          rm -rf keys.old
+        fi
+        """.Replace("DATABASES", Databases, StringComparison.Ordinal);
 
     private static string Safe(string version) => new(version.Select(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' ? c : '-').ToArray());
 

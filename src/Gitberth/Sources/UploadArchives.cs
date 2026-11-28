@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Formats.Tar;
 using System.Globalization;
 using System.IO.Compression;
@@ -25,6 +26,10 @@ public static class UploadLimits
     public const int MaxRatio = 200;
     /// <summary>How many links deep a link may lead before it counts as a loop.</summary>
     public const int MaxHops = 40;
+    /// <summary>The most a tar's PAX attributes ('x', 'g') or GNU long name or link ('L', 'K') may be: read whole by .NET's reader.</summary>
+    public const int MaxTarMeta = 64 * 1024;
+    /// <summary>The most a zip's central directory (and what follows it) may be: .NET reads all of it before the first entry.</summary>
+    public const long MaxZipDirectory = 32L * 1024 * 1024;
 }
 
 /// <summary>What an archive unpacked to: its root (the one top-level folder it had, else the folder itself), files and bytes.</summary>
@@ -135,12 +140,31 @@ public static class UploadArchives
     /// </summary>
     public static async Task<Unpacked> UnpackAsync(string archive, UploadKind kind, string target, CancellationToken ct, UnpackLimits? limits = null)
     {
+        // One unpack at a time: what the limits allow one archive to take (disk, time) is never taken several times over.
+        await Unpacking.WaitAsync(ct);
+        try
+        {
+            return await UnpackOneAsync(archive, kind, target, limits ?? UnpackLimits.Default, ct);
+        }
+        finally
+        {
+            Unpacking.Release();
+        }
+    }
+
+    private static readonly SemaphoreSlim Unpacking = new(1, 1);
+
+    private static async Task<Unpacked> UnpackOneAsync(string archive, UploadKind kind, string target, UnpackLimits limits, CancellationToken ct)
+    {
         if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
         Directory.CreateDirectory(target);
         var size = new FileInfo(archive).Length;
-        var state = new UnpackState(Path.GetFullPath(target), size, limits ?? UnpackLimits.Default);
+        var state = new UnpackState(Path.GetFullPath(target), size, limits);
         try
         {
+            // What .NET's readers would take into memory whole is checked first, from the archive's own headers.
+            if (kind == UploadKind.Zip) CheckZipDirectory(archive, limits);
+            else await CheckTarHeadersAsync(archive, kind == UploadKind.TarGz, limits, ct);
             if (kind == UploadKind.Zip) await UnzipAsync(archive, state, ct);
             else await UntarAsync(archive, kind == UploadKind.TarGz, state, ct);
             CheckLinks(state);
@@ -165,6 +189,188 @@ public static class UploadArchives
     }
 
     private static string Words(UploadKind kind) => kind switch { UploadKind.Zip => "zip file", UploadKind.Tar => "tar file", _ => "gzipped tar file" };
+
+    // ---- What .NET's readers would take into memory, checked from the archive's own headers first ----
+
+    private static UploadRefusedException TooMany(UnpackLimits limits) =>
+        new($"The archive has more than {limits.MaxEntries.ToString("N0", CultureInfo.InvariantCulture)} entries, so it isn't unpacked.");
+
+    /// <summary>
+    /// A zip's central directory as its end record says (and its zip64 end record, when a field of the first is maxed out),
+    /// before .NET reads it: .NET makes an object for every directory record before the first entry is read, so a zip that
+    /// says it has more entries than an upload may have, or whose directory (all that follows its start) is larger than
+    /// <see cref="UploadLimits.MaxZipDirectory"/>, is refused here, having read only those records. A zip without a
+    /// readable end record is left to .NET, which says it's damaged.
+    /// </summary>
+    internal static void CheckZipDirectory(string archive, UnpackLimits limits)
+    {
+        using var file = new FileStream(archive, FileMode.Open, FileAccess.Read, FileShare.Read, 4096);
+        var length = file.Length;
+        // The end record is 22 bytes and a comment of up to 64 KiB, at the very end.
+        var tailLength = (int)Math.Min(length, 22 + 0xFFFF);
+        if (tailLength < 22) return;
+        var tail = new byte[tailLength];
+        file.Position = length - tailLength;
+        file.ReadExactly(tail);
+        var at = -1;
+        for (var i = tailLength - 22; i >= 0; i--)
+            if (BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(i)) == 0x06054b50)
+            {
+                at = i;
+                break;
+            }
+        if (at < 0) return;
+        long entries = BinaryPrimitives.ReadUInt16LittleEndian(tail.AsSpan(at + 10));
+        long start = BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(at + 16));
+        if (entries == 0xFFFF || BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(at + 12)) == 0xFFFFFFFF || start == 0xFFFFFFFF)
+        {
+            // zip64: its locator (20 bytes) is just before the end record, and says where the zip64 end record is.
+            var locator = length - tailLength + at - 20;
+            var record = new byte[56];
+            if (locator >= 0)
+            {
+                file.Position = locator;
+                file.ReadExactly(record.AsSpan(0, 20));
+                var where = BinaryPrimitives.ReadInt64LittleEndian(record.AsSpan(8));
+                if (BinaryPrimitives.ReadUInt32LittleEndian(record) == 0x07064b50 && where >= 0 && where <= length - 56)
+                {
+                    file.Position = where;
+                    file.ReadExactly(record);
+                    if (BinaryPrimitives.ReadUInt32LittleEndian(record) == 0x06064b50)
+                    {
+                        entries = BinaryPrimitives.ReadInt64LittleEndian(record.AsSpan(32));
+                        start = BinaryPrimitives.ReadInt64LittleEndian(record.AsSpan(48));
+                    }
+                }
+            }
+        }
+        if (entries < 0 || entries > limits.MaxEntries) throw TooMany(limits);
+        if (start >= 0 && start < length && length - start > UploadLimits.MaxZipDirectory)
+            throw new UploadRefusedException($"The zip's directory is larger than {Size(UploadLimits.MaxZipDirectory)}, which is more than "
+                + $"{limits.MaxEntries.ToString("N0", CultureInfo.InvariantCulture)} entries' worth, so it isn't unpacked.");
+    }
+
+    /// <summary>
+    /// A tar's headers, read 512 bytes at a time before .NET's reader sees them (decompressed as they come, nothing kept):
+    /// .NET reads a PAX header's attributes ('x', 'g') and a GNU long name or link ('L', 'K') whole into memory, up to 2 GB,
+    /// so one larger than <see cref="UploadLimits.MaxTarMeta"/> is refused here. So are more entries than an upload may
+    /// have, and data that would unpack to more than the limits allow. Each entry's data is skipped by its declared size
+    /// (a PAX header's size counted). A damaged archive is left to .NET's reader, which says so.
+    /// </summary>
+    internal static async Task CheckTarHeadersAsync(string archive, bool gzipped, UnpackLimits limits, CancellationToken ct)
+    {
+        await using var file = new FileStream(archive, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, useAsync: true);
+        await using Stream source = gzipped ? new GZipStream(file, CompressionMode.Decompress) : file;
+        var archiveBytes = file.Length;
+        var block = new byte[512];
+        var skip = new byte[64 * 1024];
+        int entries = 0, headers = 0, zeros = 0;
+        long declared = 0;
+        long? paxSize = null;
+        try
+        {
+            while (await source.ReadAtLeastAsync(block, 512, throwOnEndOfStream: false, ct) == 512)
+            {
+                if (block.AsSpan().IndexOfAnyExcept((byte)0) < 0)
+                {
+                    // Two blocks of zeros end the archive.
+                    if (++zeros == 2) return;
+                    continue;
+                }
+                zeros = 0;
+                if (TarNumber(block.AsSpan(124, 12)) is not long size) return;
+                // An entry has at most its own header and three before it (extended attributes, a long name, a long link target).
+                if (++headers > limits.MaxEntries * 4L + 16) throw TooMany(limits);
+                var type = (char)block[156];
+                if (type is 'x' or 'g' or 'L' or 'K')
+                {
+                    if (size > UploadLimits.MaxTarMeta)
+                        throw new UploadRefusedException($"An entry's {type switch { 'L' => "long name takes", 'K' => "long link target takes", _ => "extended attributes take" }} "
+                            + $"{Size(size)}, more than the {Size(UploadLimits.MaxTarMeta)} any real archive needs, so the upload isn't unpacked.");
+                    var data = new byte[(int)size];
+                    await source.ReadExactlyAsync(data, ct);
+                    if (type == 'x') paxSize = PaxSize(data);
+                    if (!await SkipAsync(source, Padded(size) - size, skip, ct)) return;
+                    continue;
+                }
+                if (++entries > limits.MaxEntries) throw TooMany(limits);
+                var length = paxSize ?? size;
+                paxSize = null;
+                declared += length;
+                if (declared > limits.MaxUnpacked)
+                    throw new UploadRefusedException($"The archive unpacks to more than {Size(limits.MaxUnpacked)}, so it isn't unpacked.");
+                if (declared > limits.RatioFloor && declared > archiveBytes * limits.MaxRatio)
+                    throw new UploadRefusedException($"The archive unpacks to more than {limits.MaxRatio.ToString(CultureInfo.InvariantCulture)} times its own size, as a zip bomb does, so it isn't unpacked.");
+                if (!await SkipAsync(source, Padded(length), skip, ct)) return;
+            }
+        }
+        catch (Exception ex) when (ex is EndOfStreamException or InvalidDataException)
+        {
+            // Damaged or cut short: .NET's reader says so, in the archive's own words.
+        }
+    }
+
+    private static long Padded(long size) => (size + 511) / 512 * 512;
+
+    // Reads past count bytes, keeping none; false when the stream ends first.
+    private static async Task<bool> SkipAsync(Stream source, long count, byte[] buffer, CancellationToken ct)
+    {
+        while (count > 0)
+        {
+            var n = await source.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, count)), ct);
+            if (n == 0) return false;
+            count -= n;
+        }
+        return true;
+    }
+
+    /// <summary>A tar header's number field: octal digits (spaces or NULs around them), or GNU's base-256; null when it isn't one.</summary>
+    internal static long? TarNumber(ReadOnlySpan<byte> field)
+    {
+        if ((field[0] & 0x80) != 0)
+        {
+            // Base-256, big-endian, the first byte's top bit the marker (and its next bit the sign: no negative size).
+            if ((field[0] & 0x40) != 0) return null;
+            long value = field[0] & 0x3F;
+            foreach (var b in field[1..])
+            {
+                if (value > long.MaxValue >> 8) return null;
+                value = (value << 8) | b;
+            }
+            return value;
+        }
+        long n = 0;
+        var digits = false;
+        foreach (var b in field)
+        {
+            if (b is (byte)' ' or 0)
+            {
+                if (digits) break;
+                continue;
+            }
+            if (b is < (byte)'0' or > (byte)'7' || n > long.MaxValue / 8) return null;
+            n = n * 8 + (b - '0');
+            digits = true;
+        }
+        return n;
+    }
+
+    /// <summary>The "size" a PAX header gives the entry after it (its records are "&lt;length&gt; &lt;key&gt;=&lt;value&gt;\n"); null when it gives none.</summary>
+    internal static long? PaxSize(byte[] data)
+    {
+        var at = 0;
+        while (at < data.Length)
+        {
+            var space = Array.IndexOf(data, (byte)' ', at);
+            if (space < 0 || !int.TryParse(System.Text.Encoding.ASCII.GetString(data, at, space - at), NumberStyles.None, CultureInfo.InvariantCulture, out var length)
+                || length <= space - at || at + length > data.Length) return null;
+            var record = System.Text.Encoding.UTF8.GetString(data, space + 1, at + length - space - 1).TrimEnd('\n');
+            if (record.StartsWith("size=", StringComparison.Ordinal))
+                return long.TryParse(record.AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out var size) ? size : null;
+            at += length;
+        }
+        return null;
+    }
 
     /// <summary>What an unpack has written so far, and the links it made (checked once everything is there).</summary>
     private sealed class UnpackState(string root, long archiveBytes, UnpackLimits limits)

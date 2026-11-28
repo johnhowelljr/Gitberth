@@ -25,8 +25,8 @@ public sealed record GitberthUpdateStatus(string Current, string Commit, Gitbert
 /// <summary>
 /// Gitberth's own updates (Settings › Updates › Gitberth): it asks GitHub for its newest release every 6 hours (and on Check
 /// now), tells about a new one once (UpdateAvailable), and on Update now (or by itself between 03:00 and 05:00 when set so)
-/// pulls the new version's image, checks its version, copies its data into gitberth-data-before-&lt;version&gt; (SQLite
-/// snapshots, consistent while it runs; the newest 2 copies kept), and starts the updater, a container of the new version
+/// pulls the new version's image, checks its version, copies its databases (SQLite snapshots, consistent while it runs)
+/// and keys into gitberth-data-before-&lt;version&gt; (the newest 2 copies kept; never the apps' data), and starts the updater, a container of the new version
 /// that swaps the containers and puts the old one back when the new one doesn't answer (<see cref="GitberthUpdater"/>).
 /// When Gitberth starts it reads how the last one ended. Never while a deploy, a backup or a restore runs.
 /// </summary>
@@ -224,6 +224,9 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
         }
     }
 
+    /// <summary>The end-to-end rig names its own published image (GITBERTH_UPDATE_IMAGE), whose newer versions it builds on the host.</summary>
+    internal static bool RigImages => Environment.GetEnvironmentVariable(UpdateGitberthRules.ImageVariable) is { Length: > 0 };
+
     /// <summary>Gitberth's published image, or the one GITBERTH_UPDATE_IMAGE names (the end-to-end rig's).</summary>
     internal static string PublishedImage =>
         Environment.GetEnvironmentVariable(UpdateGitberthRules.ImageVariable) is { Length: > 0 } image ? image.Trim() : UpdateGitberthRules.PublishedImage;
@@ -304,8 +307,10 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
         }
         catch (DockerApiException ex)
         {
-            // A host that has the image already (one loaded by hand, or the end-to-end rig's) uses it.
-            if (await docker.InspectImageAsync(pull, ct) is null) throw;
+            // Only the end-to-end rig (GITBERTH_UPDATE_IMAGE set) takes an image the host already has. Anywhere else one built
+            // or loaded under the new version's tag would become the updater, which runs as root with Docker's socket.
+            if (!RigImages || await docker.InspectImageAsync(pull, ct) is null)
+                throw new UpdateRefusedException($"Pulling {pull} failed: {ex.Message.TrimEnd('.')}. Nothing was changed; Gitberth tries again at its next look, or try Update now once the registry answers.");
             pulled = $"The pull failed ({ex.Message.TrimEnd('.')}); this host has the image, so it's used.";
         }
         Step(null, Backup.RestoreStepState.Done, pulled);
@@ -322,7 +327,7 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
             await docker.TagImageAsync(pull, named.Name, named.Tag ?? "latest", ct);
         }
 
-        Step("Copy Gitberth's data", Backup.RestoreStepState.Running);
+        Step("Copy Gitberth's databases and keys", Backup.RestoreStepState.Running);
         var data = MountOf(me, options.DataDir) ?? throw new UpdateRefusedException("Gitberth's data isn't on a volume or a host folder, so it can't be kept safe across the update.");
         var copy = UpdateGitberthRules.CopyName(Version);
         await CopyDataAsync(Str(me, "Image"), data, copy, ct);
@@ -391,8 +396,9 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
         }
     }
 
-    // Gitberth's data, copied into a volume of its own: its databases as SQLite snapshots (consistent while it runs), the
-    // rest as it is (owners and modes kept), never its work, restore and update folders. The newest copies are kept.
+    // What a new version can change, copied into a volume of its own: Gitberth's databases as SQLite snapshots (consistent
+    // while it runs) and its keys (UpdateGitberthRules.CopyScript). Nothing of the apps': a rollback never puts that back.
+    // The newest copies are kept.
     private async Task CopyDataAsync(string ownImage, string data, string copy, CancellationToken ct)
     {
         var snap = Path.Combine(UpdateDir, "snap");
@@ -419,16 +425,14 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
                     ["gitberth.made"] = Now.ToString("O", CultureInfo.InvariantCulture),
                 },
             }, ct);
-            var databases = string.Join('|', Backup.BackupPaths.DataFiles.Select(f => $"{f}|{f}-wal|{f}-shm|{f}-journal"));
-            var script = "set -e; cd /data; for e in * .[!.]*; do [ -e \"$e\" ] || continue; case \"$e\" in work|restore|update) ;; " + databases + ") ;; " +
-                         "*) cp -a \"$e\" /copy/ ;; esac; done; cp -a /data/update/snap/. /copy/";
             var helper = "gitberth-helper-update-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
-            await docker.CreateContainerAsync(helper, Backup.HostFolders.Body(ownImage, [$"{data}:/data:ro", $"{copy}:/copy"], UpdateGitberthRules.HelperKind, ["sh", "-c", script]), ct);
+            await docker.CreateContainerAsync(helper, Backup.HostFolders.Body(ownImage, [$"{data}:/data:ro", $"{copy}:/copy"], UpdateGitberthRules.HelperKind,
+                ["sh", "-c", UpdateGitberthRules.CopyScript, "sh", "/data", "/copy"]), ct);
             try
             {
                 await docker.StartContainerAsync(helper, ct);
                 var exit = await docker.WaitContainerAsync(helper, ct);
-                if (exit != 0) throw new UpdateRefusedException($"Copying Gitberth's data failed (exit code {exit.ToString(CultureInfo.InvariantCulture)}), so nothing was changed.");
+                if (exit != 0) throw new UpdateRefusedException($"Copying Gitberth's databases and keys failed (exit code {exit.ToString(CultureInfo.InvariantCulture)}), so nothing was changed.");
             }
             finally
             {
@@ -469,7 +473,7 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
             }
             catch (DockerApiException ex)
             {
-                logger.LogInformation("The old copy {Copy} of Gitberth's data stays: {Why}", old, ex.Message);
+                logger.LogInformation("The old copy {Copy} of Gitberth's databases and keys stays: {Why}", old, ex.Message);
             }
     }
 
@@ -588,10 +592,10 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
         });
         notifier.Publish(result.Ok
             ? new Notice(NotifyEvent.GitberthUpdated, NoticeLevel.Good, $"Gitberth updated to {result.To}",
-                $"It runs {result.To} now, and the apps kept running. The copy of its data from before is kept as {UpdateGitberthRules.CopyName(result.From)}.",
+                $"It runs {result.To} now, and the apps kept running. The copy of its databases and keys from before is kept as {UpdateGitberthRules.CopyName(result.From)}.",
                 await notifier.LinkAsync("settings#gitberth-update", ct), "", null, Now)
             : new Notice(NotifyEvent.GitberthUpdateFailed, NoticeLevel.Critical, $"The update of Gitberth to {result.To} failed",
-                $"Gitberth went back to {result.From}, with its data as it was before: {(result.Why ?? "it didn't say why").TrimEnd('.')}.",
+                $"Gitberth went back to {result.From}; the apps kept running, their data untouched: {(result.Why ?? "it didn't say why").TrimEnd('.')}.",
                 await notifier.LinkAsync("settings#gitberth-update", ct), "", null, Now));
         return true;
     }

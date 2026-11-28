@@ -9,7 +9,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Gitberth.Deploy;
 
-/// <summary>A scheduled command as the Jobs card shows it, with its last runs (newest first).</summary>
+/// <summary>A scheduled command as the Scheduled commands card shows it, with its last runs (newest first).</summary>
 public sealed record JobView(ScheduledCommand Command, IReadOnlyList<CommandRun> Runs, DateTime? NextUtc)
 {
     public CommandRun? Last => Runs.FirstOrDefault();

@@ -160,6 +160,29 @@ public sealed class OneOffRunnerTests
         Assert.Equal(["--entrypoint", "/bin/sh", "gitberth/api:abc1234", "-c", "npm run migrate"], args.TakeLast(5));
     }
 
+    [Fact]
+    public void A_compose_release_uses_the_services_it_depends_on_as_they_run_when_they_do()
+    {
+        // As docker compose config writes depends_on (a map), and as a file may (a list); in turn, each once.
+        var model = JsonNode.Parse("""
+            {"services": {
+              "web": {"depends_on": {"db": {"condition": "service_healthy"}, "cache": {"condition": "service_started"}}},
+              "cache": {"depends_on": ["db"]},
+              "db": {},
+              "worker": {"depends_on": ["web"]}
+            }}
+            """)!.AsObject();
+        Assert.Equal(["db", "cache"], ReleaseCommands.DependenciesOf(model, "web"));
+        Assert.Equal(["web", "db", "cache"], ReleaseCommands.DependenciesOf(model, "worker"));
+        Assert.Empty(ReleaseCommands.DependenciesOf(model, "db"));
+        Assert.Empty(ReleaseCommands.DependenciesOf(model, "missing"));
+
+        var running = ReleaseCommands.RunArgs("gitberth-command-1", "web", "npm run migrate", noDeps: true);
+        Assert.Equal(["run", "--rm", "-T", "--no-deps", "--name", "gitberth-command-1"], running.Take(6));
+        Assert.Equal(["web", "-c", "npm run migrate"], running.TakeLast(3));
+        Assert.DoesNotContain("--no-deps", ReleaseCommands.RunArgs("gitberth-command-1", "web", "npm run migrate", noDeps: false));
+    }
+
     private static (OneOffRunner Runner, List<IReadOnlyList<string>> Calls) Runner(Func<IReadOnlyList<string>, ProcessOptions?, CancellationToken, Task<ProcessResult>> answer)
     {
         var calls = new List<IReadOnlyList<string>>();

@@ -59,7 +59,9 @@ ever written outside its own folder:
 - **No devices, FIFOs or sockets.**
 - **Every file the size it says it is**: an entry that holds more (or less) than its archive says is refused.
 - **Limits**: 2 GiB uploaded, 10 GiB unpacked, 200,000 entries, and no more than 200 times its own size once it
-  unpacks to more than 1 GiB (as a zip bomb would).
+  unpacks to more than 1 GiB (as a zip bomb would). They're checked from the archive's own headers before anything is
+  unpacked, and so are a tar entry's long name, link target and extended attributes (64 KiB at most) and a zip's
+  directory (32 MiB at most). Uploads are unpacked one at a time.
 
 ## A new version
 
@@ -80,9 +82,12 @@ The **Source** card has the same as a `curl` line, for a script or CI that makes
 curl -X POST -H "Authorization: Bearer $GITBERTH_TOKEN" -F file=@site.zip http://192.168.50.10:8080/api/v1/apps/gb-site/upload
 ```
 
-It needs an API token (**Settings** › **AI agents and API**): **Operate** to upload a new version of an app, **Admin**
-to upload to a name no app has yet, which makes that app as New app would (its most likely app, with New app's
-defaults). Add `?wait=true` to wait for the deploy to end. See [The upload endpoint](../reference/api.md#upload-a-folder-or-an-archive).
+It needs an API token (**Settings** › **AI agents and API**): **Operate** to upload a new version of an app that runs
+one container, **Admin for a Compose app's new version** (its Compose file runs as it's written, and can give its services
+the host's folders or Docker's socket), and **Admin** to upload to a name no app has yet, which makes that app as New app
+would (its most likely app, with New app's defaults). A new version never turns one kind of app into the other: an
+upload with a Compose file in it, sent to an app that runs one container, is built as one container. Add `?wait=true` to
+wait for the deploy to end. See [The upload endpoint](../reference/api.md#upload-a-folder-or-an-archive).
 
 ## Deploys and rolling back
 

@@ -167,8 +167,10 @@ public sealed partial class DeployPipeline
         dep.Images = new ComposeImages(plan.Images, new Dictionary<string, string>()).ToJson();
 
         await SetStatusAsync(db, dep, DeployStatus.Starting);
-        // The new release's release command (B2), in a one-off container of its service, before it's brought up.
-        if (RunsComposeRelease(app, request, dep)) await Commands.RunForComposeAsync(app, Composer, file, source.ProjectDir, log, ct);
+        // The new release's release command (B2), in a one-off container of its service, before it's brought up: with the
+        // services it depends on as they run, when they do.
+        if (RunsComposeRelease(app, request, dep))
+            await Commands.RunForComposeAsync(app, Composer, file, source.ProjectDir, log, ct, noDeps: await ComposeDependenciesUpAsync(app, plan, runningFile is not null));
         var shareKey = ComposeNames.EveryServiceSharedKey(app.ParentAppId ?? app.Id);
         var everyShared = await db.Settings.AsNoTracking().AnyAsync(s => s.Key == shareKey && s.Value == "true", CancellationToken.None);
         var outcome = await ComposeUpAsync(app, dep, plan, target.WebService, file, source.ProjectDir, history, releases, unchanged, everyShared, log, ct);

@@ -43,7 +43,7 @@ public enum CommandRunStatus { Running, Succeeded, Failed, TimedOut, Skipped }
 /// <summary>What started a run: its schedule, or someone's Run now.</summary>
 public enum CommandTrigger { Schedule, RunNow }
 
-/// <summary>A command an app runs on a schedule (its Jobs card), in Gitberth's time zone.</summary>
+/// <summary>A command an app runs on a schedule (its Scheduled commands card), in Gitberth's time zone.</summary>
 public class ScheduledCommand
 {
     public int Id { get; set; }

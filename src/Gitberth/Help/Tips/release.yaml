@@ -26,7 +26,7 @@ release.service:
   title: Service
   text: >-
     The Compose service whose one-off container runs it, with docker compose run: the web service unless you pick
-    another. The services it depends on are started first.
+    another. It uses the services it depends on as they run, and starts them first only when they aren't running.
   more: guides/deploys-and-rollbacks#release-command
 
 release.save:
