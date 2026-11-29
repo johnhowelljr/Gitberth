@@ -1,0 +1,35 @@
+id: ntfy
+name: ntfy
+tagline: Push notifications to your phone or desktop with a simple HTTP request.
+description: >-
+  ntfy turns any script into a notifier: post a message to a topic, with curl or anything else, and every phone and
+  browser that follows the topic gets it at once. Its Android and iOS apps, its web app and many tools speak it,
+  Gitberth's own notifications among them.
+category: Messaging
+website: https://ntfy.sh
+source: https://github.com/binwiederhier/ntfy
+license: Apache-2.0
+icon: ntfy.svg
+icon_source: monogram
+memory: 64
+web:
+  service: ntfy
+  port: 80
+  health: /v1/health
+notes:
+  - Topics need no sign-in, as on ntfy.sh. Whoever knows a topic's name can send to it and read it, so pick names nobody would guess.
+  - Follow a topic in its web app or phone app, then post to it. Gitberth's own notifications can post to one too (Settings › Notifications).
+compose: |
+  services:
+    ntfy:
+      image: binwiederhier/ntfy:v2.38.3
+      command: ["serve"]
+      environment:
+        NTFY_BASE_URL: ${APP_URL}
+        NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
+        NTFY_ATTACHMENT_CACHE_DIR: /var/cache/ntfy/attachments
+        NTFY_BEHIND_PROXY: "true"
+      volumes:
+        - cache:/var/cache/ntfy
+  volumes:
+    cache:

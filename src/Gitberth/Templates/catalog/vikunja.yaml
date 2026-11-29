@@ -1,0 +1,57 @@
+id: vikunja
+name: Vikunja
+tagline: To-do lists, kanban boards and Gantt charts, for you and the people you share with.
+description: >-
+  Vikunja organizes tasks in projects you see as a list, a kanban board, a table or a Gantt chart, with due dates,
+  reminders, labels, attachments and sharing. It imports from Todoist, Trello and Microsoft To Do, and keeps its data in
+  Postgres.
+category: Productivity
+website: https://vikunja.io
+source: https://code.vikunja.io/vikunja
+license: AGPL-3.0
+icon: vikunja.svg
+icon_source: monogram
+memory: 128
+open_until_setup: true
+web:
+  service: vikunja
+  port: 3456
+  health: /api/v1/info
+inputs:
+  - name: TZ
+    label: Time zone
+    help: Where its reminders go out, like Europe/Berlin or America/New_York.
+    default: UTC
+    kind: text
+  - name: SIGNUPS
+    label: Anyone can make an account
+    help: Leave it on to make yours. Turn it off afterwards on its Environment tab.
+    default: "true"
+    kind: bool
+secrets:
+  - name: VIKUNJA_SECRET
+    length: 48
+databases:
+  - kind: postgres
+    variable: DATABASE_URL
+notes:
+  - Make your account on the first visit. Then set SIGNUPS to false on its Environment tab and apply it, so nobody else can make one.
+compose: |
+  services:
+    vikunja:
+      image: vikunja/vikunja:2.8.0
+      user: "0:0"
+      environment:
+        VIKUNJA_SERVICE_PUBLICURL: ${APP_URL}/
+        VIKUNJA_SERVICE_SECRET: ${VIKUNJA_SECRET}
+        VIKUNJA_SERVICE_TIMEZONE: ${TZ}
+        VIKUNJA_SERVICE_ENABLEREGISTRATION: ${SIGNUPS}
+        VIKUNJA_DATABASE_TYPE: postgres
+        VIKUNJA_DATABASE_HOST: ${DATABASE_URL_HOST}:${DATABASE_URL_PORT}
+        VIKUNJA_DATABASE_DATABASE: ${DATABASE_URL_NAME}
+        VIKUNJA_DATABASE_USER: ${DATABASE_URL_USER}
+        VIKUNJA_DATABASE_PASSWORD: ${DATABASE_URL_PASSWORD}
+      volumes:
+        - files:/app/vikunja/files
+  volumes:
+    files:

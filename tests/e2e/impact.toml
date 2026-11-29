@@ -61,7 +61,9 @@ factor = 0.75
 "28" = { file = "test_28_compose.py", minutes = 10 }
 "29" = { file = "test_29_mcp.py", minutes = 1.6 }
 "30" = { file = "test_30_templates.py", minutes = 3.5 }
-"31" = { file = "test_31_template_smoke.py", minutes = 20, template_smoke = true }
+# The template smoke, every template: 41 since builder C's B3 (2026-11-29). The first 20 took 16-30 min; the new ones are
+# alike, a few with longer first starts (their Compose file's start_period). Estimate until a release run measures it.
+"31" = { file = "test_31_template_smoke.py", minutes = 40, template_smoke = true }
 "32" = { file = "test_32_agent_templates.py", minutes = 1.25 }
 # GitLab: test_minutes measured on the first rig (2026-11-16, two runs of its 13 tests: 231 s and 261 s); minutes
 # estimated for production timings (no run with them): 8 deploys' 15 s stay-up checks, and a merge found by the
@@ -161,7 +163,7 @@ factor = 0.75
 "@full" = ["00", "01", "02", "03", "04", "05", "06", "07", "09", "10", "11", "12+slow", "13", "14+slow", "15",
            "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "32", "33", "34",
            "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50"]
-"@release" = ["@full", "31"]  # and every template: + 16-30 min
+"@release" = ["@full", "31"]  # and every template: + 35-60 min
 "@none" = []
 # Single tests the rules name.
 "@t00-cloudflared" = ["test_00_rig.py::test_gitberth_finds_the_fake_cloudflared"]
@@ -245,8 +247,21 @@ factor = 0.75
 "test_40_save_restore.py::test_a_saved_host_comes_back_on_a_wiped_gitberth" = 3.85
 
 # How the template smoke is split into shards: heavier templates count for more (the default is 1).
-[templates]
-weight = { nextcloud = 3, stirling-pdf = 3, paperless-ngx = 2, jellyfin = 2, ghost = 2, wordpress = 2 }
+[templates.weight]
+nextcloud = 3
+stirling-pdf = 3
+paperless-ngx = 2
+jellyfin = 2
+ghost = 2
+wordpress = 2
+# B3's: the big images (code-server, changedetection.io, Umami) and the long first starts (their database's setup).
+code-server = 2
+changedetection = 2
+firefly-iii = 2
+ghostfolio = 2
+nocodb = 2
+umami = 2
+wallabag = 2
 
 # ===== A. Nothing to run in the rig (the unit suite still runs) =====
 [[rule]]

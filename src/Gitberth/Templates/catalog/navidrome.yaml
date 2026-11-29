@@ -1,0 +1,32 @@
+id: navidrome
+name: Navidrome
+tagline: Stream your music collection to any browser or phone.
+description: >-
+  Navidrome serves your music library to its own web player and to dozens of Subsonic apps on phones and desktops,
+  with playlists, favorites, scrobbling and transcoding on the fly. It's light enough for the smallest server, even
+  with a very large collection.
+category: Media
+website: https://www.navidrome.org
+source: https://github.com/navidrome/navidrome
+license: GPL-3.0
+icon: navidrome.svg
+icon_source: monogram
+memory: 128
+open_until_setup: true
+web:
+  service: navidrome
+  port: 4533
+  health: /ping
+notes:
+  - The first visit makes the admin account.
+  - Put your music in its music volume from its Files tab. To use a folder of your own instead, change the volume in its Compose file on the Settings tab.
+compose: |
+  services:
+    navidrome:
+      image: deluan/navidrome:0.64.2
+      volumes:
+        - data:/data
+        - music:/music
+  volumes:
+    data:
+    music:

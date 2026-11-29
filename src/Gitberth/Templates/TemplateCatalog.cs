@@ -34,7 +34,7 @@ public sealed partial class TemplateCatalog
 
     /// <summary>The gallery's categories, in the order its chips show them.</summary>
     public static readonly IReadOnlyList<string> CategoryOrder =
-        ["Monitoring", "Security", "Automation", "Development", "Reading", "Documents", "Productivity", "Home", "Finance", "Media", "Files", "Websites", "AI"];
+        ["Monitoring", "Security", "Automation", "Messaging", "Development", "Reading", "Documents", "Productivity", "Home", "Finance", "Media", "Files", "Websites", "AI"];
 
     private static readonly Lazy<TemplateCatalog> BundledCatalog = new(() => FromAssembly(typeof(TemplateCatalog).Assembly));
 

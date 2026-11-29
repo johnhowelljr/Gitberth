@@ -28,7 +28,7 @@ public sealed class TemplateTests
     {
         var catalog = TemplateCatalog.Bundled;
         Assert.Empty(catalog.LoadProblems);
-        Assert.InRange(catalog.All.Count, 15, 20);
+        Assert.InRange(catalog.All.Count, 35, 45);
         // Every file in the folder is in the assembly, and each is in the gallery.
         var folder = Path.Combine(RepoRoot(), "src", "Gitberth", "Templates", "catalog");
         var files = Directory.GetFiles(folder, "*.yaml").Select(f => Path.GetFileNameWithoutExtension(f)!).Order(StringComparer.Ordinal).ToList();
@@ -85,21 +85,26 @@ public sealed class TemplateTests
         }
     }
 
-    // Nothing to sign in to: tools that run in the browser, and a start page.
-    private static readonly string[] NoAccounts = ["it-tools", "excalidraw", "homepage"];
+    // Nothing to sign in to: tools that run in the browser, a start page, and ntfy, whose topics are open as on ntfy.sh.
+    private static readonly string[] NoAccounts = ["it-tools", "excalidraw", "homepage", "ntfy"];
 
     [Fact]
     public void Every_template_generates_its_admins_credentials_or_is_open_until_set_up()
     {
         foreach (var t in TemplateCatalog.Bundled.All.Where(t => !t.OpenUntilSetup && !NoAccounts.Contains(t.Id)))
         {
-            // Its admin's password or token is made at install, and its file passes it on: nobody can sign in with a known one.
-            var made = t.Secrets.Where(s => s.Name.Contains("PASSWORD", StringComparison.Ordinal) || s.Name.Contains("TOKEN", StringComparison.Ordinal)).ToList();
+            // Its admin's password, token or master key is made at install, and its file passes it on: nobody can sign in with a
+            // known one.
+            var made = t.Secrets.Where(s => s.Name.Contains("PASSWORD", StringComparison.Ordinal) || s.Name.Contains("TOKEN", StringComparison.Ordinal)
+                || s.Name == "MASTER_KEY").ToList();
             Assert.True(made.Count > 0, $"{t.Id} neither makes its admin's credentials nor is open_until_setup");
             Assert.All(made, s => Assert.Contains("${" + s.Name + "}", t.Compose));
         }
-        // The ones whose first visitor sets them up (or that sign in with a password everyone knows) say so.
-        Assert.Equal(["actual-budget", "ghost", "gitea", "jellyfin", "mealie", "memos", "n8n", "syncthing", "uptime-kuma", "wordpress"],
+        // The ones whose first visitor sets them up, that sign in with a password everyone knows, or that have no sign-in of
+        // their own (Grafana Loki, Node-RED) say so: a domain at install goes behind Cloudflare Access.
+        Assert.Equal(["actual-budget", "audiobookshelf", "changedetection", "docmost", "firefly-iii", "forgejo", "ghost", "ghostfolio", "gitea", "jellyfin",
+                "kavita", "loki", "mealie", "memos", "n8n", "navidrome", "nocodb", "node-red", "syncthing", "trilium", "umami", "uptime-kuma", "vikunja",
+                "wallabag", "wordpress"],
             TemplateCatalog.Bundled.All.Where(t => t.OpenUntilSetup).Select(t => t.Id).Order(StringComparer.Ordinal));
     }
 
@@ -129,6 +134,79 @@ public sealed class TemplateTests
         Assert.Contains("eng, deu, fra, ita and spa", paperless.Inputs.Single(i => i.Name == "OCR_LANGUAGE").Help);
         // Jellyfin runs an exact build.
         Assert.Equal(["jellyfin/jellyfin:12.4.20261026-211555"], catalog.Find("jellyfin")!.Images);
+    }
+
+    [Fact]
+    public void The_second_set_of_templates_presets_their_admins_their_data_and_no_telemetry()
+    {
+        var catalog = TemplateCatalog.Bundled;
+        string Compose(string id) => catalog.Find(id)?.Compose ?? throw new InvalidOperationException($"There's no template {id}.");
+        // Their first admin gets the generated password: FreshRSS installs itself, Gotify and listmonk make their admin.
+        Assert.Contains("--password ${ADMIN_PASSWORD}", Compose("freshrss"));
+        Assert.Contains("--api-password ${API_PASSWORD}", Compose("freshrss"));
+        Assert.Contains("GOTIFY_DEFAULTUSER_PASS: ${ADMIN_PASSWORD}", Compose("gotify"));
+        Assert.Contains("LISTMONK_ADMIN_PASSWORD: ${ADMIN_PASSWORD}", Compose("listmonk"));
+        Assert.Contains("--install --idempotent", Compose("listmonk"));
+        Assert.Contains("PASSWORD: ${PASSWORD}", Compose("code-server"));
+        Assert.Contains("MEILI_MASTER_KEY: ${MASTER_KEY}", Compose("meilisearch"));
+        Assert.Contains("MEILI_ENV: production", Compose("meilisearch"));
+        // Firefly III's APP_KEY is exactly 32 characters, as Laravel's cipher needs.
+        Assert.Equal(32, catalog.Find("firefly-iii")!.Secrets.Single(s => s.Name == "APP_KEY").Length);
+        // Grafana Loki deletes logs older than the days asked for; it has no sign-in, so a domain at install goes behind Access.
+        var loki = catalog.Find("loki")!;
+        Assert.Contains("-compactor.retention-enabled=true", loki.Compose);
+        Assert.Contains("-store.retention=${KEEP_DAYS}d", loki.Compose);
+        Assert.Equal((TemplateInputKind.Number, "30"), (loki.Inputs.Single().Kind, loki.Inputs.Single().Default));
+        Assert.True(loki.OpenUntilSetup);
+        // Vikunja takes sign-ups until its switch turns them off, and runs as root so it can write its files volume (its image
+        // has no folder there for its own user).
+        var vikunja = catalog.Find("vikunja")!;
+        Assert.Contains("VIKUNJA_SERVICE_ENABLEREGISTRATION: ${SIGNUPS}", vikunja.Compose);
+        Assert.Equal((TemplateInputKind.Bool, "true"), (vikunja.Inputs.Single(i => i.Name == "SIGNUPS").Kind, vikunja.Inputs.Single(i => i.Name == "SIGNUPS").Default));
+        Assert.Contains("user: \"0:0\"", vikunja.Compose);
+        // Nothing they send home that can be turned off is left on.
+        Assert.Contains("NC_DISABLE_TELE: \"true\"", Compose("nocodb"));
+        Assert.Contains("DISABLE_TELEMETRY: \"true\"", Compose("docmost"));
+        Assert.Contains("DISABLE_TELEMETRY: \"1\"", Compose("umami"));
+        Assert.Contains("MEILI_NO_ANALYTICS: \"true\"", Compose("meilisearch"));
+        // Forgejo is set up as Gitea is: Postgres in parts, its address, and SSH off (its SSH port isn't published).
+        Assert.Contains("FORGEJO__database__PASSWD: ${DATABASE_URL_PASSWORD}", Compose("forgejo"));
+        Assert.Contains("FORGEJO__server__DISABLE_SSH: \"true\"", Compose("forgejo"));
+        // NocoDB gets its Postgres database as its own pg:// connection string.
+        Assert.Contains("NC_DB: pg://${DATABASE_URL_HOST}:${DATABASE_URL_PORT}?u=${DATABASE_URL_USER}&p=${DATABASE_URL_PASSWORD}&d=${DATABASE_URL_NAME}", Compose("nocodb"));
+    }
+
+    [Theory]
+    [InlineData("audiobookshelf", "audiobookshelf", 80, "/healthcheck")]
+    [InlineData("changedetection", "changedetection", 5000, "/")]
+    [InlineData("code-server", "code-server", 8080, "/healthz")]
+    [InlineData("docmost", "docmost", 3000, "/api/health")]
+    [InlineData("firefly-iii", "firefly", 8080, "/health")]
+    [InlineData("forgejo", "forgejo", 3000, "/")]
+    [InlineData("freshrss", "freshrss", 80, "/")]
+    [InlineData("ghostfolio", "ghostfolio", 3333, "/api/v1/health")]
+    [InlineData("gotify", "gotify", 80, "/health")]
+    [InlineData("kavita", "kavita", 5000, "/api/health")]
+    [InlineData("listmonk", "listmonk", 9000, "/")]
+    [InlineData("loki", "loki", 3100, "/ready")]
+    [InlineData("meilisearch", "meilisearch", 7700, "/health")]
+    [InlineData("navidrome", "navidrome", 4533, "/ping")]
+    [InlineData("nocodb", "nocodb", 8080, "/api/v1/health")]
+    [InlineData("node-red", "node-red", 1880, "/")]
+    [InlineData("ntfy", "ntfy", 80, "/v1/health")]
+    [InlineData("trilium", "trilium", 8080, "/")]
+    [InlineData("umami", "umami", 3000, "/api/heartbeat")]
+    [InlineData("vikunja", "vikunja", 3456, "/api/v1/info")]
+    [InlineData("wallabag", "wallabag", 80, "/api/info")]
+    public void A_template_of_the_second_set_answers_on_its_projects_port_and_health_path(string id, string service, int port, string health)
+    {
+        var t = TemplateCatalog.Bundled.Find(id);
+        Assert.NotNull(t);
+        Assert.Equal((service, port, health), (t!.Web.Service, t.Web.Port, t.Web.Health));
+        // One container, or one with its database: the web service is the only one, and every image is pinned.
+        Assert.Equal([service], t.Services);
+        Assert.All(t.Images, image => Assert.Null(TemplateCatalog.ImageProblem(image, null)));
+        Assert.Equal(t.Id + ".svg", t.Icon);
     }
 
     // ---- What a file must be ----
@@ -306,6 +384,8 @@ public sealed class TemplateTests
         Assert.All(monitoring, t => Assert.Equal("Monitoring", t.Category));
         Assert.Equal(["uptime-kuma"], catalog.Search("kuma", "Monitoring").Select(t => t.Id));
         Assert.Empty(catalog.Search("kuma", "Media"));
+        // Messaging: the push notification servers and the newsletters, by name whatever their case.
+        Assert.Equal(["gotify", "listmonk", "ntfy"], catalog.Search(null, "Messaging").Select(t => t.Id));
         // The chips: every category in use, in the gallery's order.
         Assert.Equal(catalog.All.Select(t => t.Category).Distinct().Count(), catalog.Categories.Count);
         Assert.Equal(catalog.Categories.OrderBy(c => TemplateCatalog.CategoryOrder.ToList().IndexOf(c)), catalog.Categories);
@@ -451,8 +531,9 @@ public sealed class TemplateTests
         Assert.Equal(TimeSpan.FromMilliseconds(1500), DeployPipeline.GoDuration(System.Text.Json.Nodes.JsonValue.Create("1.5s")));
         Assert.Equal(TimeSpan.FromSeconds(30), DeployPipeline.GoDuration(System.Text.Json.Nodes.JsonValue.Create(30_000_000_000L)));
         Assert.Null(DeployPipeline.GoDuration(System.Text.Json.Nodes.JsonValue.Create("ten minutes")));
-        // Every shipped template that installs itself on its first start says how long that may take.
-        foreach (var id in new[] { "nextcloud", "paperless-ngx", "ghost" })
+        // Every shipped template that installs itself on its first start says how long that may take (Firefly III's image says
+        // it itself).
+        foreach (var id in new[] { "nextcloud", "paperless-ngx", "ghost", "wallabag", "nocodb", "ghostfolio", "umami" })
             Assert.Contains("start_period: ", TemplateCatalog.Bundled.Find(id)!.Compose);
     }
 

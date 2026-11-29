@@ -1,0 +1,46 @@
+id: nocodb
+name: NocoDB
+tagline: Databases that work like a spreadsheet, as a self-hosted Airtable.
+description: >-
+  NocoDB gives your data a spreadsheet you can share: tables with rich field types, grid, gallery, kanban, form and
+  calendar views, filters, automations and a REST API for every table. It can also open an existing Postgres or MySQL
+  database as a spreadsheet. Its own data lives in Postgres.
+category: Productivity
+website: https://nocodb.com
+source: https://github.com/nocodb/nocodb
+license: Sustainable Use License
+icon: nocodb.svg
+icon_source: monogram
+memory: 512
+open_until_setup: true
+web:
+  service: nocodb
+  port: 8080
+  health: /api/v1/health
+secrets:
+  - name: JWT_SECRET
+    length: 48
+databases:
+  - kind: postgres
+    variable: DATABASE_URL
+notes:
+  - The first visit makes the super admin's account.
+compose: |
+  services:
+    nocodb:
+      image: nocodb/nocodb:2026.11.0
+      environment:
+        NC_DB: pg://${DATABASE_URL_HOST}:${DATABASE_URL_PORT}?u=${DATABASE_URL_USER}&p=${DATABASE_URL_PASSWORD}&d=${DATABASE_URL_NAME}
+        NC_AUTH_JWT_SECRET: ${JWT_SECRET}
+        NC_SITE_URL: ${APP_URL}
+        NC_DISABLE_TELE: "true"
+      volumes:
+        - data:/usr/app/data
+      healthcheck:
+        test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/v1/health"]
+        interval: 10s
+        timeout: 5s
+        retries: 6
+        start_period: 3m
+  volumes:
+    data:

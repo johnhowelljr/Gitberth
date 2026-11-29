@@ -26,7 +26,7 @@ demo server, `homelab` at `192.168.50.10`; yours show your own host's name and a
 | [Use a local image](guides/use-a-local-image.md) | An image already on the host, with no pull. |
 | [Paste a docker run or Compose file](guides/paste-docker-run-or-compose.md) | Bring an existing command, service or whole Compose file across as it is. |
 | [Compose apps](guides/compose-apps.md) | A repo's `compose.yaml`, or a pasted one, deployed as one app with all its services. |
-| [App templates](guides/templates.md) | Popular self-hosted apps (Uptime Kuma, Vaultwarden, n8n, Nextcloud…) installed in one click with their database, secrets and domain. |
+| [App templates](guides/templates.md) | About 40 popular self-hosted apps (Uptime Kuma, Vaultwarden, n8n, Nextcloud, Forgejo, Node-RED…) installed in one click with their database, secrets and domain. |
 
 ## Run your apps
 

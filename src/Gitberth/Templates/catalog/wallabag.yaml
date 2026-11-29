@@ -1,0 +1,46 @@
+id: wallabag
+name: wallabag
+tagline: Save web pages to read later, without the clutter, on any device.
+description: >-
+  wallabag saves the articles you want to read later, strips them of ads and clutter, and keeps them readable on the
+  web, on your e-reader and in its phone apps. Tag, annotate and search them; its browser extensions save a page in a
+  click. It needs no database server.
+category: Reading
+website: https://wallabag.org
+source: https://github.com/wallabag/wallabag
+license: MIT
+icon: wallabag.svg
+icon_source: monogram
+memory: 256
+open_until_setup: true
+web:
+  service: wallabag
+  port: 80
+  health: /api/info
+secrets:
+  - name: WALLABAG_SECRET
+    length: 32
+notes:
+  - Sign in as wallabag with the password wallabag, then change the password right away in Config › Password.
+  - Its first start sets up its database, which takes a minute or two.
+compose: |
+  services:
+    wallabag:
+      image: wallabag/wallabag:2.6.19
+      environment:
+        SYMFONY__ENV__DOMAIN_NAME: ${APP_URL}
+        SYMFONY__ENV__SECRET: ${WALLABAG_SECRET}
+        SYMFONY__ENV__SERVER_NAME: wallabag
+        SYMFONY__ENV__FOSUSER_REGISTRATION: "false"
+      volumes:
+        - data:/var/www/wallabag/data
+        - images:/var/www/wallabag/web/assets/images
+      healthcheck:
+        test: ["CMD-SHELL", "curl --fail --silent --user-agent healthcheck http://localhost/api/info || exit 1"]
+        interval: 10s
+        timeout: 5s
+        retries: 6
+        start_period: 3m
+  volumes:
+    data:
+    images:

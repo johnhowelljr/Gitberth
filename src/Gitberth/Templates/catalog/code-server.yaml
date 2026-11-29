@@ -1,0 +1,34 @@
+id: code-server
+name: code-server
+tagline: VS Code in the browser, running on your own server.
+description: >-
+  code-server runs Visual Studio Code on your host and serves it to any browser, so you can code from a laptop, a tablet
+  or someone else's computer with your extensions, settings and terminal always in one place. Your projects live in its
+  home volume.
+category: Development
+website: https://coder.com/docs/code-server
+source: https://github.com/coder/code-server
+license: MIT
+icon: code-server.svg
+icon_source: monogram
+memory: 512
+web:
+  service: code-server
+  port: 8080
+  health: /healthz
+secrets:
+  - name: PASSWORD
+    length: 24
+notes:
+  - Sign in with the password in PASSWORD. Its Environment tab shows it when you click Show.
+  - Its terminal runs inside its container as the user coder. Your projects, settings and extensions stay in its home volume.
+compose: |
+  services:
+    code-server:
+      image: codercom/code-server:4.146.0
+      environment:
+        PASSWORD: ${PASSWORD}
+      volumes:
+        - home:/home/coder
+  volumes:
+    home:

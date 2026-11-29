@@ -1,0 +1,43 @@
+id: docmost
+name: Docmost
+tagline: A wiki and documentation space for teams, edited together in real time.
+description: >-
+  Docmost is a collaborative wiki: write pages together in real time in a rich editor, organize them in spaces with
+  their own permissions, comment, keep each page's history, and draw diagrams right in a page. It keeps its data in
+  Postgres and Redis.
+category: Documents
+website: https://docmost.com
+source: https://github.com/docmost/docmost
+license: AGPL-3.0
+icon: docmost.svg
+icon_source: monogram
+memory: 512
+open_until_setup: true
+web:
+  service: docmost
+  port: 3000
+  health: /api/health
+secrets:
+  - name: APP_SECRET
+    length: 48
+databases:
+  - kind: postgres
+    variable: DATABASE_URL
+  - kind: redis
+    variable: REDIS_URL
+notes:
+  - The first visit sets up your workspace and makes its admin's account.
+compose: |
+  services:
+    docmost:
+      image: docmost/docmost:0.98.0
+      environment:
+        APP_URL: ${APP_URL}
+        APP_SECRET: ${APP_SECRET}
+        DATABASE_URL: ${DATABASE_URL}
+        REDIS_URL: ${REDIS_URL}
+        DISABLE_TELEMETRY: "true"
+      volumes:
+        - storage:/app/data/storage
+  volumes:
+    storage:

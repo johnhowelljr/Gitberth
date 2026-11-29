@@ -1,0 +1,31 @@
+id: kavita
+name: Kavita
+tagline: A reading server for your comics, manga and ebooks.
+description: >-
+  Kavita turns folders of comics, manga, ebooks and PDFs into a library you read in the browser, with series, reading
+  lists, progress that follows you between devices, and OPDS for reader apps. Family members get accounts of their own.
+category: Reading
+website: https://www.kavitareader.com
+source: https://github.com/Kareadita/Kavita
+license: GPL-3.0
+icon: kavita.svg
+icon_source: monogram
+memory: 256
+open_until_setup: true
+web:
+  service: kavita
+  port: 5000
+  health: /api/health
+notes:
+  - The first visit makes the admin account. Then add a library with the folder /library.
+  - Put your books in its library volume from its Files tab. To use a folder of your own instead, change the volume in its Compose file on the Settings tab.
+compose: |
+  services:
+    kavita:
+      image: jvmilazz0/kavita:0.9.1
+      volumes:
+        - config:/kavita/config
+        - library:/library
+  volumes:
+    config:
+    library:
