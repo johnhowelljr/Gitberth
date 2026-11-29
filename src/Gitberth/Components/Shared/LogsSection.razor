@@ -1,0 +1,248 @@
+@using Gitberth.Logs
+@inject LogSettings Logs
+@inject LogStore Store
+@inject LogCollector Collector
+@inject LogShipper Shipper
+@inject IDialogService Dialogs
+@inject ISnackbar Snackbar
+@implements IDisposable
+
+@* Settings › Logs: how long every app's output is kept and how much room it may take (src/Gitberth/Logs), and the
+   destinations a copy goes to, each with how it's doing and a test. *@
+<section class="gb-card gb-sec" id="logs" aria-labelledby="logs-t">
+    <div class="gb-sec-head">
+        <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.Article" /></span>
+        <div style="min-width:0">
+            <div class="gb-h3"><span id="logs-t">Logs</span><Tip Key="logs.settings" /></div>
+            <p>Every app's output, kept through deploys, restarts and recreates, and searchable on its Logs tab. A copy can go to Loki, a syslog server or any URL.</p>
+        </div>
+    </div>
+    <div class="gb-sec-body">
+        @if (Collector.Problem is { } problem)
+        {
+            <Banner Tone="critical" Title="Logs aren't being kept">@problem Gitberth tries again with each new line.</Banner>
+        }
+        <div class="gb-row gb-row--wrap" id="logs-size" style="justify-content:space-between;gap:6px 12px">
+            <span class="gb-label" style="margin:0"><Tip Key="logs.size">Kept now</Tip></span>
+            <span class="gb-help" style="margin:0">@SizeText</span>
+        </div>
+
+        <div class="gb-setrow">
+            <Field Label="Keep logs for" For="logs-days" Tip="logs.keep-days" Help="@($"{LogSettings.MinKeepDays} to {LogSettings.MaxKeepDays} days.")">
+                <label class="gb-input"><input id="logs-days" type="number" min="1" max="365" value="@days" @onchange="e => days = int.TryParse(e.Value?.ToString(), out var n) ? n : days" /><span class="gb-input-suffix">days</span></label>
+            </Field>
+            <Field Label="At most" For="logs-gb" Tip="logs.max-gb" Help="0.1 to 1000 GB. The oldest lines go first.">
+                <label class="gb-input"><input id="logs-gb" type="number" min="0.1" max="1000" step="0.1" value="@GbText(gb)" @onchange="e => gb = double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var g) ? g : gb" /><span class="gb-input-suffix">GB</span></label>
+            </Field>
+            <div style="padding-bottom:22px"><Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveAsync" Busy="saving" Disabled="busy" Tip="logs.save">Save</Btn></div>
+        </div>
+
+        <div class="gb-h3" style="margin-top:6px">Send logs to<Tip Key="logs.send-to" /></div>
+        @if (Logs.Drains.Count == 0)
+        {
+            <EmptyState Small="true" Title="Logs stay on this host" Icon="@Icons.Material.Outlined.CallSplit">Add Grafana Loki, a syslog server or a URL to send a copy of every app's logs there too.</EmptyState>
+        }
+        else
+        {
+            <div class="gb-reglist" role="list" aria-label="Where logs are sent">
+                @foreach (var d in Logs.Drains)
+                {
+                    var health = Shipper.Health(d.Id);
+                    <div class="gb-notirow" role="listitem" @key="d.Id" data-drain="@d.Title">
+                        <span class="gb-notirow-icon"><SvgIcon Icon="@KindIcon(d.Kind)" /></span>
+                        <div style="min-width:0">
+                            <div class="gb-regrow-t">@d.Title</div>
+                            <div class="gb-regrow-s">@DrainText.KindName(d.Kind) · @DrainText.Target(d) · @DrainText.Covered(d)</div>
+                            @if (health is not null && (health.LastSent is not null || health.FailingSince is not null))
+                            {
+                                <div class="gb-regrow-s @(health.FailingSince is null ? "gb-notirow-ok" : "gb-notirow-bad")" data-health="@(health.FailingSince is null ? "ok" : "failing")">@HealthText(health)</div>
+                            }
+                        </div>
+                        <div class="gb-row gb-row--wrap gb-notirow-go">
+                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Send" OnClick="() => TestAsync(d)" Busy="@(testing == d.Id)"
+                                 Disabled="@(testing is not null)" Label="@($"Send a test line to {d.Title}")" Tip="logs.destination.test">Test</Btn>
+                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Edit" OnClick="() => EditAsync(d)" Label="@($"Edit {d.Title}")" Tip="logs.destination.edit">Edit</Btn>
+                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Delete" OnClick="() => RemoveAsync(d)" Label="@($"Remove {d.Title}")" Tip="logs.destination.remove">Remove</Btn>
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+        <div class="gb-row gb-row--wrap">
+            <Btn Kind="@(Logs.Drains.Count == 0 ? BtnKind.Secondary : BtnKind.Ghost)" Icon="@Icons.Material.Outlined.Add" OnClick="() => EditAsync(null)"
+                 Disabled="@(busy || Logs.Drains.Count >= LogSettings.MaxDrains)" Tip="logs.destination.add">Add a destination</Btn>
+        </div>
+        <p class="gb-help">
+            Lines go in batches, about once a second. While a destination doesn't answer, its newest @LogShipper.MaxQueue.ToString("N0", CultureInfo.InvariantCulture) lines wait
+            and Gitberth tries again, less often each time; after 10 minutes it tells you (Settings › Notifications), and again once it works.
+        </p>
+    </div>
+</section>
+
+@code {
+    private int days = LogSettings.DefaultKeepDays;
+    private double gb = LogSettings.DefaultMaxGb;
+    private bool busy, saving;
+    private string? testing;
+    private LogStoreSize? size;
+
+    protected override async Task OnInitializedAsync()
+    {
+        (days, gb) = (Logs.KeepDays, Logs.MaxGb);
+        Logs.Changed += Refresh;
+        Shipper.Changed += Refresh;
+        Collector.Trimmed += Refresh;
+        await ReadSizeAsync();
+    }
+
+    public void Dispose()
+    {
+        Logs.Changed -= Refresh;
+        Shipper.Changed -= Refresh;
+        Collector.Trimmed -= Refresh;
+    }
+
+    private void Refresh() => _ = InvokeAsync(async () =>
+    {
+        await ReadSizeAsync();
+        StateHasChanged();
+    });
+
+    private async Task ReadSizeAsync()
+    {
+        try
+        {
+            size = await Store.SizeAsync();
+        }
+        catch (Exception)
+        {
+            size = null;
+        }
+    }
+
+    private string SizeText
+    {
+        get
+        {
+            if (size is null) return "The log store couldn't be read.";
+            var following = Collector.Following;
+            var who = following == 1 ? "1 container" : $"{following.ToString("N0", CultureInfo.InvariantCulture)} containers";
+            if (size.Lines == 0) return $"Nothing yet. Gitberth follows {who}.";
+            var since = size.Oldest is { } oldest ? $", from {oldest.ToLocalTime().ToString("MMM d, HH:mm", CultureInfo.InvariantCulture)} on" : "";
+            return $"{Bytes(size.UsedBytes)} of {LogSettings.Gb(Logs.MaxGb)}{since}: about {size.Lines.ToString("N0", CultureInfo.InvariantCulture)} lines. Gitberth follows {who}.";
+        }
+    }
+
+    internal static string Bytes(long bytes) => bytes switch
+    {
+        >= 1L << 30 => $"{(bytes / (double)(1L << 30)).ToString("0.0", CultureInfo.InvariantCulture)} GB",
+        >= 1L << 20 => $"{(bytes / (double)(1L << 20)).ToString("0", CultureInfo.InvariantCulture)} MB",
+        _ => $"{Math.Max(1, bytes / 1024).ToString(CultureInfo.InvariantCulture)} KB",
+    };
+
+    private static string GbText(double value) => value.ToString("0.#", CultureInfo.InvariantCulture);
+
+    private static string KindIcon(DrainKind kind) => kind switch
+    {
+        DrainKind.Loki => Icons.Material.Outlined.Insights,
+        DrainKind.Syslog => Icons.Material.Outlined.Dns,
+        _ => Icons.Material.Outlined.Webhook,
+    };
+
+    private static string HealthText(DrainHealth h)
+    {
+        var now = DateTime.UtcNow;
+        var waiting = h.Waiting > 0 ? $" {h.Waiting.ToString("N0", CultureInfo.InvariantCulture)} waiting." : "";
+        var dropped = h.Dropped > 0 ? $" {h.Dropped.ToString("N0", CultureInfo.InvariantCulture)} dropped since Gitberth started." : "";
+        if (h.FailingSince is { } since)
+            return $"Failing for {Ago(now - since)}: {h.Error?.TrimEnd('.')}.{waiting}{dropped}";
+        return $"Sent {h.Sent.ToString("N0", CultureInfo.InvariantCulture)} lines, the last {Ago(now - (h.LastSent ?? now))} ago.{waiting}{dropped}";
+    }
+
+    private static string Ago(TimeSpan t) => t.TotalSeconds < 60 ? $"{Math.Max(1, (int)t.TotalSeconds)} s"
+        : t.TotalMinutes < 60 ? $"{(int)t.TotalMinutes} min"
+        : t.TotalHours < 24 ? $"{(int)t.TotalHours} h"
+        : $"{(int)t.TotalDays} d";
+
+    private async Task SaveAsync()
+    {
+        if (LogSettings.RetentionProblem(days, Math.Round(gb, 1)) is { } problem)
+        {
+            Snackbar.Add(problem, Severity.Warning);
+            return;
+        }
+        saving = busy = true;
+        try
+        {
+            await Logs.SaveRetentionAsync(days, gb);
+            // What the new limits take away goes now, not at the next trim.
+            var trim = await Collector.TrimNowAsync();
+            var gone = trim.Removed > 0 ? $" {trim.Removed.ToString("N0", CultureInfo.InvariantCulture)} older lines went." : "";
+            Snackbar.Add($"Saved: logs are kept {LogSettings.Days(Logs.KeepDays)}, in at most {LogSettings.Gb(Logs.MaxGb)}.{gone}", Severity.Success);
+            (days, gb) = (Logs.KeepDays, Logs.MaxGb);
+            await ReadSizeAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Couldn't save it: {ex.Message.TrimEnd('.')}.", Severity.Error);
+        }
+        finally
+        {
+            saving = busy = false;
+        }
+    }
+
+    private async Task EditAsync(LogDrain? current)
+    {
+        var dialog = await Dialogs.ShowAsync<LogDrainDialog>(null, new DialogParameters<LogDrainDialog> { { d => d.Current, current } },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not LogDrain drain) return;
+        busy = true;
+        try
+        {
+            await Logs.SaveDrainAsync(drain);
+            if (current is not null)
+            {
+                Snackbar.Add($"Saved {drain.Title}.", Severity.Success);
+                return;
+            }
+            testing = drain.Id;
+            StateHasChanged();
+            var problem = await Shipper.TestAsync(drain);
+            Snackbar.Add(problem is null ? $"Added {drain.Title}: a test line went there, and every new line goes there too." : $"Added {drain.Title}, but the test line didn't go: {problem}",
+                problem is null ? Severity.Success : Severity.Warning);
+        }
+        catch (ArgumentException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+            testing = null;
+        }
+    }
+
+    private async Task TestAsync(LogDrain drain)
+    {
+        testing = drain.Id;
+        try
+        {
+            var problem = await Shipper.TestAsync(drain);
+            Snackbar.Add(problem is null ? $"A test line went to {drain.Title}." : $"The test line didn't go: {problem}", problem is null ? Severity.Success : Severity.Error);
+        }
+        finally
+        {
+            testing = null;
+        }
+    }
+
+    private async Task RemoveAsync(LogDrain drain)
+    {
+        if (await Dialogs.ShowMessageBoxAsync($"Stop sending logs to {drain.Title}?", "Gitberth stops sending it a copy of the logs, and forgets its address, password or token. The logs kept here stay.",
+                yesText: "Stop sending", cancelText: "Cancel") != true) return;
+        await Logs.RemoveDrainAsync(drain.Id);
+        Snackbar.Add($"Logs aren't sent to {drain.Title} any more.", Severity.Info);
+    }
+}

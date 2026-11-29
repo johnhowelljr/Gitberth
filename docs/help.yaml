@@ -39,6 +39,7 @@ sections:
   - title: Watch your apps
     pages:
       - guides/health-and-monitoring
+      - guides/logs
       - guides/uptime-and-status-page
       - guides/notifications
       - guides/audit-log
@@ -102,7 +103,7 @@ routes:
   - route: /apps/*/settings
     page: reference/app-settings#settings-tab
   - route: /apps/*/logs
-    page: guides/manage-apps#the-tabs
+    page: guides/logs
   - route: /apps/*/terminal
     page: guides/terminal-and-files#the-terminal
   - route: /apps/*/files

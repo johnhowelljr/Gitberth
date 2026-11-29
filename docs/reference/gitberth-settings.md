@@ -89,6 +89,8 @@ The events are switches under **Tell me when**. With no destination the section 
 | **A new version is out** | A new version of Gitberth (see [Updates](#updates)), or a newer image of an app set to **Tell me**: once for each; and how an update of Gitberth itself ended. | On |
 | **An app's CPU or memory stays high** | Above the line of [Health alerts](#health-alerts) (or the app's own) for its minutes, and once it's back under. | On |
 | **Gitberth restarts an unhealthy app** | Each restart of an app Docker says is unhealthy, and once more if Gitberth stops trying after 3 in an hour (see [Keep apps running](#keep-apps-running)). | On |
+| **A scheduled command fails** | A run of an app's scheduled command ends with an error or runs too long, and once one passes again. | On |
+| **Sending logs fails** | A destination of [Logs](#logs) hasn't taken the lines for 10 minutes, and once it works again. | On |
 | **Previews too** | Deploys of previews as well. | Off |
 
 Each destination's row shows where it goes without its secret (`https://discord.com/…`), and how its last message went: **Sent 2 min ago** or **Failed 2 min ago** with the reason. An app's own **Notifications** switch (its Settings tab, **General**) leaves it out; the line under the switches counts the apps left out.
@@ -197,6 +199,30 @@ stopped, in Gitberth or with `docker stop`, stays stopped. See
 
 Every change of the switches is recorded in the audit log.
 
+## Logs
+
+Every container's output (stdout and stderr), kept by app through its deploys, restarts and recreates, and searchable on
+its **Logs** tab under **History**. A copy can go to Grafana Loki, a syslog server or any URL. See
+[App logs](../guides/logs.md).
+
+| Field or button | What it does | Default |
+|---|---|---|
+| **Kept now** | What the logs take, from which time on, about how many lines, and how many containers Gitberth follows. | |
+| **Keep logs for** | Lines older than this go, oldest first, every 10 minutes. 1 to 365 days. | 14 days |
+| **At most** | The most room the logs may take, 0.1 to 1000 GB. Past it, the oldest lines go until they take about 85% of it; while Docker's disk is low, three quarters of it, and half when it's almost full. | 2 GB |
+| **Save** | Saves both and trims the logs to them at once. | |
+| **Add a destination** | Opens a dialog for one place a copy goes: **Loki** (its push URL, and **None**, **User and password** or **Token** to sign in), **Syslog** (server, port, and **UDP**, **TCP** or **TLS**) or **HTTP** (a URL, and a bearer token if it wants one), for **Every app** or **Chosen apps**. **Add and send a test** saves it encrypted and sends a test line. Up to 10. | None |
+| **Test** | Sends a test line to that destination now. | |
+| **Edit** | The same dialog. A password or token left empty keeps the saved one; saved ones are never shown again. | |
+| **Remove** | Asks first, then stops sending there and forgets its secrets. The logs kept here stay. | |
+
+Each destination's row says where it goes (without its secrets) and which apps, and how it's doing: **Sent 12,345 lines,
+the last 2 s ago**, or **Failing for 3 min** with the reason and how many lines wait. While one fails, its newest 20,000
+lines wait and Gitberth tries again, at most a minute apart; after 10 minutes, **Sending logs fails** in
+[Notifications](#notifications) tells you. A backup takes the logs only when **App logs** is ticked (see
+[Save and restore](#save-and-restore)). Every change is recorded in the audit log, without addresses' secrets,
+passwords or tokens.
+
 ## Health alerts
 
 A notification, an entry in the app's Activity, and a banner on the dashboard when an app's CPU or memory stays high, and again once it's back under. See [Health alerts](../guides/health-and-monitoring.md#health-alerts).
@@ -268,6 +294,7 @@ Docker's disk: how full it is, what takes the room, and what Gitberth cleans up 
 | **Build cache** | How much room Docker's build cache takes on the host, such as **1.2 GB on this host**, and how much of it no build used for the days below: what the next cleanup removes. The cache keeps each step of every app's builds, so a step whose files didn't change isn't run again and builds are quick. Once a Railpack build has run, a line under it says what [Railpack's builds](railpack.md#which-builder-runs-it) take in their own cache: **Railpack's builds (gitberth-buildkit): 1.2 GB**. | |
 | **Clear build cache** | Asks first, then deletes all of the build cache, Railpack's too: gitberth-buildkit and its volume go, and the next Railpack build makes them again. Nothing that runs changes, but the next build of each app runs every step again, so it takes longer. Afterwards Gitberth says how much it freed, like **Cleared the build cache: 3.4 GB freed, Railpack's own cache included. The next builds take longer, since every step runs again.** While a build or a cleanup runs, it's refused, and says which: clear it once that's done. To build one app without the cache instead, use **Deploy without the build cache**; see [Deploys and rollbacks](../guides/deploys-and-rollbacks.md#without-the-build-cache). | |
 | **Images** | What every image on the host takes, each layer counted once. Not shown on Docker engines older than 23 (API 1.42). | |
+| **App logs** | What the apps' kept logs take (`logs.db` in Gitberth's data folder), and a link to [Logs](#logs), which sets how much they may. While the disk is getting low they're trimmed harder. | |
 | **Clean up by itself** | Once a day Gitberth removes the build cache no build used for the days below, keeps the cache under a tenth of the disk (2 to 20 GB), removes the untagged images of its own old builds and the images of deleted apps it was asked to remove, and each app's images beyond the ones it keeps for **Roll back**. When the disk is getting low it also removes the build cache no build used for a day; when it's almost full, all the build cache no build is using. It never removes an image an app runs, names, rolls back to or a container uses, nor anything a build uses: it holds builds off while it runs, and a deploy that gets to its build waits for it. A cleanup Docker fails or refuses is tried again a few minutes later. Railpack's cache too: while gitberth-buildkit runs, the cleanup removes what no Railpack build used for the days below, and once no app uses Railpack, it removes gitberth-buildkit and its volume. Off, it only warns. | On |
 | **Keep unused build cache for** | How many days the build cache a build hasn't used is kept, 1 to 90. **Save** saves it. | 7 days |
 | **Last cleanup** | When the disk was last cleaned up and by whom, what it freed, and what was free after it, like **Today 04:12, by Gitberth: 2.1 GB freed (build cache 2.0 GB, 3 images). 41.2 GB free after.** | |
@@ -324,7 +351,7 @@ Under **Save a backup**:
 
 | Field or button | What it does | Default |
 |---|---|---|
-| The list | Everything that can be saved, each with its size on this host (**measuring…** while Docker measures a volume): **Gitberth's data** (always saved), each app with its volumes and databases under it, database servers (dumped while they serve), other containers such as cloudflared, and images only this host has. Unticking an app unticks what's under it; ticking a volume ticks its app. The line under it sums up what's chosen, like **6 items chosen: about 1.2 GB before compression.** | Everything ticked but caches and samples |
+| The list | Everything that can be saved, each with its size on this host (**measuring…** while Docker measures a volume): **Gitberth's data** (always saved, with **App logs** under it, left out unless ticked: see [Logs](#logs)), each app with its volumes and databases under it, database servers (dumped while they serve), other containers such as cloudflared, and images only this host has. Unticking an app unticks what's under it; ticking a volume ticks its app. The line under it sums up what's chosen, like **6 items chosen: about 1.2 GB before compression.** | Everything ticked but caches and samples |
 | **Stop everything while saving** | Stops every running container (Gitberth aside) for the whole save, then starts exactly those again: one moment for all of them, at the cost of downtime. The list is written down first, so a restart of Gitberth in the middle still starts them again. Off, databases are dumped while they serve, and a container is paused only while its own volume is copied. | Off |
 | **Passphrase** and **Passphrase again** | The passphrase the file is encrypted with, twice: at least 12 characters. Gitberth never keeps it: without it, the file can't be opened. | |
 | **Save backup** | The browser downloads `gitberth-backup-<date>.gbak` while Gitberth makes it. The line under it says what's being saved and how much is written, then **Saved 6 items: 1.1 GB, compressed and encrypted.**, or **The save failed: …** with why. | |

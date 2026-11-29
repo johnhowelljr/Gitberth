@@ -25,6 +25,8 @@ public sealed class NotificationSettings(SettingsService settings, Audit.AuditLo
         NotifyEvent.BackupFailed, NotifyEvent.UpdateAvailable, NotifyEvent.HighCpu, NotifyEvent.UnhealthyRestarted,
         // [builder B, B2]
         NotifyEvent.JobFailed,
+        // [builder B, logs that last]
+        NotifyEvent.LogDrainFailed,
     ];
 
     /// <summary>
@@ -40,6 +42,8 @@ public sealed class NotificationSettings(SettingsService settings, Audit.AuditLo
         NotifyEvent.BackupFailed, NotifyEvent.UpdateAvailable, NotifyEvent.HighCpu, NotifyEvent.UnhealthyRestarted,
         // [builder B, B2]
         NotifyEvent.JobFailed,
+        // [builder B, logs that last]
+        NotifyEvent.LogDrainFailed,
     ];
 
     /// <summary>
@@ -79,6 +83,8 @@ public sealed class NotificationSettings(SettingsService settings, Audit.AuditLo
         NotifyEvent.HighMemory or NotifyEvent.ResourcesOk => _events.Contains(NotifyEvent.HighCpu),
         // [builder B, B2]
         NotifyEvent.JobOk => _events.Contains(NotifyEvent.JobFailed),
+        // [builder B, logs that last]
+        NotifyEvent.LogDrainOk => _events.Contains(NotifyEvent.LogDrainFailed),
         _ => _events.Contains(e),
     };
 
@@ -169,6 +175,8 @@ public sealed class NotificationSettings(SettingsService settings, Audit.AuditLo
         NotifyEvent.UnhealthyRestarted => "Gitberth restarts an unhealthy app",
         // [builder B, B2]
         NotifyEvent.JobFailed => "a scheduled command fails",
+        // [builder B, logs that last]
+        NotifyEvent.LogDrainFailed => "sending logs fails",
         _ => throw new ArgumentException($"{e} isn't chosen in Settings.", nameof(e)),
     };
 

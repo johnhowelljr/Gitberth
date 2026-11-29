@@ -1,0 +1,315 @@
+# Tips for logs that last (builder B): an app's Logs tab, Live and History (Components/Shared/AppLogs.razor,
+# LogHistory.razor), Settings › Logs and its destinations (LogsSection.razor, LogDrainDialog.razor), the row in
+# Settings › Disk (LogStoreRow.razor) and the switch in Settings › Notifications. See Help/TipCatalog.cs.
+
+logs.live:
+  title: Live
+  text: >-
+    The container's output as it writes it, straight from Docker: the last lines, then each new one. It starts again
+    with each new container, so a deploy or a recreate begins a new log here.
+  more: guides/logs#live-and-history
+
+logs.history:
+  title: History
+  text: >-
+    What Gitberth kept of this app's output, across its deploys, restarts and recreates, for as long as Settings › Logs
+    says. Pick a time range, search for words, and download what you found.
+  more: guides/logs#live-and-history
+
+logs.range.hour:
+  title: Last hour
+  text: >-
+    The lines of the last 60 minutes.
+  more: guides/logs#find-a-line
+
+logs.range.day:
+  title: Last day
+  text: >-
+    The lines of the last 24 hours. The newest show first; Load older lines goes further back.
+  more: guides/logs#find-a-line
+
+logs.range.week:
+  title: 7 days
+  text: >-
+    The lines of the last 7 days, as far as Settings › Logs keeps them.
+  more: guides/logs#find-a-line
+
+logs.range.custom:
+  title: Custom range
+  text: >-
+    The lines between two times you pick, in Gitberth's time zone, the one the lines' times are shown in.
+  more: guides/logs#find-a-line
+
+logs.search:
+  title: Search
+  text: >-
+    Lines that have every word you type, in any order, and each "quoted phrase" as it's written. A word ending in *
+    matches any word it starts, like `conn*`. Case doesn't count, and punctuation only separates words.
+  example: 'timeout "connection refused" db*'
+  more: guides/logs#find-a-line
+
+logs.streams.all:
+  title: Both streams
+  text: >-
+    What the app wrote to stdout and to stderr, in the order it wrote them. Lines from stderr have a red edge.
+  more: guides/logs#find-a-line
+
+logs.streams.stdout:
+  title: stdout
+  text: >-
+    Only what the app wrote to its standard output. The markers where a version started still show.
+  more: guides/logs#find-a-line
+
+logs.streams.stderr:
+  title: stderr
+  text: >-
+    Only what the app wrote to its standard error, where most programs write their errors and warnings.
+  more: guides/logs#find-a-line
+
+logs.load-older:
+  title: Load older lines
+  text: >-
+    The 500 lines before the oldest one shown, in the same range and search. The page holds up to 5,000; Download has
+    them all.
+  more: guides/logs#find-a-line
+
+logs.download:
+  title: Download
+  text: >-
+    Every line of this range and search as a text file, oldest first: each with its time in UTC, its stream and its
+    text, however many there are.
+  more: guides/logs#download
+
+logs.settings:
+  title: Logs
+  text: >-
+    Gitberth keeps every container's output, by app, so it lasts through deploys, restarts and recreates. Choose how
+    long and how much here, and where a copy goes too.
+  more: guides/logs
+
+logs.size:
+  title: Kept now
+  text: >-
+    How much the kept logs take on Docker's disk now, from which time on, and how many containers Gitberth follows.
+  more: guides/logs#how-long-and-how-much
+
+logs.keep-days:
+  title: Keep logs for
+  text: >-
+    Lines older than this go, the oldest first, every 10 minutes and as soon as you save.
+  default: 14 days
+  more: guides/logs#how-long-and-how-much
+
+logs.max-gb:
+  title: At most
+  text: >-
+    The most room the kept logs may take. Past it, the oldest lines go until they take a little less. While Docker's
+    disk is getting low, Gitberth keeps them to three quarters of it, and to half when it's almost full.
+  default: 2 GB
+  more: guides/logs#how-long-and-how-much
+
+logs.save:
+  title: Save
+  text: >-
+    Saves how long and how much, and trims the logs to it at once.
+  more: guides/logs#how-long-and-how-much
+
+logs.send-to:
+  title: Send logs to
+  text: >-
+    Places Gitberth sends a copy of every kept line to, as it comes: Grafana Loki, a syslog server or any URL that takes
+    JSON. Each covers every app or the ones you choose.
+  more: guides/logs#send-logs-elsewhere
+
+logs.destination.add:
+  title: Add a destination
+  text: >-
+    Adds Loki, a syslog server or a URL, and sends it a test line. From then on every new line of the apps it covers
+    goes there too; older lines don't.
+  more: guides/logs#send-logs-elsewhere
+
+logs.destination.test:
+  title: Test
+  text: >-
+    Sends one test line there now, from the app gitberth, and says whether it was taken.
+  more: guides/logs#when-a-destination-fails
+
+logs.destination.edit:
+  title: Edit
+  text: >-
+    Changes its name, address, sign-in or apps. Lines waiting for it keep their place in its queue.
+  more: guides/logs#send-logs-elsewhere
+
+logs.destination.remove:
+  title: Remove
+  text: >-
+    Stops sending it logs, after asking, and forgets its address, password or token. The lines kept here stay.
+  more: guides/logs#send-logs-elsewhere
+
+logs.destination.kind:
+  title: Destination
+  text: >-
+    Where the copy goes: Grafana Loki's push API, a syslog server (RFC 5424), or any URL that takes a JSON POST.
+  more: guides/logs#send-logs-elsewhere
+
+logs.destination.kind.loki:
+  title: Loki
+  text: >-
+    Grafana Loki, yours or Grafana Cloud's: each line goes with the labels app, container and stream.
+  more: guides/logs#loki
+
+logs.destination.kind.syslog:
+  title: Syslog
+  text: >-
+    A syslog server such as rsyslog or syslog-ng, or a log tool that takes syslog: RFC 5424 messages over UDP, TCP or
+    TLS.
+  more: guides/logs#syslog
+
+logs.destination.kind.http:
+  title: HTTP
+  text: >-
+    Any URL that takes JSON: Gitberth POSTs the lines in batches, as an array of time, app, container, stream and line.
+  more: guides/logs#any-url
+
+logs.destination.name:
+  title: Name
+  text: >-
+    What the list calls it, like Grafana or NAS syslog. Optional: its kind's name when empty.
+  more: guides/logs#send-logs-elsewhere
+
+logs.destination.url.loki:
+  title: Push URL
+  text: >-
+    Loki's push API, like http://loki:3100/loki/api/v1/push. Give only the server and Gitberth adds the path.
+  example: http://192.168.1.20:3100/loki/api/v1/push
+  more: guides/logs#loki
+
+logs.destination.url.http:
+  title: URL
+  text: >-
+    Where the batches are POSTed, as JSON. Gitberth follows no redirect, so give the URL that answers.
+  more: guides/logs#any-url
+
+logs.destination.auth:
+  title: Sign-in
+  text: >-
+    How Gitberth signs in to Loki: not at all (a Loki on your network), with a user name and password (Grafana Cloud's
+    user and an access token), or with a bearer token.
+  more: guides/logs#loki
+
+logs.destination.auth.none:
+  title: No sign-in
+  text: >-
+    For a Loki that takes anyone's lines, as one of your own on your network usually does.
+  more: guides/logs#loki
+
+logs.destination.auth.basic:
+  title: User and password
+  text: >-
+    Basic sign-in, sent with each batch. For Grafana Cloud, the user is your Loki's number and the password an access
+    token.
+  more: guides/logs#loki
+
+logs.destination.auth.bearer:
+  title: Token
+  text: >-
+    A bearer token, sent as Authorization: Bearer with each batch, for a Loki behind a proxy that asks for one.
+  more: guides/logs#loki
+
+logs.destination.user:
+  title: User name
+  text: >-
+    The user name Loki takes. Grafana Cloud's is your Loki's number, on its Details page.
+  more: guides/logs#loki
+
+logs.destination.password:
+  title: Password
+  text: >-
+    The password or access token for that user, kept encrypted. Never shown again: leave it empty to keep the saved one.
+  more: guides/logs#loki
+
+logs.destination.token:
+  title: Bearer token
+  text: >-
+    Sent as Authorization: Bearer with each batch, and kept encrypted. Never shown again: leave it empty to keep the
+    saved one.
+  more: guides/logs#any-url
+
+logs.destination.host:
+  title: Server
+  text: >-
+    The syslog server's name or address, without udp:// or a port.
+  example: 192.168.1.20
+  more: guides/logs#syslog
+
+logs.destination.port:
+  title: Port
+  text: >-
+    The port it listens on: 514 for UDP and TCP, 6514 for TLS, unless yours says otherwise.
+  default: '514'
+  more: guides/logs#syslog
+
+logs.destination.transport:
+  title: Over
+  text: >-
+    How messages travel: UDP, each one a datagram; TCP, on one connection, each message after its length; or TLS, the
+    same encrypted, with the server's certificate checked.
+  more: guides/logs#syslog
+
+logs.destination.transport.udp:
+  title: UDP
+  text: >-
+    One datagram per line, up to 8 KB each. Nothing confirms it arrived, so a server that's down loses lines.
+  more: guides/logs#syslog
+
+logs.destination.transport.tcp:
+  title: TCP
+  text: >-
+    One connection, kept open; each message goes after its length in bytes (RFC 6587). A server that's down is tried
+    again, so nothing is lost while the queue lasts.
+  more: guides/logs#syslog
+
+logs.destination.transport.tls:
+  title: TLS
+  text: >-
+    TCP, encrypted (RFC 5425). The server's certificate has to be one this host trusts.
+  more: guides/logs#syslog
+
+logs.destination.apps:
+  title: Apps
+  text: >-
+    Whose lines go there: every app's and every container's, or only the apps you tick. A Compose app's services and an
+    app's own Redis come with it.
+  more: guides/logs#which-apps
+
+logs.destination.apps.all:
+  title: Every app
+  text: >-
+    Every container's lines, apps you add later too, and Gitberth's own.
+  more: guides/logs#which-apps
+
+logs.destination.apps.chosen:
+  title: Chosen apps
+  text: >-
+    Only the lines of the apps you tick. An app's previews are apps of their own: tick them too to send theirs.
+  more: guides/logs#which-apps
+
+logs.destination.save:
+  title: Save
+  text: >-
+    Saves the destination. A new one gets a test line at once; from then on every new line it covers goes there.
+  more: guides/logs#send-logs-elsewhere
+
+logs.disk:
+  title: App logs
+  text: >-
+    What the kept logs take of Docker's disk. They're trimmed to Settings › Logs' size, and harder while the disk is
+    getting low.
+  more: guides/logs#how-long-and-how-much
+
+logs.notify:
+  title: Sending logs fails
+  text: >-
+    A destination of Settings › Logs hasn't taken the lines for 10 minutes: once, and again when it works again, with how
+    many lines couldn't wait.
+  more: guides/logs#when-a-destination-fails

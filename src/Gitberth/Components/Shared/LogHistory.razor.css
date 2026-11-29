@@ -1,0 +1,111 @@
+/* An app's Logs tab › History (LogHistory.razor): the bar of filters above the log, the markers, stderr and search hits. */
+
+.gb-lh {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.gb-lh-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+}
+
+.gb-lh-custom {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+    .gb-lh-custom .gb-input {
+        width: auto;
+        min-width: 0;
+        padding-top: 5px;
+        padding-bottom: 5px;
+    }
+
+.gb-lh-search {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 1 1 220px;
+    max-width: 380px;
+    min-width: 180px;
+    color: var(--gb-text-3);
+}
+
+    .gb-lh-search ::deep svg,
+    .gb-lh-search > svg {
+        position: absolute;
+        left: 9px;
+        width: 16px;
+        height: 16px;
+        pointer-events: none;
+    }
+
+    .gb-lh-search .gb-input {
+        width: 100%;
+        padding-left: 30px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+    }
+
+/* Older lines' button: the browser keeps the lines in view when older ones arrive above them (scroll anchoring). */
+.gb-lh-more {
+    display: flex;
+    justify-content: center;
+    padding: 2px 14px 8px;
+    overflow-anchor: none;
+    font-family: var(--gb-sans, inherit);
+}
+
+.gb-lh-stream {
+    flex: 0 0 auto;
+    width: 2.6em;
+    padding-right: 10px;
+    color: #3d4654;
+    user-select: none;
+}
+
+.gb-lh-err .gb-lh-stream {
+    color: #c9645c;
+}
+
+.gb-lh-err {
+    box-shadow: inset 2px 0 0 rgba(248, 81, 73, .55);
+}
+
+/* Where a version started, a container started again, or lines were skipped: a rule across the log. */
+.gb-lh-mark {
+    margin: 6px 0;
+    padding-top: 2px;
+    padding-bottom: 2px;
+    color: #e6edf3;
+    background: rgba(76, 141, 255, .08);
+    border-top: 1px solid rgba(76, 141, 255, .22);
+    border-bottom: 1px solid rgba(76, 141, 255, .22);
+}
+
+    .gb-lh-mark .gb-ln-text::before {
+        content: "▸ ";
+        color: var(--gb-primary);
+    }
+
+    .gb-lh-mark[data-mark="note"] {
+        color: #c9d1d9;
+        background: rgba(210, 153, 34, .07);
+        border-color: rgba(210, 153, 34, .2);
+    }
+
+        .gb-lh-mark[data-mark="note"] .gb-ln-text::before {
+            color: #d29922;
+        }
+
+.gb-lh-hit {
+    color: inherit;
+    background: rgba(227, 179, 65, .32);
+    border-radius: 3px;
+    padding: 0 1px;
+}

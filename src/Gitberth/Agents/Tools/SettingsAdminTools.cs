@@ -40,6 +40,8 @@ public sealed class SettingsAdminTools(NotificationSettings notifications, Setti
         [Description("When Gitberth restarts an app Docker says is unhealthy (and when it stops trying).")] bool? unhealthy_restarted = null,
         // [builder B, B2]
         [Description("When a scheduled command fails (and passes again).")] bool? job_failed = null,
+        // [builder B, logs that last]
+        [Description("When sending logs to a destination of Settings › Logs fails for 10 minutes (and works again).")] bool? logs_failed = null,
         [Description("About previews' deploys too.")] bool? previews = null,
         CancellationToken ct = default)
     {
@@ -52,6 +54,8 @@ public sealed class SettingsAdminTools(NotificationSettings notifications, Setti
             (NotifyEvent.HighCpu, high_usage), (NotifyEvent.UnhealthyRestarted, unhealthy_restarted),
             // [builder B, B2]
             (NotifyEvent.JobFailed, job_failed),
+            // [builder B, logs that last]
+            (NotifyEvent.LogDrainFailed, logs_failed),
         };
         if (wanted.All(w => w.On is null) && previews is null) throw new ToolError("Say what to turn on or off: get_settings shows what's sent now.");
         foreach (var (e, on) in wanted)

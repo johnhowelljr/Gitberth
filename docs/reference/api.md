@@ -605,6 +605,7 @@ Access: **Admin** · idempotent
 | `high_usage` | boolean | no | When an app's CPU or memory stays above its health alert's line (and is back under it). |
 | `unhealthy_restarted` | boolean | no | When Gitberth restarts an app Docker says is unhealthy (and when it stops trying). |
 | `job_failed` | boolean | no | When a scheduled command fails (and passes again). |
+| `logs_failed` | boolean | no | When sending logs to a destination of Settings › Logs fails for 10 minutes (and works again). |
 | `previews` | boolean | no | About previews' deploys too. |
 
 ### `set_update_settings`

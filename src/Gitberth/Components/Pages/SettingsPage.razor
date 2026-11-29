@@ -384,6 +384,9 @@
 
         <KeepRunningSection />
 
+        @* [builder B, logs that last] *@
+        <LogsSection />
+
         <section class="gb-card gb-sec" id="network" aria-labelledby="network-t">
             @Head("network-t", Icons.Material.Outlined.Lan, "Network", "How devices on your LAN reach containers.", TocTip("network"))
             <div class="gb-sec-body">
@@ -600,6 +603,8 @@
         ("uptime", "Uptime and status page", Icons.Material.Outlined.MonitorHeart, Tip: "settings.uptime"),
         ("health-alerts", "Health alerts", Icons.Material.Outlined.NotificationImportant, Tip: "settings.health-alerts"),
         ("keep", "Keep apps running", Icons.Material.Outlined.Autorenew, Tip: "settings.keep"),
+        // [builder B, logs that last]
+        ("logs", "Logs", Icons.Material.Outlined.Article, Tip: "logs.settings"),
         ("network", "Network", Icons.Material.Outlined.Lan, Tip: "settings.network"),
         ("own-lan", "Own LAN addresses", Icons.Material.Outlined.Router, Tip: "settings.own-lan"),
         ("deploys", "Deploys", Icons.Material.Outlined.RocketLaunch, Tip: "settings.deploys"),

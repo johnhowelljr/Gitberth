@@ -270,6 +270,17 @@ builder.Services.AddSingleton<Gitberth.Workbench.TerminalSessions>();
 builder.Services.AddSingleton<Gitberth.Workbench.AppFiles>();
 builder.Services.AddSingleton<Gitberth.Workbench.ConfigFiles>();
 // ---- end of builder B's registrations.
+// ---- [builder B, logs that last] Every container's output kept by app (/data/logs.db), an app's Logs tab › History,
+// Settings › Logs, and copies sent to Loki, syslog or any URL. Destinations' answers are never followed elsewhere.
+builder.Services.AddHttpClient(Gitberth.Logs.LogShipper.ClientName, c => c.Timeout = TimeSpan.FromSeconds(15))
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+builder.Services.AddSingleton<Gitberth.Logs.LogStore>();
+builder.Services.AddSingleton<Gitberth.Logs.LogSettings>();
+builder.Services.AddSingleton<Gitberth.Logs.LogShipper>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Gitberth.Logs.LogShipper>());
+builder.Services.AddSingleton<Gitberth.Logs.LogCollector>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Gitberth.Logs.LogCollector>());
+// ---- end of logs that last.
 // Deploy hooks (1.2): secret URLs that build a Git app again or update an image app, for a CMS, a scheduled job or CI.
 builder.Services.AddSingleton<DeployHooks>();
 builder.Services.AddSingleton<DeployHookEndpoint>();
@@ -376,6 +387,7 @@ await app.Services.GetRequiredService<ContainerTitles>().LoadAsync();
 await app.Services.GetRequiredService<RestartSchedules>().LoadAsync();
 await app.Services.GetRequiredService<NotificationSettings>().LoadAsync();
 await app.Services.GetRequiredService<Gitberth.Audit.AuditSettings>().LoadAsync();
+await app.Services.GetRequiredService<Gitberth.Logs.LogSettings>().LoadAsync();  // [builder B, logs that last]
 
 // The docs and the tips are part of the build: what's wrong with them stops a developer's Gitberth at once (the unit tests
 // hold them to the same), and a release says it in the log and shows what it can.
@@ -473,6 +485,8 @@ UploadEndpoints.Map(app);
 Gitberth.Workbench.TerminalEndpoint.Map(app);
 Gitberth.Workbench.FileEndpoints.Map(app);
 // ---- end of builder B's endpoints.
+// [builder B, logs that last] An app's History as text, as it's filtered (signed in only).
+Gitberth.Logs.LogEndpoints.Map(app);
 // The help's pictures and the tips' catalog (signed in only).
 Gitberth.Help.HelpEndpoints.Map(app);
 

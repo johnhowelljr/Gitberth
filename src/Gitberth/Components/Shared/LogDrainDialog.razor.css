@@ -1,0 +1,11 @@
+/* The apps a log destination covers (LogDrainDialog.razor): a short list that scrolls. */
+.gb-drain-apps {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 6px 14px;
+    max-height: 220px;
+    overflow: auto;
+    padding: 10px 12px;
+    border: 1px solid var(--gb-border);
+    border-radius: 10px;
+}

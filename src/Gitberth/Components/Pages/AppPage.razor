@@ -109,7 +109,8 @@ else
                          Value="LogService" ValueChanged="ShowServiceLog" Label="Service" />
                 </div>
             }
-            <ContainerLogs @key="LogContainer" ContainerName="@LogContainer" />
+            @* [builder B, logs that last] Live and History. *@
+            <AppLogs @key="LogContainer" View="view" ContainerName="@LogContainer" Service="@(view.Row?.IsCompose == true ? LogService : null)" />
             break;
         case "activity":
             <AppActivityTab View="view" Changed="ReloadAsync" />

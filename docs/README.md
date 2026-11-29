@@ -54,6 +54,7 @@ demo server, `homelab` at `192.168.50.10`; yours show your own host's name and a
 | | |
 |---|---|
 | [Health and monitoring](guides/health-and-monitoring.md) | The Health page, CPU and memory charts, and health checks. |
+| [App logs](guides/logs.md) | Every app's output kept through deploys and restarts, searched and downloaded, and sent to Loki, syslog or a URL. |
 | [Uptime checks, the status page and the down page](guides/uptime-and-status-page.md) | Each app checked from outside, a public status page, and a clean page while an app can't be served. |
 | [Notifications](guides/notifications.md) | A message by email, Discord, Slack, ntfy or webhook when a deploy fails, an app crashes or goes down. |
 | [Audit log](guides/audit-log.md) | Every change, who made it, from where and how it ended, Docker changes made outside Gitberth too; search, export and check it. |

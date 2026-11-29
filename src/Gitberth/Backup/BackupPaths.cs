@@ -36,6 +36,13 @@ public sealed class BackupPaths(GitberthOptions options)
     /// <summary>Gitberth's own files and folders a backup holds, as they're named under the data folder.</summary>
     public static readonly IReadOnlyList<string> DataFiles = ["gitberth.db", "stats.db", "uptime.db", "audit.db"];
 
+    // [builder B, logs that last] The apps' kept logs (Settings › Logs): saved only when "App logs" is ticked, and put back
+    // with the rest of Gitberth's data when a backup has them.
+    public const string LogsFile = Logs.LogStore.FileName;
+
+    /// <summary>Every file of Gitberth's own a backup may hold: the ones it always does, and the logs when they were ticked.</summary>
+    public static readonly IReadOnlyList<string> AllDataFiles = [.. DataFiles, LogsFile];
+
     // [builder B] uploads: uploaded apps' archives (B6); configs: apps' config files (B3), mounted into their containers.
     public static readonly IReadOnlyList<string> DataFolders = ["keys", "compose", "logs", "uploads", "configs"];
 }

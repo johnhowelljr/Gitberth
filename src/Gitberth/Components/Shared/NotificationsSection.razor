@@ -81,6 +81,9 @@
         @* [builder B, B2] *@
         <SwitchRow @key="@($"jb{switchKey}")" Title="A scheduled command fails" Value="@Notify.IsOn(NotifyEvent.JobFailed)" ValueChanged="v => SetAsync(NotifyEvent.JobFailed, v)" Disabled="busy" Tip="jobs.notify"
                    Sub="A command on an app's Scheduled commands card ends with an error or runs too long; and once it passes again." />
+        @* [builder B, logs that last] *@
+        <SwitchRow @key="@($"lg{switchKey}")" Title="Sending logs fails" Value="@Notify.IsOn(NotifyEvent.LogDrainFailed)" ValueChanged="v => SetAsync(NotifyEvent.LogDrainFailed, v)" Disabled="busy" Tip="logs.notify"
+                   Sub="A destination of Settings › Logs (Loki, syslog or a URL) hasn't taken the lines for 10 minutes; and once it works again." />
         <SwitchRow @key="@($"pv{switchKey}")" Title="Previews too" Value="@Notify.Previews" ValueChanged="SetPreviewsAsync" Disabled="busy" Tip="settings.notifications.previews"
                    Sub="Deploys of previews. Off, only production apps are told about." />
         <p class="gb-help">

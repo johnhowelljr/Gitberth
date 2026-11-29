@@ -203,7 +203,7 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
             var manifest = await ManifestAsync(inventory, chosen, containers, dumps, volumes, images, stopAll, ct);
             manifest.Format = key.Header.Version;
             manifest.HostFolders = folders;
-            var dataParts = DataParts();
+            var dataParts = DataParts(chosen.Contains(BackupInventory.LogsItem));
             manifest.DataParts = dataParts.Select(p => p.Part).ToList();
             manifest.Plan = RestorePlanner.Steps(manifest);
             job.Total = 1 + dataParts.Count + dumps.Count + volumes.Count + folders.Count + images.Count;
@@ -375,10 +375,11 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
     }
 
     // Gitberth's own data, by part: its databases (snapshots), then its keys, Compose releases and deploy logs (tars).
-    private List<(string Part, string Path, bool Folder)> DataParts()
+    // [builder B, logs that last] The apps' logs (a snapshot of logs.db) only when "App logs" was ticked.
+    private List<(string Part, string Path, bool Folder)> DataParts(bool logs)
     {
         var parts = new List<(string, string, bool)>();
-        foreach (var file in BackupPaths.DataFiles)
+        foreach (var file in logs ? BackupPaths.AllDataFiles : BackupPaths.DataFiles)
             if (File.Exists(Path.Combine(options.DataDir, file))) parts.Add(("data/" + file, Path.Combine(options.DataDir, file), false));
         foreach (var folder in BackupPaths.DataFolders)
             if (Directory.Exists(Path.Combine(options.DataDir, folder))) parts.Add(("data/" + folder, Path.Combine(options.DataDir, folder), true));

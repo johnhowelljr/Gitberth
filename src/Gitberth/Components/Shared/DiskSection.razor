@@ -61,6 +61,9 @@
                 </div>
             }
 
+            @* [builder B, logs that last] *@
+            <LogStoreRow />
+
             <SwitchRow @key="@($"auto{switchKey}")" Title="Clean up by itself" Value="@report.Auto" ValueChanged="SetAutoAsync" Disabled="busy" Tip="settings.disk.auto"
                        Sub="@DiskText.AutoSub(report.KeepDays, DiskRules.CacheCap(d.TotalBytes))" />
 

@@ -32,6 +32,9 @@ public enum NotifyEvent
     HighCpu, HighMemory, ResourcesOk, UnhealthyRestarted,
     // [builder B, B2] A scheduled command's run failed, or passed again after failing (JobOk goes with JobFailed).
     JobFailed, JobOk,
+    // [builder B, logs that last] Sending logs to a destination of Settings › Logs failed for 10 minutes, or works again
+    // (LogDrainOk goes with LogDrainFailed).
+    LogDrainFailed, LogDrainOk,
 }
 
 /// <summary>How bad it is: the color of a Discord embed, an ntfy priority, the word in a webhook's JSON.</summary>

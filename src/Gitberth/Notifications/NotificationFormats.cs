@@ -132,6 +132,9 @@ public static class NotificationFormats
         // [builder B, B2]
         NotifyEvent.JobFailed => "job.failed",
         NotifyEvent.JobOk => "job.ok",
+        // [builder B, logs that last]
+        NotifyEvent.LogDrainFailed => "logs.destination-failed",
+        NotifyEvent.LogDrainOk => "logs.destination-ok",
         _ => "test",
     };
 
