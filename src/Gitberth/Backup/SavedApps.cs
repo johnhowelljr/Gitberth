@@ -18,6 +18,8 @@ internal sealed class SavedAppRows
     public List<Deployment> Deployments { get; init; } = [];
     // [builder B, B3] Its config files, their contents encrypted for this Gitberth.
     public List<ConfigFile> ConfigFiles { get; init; } = [];
+    // [B6] The shared variables that reached it (every app's, and the ones it picked), their values encrypted for this Gitberth.
+    public List<SharedVariable> SharedVariables { get; init; } = [];
 }
 
 /// <summary>
@@ -72,12 +74,15 @@ internal static class SavedApps
             var deployments = (await db.Deployments.AsNoTracking().ToListAsync(ct)).Where(d => ids.Contains(d.AppId)).ToLookup(d => d.AppId);
             // [builder B, B3]
             var configs = (await db.ConfigFiles.AsNoTracking().ToListAsync(ct)).Where(f => ids.Contains(f.AppId)).ToLookup(f => f.AppId);
+            // [B6] A backup saved before shared variables has none: its database is migrated with an empty table.
+            var shared = await db.SharedVariables.AsNoTracking().Include(v => v.Apps).ToListAsync(ct);
 
             var result = new Dictionary<int, SavedAppRows>();
             foreach (var app in apps)
             {
                 app.SpecProtected = AgainOrNull(app.SpecProtected);
                 app.ComposeYamlProtected = AgainOrNull(app.ComposeYamlProtected);
+                app.SharedApplied = AgainOrNull(app.SharedApplied); // [B6]
                 foreach (var variable in app.EnvVars) variable.ProtectedValue = Again(variable.ProtectedValue);
                 var rows = new SavedAppRows
                 {
@@ -87,6 +92,12 @@ internal static class SavedApps
                     Deployments = deployments[app.Id].OrderBy(d => d.Id).ToList(),
                     // [builder B, B3]
                     ConfigFiles = configs[app.Id].OrderBy(f => f.Id).ToList(),
+                    // [B6]
+                    SharedVariables = shared.Where(v => v.EveryApp || v.Apps.Any(a => a.AppId == app.Id)).OrderBy(v => v.Id)
+                        .Select(v => new SharedVariable
+                        {
+                            Key = v.Key, ProtectedValue = Again(v.ProtectedValue), IsSecret = v.IsSecret, BuildTime = v.BuildTime, Scope = v.Scope, EveryApp = v.EveryApp,
+                        }).ToList(),
                 };
                 foreach (var hook in rows.Hooks) hook.ProtectedToken = Again(hook.ProtectedToken);
                 foreach (var database in rows.Databases) database.ProtectedPassword = Again(database.ProtectedPassword);

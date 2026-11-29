@@ -11,7 +11,7 @@
         <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.NotificationsActive" /></span>
         <div style="min-width:0">
             <div class="gb-h3"><span id="notify-t">Notifications</span><Tip Key="settings.notifications" /></div>
-            <p>Failed deploys, crashes, failing health checks, apps that go down, tokens about to expire and a disk getting full, by email, Discord, Slack, ntfy or a webhook.</p>
+            <p>Failed deploys, crashes, failing health checks, apps that go down, tokens about to expire and a disk getting full, by email, Discord, Slack, ntfy, Telegram, Gotify, Pushover or a webhook.</p>
         </div>
     </div>
     <div class="gb-sec-body">
@@ -118,6 +118,10 @@
         DestinationKind.Discord => Icons.Material.Outlined.Forum,
         DestinationKind.Slack => Icons.Material.Outlined.Tag,
         DestinationKind.Ntfy => Icons.Material.Outlined.NotificationsActive,
+        // [B6]
+        DestinationKind.Telegram => Icons.Material.Outlined.Send,
+        DestinationKind.Gotify => Icons.Material.Outlined.Campaign,
+        DestinationKind.Pushover => Icons.Material.Outlined.PhoneAndroid,
         _ => Icons.Material.Outlined.Webhook,
     };
 

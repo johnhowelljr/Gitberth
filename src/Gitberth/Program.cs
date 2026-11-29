@@ -295,6 +295,11 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<Gitberth.Logs.LogS
 builder.Services.AddSingleton<Gitberth.Logs.LogCollector>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Gitberth.Logs.LogCollector>());
 // ---- end of logs that last.
+// ---- [B6] Shared variables (Settings › Shared variables): values many apps use, which every deploy sets beside the app's
+// own and any other app's Apply puts in its container through the change engine.
+builder.Services.AddSingleton<Gitberth.SharedVariables.SharedStore>();
+builder.Services.AddSingleton<Gitberth.SharedVariables.SharedVariableService>();
+// ---- [B6] end.
 // Deploy hooks (1.2): secret URLs that build a Git app again or update an image app, for a CMS, a scheduled job or CI.
 builder.Services.AddSingleton<DeployHooks>();
 builder.Services.AddSingleton<DeployHookEndpoint>();

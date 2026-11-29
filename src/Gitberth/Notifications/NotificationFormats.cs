@@ -92,6 +92,95 @@ public static class NotificationFormats
         return new HttpNotice(body.ToJsonString(), "application/json", headers);
     }
 
+    // ---- [B6] Telegram, Gotify and Pushover ----
+
+    /// <summary>
+    /// Telegram's sendMessage: the chat, and the notice as HTML (escaped, so an app's name or an error can't make a tag or a
+    /// link), with its link last and no preview of it.
+    /// </summary>
+    public static HttpNotice Telegram(Notice n, string chatId)
+    {
+        var text = new StringBuilder();
+        text.Append(TelegramIcon(n.Level)).Append(" <b>").Append(Html(Cut(OneLine(n.Title), 256))).Append("</b>\n").Append(Html(Cut(n.Text, 3500)));
+        if (n.Link is not null) text.Append("\n<a href=\"").Append(Html(n.Link)).Append("\">Open in Gitberth</a>");
+        var body = new JsonObject
+        {
+            ["chat_id"] = chatId.Trim(),
+            ["text"] = text.ToString(),
+            ["parse_mode"] = "HTML",
+            ["link_preview_options"] = new JsonObject { ["is_disabled"] = true },
+        };
+        return new HttpNotice(body.ToJsonString(), "application/json", []);
+    }
+
+    /// <summary>Gotify's POST /message: the title, the text with its link, a priority from the level, and the link its phone app opens.</summary>
+    public static HttpNotice Gotify(Notice n, string token)
+    {
+        var extras = new JsonObject { ["client::display"] = new JsonObject { ["contentType"] = "text/plain" } };
+        if (n.Link is not null) extras["client::notification"] = new JsonObject { ["click"] = new JsonObject { ["url"] = n.Link } };
+        var body = new JsonObject
+        {
+            ["title"] = Cut(OneLine(n.Title), 250),
+            ["message"] = n.Link is null ? n.Text : $"{n.Text}\n\n{n.Link}",
+            ["priority"] = GotifyPriority(n.Level),
+            ["extras"] = extras,
+        };
+        return new HttpNotice(body.ToJsonString(), "application/json", [new("X-Gotify-Key", token.Trim())]);
+    }
+
+    /// <summary>Gotify's priority: 8 (it pops up) for a failure, 6 for a warning, 4 for news, 2 (quiet) for good news.</summary>
+    public static int GotifyPriority(NoticeLevel level) => level switch
+    {
+        NoticeLevel.Critical => 8,
+        NoticeLevel.Warning => 6,
+        NoticeLevel.Good => 2,
+        _ => 4,
+    };
+
+    /// <summary>
+    /// Pushover's POST /1/messages.json, as a form: the application's token and the user's key (in the body, never the URL),
+    /// the title, the text, a priority from the level, when it happened, and the link.
+    /// </summary>
+    public static HttpNotice Pushover(Notice n, string token, string user)
+    {
+        var fields = new List<KeyValuePair<string, string>>
+        {
+            new("token", token.Trim()),
+            new("user", user.Trim()),
+            new("title", Cut(OneLine(n.Title), 250)),
+            new("message", Cut(n.Text.Trim().Length > 0 ? n.Text : n.Title, 1024)),
+            new("priority", PushoverPriority(n.Level).ToString(CultureInfo.InvariantCulture)),
+            new("timestamp", new DateTimeOffset(DateTime.SpecifyKind(n.At.ToUniversalTime(), DateTimeKind.Utc)).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)),
+        };
+        if (n.Link is { Length: <= 512 } link)
+        {
+            fields.Add(new("url", link));
+            fields.Add(new("url_title", "Open in Gitberth"));
+        }
+        var body = string.Join('&', fields.Select(f => $"{Uri.EscapeDataString(f.Key)}={Uri.EscapeDataString(f.Value)}"));
+        return new HttpNotice(body, "application/x-www-form-urlencoded", []);
+    }
+
+    /// <summary>Pushover's priority: 1 (high, through quiet hours) for a failure, -1 (no sound) for good news, 0 otherwise.</summary>
+    public static int PushoverPriority(NoticeLevel level) => level switch
+    {
+        NoticeLevel.Critical => 1,
+        NoticeLevel.Good => -1,
+        _ => 0,
+    };
+
+    private static string TelegramIcon(NoticeLevel level) => level switch
+    {
+        NoticeLevel.Good => "✅",
+        NoticeLevel.Warning => "⚠️",
+        NoticeLevel.Critical => "\U0001F6A8",
+        _ => "ℹ️",
+    };
+
+    // Telegram's HTML takes &, < and > as markup, and " ends an attribute.
+    private static string Html(string text) => text.Replace("&", "&amp;", StringComparison.Ordinal).Replace("<", "&lt;", StringComparison.Ordinal)
+        .Replace(">", "&gt;", StringComparison.Ordinal).Replace("\"", "&quot;", StringComparison.Ordinal);
+
     public static MailNotice Mail(Notice n)
     {
         var body = new StringBuilder();

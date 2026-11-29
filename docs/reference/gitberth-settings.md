@@ -87,7 +87,7 @@ and whose token it has, and its buttons. **Change** opens its panel under the ro
 
 ## Notifications
 
-Failed deploys, crashes, failing health checks, apps that go down, tokens about to expire and a disk getting full, by email, Discord, Slack, ntfy or a webhook. See [Notifications](../guides/notifications.md).
+Failed deploys, crashes, failing health checks, apps that go down, tokens about to expire and a disk getting full, by email, Discord, Slack, ntfy, Telegram, Gotify, Pushover or a webhook. See [Notifications](../guides/notifications.md).
 
 ![Settings, Notifications with a Discord channel and an ntfy topic, each with its last delivery, then Add a destination and Tell me when](../images/settings-notifications.webp)
 
@@ -95,9 +95,9 @@ The events are switches under **Tell me when**. With no destination the section 
 
 | Field or button | What it does | Default |
 |---|---|---|
-| **Add a destination** | Opens a dialog for one place messages go (**Send to** picks the kind; **Name** is what the list calls it): **Email** (mail server, port, **STARTTLS** or **None**, user name and password, **From**, **To**), **Discord** or **Slack** (the channel's webhook URL), **ntfy** (the topic's URL, and an access token for a topic that needs one) or **Webhook** (a URL, and a bearer token if it wants one). **Add and send a test** saves it encrypted and sends a test. Up to 10. | None: nothing is sent |
+| **Add a destination** | Opens a dialog for one place messages go (**Send to** picks the kind; **Name** is what the list calls it): **Email** (mail server, port, **STARTTLS** or **None**, user name and password, **From**, **To**), **Discord** or **Slack** (the channel's webhook URL), **ntfy** (the topic's URL, and an access token for a topic that needs one), **Webhook** (a URL, and a bearer token if it wants one), **Telegram** (a bot's token and the chat's ID), **Gotify** (the server's address and an application token) or **Pushover** (a user key and an application's API token). **Add and send a test** saves it encrypted and sends a test. Up to 10. | None: nothing is sent |
 | **Send a test** | Sends a test to that destination now. | |
-| **Edit** | The same dialog. A secret field (a webhook URL, a token, the password) left empty keeps the saved one; saved secrets are never shown again. | |
+| **Edit** | The same dialog. A secret field (a webhook URL, a token, a key, the password) left empty keeps the saved one; saved secrets are never shown again. A saved token is kept only while the address stays the same. | |
 | **Remove** | Asks first, then forgets the destination and its secrets. | |
 | **A deploy fails** | A failed build, a new version that didn't pass its checks, a scheduled restart that didn't work. | On |
 | **A deploy succeeds** | Deploys that build a commit; not restarts, settings changes or starts. | Off |
@@ -303,6 +303,18 @@ How often Gitberth looks for new commits. Docker's build cache is under [Disk](#
 | **Check for new commits every** | How many seconds apart Gitberth runs one `git ls-remote` per repo, 10 to 3600. | 30 seconds | Longer for fewer requests to GitHub; each app also has its own **Deploy on push** switch. |
 
 Click **Save** to save it. Gitberth checks right away with the new interval.
+
+## Shared variables
+
+Values many apps use, set once: for every app, or for the apps that pick them on their **Environment** tab. An app's own
+variable of the same name wins. See [Shared variables](../guides/environment-variables.md#shared-variables).
+
+| Field or button | What it does | Default |
+|---|---|---|
+| **Add a shared variable** | Opens a dialog: **Name**, **Value**, **Secret**, **Build time**, **Which deploys get it** (**All deploys**, **Production**, **Previews**) and **Used by** (**Every app** or **Apps that pick it**). One value per name and scope. Saved encrypted; nothing restarts. | **All deploys**, **Every app** |
+| The list | Each one's name with its tags (**Secret**, **Build time**, its scope, who uses it), its value (a secret one masked, with the eye to show it), copy, **Edit** and **Remove**. | |
+| **Not live in N apps yet** | Every app a change hasn't reached yet, with what changed and how **Apply** makes it live: a deploy without a build, a new build (a **Build time** value changed), or a recreate of the container. One that can't take them (a container Compose made, say) says why. | |
+| **Apply**, **Apply to all** | Makes the change live in one app, or in each listed one after the other. | |
 
 ## Disk
 

@@ -23,8 +23,10 @@ Gitberth encrypts these at rest in its database, with ASP.NET Core Data Protecti
 
 - the GitHub and GitLab tokens, the Cloudflare API token, and the webhook secrets;
 - registry passwords and tokens;
-- notification destinations: webhook URLs, tokens and the mail password;
-- every environment variable value set in Gitberth, secret or not;
+- notification destinations: webhook URLs, tokens and keys (a Telegram bot's, a Gotify application's, Pushover's) and the
+  mail password;
+- every environment variable value set in Gitberth, secret or not, the [shared variables](../guides/environment-variables.md#shared-variables)
+  included, and what Gitberth last put into each app's container from them;
 - the copy it keeps of each repo's GitHub variables (or GitLab CI/CD variables), used when they can't be read during a
   deploy;
 - deploy hooks' tokens, the passwords of apps' [databases](../guides/databases.md), and the Compose file of a Compose app
@@ -67,7 +69,9 @@ Gitberth mounts the host's Docker socket, `/var/run/docker.sock`, and runs as ro
 - `api.cloudflare.com`, only while domains are on.
 - For a [Railpack build](../reference/railpack.md): mise's version list while Railpack plans, for the versions of the
   tools the app needs, and `ghcr.io` for Railpack's own images.
-- The [notification](../guides/notifications.md) destinations you add: a mail server, Discord, Slack, ntfy or your webhook.
+- The [notification](../guides/notifications.md) destinations you add: a mail server, Discord, Slack, ntfy, your webhook,
+  `api.telegram.org` (a bot's token is in the path of its URL, which Gitberth never logs or shows), your Gotify server, or
+  `api.pushover.net` (its token and key in the body).
 - Your apps, for their health URLs, scheduled jobs and [uptime checks](../guides/uptime-and-status-page.md) (through their
   domains, as a visitor would).
 

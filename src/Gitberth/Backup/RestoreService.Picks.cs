@@ -175,6 +175,10 @@ public sealed partial class RestoreService
     internal async Task<List<RestoreTarget>> TargetsAsync(BackupManifest manifest, IReadOnlyDictionary<int, SavedAppRows> saved, CancellationToken ct)
     {
         var here = await HereAsync(ct);
+        // [B6] The shared variables here: one the saved app used that's here with another value keeps that value.
+        List<SharedVariable> sharedHere;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+            sharedHere = await db.SharedVariables.AsNoTracking().ToListAsync(ct);
         var targets = new List<RestoreTarget>();
         foreach (var item in Pickable(manifest))
         {
@@ -198,6 +202,11 @@ public sealed partial class RestoreService
                 note ??= app.Domains.Where(d => here.Domains.TryGetValue(d.Hostname, out var owner) && owner != match?.Id)
                     .Select(d => $"{d.Hostname} is another app's here: it's left off.").FirstOrDefault();
                 note ??= match is null ? volumes.Where(v => here.Volumes.Contains(v.Name)).Select(v => $"The volume {v.Name} is here already: it's kept as it is.").FirstOrDefault() : null;
+                note ??= rows.SharedVariables
+                    .Where(v => sharedHere.FirstOrDefault(h => h.Key == v.Key && h.Scope == v.Scope) is { } h
+                        && _protector?.TryUnprotect(h.ProtectedValue) != _protector?.TryUnprotect(v.ProtectedValue))
+                    .Select(v => $"The shared variable {(global::Gitberth.Apps.EnvScopes.Named(v.Key, v.Scope))} is here with another value: it keeps that one, and the app uses it.")
+                    .FirstOrDefault();
                 targets.Add(new RestoreTarget(item.Id, match is not null || orphan || blocked is not null, copyName, note));
             }
             else
@@ -1084,6 +1093,8 @@ public sealed partial class RestoreService
             db.AppNetworks.RemoveRange(row.Networks);
             db.DeployHooks.RemoveRange(db.DeployHooks.Where(h => h.AppId == row.Id));
             db.ManagedDatabases.RemoveRange(db.ManagedDatabases.Where(d => d.AppId == row.Id));
+            // [B6] Its picks of shared variables are its saved ones from here on (the variables themselves stay).
+            db.SharedVariableApps.RemoveRange(db.SharedVariableApps.Where(p => p.AppId == row.Id));
             await db.SaveChangesAsync(ct);
             row.Ports.Clear();
             row.EnvVars.Clear();
@@ -1178,6 +1189,7 @@ public sealed partial class RestoreService
                 HookName = d.HookName, NoCache = d.NoCache, RequestedBy = d.RequestedBy, Images = d.Images,
             });
         await db.SaveChangesAsync(ct);
+        await PickSharedVariablesAsync(db, row, saved.SharedVariables, notes, ct);
 
         // [builder B, B3] Its config files, as files of its own here; an image app's saved settings mount those.
         var configs = await Workbench.ConfigFiles.RestoreAsync(db, _options, _protector, row.Id, saved.ConfigFiles, ct);
@@ -1204,6 +1216,38 @@ public sealed partial class RestoreService
         _hostPorts?.ForgetSaved();
         var verb = plan.Pick.Action switch { RestoreAction.Replace => "replaced its settings", RestoreAction.Copy => $"made as a copy of {app.Name}", _ => "brought back" };
         return $"{plan.Name} {verb} (app {row.Id.ToString(CultureInfo.InvariantCulture)})" + (notes.Count > 0 ? ": " + string.Join("; ", notes) + "." : ".");
+    }
+
+    /// <summary>
+    /// [B6] The shared variables the saved app used, never over one that's here: one here with the same name and scope keeps
+    /// its own value, and the app uses it (picking it when it isn't every app's); one that isn't here comes back for this
+    /// app alone, even one that was every app's there, so no other app here changes. Each is a note of the restore's.
+    /// </summary>
+    internal async Task PickSharedVariablesAsync(GitberthDb db, AppDefinition row, IReadOnlyList<SharedVariable> saved, List<string> notes, CancellationToken ct)
+    {
+        if (saved.Count == 0) return;
+        var here = await db.SharedVariables.Include(v => v.Apps).ToListAsync(ct);
+        foreach (var v in saved)
+        {
+            var name = global::Gitberth.Apps.EnvScopes.Named(v.Key, v.Scope);
+            var same = here.FirstOrDefault(h => h.Key == v.Key && h.Scope == v.Scope);
+            if (same is null)
+            {
+                same = new SharedVariable { Key = v.Key, ProtectedValue = v.ProtectedValue, IsSecret = v.IsSecret, BuildTime = v.BuildTime, Scope = v.Scope, EveryApp = false };
+                db.SharedVariables.Add(same);
+                await db.SaveChangesAsync(ct);
+                here.Add(same);
+                notes.Add(v.EveryApp ? $"the shared variable {name} came back for it alone (it was every app's)" : $"the shared variable {name} came back");
+            }
+            else
+            {
+                var differs = _protector is null || _protector.TryUnprotect(same.ProtectedValue) != _protector.TryUnprotect(v.ProtectedValue);
+                if (differs) notes.Add($"the shared variable {name} here keeps its own value, and it uses that one");
+            }
+            // Tracked: the pick goes in through the variable's own list.
+            if (!same.EveryApp && !same.Apps.Any(a => a.AppId == row.Id)) same.Apps.Add(new SharedVariableApp { SharedVariableId = same.Id, AppId = row.Id });
+        }
+        await db.SaveChangesAsync(ct);
     }
 
     // The saved app's settings onto the row (never its ID, name, slug or container: the caller sets those).
@@ -1265,6 +1309,8 @@ public sealed partial class RestoreService
         row.ReleaseCommand = app.ReleaseCommand;
         row.ReleaseTimeoutMinutes = app.ReleaseTimeoutMinutes;
         row.ReleaseService = app.ReleaseService;
+        // [B6] What Gitberth had put into its container from shared variables: an image app's container comes back with it.
+        row.SharedApplied = app.SharedApplied;
         row.UpdatedAt = DateTime.UtcNow;
     }
 

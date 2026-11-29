@@ -234,6 +234,15 @@ public partial class AppDefinition
     /// <summary>Where its repo is: GitHub, GitLab, a Forgejo or Gitea instance, Bitbucket, or a plain Git server.</summary>
     public Git.GitHost RepoHost => Git.RepoRef.HostOf(Owner);
     // ---- (builder A) end ----
+
+    // ---- [B6] shared variables ----
+    /// <summary>
+    /// What Gitberth last put into the app's own container from Settings › Shared variables, as JSON encrypted with
+    /// SecretProtector ({"NAME": value}, and "build:NAME" for what its last build got): a deploy writes it, and so does an
+    /// image app's apply. What an app should get now is compared with it to say what isn't live yet. Null: nothing yet.
+    /// </summary>
+    public string? SharedApplied { get; set; }
+    // ---- [B6] end ----
 }
 
 /// <summary>A port of an app: the container port, who reaches it (its Access), and the host port that leads to it when it's published.</summary>
@@ -368,6 +377,38 @@ public class EnvVar
     /// <summary>Which deploys get it: all, the production one, or previews. One name can have a value per scope.</summary>
     public EnvScope Scope { get; set; } = EnvScope.All;
 }
+
+// ---- [B6] shared variables ----
+/// <summary>
+/// A variable many apps use (Settings › Shared variables): a name and a value, secret or not, passed to builds or not, and
+/// for every deploy, production or previews, as an app's own variable is. Every app gets it, or only the apps that pick it
+/// on their Environment tab (<see cref="Apps"/>). An app's own variable of the same name wins. One value per name and scope.
+/// </summary>
+public class SharedVariable
+{
+    public int Id { get; set; }
+    public string Key { get; set; } = "";
+    /// <summary>Value encrypted with SecretProtector.</summary>
+    public string ProtectedValue { get; set; } = "";
+    public bool IsSecret { get; set; }
+    /// <summary>Also passed to builds (a Git, upload or Compose app's), as an app's build-time variable is.</summary>
+    public bool BuildTime { get; set; }
+    public EnvScope Scope { get; set; } = EnvScope.All;
+    /// <summary>Every app gets it; false: only the apps that picked it.</summary>
+    public bool EveryApp { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+    /// <summary>The apps that picked it on their Environment tab (when it isn't every app's).</summary>
+    public List<SharedVariableApp> Apps { get; set; } = [];
+}
+
+/// <summary>An app that picked a shared variable on its Environment tab. Goes with the app and with the variable.</summary>
+public class SharedVariableApp
+{
+    public int SharedVariableId { get; set; }
+    public int AppId { get; set; }
+}
+// ---- [B6] end ----
 
 /// <summary>
 /// What a preview previews, kept with the preview's own app row (<see cref="AppDefinition.ParentAppId"/>): a branch, or a

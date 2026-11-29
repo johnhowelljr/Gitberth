@@ -2,8 +2,8 @@ using System.Net.Mail;
 
 namespace Gitberth.Notifications;
 
-/// <summary>Where a notification goes.</summary>
-public enum DestinationKind { Email, Discord, Slack, Ntfy, Webhook }
+/// <summary>Where a notification goes. Saved by name: only ever appended. [B6] Telegram, Gotify and Pushover at the end.</summary>
+public enum DestinationKind { Email, Discord, Slack, Ntfy, Webhook, Telegram, Gotify, Pushover }
 
 /// <summary>How Gitberth talks to a mail server. TLS from the first byte (port 465) isn't something .NET's mail client speaks.</summary>
 public enum SmtpSecurity { StartTls, None }
@@ -42,8 +42,9 @@ public enum NoticeLevel { Good, Info, Warning, Critical }
 
 /// <summary>
 /// One place notifications go: a mail address (through a mail server), a Discord or Slack channel (its webhook URL), an
-/// ntfy topic, or any URL that takes a JSON POST. Saved encrypted as a whole: a Discord or Slack webhook URL is itself the
-/// key to the channel, and so are tokens and the mail password.
+/// ntfy topic, any URL that takes a JSON POST, a Telegram chat (through a bot), a Gotify server or a Pushover user. Saved
+/// encrypted as a whole: a Discord or Slack webhook URL is itself the key to the channel, and so are tokens, keys and the
+/// mail password.
 /// </summary>
 public sealed record Destination
 {
@@ -51,10 +52,17 @@ public sealed record Destination
     public DestinationKind Kind { get; init; }
     /// <summary>What the list calls it; the kind's name when empty.</summary>
     public string Name { get; init; } = "";
-    /// <summary>The webhook URL (Discord, Slack, Webhook) or the topic's URL (ntfy).</summary>
+    /// <summary>The webhook URL (Discord, Slack, Webhook), the topic's URL (ntfy), or the server's address (Gotify).</summary>
     public string Url { get; init; } = "";
-    /// <summary>ntfy's access token, or a webhook's bearer token: sent as Authorization. Optional.</summary>
+    /// <summary>
+    /// ntfy's access token or a webhook's bearer token (sent as Authorization, optional); a Telegram bot's token, a Gotify
+    /// application's token or a Pushover application's API token (needed).
+    /// </summary>
     public string? Token { get; init; }
+    /// <summary>[B6] The Telegram chat its bot writes to: a number (a group's starts with -) or a public channel's @name.</summary>
+    public string? ChatId { get; init; }
+    /// <summary>[B6] The Pushover user or group key the message goes to.</summary>
+    public string? UserKey { get; init; }
     public string? SmtpHost { get; init; }
     public int SmtpPort { get; init; } = 587;
     public SmtpSecurity Security { get; init; } = SmtpSecurity.StartTls;
@@ -103,7 +111,7 @@ public sealed record Notice(NotifyEvent Event, NoticeLevel Level, string Title, 
 public sealed record Delivery(DateTime At, bool Ok, string Title, string? Error);
 
 /// <summary>Names and checks for channels, as Settings shows them.</summary>
-public static class DestinationText
+public static partial class DestinationText
 {
     public static string KindName(DestinationKind kind) => kind switch
     {
@@ -111,17 +119,26 @@ public static class DestinationText
         DestinationKind.Discord => "Discord",
         DestinationKind.Slack => "Slack",
         DestinationKind.Ntfy => "ntfy",
+        // [B6]
+        DestinationKind.Telegram => "Telegram",
+        DestinationKind.Gotify => "Gotify",
+        DestinationKind.Pushover => "Pushover",
         _ => "Webhook",
     };
 
     /// <summary>
     /// Where it goes, safe to show: the mail addresses, or the URL's host with its secret part left out (a Discord or
-    /// Slack webhook URL is the channel's key; an ntfy topic is a shared secret too).
+    /// Slack webhook URL is the channel's key; an ntfy topic is a shared secret too); a Telegram chat, a Gotify server, or
+    /// the start of a Pushover user key. Never a token.
     /// </summary>
     public static string Target(Destination c) => c.Kind switch
     {
         DestinationKind.Email => $"{string.Join(", ", Addresses(c.To))} via {c.SmtpHost}",
         DestinationKind.Ntfy when Uri.TryCreate(c.Url, UriKind.Absolute, out var u) => $"{u.Host}/{Hide(u.AbsolutePath.Trim('/'))}",
+        // [B6]
+        DestinationKind.Telegram => $"chat {c.ChatId}",
+        DestinationKind.Pushover => $"user {Hide(c.UserKey ?? "")}",
+        DestinationKind.Gotify when Uri.TryCreate(c.Url, UriKind.Absolute, out var u) => $"{u.Scheme}://{u.Host}{(u.IsDefaultPort ? "" : $":{u.Port}")}{u.AbsolutePath.TrimEnd('/')}",
         _ when Uri.TryCreate(c.Url, UriKind.Absolute, out var u) => $"{u.Scheme}://{u.Host}{(u.IsDefaultPort ? "" : $":{u.Port}")}/…",
         _ => "",
     };
@@ -162,10 +179,40 @@ public static class DestinationText
             case DestinationKind.Ntfy:
                 return UrlProblem(c.Url, httpsOnly: false, "the topic's URL, like https://ntfy.sh/your-topic",
                     u => u.AbsolutePath.Trim('/').Length == 0 ? "Add the topic to the URL: https://ntfy.sh/your-topic." : null);
+            // [B6] Telegram (a bot and a chat), Gotify (a server and an application's token), Pushover (a user and an application).
+            case DestinationKind.Telegram:
+                if (string.IsNullOrWhiteSpace(c.Token)) return "Enter the bot's token, from @BotFather in Telegram.";
+                if (!BotToken().IsMatch(c.Token.Trim())) return "That isn't a bot token: it looks like 123456789:AAE… (digits, a colon, then letters and digits).";
+                if (string.IsNullOrWhiteSpace(c.ChatId)) return "Enter the chat's ID: a number (a group's starts with -), or a public channel's @name.";
+                if (!ChatId().IsMatch(c.ChatId.Trim())) return "The chat's ID is a number (a group's starts with -), or a public channel's @name.";
+                return null;
+            case DestinationKind.Gotify:
+                if (UrlProblem(c.Url, httpsOnly: false, "your Gotify server's address, like https://gotify.example.com",
+                        u => u.Query.Length > 1 ? "Leave the token out of the address: put it in the Application token field." : null) is { } server)
+                    return server;
+                if (string.IsNullOrWhiteSpace(c.Token)) return "Enter the application's token, from Gotify's Apps page.";
+                if (c.Token.Trim().Any(ch => char.IsWhiteSpace(ch) || char.IsControl(ch)) || c.Token.Trim().Length > 200) return "That isn't an application token: copy it from Gotify's Apps page.";
+                return null;
+            case DestinationKind.Pushover:
+                if (string.IsNullOrWhiteSpace(c.UserKey)) return "Enter your user key, from the top of Pushover's dashboard.";
+                if (!PushoverKey().IsMatch(c.UserKey.Trim())) return "A Pushover user key is 30 letters and digits.";
+                if (string.IsNullOrWhiteSpace(c.Token)) return "Enter the application's API token: make an application on Pushover's website for Gitberth.";
+                if (!PushoverKey().IsMatch(c.Token.Trim())) return "A Pushover API token is 30 letters and digits.";
+                return null;
             default:
                 return UrlProblem(c.Url, httpsOnly: false, "the URL to POST to", _ => null);
         }
     }
+
+    // [B6] A bot's token as @BotFather gives it (123456789:AAE…), a chat's ID or public @name, and Pushover's keys.
+    [System.Text.RegularExpressions.GeneratedRegex(@"^\d{3,20}:[A-Za-z0-9_-]{20,100}$")]
+    private static partial System.Text.RegularExpressions.Regex BotToken();
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^(-?\d{1,20}|@[A-Za-z][A-Za-z0-9_]{3,31})$")]
+    private static partial System.Text.RegularExpressions.Regex ChatId();
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^[A-Za-z0-9]{30}$")]
+    private static partial System.Text.RegularExpressions.Regex PushoverKey();
 
     private static string? UrlProblem(string? url, bool httpsOnly, string what, Func<Uri, string?> more)
     {

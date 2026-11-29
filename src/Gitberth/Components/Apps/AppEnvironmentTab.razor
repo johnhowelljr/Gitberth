@@ -4,6 +4,7 @@
 @inject ISnackbar Snackbar
 @inject Gitberth.Compose.ComposeApps ComposeApps
 @inject Gitberth.Templates.TemplateBuiltIns BuiltIns
+@inject Gitberth.SharedVariables.SharedVariableService SharedVariables
 
 @*
     The Environment tab: the container's own variables, editable, secrets masked with Show and Copy; the image's own
@@ -84,6 +85,9 @@ else
             </div>
         </ChildContent>
     </SectionCard>
+
+    @* [B6] Settings › Shared variables, as they reach this app. *@
+    <SharedVariablesCard View="View" State="shared" Reload="ReloadSharedAsync" />
 
     @if (managed.Count > 0)
     {
@@ -233,10 +237,20 @@ else
     private IReadOnlyList<string> BuiltInsOwn => Draft is null ? []
         : builtIns.Where(b => Draft.Env.Any(r => !r.Removed && r.Key == b.Key && r.Value.Length > 0)).Select(b => b.Key).ToList();
 
+    // [B6] The shared variables that reach the app, and what of them isn't live yet.
+    private Gitberth.SharedVariables.SharedForApp shared = Gitberth.SharedVariables.SharedForApp.Empty;
+
+    private async Task ReloadSharedAsync()
+    {
+        try { shared = await SharedVariables.ForAppAsync(View.Summary, View.Row, Settings?.Container.Env, Settings?.Access); }
+        catch (Exception) { shared = Gitberth.SharedVariables.SharedForApp.Empty; }
+    }
+
     protected override async Task OnParametersSetAsync()
     {
         try { managed = View.Summary.AppId is int appId ? await Dbs.RowsAsync(appId) : []; }
         catch (Exception) { managed = []; }
+        await ReloadSharedAsync();
         try
         {
             builtIns = View.Row is { TemplateId: not null } template && await Apps.GetAsync(template.Id) is { } loaded
@@ -317,6 +331,15 @@ else
                 else if (replaced)
                 {
                     <span class="gb-tag gb-tag--warn" data-tip="app.env.replaced" data-tip-detail="@(replacedBy == row.Key ? $"Gitberth sets {row.Key} from the app's database, so production doesn't get this value." : $"Gitberth sets {row.Key} as a part of {replacedBy}, from the app's database, so the app doesn't get this value.")">Replaced by Gitberth</span>
+                }
+                @* [B6] Gitberth's value of a shared variable in any other app's container, or the app's own value winning over a shared one. *@
+                @if (!row.IsNew && !row.Removed && row.Original?.FromImage != true && shared.InContainer.Contains(row.Key))
+                {
+                    <span class="gb-tag gb-tag--accent" data-tip="app.env.shared.in-container">Shared</span>
+                }
+                else if (!row.IsNew && !row.Removed && row.Original?.FromImage != true && row.Scope != EnvScope.Preview && shared.OwnWins(row.Key))
+                {
+                    <span class="gb-tag gb-tag--outline" data-tip="app.env.shared.wins">Wins over shared</span>
                 }
             </span>
             <span class="gb-envval" role="cell">

@@ -9,6 +9,7 @@ This page covers them all: how to set them, how secrets are kept, and which valu
 | Source | Which apps | Where you change them |
 |---|---|---|
 | The app's own variables | Every app | The **Environment** tab |
+| [Shared variables](#shared-variables): one value many apps use | Every app, or the apps that pick them | **Settings** › **Shared variables**; picked on the **Environment** tab |
 | The image's own variables | Apps that run an image | Folded on the **Environment** tab; change one to make it the app's own |
 | The repo's variables in GitHub | Apps from GitHub | The **Stored in GitHub** card on the **Environment** tab, or GitHub |
 | A GitLab project's CI/CD variables, by environment scope | Apps from GitLab | The **Stored in GitLab** card on the **Environment** tab, or GitLab ([GitLab](gitlab-integration.md#cicd-variables)) |
@@ -16,13 +17,14 @@ This page covers them all: how to set them, how secrets are kept, and which valu
 | Connection strings of the app's [databases](databases.md) (`DATABASE_URL`, `REDIS_URL`) | Every app | **Settings** › **Databases** |
 | Where the app is reached: `APP_URL`, `APP_HOST`, `APP_SCHEME`, `APP_HTTPS` | Apps installed from a [template](templates.md) | Set from its main domain, or its LAN address without one |
 
-For a Git app, a value you set on the app wins over the same name in GitHub or GitLab, and both win over Gitberth's
-Vercel-style variables. A database's connection string wins over them all: it's the one the database Gitberth made
-answers to. A template's `APP_URL` and the rest lose to a variable of the same name on the tab.
+For a Git app, a value you set on the app wins over a shared variable of the same name, a shared variable wins over the
+same name in GitHub or GitLab, and all of them win over Gitberth's Vercel-style variables. A database's connection string
+wins over them all: it's the one the database Gitberth made answers to. A template's `APP_URL` and the rest lose to a
+variable of the same name on the tab, or a shared one.
 
-The tab shows the variables Gitberth sets on cards of their own, under the app's own: **Set by Gitberth from its
-databases**, **Set by Gitberth: where it's reached** (a template's app) and, for a Git app, **Stored in GitHub** (or
-**Stored in GitLab**) and **Set by Gitberth, like on Vercel**.
+The tab shows the variables Gitberth sets on cards of their own, under the app's own: **Shared variables**, **Set by
+Gitberth from its databases**, **Set by Gitberth: where it's reached** (a template's app) and, for a Git app, **Stored in
+GitHub** (or **Stored in GitLab**) and **Set by Gitberth, like on Vercel**.
 
 ## Set an app's own variables
 
@@ -72,6 +74,61 @@ passes it on, under `environment:` or with `env_file:`. A database's variable co
 
 Variables the image sets itself, like `PATH` or `PG_MAJOR`, are folded under **N from the image**. Click **Show** to see
 them. They're passed on as the image has them. Edit one and it becomes the app's own, with the value you give it.
+
+## Shared variables
+
+A shared variable is one value many apps use, like `TZ`, `SMTP_HOST` or an API key of a service they all call. Set it
+once in **Settings** › **Shared variables**, and it reaches every app, or only the apps that pick it.
+
+### Add one
+
+1. Open **Settings** and go to **Shared variables**.
+2. Click **Add a shared variable**, and give it a **Name** and a **Value**.
+3. Choose what it is, as for an app's own variable:
+   - **Secret**: masked everywhere and kept out of logs (always on for a name or value that looks secret);
+   - **Build time**: passed to builds of Git, upload and Compose apps too;
+   - **Which deploys get it**: **All deploys**, **Production** or **Previews**. One name can have a value for each.
+4. Under **Used by**, choose **Every app**, or **Apps that pick it**.
+5. Click **Add**.
+
+An app picks one on its **Environment** tab: the **Shared variables** card lists the ones that reach it. Choose one under
+**Pick a shared variable…** and click **Use it**; the cross on its row lets it go again. A preview gets its parent's.
+
+### Make a change live
+
+Adding, changing or removing a shared variable, or picking one, doesn't restart anything by itself. **Settings** ›
+**Shared variables** lists every app it isn't live in yet, with what changed. Click **Apply** on one app, or **Apply to
+all**. An app's **Environment** tab says **Not live yet** too, with its own button.
+
+| App | What Apply does |
+|---|---|
+| A Git, upload or Compose app | A deploy without a build. A new build when a **Build time** value changed. A stopped app gets them when it starts. |
+| Any other app (an image, a template, one made by hand, an existing container) | Its container is recreated with them, with the same checks as any change. |
+
+A Git, upload or Compose app also shows **Saved, not live yet** on its page, and its next deploy takes the change either
+way. Previews take their parent's with their next deploy.
+
+### Which value wins
+
+- **The app's own variable wins.** A variable of the same name on the app's **Environment** tab (for every deploy, or for
+  production) keeps its value. The shared variable's row says **Its own wins**, and the app's row **Wins over shared**.
+- For an app that runs an image, a value in its container that Gitberth didn't put there is the app's own. A value
+  Gitberth put there shows **Shared** on its row; change it there to give the app its own.
+- **A database's variable wins too**, like `DATABASE_URL` from **Settings** › **Databases**.
+- **Scopes work as an app's own.** A **Production** or **Previews** value wins over an **All deploys** one of the same name.
+- A container Compose made outside Gitberth, and Gitberth itself, can't take them: the list says why.
+
+Each deploy's log says which shared variables it used, and which the app's own values took over. Secret values are masked
+there, and in a release or scheduled command's output. The audit log names what changed, never a value.
+
+### Backups
+
+A backup keeps the shared variables. [Bringing back one app](backups-and-restore.md#bring-back-one-app) brings back the
+ones it used, and never overwrites one that's here already:
+
+- one that isn't here comes back for the restored app alone (**Apps that pick it**), even if it was for every app;
+- one here with the same name and scope keeps its value, and the restored app uses it (it picks it when it's not every
+  app's). The restore's log says so.
 
 ## Secrets
 

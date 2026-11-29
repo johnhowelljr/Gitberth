@@ -1,0 +1,98 @@
+@using Gitberth.SharedVariables
+
+@* [B6] Adds or edits a shared variable (Settings › Shared variables). A saved secret value is never shown again here: left
+   empty, the saved one stays. *@
+<MudDialog>
+    <TitleContent>
+        <div class="gb-dialog-title">
+            <MudIcon Icon="@Icons.Material.Outlined.DataObject" />
+            <span>@(Current is null ? "Add a shared variable" : $"Edit {Current.Key}")</span>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <div class="gb-stack" style="gap:14px">
+            <Field Label="Name" For="sv-name" Tip="settings.shared-variables.name" Help="Letters, digits and _, like TZ or SMTP_HOST.">
+                <input id="sv-name" class="gb-input gb-input--mono" placeholder="TZ" @bind="key" @bind:event="oninput" spellcheck="false" autocomplete="off" maxlength="200" />
+            </Field>
+            <Field Label="Value" For="sv-value" Tip="settings.shared-variables.value" Help="@ValueHelp">
+                <input id="sv-value" class="gb-input gb-input--mono" type="@(SecretShown ? "password" : "text")" placeholder="@(KeepsSaved ? "••••••••" : null)"
+                       @bind="value" @bind:event="oninput" spellcheck="false" autocomplete="off" />
+            </Field>
+            <SwitchRow Title="Secret" Value="@SecretShown" ValueChanged="v => secret = v" Disabled="@(AlwaysSecret || Railpack)" Tip="settings.shared-variables.secret"
+                       Sub="@(Railpack ? "Railpack writes RAILPACK_ settings into its plan and the image, so they're never secret." : AlwaysSecret ? "Always secret: its name or value holds a password." : "Masked everywhere and kept out of logs.")" />
+            <SwitchRow Title="Build time" Value="@(buildTime || Railpack)" ValueChanged="v => buildTime = v" Disabled="Railpack" Tip="settings.shared-variables.build-time"
+                       Sub="Also passed to builds of Git, upload and Compose apps, as a build-time variable of an app's own is. For VITE_*, NEXT_PUBLIC_* and the like." />
+            <Field Label="Which deploys get it" Tip="settings.shared-variables.scope">
+                <Seg T="EnvScope" Options="ScopeOptions" Value="scope" ValueChanged="v => scope = v" Label="Which deploys get it" Class="gb-seg--wrap" />
+            </Field>
+            <Field Label="Used by" Tip="settings.shared-variables.used-by"
+                   Help="@(everyApp ? "Every app gets it, previews by their parent. An app's own variable of the same name wins." : "Each app that picks it on its Environment tab, under Shared variables, gets it.")">
+                <Seg T="bool" Options="UsedByOptions" Value="everyApp" ValueChanged="v => everyApp = v" Label="Used by" Class="gb-seg--wrap" />
+            </Field>
+            @if (error is not null)
+            {
+                <Banner Tone="critical" Title="Not saved">@error</Banner>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="() => MudDialog.Cancel()">Cancel</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Save" data-tip="settings.shared-variables.save">@(Current is null ? "Add" : "Save")</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    /// <summary>The shared variable being edited; null to add one.</summary>
+    [Parameter] public SharedVariable? Current { get; set; }
+    /// <summary>The value it has now, when it's shown again (one that isn't secret).</summary>
+    [Parameter] public string? CurrentValue { get; set; }
+
+    private static readonly List<SegOption<EnvScope>> ScopeOptions =
+    [
+        new(EnvScope.All, "All deploys", Icons.Material.Outlined.AllInclusive, Tip: "settings.shared-variables.scope.all"),
+        new(EnvScope.Production, "Production", Icons.Material.Outlined.RocketLaunch, Tip: "settings.shared-variables.scope.production"),
+        new(EnvScope.Preview, "Previews", Icons.Material.Outlined.Visibility, Tip: "settings.shared-variables.scope.previews"),
+    ];
+
+    private static readonly List<SegOption<bool>> UsedByOptions =
+    [
+        new(true, "Every app", Icons.Material.Outlined.Apps, Tip: "settings.shared-variables.every-app"),
+        new(false, "Apps that pick it", Icons.Material.Outlined.Checklist, Tip: "settings.shared-variables.picked"),
+    ];
+
+    private string key = "", value = "";
+    private bool secret, buildTime, everyApp = true;
+    private EnvScope scope = EnvScope.All;
+    private string? error;
+
+    protected override void OnInitialized()
+    {
+        if (Current is not { } c) return;
+        (key, secret, buildTime, scope, everyApp) = (c.Key, c.IsSecret, c.BuildTime, c.Scope, c.EveryApp);
+        // A secret value is never put back on the page; a plain one is, to change it.
+        value = c.IsSecret ? "" : CurrentValue ?? "";
+    }
+
+    // Editing a secret one: left empty, the saved value stays.
+    private bool KeepsSaved => Current is { IsSecret: true } && value.Length == 0;
+
+    private bool Railpack => EnvRules.IsRailpackKey(key.Trim());
+
+    private bool AlwaysSecret => !Railpack && (Security.Masking.IsSecretName(key.Trim()) || value.Length > 0 && Security.Masking.IsSecret(key.Trim(), value));
+
+    private bool SecretShown => !Railpack && (secret || AlwaysSecret);
+
+    private string ValueHelp => KeepsSaved ? "Leave empty to keep the saved one." : "What every app that uses it gets. Gitberth keeps it encrypted.";
+
+    private void Save()
+    {
+        var edit = new SharedEdit(Current?.Id, key.Trim(), KeepsSaved ? null : value, SecretShown, buildTime || Railpack, scope, everyApp);
+        if (SharedEnv.Problem(edit.Key, edit.Value, edit.Secret, isNew: Current is null) is { } problem)
+        {
+            error = problem;
+            return;
+        }
+        MudDialog.Close(DialogResult.Ok(edit));
+    }
+}

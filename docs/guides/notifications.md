@@ -1,14 +1,14 @@
 # Notifications
 
-Gitberth can tell you when something goes wrong, without you having to open it: a deploy that failed, an app that crashed or ran out of memory, a health check that started failing, a token about to expire, Docker's disk getting full. It sends a short message with a link to the deploy log or the app's logs, by email, to a Discord or Slack channel, to your phone through [ntfy](https://ntfy.sh), or to any URL that takes a JSON POST (Home Assistant, n8n, a script of your own).
+Gitberth can tell you when something goes wrong, without you having to open it: a deploy that failed, an app that crashed or ran out of memory, a health check that started failing, a token about to expire, Docker's disk getting full. It sends a short message with a link to the deploy log or the app's logs, by email, to a Discord or Slack channel, to a Telegram chat, to your phone through [ntfy](https://ntfy.sh), [Gotify](https://gotify.net) or [Pushover](https://pushover.net), or to any URL that takes a JSON POST (Home Assistant, n8n, a script of your own).
 
 Nothing is sent until you add somewhere to send it. Sending never holds up a deploy, and a deploy never fails because a message couldn't be sent.
 
 ## Add a destination
 
 1. Open **Settings** and go to **Notifications**.
-2. Click **Add a destination** and, under **Send to**, pick what kind: **Email**, **Discord**, **Slack**, **ntfy** or
-   **Webhook**.
+2. Click **Add a destination** and, under **Send to**, pick what kind: **Email**, **Discord**, **Slack**, **ntfy**,
+   **Webhook**, **Telegram**, **Gotify** or **Pushover**.
 3. Fill in its fields (below), and give it a **Name** if you like: the list calls it that.
 4. Click **Add and send a test**. Gitberth saves it and sends a test right away. The message at the bottom right says whether the test went, and the destination's row keeps saying how its last message went.
 
@@ -22,12 +22,15 @@ You can add up to 10 destinations. Every message goes to all of them.
 | **Slack** | An incoming webhook URL: a Slack app with **Incoming Webhooks** turned on, and its webhook URL for the channel. |
 | **ntfy** | The topic's URL, like `https://ntfy.sh/your-topic`, or your own ntfy server's (plain `http://` is fine on your LAN). Pick a topic nobody can guess: anyone who knows it can read it. For a topic that needs signing in, add an **Access token** from your ntfy server (`tk_…`). Failures come as high priority, with a tap that opens the link. |
 | **Webhook** | Any URL that takes a POST. Optionally a **Bearer token**, sent as `Authorization: Bearer …`. See [What a webhook gets](#what-a-webhook-gets). |
+| **Telegram** | A bot's **Bot token** and the **Chat ID** it writes to. In Telegram, talk to [@BotFather](https://t.me/BotFather): `/newbot` gives the bot and its token. Send the bot a message (or add it to a group or channel) first; a chat's ID is a number, a group's starts with `-`, and a public channel's `@name` works too. A message has the title in bold and a link to Gitberth, without a preview. |
+| **Gotify** | Your Gotify server's **Server address** (plain `http://` is fine on your LAN) and an **Application token**: on Gotify's **Apps** page, **Create Application**, then copy its token. The priority follows how bad it is: 8 for a failure (it pops up on the phone), 6 for a warning, 4 for news, 2 (quiet) when something's fine again. Tapping it opens the link. |
+| **Pushover** | Your **User key** (at the top of your Pushover dashboard, or a delivery group's key) and an **API token**: make an application for Gitberth on Pushover's website. The priority follows how bad it is: high for a failure (it comes through quiet hours), normal for a warning or news, low (no sound) when something's fine again. The link comes with it. |
 | **Email** | Your mail server (`smtp.gmail.com`, `smtp.fastmail.com`, …), its port (587), **STARTTLS** or **None**, the user name and password it signs in with (often your mail address and an app password), the address the mail comes **From**, and the addresses it goes **To**, separated by commas. |
 
 > **Note**
 > Port 465, where TLS starts before anything else, doesn't work: Gitberth's mail client speaks STARTTLS on port 587, which every big provider has. For Gmail, use an [app password](https://myaccount.google.com/apppasswords).
 
-A webhook URL is the key to a Discord or Slack channel, so Gitberth keeps every destination encrypted, and never shows a saved URL, token or password again: the list shows only where it goes (`https://discord.com/…`, `ntfy.sh/yo••••`). To change one, click **Edit**; a secret field left empty keeps the saved one. **Remove** asks first.
+A webhook URL is the key to a Discord or Slack channel, so Gitberth keeps every destination encrypted, and never shows a saved URL, token, key or password again: the list shows only where it goes (`https://discord.com/…`, `ntfy.sh/yo••••`, `chat -1001234567890`, `user uQ••••`). To change one, click **Edit**; a secret field left empty keeps the saved one. A saved token is kept only while the address stays the same: give the token again with a new address. **Remove** asks first.
 
 ## What you're told about
 
@@ -100,6 +103,12 @@ The destination's row says how its last message went: **Sent 2 min ago** with th
 | **… refused it (401)** or **(403)** | For Discord or Slack, the webhook was deleted: make a new one and paste its URL in **Edit**. For ntfy or a webhook, check the token. |
 | **… says the URL doesn't exist (404)** | Paste the URL again; for Discord or Slack, the webhook was deleted. |
 | **… couldn't be reached: its name isn't known (DNS)** | The host can't resolve the name: check the URL, and the host's DNS. |
+| **Telegram refused the bot's token (401)** | Copy the token again from @BotFather (`/token`), and paste it in **Edit**. |
+| **Telegram didn't take it (400): chat not found** | Check the chat's ID, and that the bot is in the chat: send it a message, or add it to the group or channel. |
+| **Telegram refused it (403)** | The bot was blocked, or isn't in the group or channel any more. Send it `/start`, or add it again. |
+| **Gotify refused the application's token (401)** | Copy the application's token again from Gotify's **Apps** page. |
+| **Pushover didn't take it (400): …** | Pushover says what's wrong, like **user identifier is invalid**: check the user key and the API token. |
+| **Pushover says this application has sent all its messages for the month (429)** | Pushover's monthly limit for the application is used up. It starts again next month. |
 | **The mail server refused the sign-in or the connection** | Check the user name and password (an app password for Gmail), and that the server takes STARTTLS on that port. |
 | **The mail server … couldn't be reached on port 587** | The host can't reach the mail server: some networks block outgoing mail ports. |
 

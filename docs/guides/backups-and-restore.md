@@ -75,6 +75,8 @@ The file stays uploaded, so you can bring back more from it: open it again with 
 
 A container that isn't an app (cloudflared, one started by hand) comes back from what `docker inspect` said about it. One whose name is taken here can be replaced or copied, not restored as itself.
 
+The [shared variables](environment-variables.md#shared-variables) an app used come back with it, and never overwrite one that's here. One with the same name and scope here keeps its own value, and the app uses that one. One that isn't here comes back for the restored app alone, even if it was for every app. The restore's log names each.
+
 ### Restore everything
 
 On a Gitberth with no apps yet, **Restore everything…** brings back all of it, Gitberth's own settings, tokens, keys and history too, then Gitberth restarts on them.

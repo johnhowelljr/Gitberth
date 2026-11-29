@@ -60,6 +60,7 @@ public sealed record BridgeCheck(bool Ok, string? Why)
 /// <param name="buildKit">gitberth-buildkit, where Railpack builds run; without it (in tests) one is made over <paramref name="docker"/>.</param>
 /// <param name="uploads">An uploaded app's kept uploads, which its deploys unpack; without it (in tests) one is made over <paramref name="options"/>.</param>
 /// <param name="commands">Runs an app's release command before a new version takes over; without it (in tests) one is made over <paramref name="docker"/>.</param>
+/// <param name="sharedVariables">[B6] Settings › Shared variables, which each deploy sets beside the app's own; without it (in older tests) none.</param>
 public sealed partial class DeployPipeline(
     IDbContextFactory<GitberthDb> dbFactory,
     GitClient git,
@@ -88,7 +89,8 @@ public sealed partial class DeployPipeline(
     Railpack.RailpackBuildKit? buildKit = null,
     Sources.UploadStore? uploads = null,
     ReleaseCommands? commands = null,
-    Workbench.ConfigFiles? configFiles = null)
+    Workbench.ConfigFiles? configFiles = null,
+    SharedVariables.SharedStore? sharedVariables = null)
 {
     // How long a report may hold a deploy up: GitHub being slow never delays the next deploy for long.
     private static readonly TimeSpan ReportTimeout = TimeSpan.FromSeconds(10);
@@ -230,6 +232,13 @@ public sealed partial class DeployPipeline(
             .Select(v => (Var: v, Value: protector.TryUnprotect(v.ProtectedValue)))
             .Where(x => x.Value.Length > 0)
             .ToList();
+        // [B6] Shared variables (Settings › Shared variables) that reach the app, for this deploy's scope (a preview's are its
+        // parent's): the app's own value of a name wins. From here they go wherever its own go (the container, the build when
+        // build-time, a release command, a Compose app's file), secret as they're marked or look.
+        var sharedTaken = sharedVariables is null ? SharedVariables.SharedForDeploy.None
+            : await sharedVariables.ForDeployAsync((parent ?? app).Id, preview: parent is not null, env.Select(x => x.Var.Key).ToHashSet(StringComparer.Ordinal), CancellationToken.None);
+        env.AddRange(sharedTaken.Values.Select(s => (Var: SharedVariables.SharedStore.AsEnvVar(s), Value: s.Value)));
+        var sharedKeys = sharedTaken.Values.Select(s => s.Key).ToHashSet(StringComparer.Ordinal);
         // The app's own values that look secret (a secret-sounding name, a URL with a password) are secret whatever their mark:
         // they never go on docker's argv or into the log.
         var own = env.Select(x => new EnvValue(x.Var.Key, x.Value, Secret(x.Var, x.Value))).ToList();
@@ -270,12 +279,20 @@ public sealed partial class DeployPipeline(
             {
                 // The URL, and its password on its own: an app or a build that prints one part of it never shows it.
                 log.Mask(provided.SelectMany(p => p.Secrets));
-                var replaced = own.Where(e => providedKeys.Contains(e.Key)).Select(e => e.Key).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                var replaced = own.Where(e => providedKeys.Contains(e.Key) && !sharedKeys.Contains(e.Key)).Select(e => e.Key).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                var sharedReplaced = own.Where(e => providedKeys.Contains(e.Key) && sharedKeys.Contains(e.Key)).Select(e => e.Key).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 own = own.Where(e => !providedKeys.Contains(e.Key)).Concat(provided.Select(p => new EnvValue(p.Key, p.Value, IsSecret: true))).ToList();
                 log.Step($"Set by Gitberth from {(parent is null ? "its" : "the preview's own")} databases: {string.Join(", ", provided.Select(p => $"{p.Key} ({p.From})"))}");
                 if (replaced.Count > 0)
                     log.Line($"In place of the value{(replaced.Count == 1 ? "" : "s")} set on the Environment tab: {string.Join(", ", replaced)}.");
+                if (sharedReplaced.Count > 0)
+                    log.Line($"In place of the shared variable{(sharedReplaced.Count == 1 ? "" : "s")}: {string.Join(", ", sharedReplaced)}.");
             }
+            // [B6] What the shared variables gave, and which the app's own values took over.
+            if (sharedTaken.Values.Where(s => !providedKeys.Contains(s.Key)).Select(s => s.Key).ToList() is { Count: > 0 } sharedUsed)
+                log.Step($"Using {sharedUsed.Count} shared variable{(sharedUsed.Count == 1 ? "" : "s")} from Settings › Shared variables: {string.Join(", ", sharedUsed)}");
+            if (sharedTaken.LeftToOwn.Count > 0)
+                log.Line($"The app's own value wins over the shared one: {string.Join(", ", sharedTaken.LeftToOwn)}.");
             var ownKeys = own.Select(e => e.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             // Marked secret in Gitberth, even when the value itself comes from GitHub.
             var secretKeys = (parent ?? app).EnvVars.Where(v => v.IsSecret).Select(v => v.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -292,10 +309,12 @@ public sealed partial class DeployPipeline(
             }
             // A preview never gets production's database without being told to: stopped before anything is built, since a
             // build can run migrations. A database of its own that Gitberth made for it takes production's place.
+            // [B6] A shared variable for every deploy that names a database reaches the preview with production's value too.
             if (parent is not null && preview is not null
-                && Previews.PreviewDatabases.Find(parent.EnvVars.Select(v => (v.Key, protector.TryUnprotect(v.ProtectedValue), v.Scope)),
-                    usable.Select(v => (v.Name, v.Value)), providedKeys) is { Count: > 0 } shared)
-                throw new DeployException(Previews.PreviewDatabases.Refusal(shared, parent.Name));
+                && Previews.PreviewDatabases.Find(parent.EnvVars.Select(v => (v.Key, protector.TryUnprotect(v.ProtectedValue), v.Scope))
+                        .Concat(sharedTaken.Values.Select(s => (s.Key, s.Value, s.Scope))),
+                    usable.Select(v => (v.Name, v.Value)), providedKeys) is { Count: > 0 } toPreview)
+                throw new DeployException(Previews.PreviewDatabases.Refusal(toPreview, parent.Name));
             var overridden = usable.Where(v => ownKeys.Contains(v.Name)).Select(v => v.Name).ToList();
             var listener = usable.Where(v => !ownKeys.Contains(v.Name) && ListenerKeys.Contains(v.Name)).Select(v => v.Name).ToList();
             var fromGitHub = usable
@@ -412,6 +431,22 @@ public sealed partial class DeployPipeline(
                     var mainNow = vercelFor is null ? null : await domains.MainHostnameAsync(app.Id, CancellationToken.None);
                     app.RebuildPending = StillNeedsBuild(ran.Build, now?.Build, vercelFor is not null, vercelFor?.MainDomain, mainNow);
                     db.Entry(app).Property(a => a.RebuildPending).IsModified = true;
+                }
+                // [B6] What production now has from shared variables (a preview's follow its parent's), and whether that is still
+                // what it should get: one changed, picked or taken off while this ran is still to be made live.
+                if (sharedVariables is not null && parent is null)
+                {
+                    var sharedRan = SharedVariables.SharedEnv.Map(sharedTaken.Values.Where(s => !providedKeys.Contains(s.Key)), builds: true);
+                    var sharedNow = SharedVariables.SharedEnv.AfterDeploy(sharedRan, sharedVariables.Applied(app), request.Build);
+                    app.SharedApplied = SharedVariables.SharedEnv.Write(sharedNow, protector);
+                    db.Entry(app).Property(a => a.SharedApplied).IsModified = true;
+                    var still = SharedVariables.SharedEnv.Diff(await sharedVariables.WantedMapAsync(app.Id, CancellationToken.None), sharedNow);
+                    if (still.Runtime) app.ConfigChangePending = true;
+                    if (still.NeedsBuild)
+                    {
+                        app.RebuildPending = true;
+                        db.Entry(app).Property(a => a.RebuildPending).IsModified = true;
+                    }
                 }
                 app.UpdatedAt = DateTime.UtcNow;
                 dep.Status = DeployStatus.Succeeded;
@@ -708,6 +743,7 @@ public sealed partial class DeployPipeline(
                 .SetProperty(a => a.LastAttemptedCommit, app.LastAttemptedCommit)
                 .SetProperty(a => a.ConfigChangePending, app.ConfigChangePending)
                 .SetProperty(a => a.RebuildPending, app.RebuildPending)
+                .SetProperty(a => a.SharedApplied, app.SharedApplied)
                 .SetProperty(a => a.DetectedKind, app.DetectedKind)
                 .SetProperty(a => a.DetectedSummary, app.DetectedSummary)
                 .SetProperty(a => a.DetectedPort, app.DetectedPort), CancellationToken.None);

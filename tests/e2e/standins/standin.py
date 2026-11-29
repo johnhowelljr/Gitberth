@@ -104,9 +104,11 @@ API_HOSTS = {"github.com", "www.github.com", "api.github.com", "api.cloudflare.c
 # ---- notifications: where Gitberth sends them ----
 
 # Discord's and Slack's webhooks, an ntfy server and any webhook: each POST is recorded (kind "notify") and answered as
-# the service does, or with what a scenario set (/__control/notify/answer).
-NOTIFY_HOSTS = {"discord.com": 204, "hooks.slack.com": 200, "ntfy.e2e.test": 200, "notify.e2e.test": 200}
-NOTIFY_ANSWERS = {}  # host -> [status, times left or None]
+# the service does, or with what a scenario set (/__control/notify/answer). [B6] Telegram's Bot API and Pushover's
+# messages API too, never the real ones: their answers have each service's shape.
+NOTIFY_HOSTS = {"discord.com": 204, "hooks.slack.com": 200, "ntfy.e2e.test": 200, "notify.e2e.test": 200,
+                "api.telegram.org": 200, "api.pushover.net": 200}
+NOTIFY_ANSWERS = {}  # host -> [status, times left or None, body or None]
 NOTIFY_LOCK = threading.Lock()
 
 
@@ -114,17 +116,26 @@ def notify_answer(req):
     with NOTIFY_LOCK:
         answer = NOTIFY_ANSWERS.get(req.host)
         if answer:
-            status, left = answer
+            status, left, body = answer
             if left is not None:
                 answer[1] = left - 1
                 if answer[1] <= 0:
                     NOTIFY_ANSWERS.pop(req.host, None)
-            return Response.json(status, {"message": "set by the scenario"})
+            return Response.json(status, body if body is not None else {"message": "set by the scenario"})
     status = NOTIFY_HOSTS[req.host]
     if req.method != "POST":
         return Response.json(405, {"message": "405: Method Not Allowed"})
     if status == 204:
         return Response(204)
+    if req.host == "api.telegram.org":
+        # sendMessage of a bot: /bot<token>/sendMessage, a JSON body with chat_id and text.
+        if not re.fullmatch(r"/bot\d+:[A-Za-z0-9_-]+/sendMessage", req.path):
+            return Response.json(404, {"ok": False, "error_code": 404, "description": "Not Found"})
+        return Response.json(200, {"ok": True, "result": {"message_id": REC.next_seq(), "chat": {"id": (req.json({}) or {}).get("chat_id")}}})
+    if req.host == "api.pushover.net":
+        if req.path != "/1/messages.json":
+            return Response.json(404, {"status": 0, "errors": ["not found"]})
+        return Response.json(200, {"status": 1, "request": secrets.token_hex(8)})
     return Response.text(200, "ok") if req.host == "hooks.slack.com" else Response.json(200, {"id": secrets.token_hex(6)})
 
 
@@ -420,7 +431,8 @@ def c_cf_certificate(req):
 
 @route("POST", "/notify/answer")
 def c_notify_answer(req):
-    """How a notification host answers from now on: {host, status, times} (times: that many calls, else until reset); status null puts it back."""
+    """How a notification host answers from now on: {host, status, times, body} (times: that many calls, else until reset;
+    body: the JSON it answers with); status null puts it back."""
     b = body_of(req)
     host = b["host"]
     if host not in NOTIFY_HOSTS:
@@ -429,7 +441,7 @@ def c_notify_answer(req):
         if b.get("status") is None:
             NOTIFY_ANSWERS.pop(host, None)
         else:
-            NOTIFY_ANSWERS[host] = [int(b["status"]), b.get("times")]
+            NOTIFY_ANSWERS[host] = [int(b["status"]), b.get("times"), b.get("body")]
     return {"ok": True}
 
 

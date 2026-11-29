@@ -241,8 +241,11 @@ public sealed class NotificationSettings(SettingsService settings, Audit.AuditLo
             }
             : new Destination
             {
-                Id = id, Kind = c.Kind, Name = c.Name.Trim(), Url = c.Url.Trim(),
-                Token = c.Kind is DestinationKind.Ntfy or DestinationKind.Webhook ? T(c.Token) : null,
+                // [B6] Telegram's and Pushover's addresses are their own APIs': only Gotify's server is typed in.
+                Id = id, Kind = c.Kind, Name = c.Name.Trim(), Url = c.Kind is DestinationKind.Telegram or DestinationKind.Pushover ? "" : c.Url.Trim(),
+                Token = c.Kind is DestinationKind.Ntfy or DestinationKind.Webhook or DestinationKind.Telegram or DestinationKind.Gotify or DestinationKind.Pushover ? T(c.Token) : null,
+                ChatId = c.Kind == DestinationKind.Telegram ? T(c.ChatId) : null,
+                UserKey = c.Kind == DestinationKind.Pushover ? T(c.UserKey) : null,
             };
     }
 

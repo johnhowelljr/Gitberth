@@ -18,8 +18,112 @@ namespace Gitberth.Agents.Tools;
 /// </summary>
 [McpServerToolType]
 public sealed class SettingsAdminTools(NotificationSettings notifications, SettingsService settings, AuditLog audit, UptimeSettings uptimeSettings, AgentContext ctx,
-    DatabaseServers servers)
+    DatabaseServers servers, SharedVariables.SharedVariableService? shared = null)
 {
+    // ---- [B6] Settings › Shared variables ----
+
+    private SharedVariables.SharedVariableService Shared => shared ?? throw new ToolError("Shared variables aren't available here.");
+
+    [McpServerTool(Name = "list_shared_variables", Title = "List shared variables", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [ToolAccess(ApiAccess.Admin)]
+    [Description("Settings › Shared variables: each variable many apps use (its name, scope, value unless it's secret, whether it's for every app or the " +
+        "apps that picked it), and every app a change of them isn't live in yet, with what changed and how applying makes it live. Secret values are never returned.")]
+    public async Task<object> ListSharedVariables(CancellationToken ct = default)
+    {
+        var (variables, notLive) = await SharedListAsync(ct);
+        return new { shared_variables = variables, not_live = notLive };
+    }
+
+    [McpServerTool(Name = "set_shared_variable", Title = "Set a shared variable", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
+    [ToolAccess(ApiAccess.Admin)]
+    [Description("Adds or changes a shared variable (Settings › Shared variables), found by its name and scope, or removes it with remove. Only what's given " +
+        "changes; a new one needs a value. apps makes it the picked apps' only (exactly those). Nothing restarts unless apply is true: then every app it isn't " +
+        "live in yet gets it (a deploy for Git, upload and Compose apps, a recreate for any other). An app's own variable of the same name always wins.")]
+    public async Task<object> SetSharedVariable(
+        [Description("The variable's name, like TZ or SMTP_HOST.")] string name,
+        [Description("Its value; leave out to keep the saved one.")] string? value = null,
+        [Description("Which deploys get it: all (the default), production or previews.")] string? scope = null,
+        [Description("Masked everywhere and kept out of logs (always for a name or value that looks secret).")] bool? secret = null,
+        [Description("Also passed to builds of Git, upload and Compose apps.")] bool? build_time = null,
+        [Description("Every app gets it; false: only the apps that pick it.")] bool? every_app = null,
+        [Description("The apps that pick it (keys, names or numbers), exactly these: it's then for these apps only.")] IReadOnlyList<string>? apps = null,
+        [Description("Remove it instead: no app gets it any more once that's applied.")] bool remove = false,
+        [Description("Make the change live in every app it isn't live in yet.")] bool apply = false,
+        CancellationToken ct = default)
+    {
+        var wanted = scope?.Trim().ToLowerInvariant() switch
+        {
+            null or "" or "all" or "all_deploys" => EnvScope.All,
+            "production" => EnvScope.Production,
+            "preview" or "previews" => EnvScope.Preview,
+            _ => throw new ToolError("scope is all, production or previews."),
+        };
+        var key = name.Trim();
+        var current = (await Shared.ListAsync(ct)).FirstOrDefault(v => v.Key == key && v.Scope == wanted);
+        if (remove)
+        {
+            if (current is null) throw ToolError.NotFound($"There's no shared {EnvScopes.Named(key, wanted)}.");
+            await Shared.RemoveAsync(current.Id, ct);
+        }
+        else
+        {
+            if (apps is not null && every_app == true) throw new ToolError("apps picks the apps that get it, so it isn't every app's: leave every_app out, or false.");
+            var everyApp = apps is not null ? false : every_app ?? current?.EveryApp ?? true;
+            var saved = await Shared.SaveAsync(new SharedVariables.SharedEdit(current?.Id, key, value, secret ?? current?.IsSecret ?? false,
+                build_time ?? current?.BuildTime ?? false, wanted, everyApp), ct);
+            if (apps is not null)
+            {
+                var keys = new List<string>();
+                foreach (var a in apps)
+                {
+                    var view = await ctx.AppAsync(a, ct);
+                    keys.Add(view.Summary.Key);
+                }
+                foreach (var appKey in keys.Distinct(StringComparer.Ordinal)) await Shared.PickAsync(appKey, saved.Id, true, ct);
+                // Exactly these: the ones it had that aren't named any more let it go.
+                var named = new HashSet<int>();
+                foreach (var appKey in keys) if ((await ctx.AppAsync(appKey, ct)).Summary.AppId is int id) named.Add(id);
+                var had = current is not null && saved.Id == current.Id ? current.Apps.Select(p => p.AppId).ToList() : [];
+                foreach (var gone in had.Where(id => !named.Contains(id)))
+                    await Shared.PickAsync((await ctx.AppAsync(gone.ToString(System.Globalization.CultureInfo.InvariantCulture), ct)).Summary.Key, saved.Id, false, ct);
+            }
+        }
+        var applied = new List<object>();
+        if (apply)
+            foreach (var (app, done) in await Shared.ApplyAllAsync(ct))
+                applied.Add(new { app = app.Key, name = app.Name, ok = done.Ok, message = done.Message, deployment_id = done.DeploymentId });
+        var (sharedVariables, notLive) = await SharedListAsync(ct);
+        return new { shared_variables = sharedVariables, not_live = notLive, applied = apply ? applied : null };
+    }
+
+    // What list_shared_variables says: never a secret's value.
+    private async Task<(object shared_variables, object not_live)> SharedListAsync(CancellationToken ct)
+    {
+        var rows = await Shared.ListAsync(ct);
+        var states = await Shared.StatesAsync(ct);
+        return (rows.Select(v => new
+        {
+            id = v.Id,
+            name = v.Key,
+            scope = SharedVariables.SharedText.Scope(v.Scope),
+            value = v.IsSecret || Security.Masking.IsSecret(v.Key, Shared.ValueOf(v)) ? null : Shared.ValueOf(v),
+            secret = v.IsSecret || Security.Masking.IsSecret(v.Key, Shared.ValueOf(v)),
+            build_time = v.BuildTime,
+            every_app = v.EveryApp,
+            app_ids = v.EveryApp ? null : v.Apps.Select(a => a.AppId).Order().ToList(),
+        }).ToList(), states.Select(s => new
+        {
+            app = s.Key,
+            name = s.Name,
+            changes = s.CantTake is null ? s.Diff.Text : null,
+            apply_by = s.CantTake is null ? s.How : null,
+            cant_take = s.CantTake,
+        }).ToList());
+    }
+
+
+    // ---- [B6] end ----
+
     [McpServerTool(Name = "set_notifications", Title = "Choose notifications", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
     [ToolAccess(ApiAccess.Admin)]
     [Description("Chooses what Settings › Notifications sends to its destinations (where they go is set by a person, with their addresses and tokens). " +

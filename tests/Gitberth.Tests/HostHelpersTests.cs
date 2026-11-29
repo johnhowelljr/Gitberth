@@ -197,7 +197,13 @@ public class HostHelpersTests
 
         Assert.Equal(ConnectResult.Yes, await helpers.ConnectAsync("127.0.0.1", port, default));
         listener.Stop();
-        Assert.Equal(ConnectResult.No, await helpers.ConnectAsync("127.0.0.1", port, default));
+        // A port nothing listens on, which nothing else can take meanwhile: bound but not listening, so a connection is
+        // refused. The stopped listener's own port could be taken at once by another test's listener (tests run in
+        // parallel), and then it answered.
+        using var closed = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        closed.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        var closedPort = ((IPEndPoint)closed.LocalEndPoint!).Port;
+        Assert.Equal(ConnectResult.No, await helpers.ConnectAsync("127.0.0.1", closedPort, default));
         Assert.Null(await helpers.ProbeAsync([new ProbePort("", port, "tcp")], default));
         Assert.DoesNotContain(_engine.Calls, c => c.StartsWith("create ", StringComparison.Ordinal));
     }

@@ -24,7 +24,8 @@ namespace Gitberth.Agents.Tools;
 [McpServerToolType]
 public sealed class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettingsService settings, AppService apps, DockerCli docker,
     ContainerStatsCollector stats, PreviewService previews, DatabaseService databases, DeployHooks hooks, CronScheduler crons,
-    UpdateService updates, UptimeMonitor uptime, UptimeSettings uptimeSettings, ComposeApps compose, AppActions actions)
+    UpdateService updates, UptimeMonitor uptime, UptimeSettings uptimeSettings, ComposeApps compose, AppActions actions,
+    SharedVariables.SharedVariableService? shared = null)
 {
     [McpServerTool(Name = "list_apps", Title = "List apps", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [ToolAccess(ApiAccess.Read)]
@@ -152,6 +153,21 @@ public sealed class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettin
             }).ToList(),
             env = c?.Env.Where(e => !e.FromImage).Select(e => EnvOut(e, secretKeys)).ToList(),
             env_from_image = c?.Env.Where(e => e.FromImage).Select(e => e.Key).ToList(),
+            // [B6] The shared variables that reach it (Settings › Shared variables) and how each does; never a value.
+            shared_variables = shared is null ? null : await Try(async () => (await shared.ForAppAsync(s, row, c?.Env, loaded?.Access, ct)) is var forApp
+                ? new
+                {
+                    variables = forApp.Rows.Select(r => new
+                    {
+                        name = r.Variable.Key,
+                        scope = r.Variable.Scope == EnvScope.All ? null : SharedVariables.SharedText.Scope(r.Variable.Scope),
+                        secret = r.Secret ? true : (bool?)null,
+                        every_app = !r.Picked,
+                        use = r.Use,
+                    }).ToList(),
+                    not_live = forApp.Pending.Any ? forApp.Pending.Text : null,
+                    cant_take = forApp.CantTake,
+                } : null),
             command = c?.Command is { } cmd ? string.Join(' ', Masking.Args(cmd, secretKeys)) : null,
             volumes = c?.Mounts.Select(m => new { kind = m.Kind.ToString(), source = m.Source, target = m.Target, read_only = m.ReadOnly ? true : (bool?)null }).ToList(),
             restart_policy = c?.Restart.Name,

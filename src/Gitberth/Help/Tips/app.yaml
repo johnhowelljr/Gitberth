@@ -1900,6 +1900,86 @@ app.env.yours-above:
     You set this name on the app yourself, so it gets your value instead of the one Gitberth works out.
   more: guides/templates#where-its-reached
 
+# [B6] The Environment tab's Shared variables card.
+app.env.shared:
+  title: Shared variables
+  text: >-
+    Values from **Settings › Shared variables** that reach this app: every app's, and the ones it picks here. Its own
+    variable of the same name wins. A change is live once it's applied.
+  more: guides/environment-variables#shared-variables
+
+app.env.shared.every-app:
+  title: Every app
+  text: Every app gets this one. To give this app another value, set a variable of the same name on it.
+  more: guides/environment-variables#which-value-wins
+
+app.env.shared.picked:
+  title: Picked
+  text: This app picked it here. The cross at the end of its row lets it go.
+  more: guides/environment-variables#add-one
+
+app.env.shared.own-wins:
+  title: Its own wins
+  text: The app sets a value of its own with this name, so it keeps that one instead of the shared value.
+  more: guides/environment-variables#which-value-wins
+
+app.env.shared.database-wins:
+  title: Its database's wins
+  text: One of the app's databases sets this name (**Settings › Databases**), so it gets the database's value.
+  more: guides/environment-variables#which-value-wins
+
+app.env.shared.scoped-wins:
+  title: For previews
+  text: >-
+    A shared value of the same name for **Production** wins in the app's own container, so only its previews get this
+    one.
+  more: guides/environment-variables#which-value-wins
+
+app.env.shared.previews-only:
+  title: Previews only
+  text: >-
+    Only previews get this one, each with its next deploy. The app's own container doesn't, and an app that doesn't
+    deploy has no previews.
+  more: guides/environment-variables#which-value-wins
+
+app.env.shared.pick:
+  title: Use it
+  text: >-
+    The app gets the shared variable you chose. It's saved at once, and live once it's applied: a deploy, or a recreate
+    of its container.
+  more: guides/environment-variables#add-one
+
+app.env.shared.unpick:
+  title: Stop using it
+  text: The app lets this shared variable go. It's gone from its container once that's applied.
+  more: guides/environment-variables#make-a-change-live
+
+app.env.shared.not-live:
+  title: Not live yet
+  text: >-
+    What of the shared variables the app's container doesn't have yet: names it gets now, values that changed, names it
+    lets go.
+  more: guides/environment-variables#make-a-change-live
+
+app.env.shared.apply:
+  title: Apply
+  text: >-
+    Makes them live: a deploy without a build for a Git, upload or Compose app (a new build when a build-time value
+    changed), or a recreate of any other app's container, with its checks.
+  more: guides/environment-variables#make-a-change-live
+
+app.env.shared.in-container:
+  title: Shared
+  text: >-
+    Gitberth put this value here from a shared variable. Change it here to give the app its own: it then wins over the
+    shared one.
+  more: guides/environment-variables#which-value-wins
+
+app.env.shared.wins:
+  title: Wins over shared
+  text: A shared variable has this name too. The app's own value here wins, so it doesn't get the shared one.
+  more: guides/environment-variables#which-value-wins
+
 app.env.vercel:
   title: Set by Gitberth, like on Vercel
   text: >-

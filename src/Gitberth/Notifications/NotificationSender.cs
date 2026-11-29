@@ -44,6 +44,15 @@ public sealed class NotificationSender(IHttpClientFactory http, IMailer mailer)
 {
     public const string ClientName = "notify";
 
+    /// <summary>[B6] Telegram's Bot API: a bot's sendMessage is at /bot&lt;token&gt;/sendMessage.</summary>
+    public const string TelegramApi = "https://api.telegram.org";
+
+    /// <summary>[B6] Pushover's messages API.</summary>
+    public const string PushoverApi = "https://api.pushover.net/1/messages.json";
+
+    /// <summary>[B6] Where a Gotify server takes a message: its address with /message.</summary>
+    internal static string GotifyMessages(string server) => server.Trim().TrimEnd('/') + "/message";
+
     public async Task SendAsync(Destination channel, Notice notice, CancellationToken ct)
     {
         if (channel.Kind == DestinationKind.Email)
@@ -56,10 +65,22 @@ public sealed class NotificationSender(IHttpClientFactory http, IMailer mailer)
             DestinationKind.Discord => NotificationFormats.Discord(notice),
             DestinationKind.Slack => NotificationFormats.Slack(notice),
             DestinationKind.Ntfy => NotificationFormats.Ntfy(notice, channel.Token),
+            // [B6]
+            DestinationKind.Telegram => NotificationFormats.Telegram(notice, channel.ChatId ?? ""),
+            DestinationKind.Gotify => NotificationFormats.Gotify(notice, channel.Token ?? ""),
+            DestinationKind.Pushover => NotificationFormats.Pushover(notice, channel.Token ?? "", channel.UserKey ?? ""),
             _ => NotificationFormats.Webhook(notice, channel.Token),
         };
+        // A bot's token is in Telegram's path: the URL is never said, logged or shown.
+        var url = channel.Kind switch
+        {
+            DestinationKind.Telegram => $"{TelegramApi}/bot{channel.Token?.Trim()}/sendMessage",
+            DestinationKind.Gotify => GotifyMessages(channel.Url),
+            DestinationKind.Pushover => PushoverApi,
+            _ => channel.Url,
+        };
         var who = channel.Kind == DestinationKind.Webhook ? "The webhook" : DestinationText.KindName(channel.Kind);
-        using var message = new HttpRequestMessage(HttpMethod.Post, channel.Url) { Content = new StringContent(request.Body, Encoding.UTF8) };
+        using var message = new HttpRequestMessage(HttpMethod.Post, url) { Content = new StringContent(request.Body, Encoding.UTF8) };
         message.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(request.ContentType);
         foreach (var (name, value) in request.Headers) message.Headers.TryAddWithoutValidation(name, value);
         HttpResponseMessage response;
@@ -79,6 +100,9 @@ public sealed class NotificationSender(IHttpClientFactory http, IMailer mailer)
         {
             if (response.IsSuccessStatusCode) return;
             var code = (int)response.StatusCode;
+            // [B6] Telegram, Gotify and Pushover say why in their answer.
+            if (channel.Kind is DestinationKind.Telegram or DestinationKind.Gotify or DestinationKind.Pushover)
+                throw Refusal(channel, code, await ReasonAsync(response, channel, ct));
             throw code switch
             {
                 401 or 403 => new NotifyException($"{who} refused it ({code}): {(channel.Kind is DestinationKind.Ntfy or DestinationKind.Webhook ? "check the token" : "the webhook was deleted or its URL is wrong")}.", false),
@@ -88,6 +112,77 @@ public sealed class NotificationSender(IHttpClientFactory http, IMailer mailer)
                 >= 500 => new NotifyException($"{who} had a problem ({code}). It's tried again in a moment.", true),
                 _ => new NotifyException($"{who} didn't take it ({code} {response.ReasonPhrase}).", false),
             };
+        }
+    }
+
+    // ---- [B6] What Telegram, Gotify and Pushover say when they refuse ----
+
+    /// <summary>A refusal of Telegram, Gotify or Pushover in words: what they said, and what to check. Never a token.</summary>
+    internal static NotifyException Refusal(Destination channel, int code, string? said)
+    {
+        var why = said is { Length: > 0 } ? $": {said}" : "";
+        return channel.Kind switch
+        {
+            DestinationKind.Telegram => code switch
+            {
+                401 => new NotifyException("Telegram refused the bot's token (401): copy it again from @BotFather.", false),
+                403 => new NotifyException($"Telegram refused it (403){why}. Send the bot /start, or add it to the group or channel.", false),
+                404 => new NotifyException("Telegram doesn't know that bot (404): check its token.", false),
+                400 when said?.Contains("chat not found", StringComparison.OrdinalIgnoreCase) == true =>
+                    new NotifyException("Telegram didn't take it (400): chat not found. Check the chat's ID, and that the bot is in the chat.", false),
+                429 => new NotifyException("Telegram says too many messages were sent (429). It's tried again in a moment.", true),
+                >= 500 => new NotifyException($"Telegram had a problem ({code}). It's tried again in a moment.", true),
+                _ => new NotifyException($"Telegram didn't take it ({code}){why}.", false),
+            },
+            DestinationKind.Gotify => code switch
+            {
+                401 or 403 => new NotifyException($"Gotify refused the application's token ({code}): copy it again from Gotify's Apps page.", false),
+                404 => new NotifyException("Gotify says the address doesn't exist (404): check the server's address.", false),
+                429 => new NotifyException("Gotify says too many messages were sent (429). It's tried again in a moment.", true),
+                >= 500 => new NotifyException($"Gotify had a problem ({code}). It's tried again in a moment.", true),
+                _ => new NotifyException($"Gotify didn't take it ({code}){why}.", false),
+            },
+            _ => code switch
+            {
+                401 or 403 => new NotifyException($"Pushover refused it ({code}){why}. Check the API token and the user key.", false),
+                // Pushover's 429 is a month's messages used up: trying again doesn't help until the next month.
+                429 => new NotifyException("Pushover says this application has sent all its messages for the month (429).", false),
+                >= 500 => new NotifyException($"Pushover had a problem ({code}). It's tried again in a moment.", true),
+                _ => new NotifyException($"Pushover didn't take it ({code}){why}.", false),
+            },
+        };
+    }
+
+    // What the service said, from its answer: Telegram's description, Gotify's errorDescription, Pushover's errors. One short
+    // line, with the destination's token and key taken out should a service ever repeat one.
+    private static async Task<string?> ReasonAsync(HttpResponseMessage response, Destination channel, CancellationToken ct)
+    {
+        try
+        {
+            var text = await response.Content.ReadAsStringAsync(ct);
+            if (text.Length > 8192) text = text[..8192];
+            using var json = System.Text.Json.JsonDocument.Parse(text);
+            var root = json.RootElement;
+            string? said = channel.Kind switch
+            {
+                DestinationKind.Telegram => root.TryGetProperty("description", out var d) && d.ValueKind == System.Text.Json.JsonValueKind.String ? d.GetString() : null,
+                DestinationKind.Gotify => root.TryGetProperty("errorDescription", out var g) && g.ValueKind == System.Text.Json.JsonValueKind.String ? g.GetString()
+                    : root.TryGetProperty("error", out var e) && e.ValueKind == System.Text.Json.JsonValueKind.String ? e.GetString() : null,
+                _ => root.TryGetProperty("errors", out var list) && list.ValueKind == System.Text.Json.JsonValueKind.Array
+                    ? string.Join("; ", list.EnumerateArray().Where(x => x.ValueKind == System.Text.Json.JsonValueKind.String).Select(x => x.GetString())) : null,
+            };
+            if (string.IsNullOrWhiteSpace(said)) return null;
+            // Telegram says "Bad Request: chat not found", "Forbidden: bot was blocked by the user".
+            var line = string.Join(' ', said.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            if (channel.Kind == DestinationKind.Telegram && line.IndexOf(": ", StringComparison.Ordinal) is var colon and > 0 and < 20) line = line[(colon + 2)..];
+            foreach (var secret in new[] { channel.Token, channel.UserKey })
+                if (secret is { Length: >= 4 }) line = line.Replace(secret.Trim(), Security.Masking.Mask, StringComparison.Ordinal);
+            line = line.TrimEnd('.');
+            return line.Length > 200 ? line[..200] + "…" : line;
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or HttpRequestException or IOException or InvalidOperationException)
+        {
+            return null;
         }
     }
 

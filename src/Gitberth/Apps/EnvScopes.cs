@@ -16,6 +16,9 @@ public static class EnvScopes
     /// <summary>The same choice over the settings' rows (the Environment tab's), in their order.</summary>
     public static List<EnvSetting> ForDeploy(IEnumerable<EnvSetting> vars, bool preview) => Pick(vars, v => v.Scope, v => v.Key, preview).ToList();
 
+    /// <summary>[B6] The same choice over shared variables (Settings › Shared variables), oldest first.</summary>
+    public static List<SharedVariable> ForDeploy(IEnumerable<SharedVariable> vars, bool preview) => Pick(vars, v => v.Scope, v => v.Key, preview).OrderBy(v => v.Id).ToList();
+
     private static IEnumerable<T> Pick<T>(IEnumerable<T> vars, Func<T, EnvScope> scopeOf, Func<T, string> keyOf, bool preview)
     {
         var scope = preview ? EnvScope.Preview : EnvScope.Production;

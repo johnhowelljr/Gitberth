@@ -91,6 +91,8 @@ class Notify:
     NTFY = "https://ntfy.e2e.test/gitberth-e2e"
     WEBHOOK = "https://notify.e2e.test/hooks/gitberth"
     SMTP_HOST, SMTP_PORT = "smtp.e2e.test", 2525
+    # [B6] Telegram's and Pushover's APIs: the stand-ins answer as each does.
+    TELEGRAM, PUSHOVER = "api.telegram.org", "api.pushover.net"
 
     def __init__(self, standins):
         self.s = standins
@@ -101,9 +103,9 @@ class Notify:
     def mails(self, since=0):
         return self.s.api("GET", "/notify/mail", query={"since": since})["mails"]
 
-    def answer(self, host, status, times=None):
-        """How the host answers from now on (times: that many calls); status None puts it back."""
-        self.s.api("POST", "/notify/answer", {"host": host, "status": status, "times": times})
+    def answer(self, host, status, times=None, body=None):
+        """How the host answers from now on (times: that many calls; body: its JSON); status None puts it back."""
+        self.s.api("POST", "/notify/answer", {"host": host, "status": status, "times": times, "body": body})
 
     def wait(self, since, host, check=lambda calls: bool(calls), what=None, timeout=60):
         """The calls to the host since the marker, once check(calls) holds."""

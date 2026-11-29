@@ -24,6 +24,8 @@ HOSTS = [
     "hub.docker.com", "index.docker.io", "registry.e2e.test",
     # (builder A) Bitbucket Cloud (git and its API) and a plain Git server, for scenario 47 (bb.py).
     "bitbucket.org", "api.bitbucket.org", "git.e2e.test",
+    # [B6] Telegram's Bot API and Pushover's messages API, for scenario 50: never the real ones.
+    "api.telegram.org", "api.pushover.net",
 ]
 
 

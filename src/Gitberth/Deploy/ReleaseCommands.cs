@@ -240,9 +240,11 @@ public sealed class ReleaseCommands(IDbContextFactory<GitberthDb> dbFactory, One
     }
 
     /// <summary>The values a create body's variables hold that are secret (marked so on the app, or looking it), to mask in what a command prints.</summary>
-    internal static IReadOnlyList<string> SecretValues(JsonObject body, AppDefinition? app)
+    /// <param name="alsoMarked">[B6] More names to mask: a deployed app's variables marked secret, secret shared variables.</param>
+    internal static IReadOnlyList<string> SecretValues(JsonObject body, AppDefinition? app, IReadOnlyCollection<string>? alsoMarked = null)
     {
         var marked = app?.SecretKeys is { Length: > 0 } json ? System.Text.Json.JsonSerializer.Deserialize<List<string>>(json) ?? [] : [];
+        if (alsoMarked is not null) marked = [.. marked, .. alsoMarked];
         var values = new List<string>();
         foreach (var node in body["Env"] as JsonArray ?? [])
         {

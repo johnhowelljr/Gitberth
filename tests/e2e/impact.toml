@@ -137,6 +137,11 @@ factor = 0.75
 # nginx:stable-alpine already pulled; a fresh rig volume adds that pull once); minutes is the estimate for production
 # timings (two deploys' 15 s stay-up checks).
 "48" = { file = "test_48_vercel_routing.py", minutes = 1.5, test_minutes = 0.75 }
+# Shared variables and Telegram, Gotify, Pushover (B6): Telegram's and Pushover's stand-ins and a real Gotify in the rig
+# (gotify/server, pulled once per rig volume) through Settings › Notifications; shared variables picked by a Git app and an
+# app from an image, applied to both, changed and applied again, with scopes; then a picked restore of the image app.
+# Estimates: one test-app build, redis's image once per rig volume.
+"50" = { file = "test_50_shared_variables.py", minutes = 5, test_minutes = 4 }
 
 [aliases]
 # The core smoke: sign in, and one app from GitHub deployed and answering. Always in an impact pass of a change outside
@@ -155,7 +160,7 @@ factor = 0.75
 # Every group, slow tests included, but the template smoke: ≈2 h 40-50 min serial.
 "@full" = ["00", "01", "02", "03", "04", "05", "06", "07", "09", "10", "11", "12+slow", "13", "14+slow", "15",
            "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "32", "33", "34",
-           "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49"]
+           "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50"]
 "@release" = ["@full", "31"]  # and every template: + 16-30 min
 "@none" = []
 # Single tests the rules name.
@@ -496,6 +501,12 @@ globs = ["src/Gitberth/Logs/**", "src/Gitberth/Docker/DockerApi.Logs.cs", "src/G
          "src/Gitberth/Help/Tips/logs.yaml"]
 groups = ["49"]
 
+# [B6] Shared variables: the rules, the store and the service, Settings › Shared variables, the Environment tab's card.
+[[rule]]
+globs = ["src/Gitberth/SharedVariables/**", "src/Gitberth/Components/Shared/SharedVariablesSection.razor",
+         "src/Gitberth/Components/Shared/SharedVariableDialog.razor", "src/Gitberth/Components/Apps/SharedVariablesCard.razor"]
+groups = ["50"]
+
 # Builder B's styles: the upload's drop zones and source card (B6), the scheduled commands' rows (B2), the terminal, the
 # files and the config files (B3).
 [[rule]]
@@ -543,6 +554,7 @@ refine = [
     { match = 'Upload|FromUpload', groups = ["46"] },   # an uploaded app's deploy (DeployPipeline.Upload.cs)
     { match = 'ReleaseCommands|ReleaseAsync|commands\)', groups = ["42"] },   # a new version's release command (DeployPipeline.Release.cs)
     { match = 'routesLabel|RoutesLabel|Routing', groups = ["48"] },   # vercel.json's routing on the image, or in its nginx (A5)
+    { match = 'sharedVariables|sharedTaken|SharedApplied|[Ss]hared variable', groups = ["50"] },   # shared variables in a deploy (B6)
 ]
 
 [[rule]]
@@ -770,6 +782,9 @@ groups = ["21"]
 globs = ["src/Gitberth/Components/Shared/NotificationsSection.razor",
          "src/Gitberth/Components/Shared/DestinationDialog.razor"]
 groups = ["21", "26"]
+refine = [
+    { match = 'Telegram|Gotify|Pushover|ChatId|UserKey|chatId|userKey', groups = ["50"] },   # [B6] the three new kinds
+]
 
 # --- agents
 [[rule]]
@@ -782,6 +797,7 @@ groups = ["29", "32"]
 refine = [
     { match = '[Gg]it[Ll]ab|RepoUrls', groups = ["29", "@t33-api"] },   # create_app from a GitLab project
     { match = 'update_app_settings|image =|\bimage\b', groups = ["29", "32", "39"] },   # update_app_settings' image (an app from an image)
+    { match = 'shared_variable|[Ss]hared', groups = ["@none"] },   # [B6] list/set_shared_variable: unit-tested (AgentToolTests)
 ]
 
 [[rule]]
@@ -1358,6 +1374,9 @@ groups = ["26"]
 [[rule]]
 globs = ["src/Gitberth/Notifications/**"]
 groups = ["21", "26"]
+refine = [
+    { match = 'Telegram|Gotify|Pushover|ChatId|UserKey', groups = ["50"] },   # [B6] the three new kinds
+]
 
 # Docker Hub's search, an image's tags and their ranking (the tag picker's backend), and what's kept about the hosts asked:
 # the image search's scenario.

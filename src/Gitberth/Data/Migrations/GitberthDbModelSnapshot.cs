@@ -256,6 +256,9 @@ namespace Gitberth.Data.Migrations
                     b.Property<string>("SecretKeys")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("SharedApplied")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Slug")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -1010,6 +1013,62 @@ namespace Gitberth.Data.Migrations
                     b.ToTable("Settings");
                 });
 
+            modelBuilder.Entity("Gitberth.Data.SharedVariable", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("BuildTime")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("EveryApp")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("IsSecret")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Key")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ProtectedValue")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Scope")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Key", "Scope")
+                        .IsUnique();
+
+                    b.ToTable("SharedVariables", (string)null);
+                });
+
+            modelBuilder.Entity("Gitberth.Data.SharedVariableApp", b =>
+                {
+                    b.Property<int>("SharedVariableId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("AppId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("SharedVariableId", "AppId");
+
+                    b.HasIndex("AppId");
+
+                    b.ToTable("SharedVariableApps", (string)null);
+                });
+
             modelBuilder.Entity("Gitberth.Data.VolumeMount", b =>
                 {
                     b.Property<int>("Id")
@@ -1144,6 +1203,21 @@ namespace Gitberth.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Gitberth.Data.SharedVariableApp", b =>
+                {
+                    b.HasOne("Gitberth.Data.AppDefinition", null)
+                        .WithMany()
+                        .HasForeignKey("AppId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Gitberth.Data.SharedVariable", null)
+                        .WithMany("Apps")
+                        .HasForeignKey("SharedVariableId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Gitberth.Data.VolumeMount", b =>
                 {
                     b.HasOne("Gitberth.Data.AppDefinition", null)
@@ -1164,6 +1238,11 @@ namespace Gitberth.Data.Migrations
                     b.Navigation("Ports");
 
                     b.Navigation("Volumes");
+                });
+
+            modelBuilder.Entity("Gitberth.Data.SharedVariable", b =>
+                {
+                    b.Navigation("Apps");
                 });
 #pragma warning restore 612, 618
         }

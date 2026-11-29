@@ -62,7 +62,7 @@ Over MCP a refusal or failure is a tool error whose text is the plain sentence t
 |---|---|
 | **Read** | Every read tool: apps, logs, stats, deploys, previews, health, domains, uptime, the audit log, databases, updates, settings, Docker Hub's search, an image's tags. |
 | **Operate** | Read, plus deploy, restart, start, stop, roll back, cancel a deploy, promote a preview, check for and apply updates, run a cron job now, and previews on or off. |
-| **Admin** | Every tool below. It's full control of this host, like signing in: it can create apps whose containers reach the whole host, so treat an Admin token like the admin password. |
+| **Admin** | Every tool below. It's full control of this host, like signing in: it can create apps whose containers reach the whole host, so treat an Admin token like the admin password. Shared variables are Admin's, listing them too: `get_app` says which reach an app, with no values. |
 
 No tool makes, lists or revokes tokens, changes the admin password, or stops the audit log recording Docker changes made
 outside Gitberth. That's a promise about the tools: only for Read and Operate tokens is it the whole story, since an app
@@ -590,6 +590,32 @@ Access: **Admin** · idempotent
 | `app` | string | yes | The app: its key, name or number. |
 | `hostname` | string | yes | One of the app's domains. |
 | `on` | boolean | yes | true to protect it, false to open it to everyone again. |
+
+### `list_shared_variables`
+
+Settings › Shared variables: each variable many apps use (its name, scope, value unless it's secret, whether it's for every app or the apps that picked it), and every app a change of them isn't live in yet, with what changed and how applying makes it live. Secret values are never returned.
+
+Access: **Admin** · idempotent
+
+No arguments.
+
+### `set_shared_variable`
+
+Adds or changes a shared variable (Settings › Shared variables), found by its name and scope, or removes it with remove. Only what's given changes; a new one needs a value. apps makes it the picked apps' only (exactly those). Nothing restarts unless apply is true: then every app it isn't live in yet gets it (a deploy for Git, upload and Compose apps, a recreate for any other). An app's own variable of the same name always wins.
+
+Access: **Admin**
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `name` | string | yes | The variable's name, like TZ or SMTP_HOST. |
+| `value` | string | no | Its value; leave out to keep the saved one. |
+| `scope` | string | no | Which deploys get it: all (the default), production or previews. |
+| `secret` | boolean | no | Masked everywhere and kept out of logs (always for a name or value that looks secret). |
+| `build_time` | boolean | no | Also passed to builds of Git, upload and Compose apps. |
+| `every_app` | boolean | no | Every app gets it; false: only the apps that pick it. |
+| `apps` | array of strings | no | The apps that pick it (keys, names or numbers), exactly these: it's then for these apps only. |
+| `remove` | boolean | no | Remove it instead: no app gets it any more once that's applied. |
+| `apply` | boolean | no | Make the change live in every app it isn't live in yet. |
 
 ### `set_notifications`
 
