@@ -31,6 +31,10 @@ services:
       - "hub.docker.com:${E2E_STANDIN_IP}"
       - "index.docker.io:${E2E_STANDIN_IP}"
       - "registry.e2e.test:${E2E_STANDIN_IP}"
+      # (builder A) Bitbucket Cloud and a plain Git server: the stand-ins (bb.py), never the real bitbucket.org.
+      - "bitbucket.org:${E2E_STANDIN_IP}"
+      - "api.bitbucket.org:${E2E_STANDIN_IP}"
+      - "git.e2e.test:${E2E_STANDIN_IP}"
     environment:
       SSL_CERT_FILE: /e2e-trust/gitberth-bundle.pem
       GIT_SSL_CAINFO: /e2e-trust/gitberth-bundle.pem

@@ -258,6 +258,14 @@ Access: **Read** · read-only
 | `query` | string | no | Only templates with every word of this in their name, description, category or id (any case). |
 | `category` | string | no | Only this category, like Monitoring (categories lists them). |
 
+### `list_git_hosts`
+
+The Git hosts in Settings › Git hosts, besides GitHub and GitLab: Forgejo and Gitea instances (address, which of the two, version, whose token), Bitbucket (user name, whose token), and plain Git servers (host name, user name for https, the public half of Gitberth's SSH key and the pinned host keys' fingerprints). Whether a secret is saved, never the secret. create_app takes a repository on any of them, and any other Git URL too.
+
+Access: **Read** · read-only
+
+No arguments.
+
 ### `get_settings`
 
 Gitberth's own settings, as its Settings page shows them, without a secret: notifications (where to by name and kind only, and about what), updates, domains, uptime checks and the status page, deploys, the audit log, and the version.
@@ -394,7 +402,7 @@ Access: **Operate** · destructive: needs `confirm`, idempotent
 
 ### `create_app`
 
-Creates an app as New app does, checked the same way, and deploys or starts it. Sources: git (a GitHub repo, or a project on Gitberth's GitLab (Settings › GitLab: gitlab.com unless another is set), groups and subgroups too, built with what Gitberth detects (Railpack builds a project Gitberth doesn't know), or with its Compose file when it has one: give repo, and maybe branch, subdirectory and build); image (a registry's image like nginx:1.27 or ghcr.io/owner/app:latest: give image); compose (a whole Compose file deployed as one app: give compose_yaml, and maybe web_service); template (one of Gitberth's app templates, as list_templates lists them: give template, its inputs, and maybe a domain; its databases and secrets are made as its page in New app makes them, and a template that needs Postgres needs a Postgres server first: create_postgres_server). Returns the app's key, and the deployment_id of a Git, Compose or template app's first deploy (wait follows it).
+Creates an app as New app does, checked the same way, and deploys or starts it. Sources: git (any repository URL: a GitHub repo, a project on Gitberth's GitLab (Settings › GitLab: gitlab.com unless another is set), groups and subgroups too, a repo on a Forgejo or Gitea instance or on Bitbucket (Settings › Git hosts, list_git_hosts), or any other Git server over https or ssh, cloned with that host's credentials in Settings › Git hosts if there are any; built with what Gitberth detects (Railpack builds a project Gitberth doesn't know), or with its Compose file when it has one: give repo, and maybe branch, subdirectory and build); image (a registry's image like nginx:1.27 or ghcr.io/owner/app:latest: give image); compose (a whole Compose file deployed as one app: give compose_yaml, and maybe web_service); template (one of Gitberth's app templates, as list_templates lists them: give template, its inputs, and maybe a domain; its databases and secrets are made as its page in New app makes them, and a template that needs Postgres needs a Postgres server first: create_postgres_server). Returns the app's key, and the deployment_id of a Git, Compose or template app's first deploy (wait follows it).
 
 Access: **Admin**
 
@@ -402,7 +410,7 @@ Access: **Admin**
 |---|---|---|---|
 | `source` | string | yes | git, image, compose or template. |
 | `name` | string | no | The app's name; leave out to take the repo's, the image's or the Compose file's. |
-| `repo` | string | no | git: the repository, like https://github.com/owner/repo or https://gitlab.com/group/subgroup/project (a link to a branch or folder works too). |
+| `repo` | string | no | git: the repository's URL, like https://github.com/owner/repo, https://gitlab.com/group/subgroup/project, https://bitbucket.org/workspace/repo, https://git.example.com/owner/repo or git@git.example.com:team/web.git (a link to a branch or folder works too). |
 | `branch` | string | no | git: the branch to deploy; the repo's default when left out. |
 | `subdirectory` | string | no | git: the folder the app is in, when it isn't the repo's root. |
 | `use_compose` | boolean | no | git: true to deploy with the repo's Compose file, false to build one container; leave out to choose as New app does. |

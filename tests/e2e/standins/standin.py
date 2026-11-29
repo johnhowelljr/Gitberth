@@ -30,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import certs  # noqa: E402
+from bb import Bitbucket, PlainGit, control_routes as bitbucket_control_routes  # noqa: E402
 from cf import Cloudflare, ingress_problem  # noqa: E402
 from common import ApiError, Failures, Recorder, Request, Response, injected_response, injected_status, log, log_exception, send  # noqa: E402
 from dh import DockerHub, control_routes as dockerhub_control_routes  # noqa: E402
@@ -88,12 +89,16 @@ GH = GitHub(REPOS, TEMPLATES, REC, GITBERTH_URL, edge=CF.edge)
 GL = GitLab(GITLAB_REPOS, TEMPLATES, REC, GITBERTH_URL, edge=CF.edge)
 # Docker Hub's search and tags API, and a registry: only what Gitberth's image search and tag picker call (dh.py).
 DH = DockerHub()
+# (builder A) Bitbucket Cloud (its API and git) and a plain Git server, git.e2e.test (bb.py).
+BB = Bitbucket(os.environ.get("STANDIN_BITBUCKET_REPOS", "/var/lib/standin/bitbucket"), TEMPLATES, REC, edge=CF.edge)
+PLAIN = PlainGit(os.environ.get("STANDIN_PLAIN_REPOS", "/var/lib/standin/plaingit"), TEMPLATES, REC)
 # Cloudflare's edge certificates, for visitors' HTTPS requests to any other host name (see handle_edge).
 EDGE_CERTS = certs.EdgeCerts(STATE, CF.zone_for)
 
 # The names the HTTPS side answers as an API or a service; any other host name is a visitor's, through Cloudflare's edge.
 API_HOSTS = {"github.com", "www.github.com", "api.github.com", "api.cloudflare.com", "codeload.github.com", "uploads.github.com",
-             "raw.githubusercontent.com", "objects.githubusercontent.com", "gbe2e-standin", *GitLab.HOSTS, *DockerHub.HOSTS}
+             "raw.githubusercontent.com", "objects.githubusercontent.com", "gbe2e-standin", *GitLab.HOSTS, *DockerHub.HOSTS,
+             *Bitbucket.HOSTS, *PlainGit.HOSTS}
 
 
 # ---- notifications: where Gitberth sends them ----
@@ -276,6 +281,8 @@ def handle_api(req):
         else "cloudflare" if req.host == "api.cloudflare.com" else "notify" if req.host in NOTIFY_HOSTS \
         else GL.kind_of(req) if req.host in GitLab.HOSTS \
         else DH.kind_of(req) if req.host in DockerHub.HOSTS \
+        else BB.kind_of(req) if req.host in Bitbucket.HOSTS \
+        else "plaingit" if req.host in PlainGit.HOSTS \
         else "other" if req.host in API_HOSTS or not req.host else "edge"
     call = REC.start(req, kind)
     try:
@@ -287,6 +294,10 @@ def handle_api(req):
             GL.describe(req, call)
         elif kind in ("dockerhub", "registry"):
             DH.describe(req, call)
+        elif kind in ("bitbucket", "bitbucket-git"):
+            BB.describe(req, call)
+        elif kind == "plaingit":
+            PLAIN.describe(req, call)
         rule = FAILS.match(req)
         if rule:
             call["injected"] = rule["id"]
@@ -322,6 +333,12 @@ def handle_api(req):
                 # An answer the scenario set drops the connection, as a host that's going away does.
                 call["status"] = 0
                 return None
+        elif kind == "bitbucket-git":
+            resp = BB.git_http(req, call)
+        elif kind == "bitbucket":
+            resp = BB.api(req, call)
+        elif kind == "plaingit":
+            resp = PLAIN.git_http(req, call)
         elif kind == "edge":
             return handle_edge(req, call)
         else:
@@ -381,6 +398,8 @@ def c_reset(req):
     GL.reset()
     CF.reset()
     DH.reset()
+    BB.reset()
+    PLAIN.reset()
     FAILS.remove()
     REC.clear()
     MAIL.clear()
@@ -893,6 +912,8 @@ def c_cf_delete_app(req, id):
 # GitLab's: /__control/gitlab/... (gl.control_routes). Docker Hub's and the registry's: /__control/dockerhub/... (dh.py).
 CONTROL.extend(gitlab_control_routes(GL))
 CONTROL.extend(dockerhub_control_routes(DH))
+# Bitbucket's and the plain Git server's: /__control/bitbucket/... and /__control/plaingit/... (bb.py).
+CONTROL.extend(bitbucket_control_routes(BB, PLAIN))
 
 
 def handle_control(req):

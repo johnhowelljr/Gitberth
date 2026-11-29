@@ -785,12 +785,24 @@ public sealed partial class DeployPipeline(
     private sealed record VercelContext(string? MainDomain, bool Production, string? ProductionDomain = null, int? PullRequest = null, bool Preview = false,
         string? Branch = null)
     {
-        public DeployFacts Facts(AppDefinition app, string? sha, string? message, string? author, AppTraits traits) =>
-            RepoRef.Of(app.Owner, app.Repo) is GitLabRepoRef project
+        public DeployFacts Facts(AppDefinition app, string? sha, string? message, string? author, AppTraits traits)
+        {
+            var branch = Branch is { Length: > 0 } b ? b : app.Branch;
+            return RepoRef.Of(app.Owner, app.Repo) switch
+            {
                 // A GitLab project: its namespace as the owner, as Vercel has it for a GitLab repo.
-                ? new(MainDomain, project.Namespace, project.Project, Branch is { Length: > 0 } b ? b : app.Branch, sha, message, author, traits, Production, ProductionDomain,
-                    PullRequest, Preview, Provider: "gitlab")
-                : new(MainDomain, app.Owner, app.Repo, Branch is { Length: > 0 } branch ? branch : app.Branch, sha, message, author, traits, Production, ProductionDomain, PullRequest, Preview);
+                GitLabRepoRef project => new(MainDomain, project.Namespace, project.Project, branch, sha, message, author, traits, Production, ProductionDomain,
+                    PullRequest, Preview, Provider: "gitlab"),
+                // (builder A) Bitbucket as Vercel has it; Forgejo, Gitea and plain Git under names of their own.
+                BitbucketRepoRef bitbucket => new(MainDomain, bitbucket.Workspace, bitbucket.Slug, branch, sha, message, author, traits, Production, ProductionDomain,
+                    PullRequest, Preview, Provider: "bitbucket"),
+                GiteaRepoRef gitea => new(MainDomain, gitea.Owner, gitea.Repo, branch, sha, message, author, traits, Production, ProductionDomain,
+                    PullRequest, Preview, Provider: GitHostWords.NameOf(app.Owner).ToLowerInvariant()),
+                PlainGitRepoRef plain => new(MainDomain, "", plain.RepoName, branch, sha, message, author, traits, Production, ProductionDomain,
+                    PullRequest, Preview, Provider: "git"),
+                _ => new(MainDomain, app.Owner, app.Repo, branch, sha, message, author, traits, Production, ProductionDomain, PullRequest, Preview),
+            };
+        }
     }
 
     /// <summary>

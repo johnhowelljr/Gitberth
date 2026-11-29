@@ -29,11 +29,14 @@ public sealed record CommitInfo(string Sha, string Author, DateTime Date, string
 }
 
 /// <summary>
-/// Plain git (no GitHub or GitLab API) for checking access, listing branches and cloning, from github.com or from Gitberth's
-/// GitLab (its address and token in Settings › GitLab).
+/// Plain git (no host's API) for checking access, listing branches and cloning: from github.com, from Gitberth's GitLab (its
+/// address and token in Settings › GitLab), and from the hosts in Settings › Git hosts (a Forgejo or Gitea instance's token,
+/// Bitbucket's, a plain Git server's user and password for https, or the SSH key pair Gitberth made for it, with the
+/// server's host key pinned on first use). A repo on a host that isn't there is cloned without credentials.
 /// </summary>
 /// <param name="signals">Where a host turning the saved token away is reported, for the token watch; none in tests that don't need it.</param>
-public sealed class GitClient(GitberthOptions options, SettingsService settings, Credentials.CredentialSignals? signals = null)
+/// <param name="hosts">Settings › Git hosts; without it (in older tests) repos on those hosts are cloned without credentials.</param>
+public sealed class GitClient(GitberthOptions options, SettingsService settings, Credentials.CredentialSignals? signals = null, GitHostStore? hosts = null)
 {
     /// <summary>The most a diff's list of files may take; a longer one counts as unknown, so the commit is built.</summary>
     internal const int DiffLimit = 8 * 1024 * 1024;
@@ -86,24 +89,75 @@ public sealed class GitClient(GitberthOptions options, SettingsService settings,
     private static readonly string[] PullPrefixes = ["refs/pull/", "refs/merge-requests/"];
 
     /// <summary>Where git reaches a repo, and the header that carries its host's token (Settings), if one is saved.</summary>
-    /// <param name="Instance">Gitberth's GitLab's address, for a GitLab project; null for GitHub.</param>
+    /// <param name="Instance">Where the repo's host is (Gitberth's GitLab's address, an instance's, Bitbucket's, a plain Git server's host name); null for GitHub.</param>
     /// <param name="Repo">The repo as sentences name it (acme/web), for what a refusal says Gitberth was doing.</param>
-    /// <param name="TokenHash">The GitLab token's SHA-256, for the token watch; GitHub's is read with each command.</param>
-    private sealed record Remote(string Url, string? HeaderKey, string? HeaderValue, string? Instance, string Repo = "", string? TokenHash = null);
+    /// <param name="TokenHash">The token's SHA-256, for the token watch; GitHub's is read with each command.</param>
+    /// <param name="WatchKey">The token watch's key for the token (gitlab, githost:&lt;id&gt;); null when nothing watches it (a plain Git server's password).</param>
+    /// <param name="Host">The host that has the credentials, when it's in Settings › Git hosts.</param>
+    /// <param name="SshKey">The private half of Gitberth's SSH key pair for the host, for a repo over ssh.</param>
+    private sealed record Remote(string Url, string? HeaderKey, string? HeaderValue, string? Instance, string Repo = "", string? TokenHash = null,
+        string? WatchKey = null, GitHostRecord? Host = null, string? SshKey = null, bool Ssh = false);
 
     // A GitHub repo: github.com, with the GitHub token. A GitLab project: on Settings' GitLab, with its token, as GitLab
-    // takes it over HTTPS (user oauth2, the token as the password).
+    // takes it over HTTPS (user oauth2, the token as the password). The rest: the host's credentials in Settings › Git hosts.
     private async Task<Remote> RemoteAsync(RepoRef repo, CancellationToken ct)
     {
-        if (repo is GitHubRepoRef github) return new Remote(github.CloneUrl, null, null, null, repo.FullName);
-        var project = (GitLabRepoRef)repo;
-        var instance = GitLabRepoRef.NormalizeInstance(await settings.GetAsync(SettingKeys.GitLabUrl, ct), out _) ?? GitLabRepoRef.DefaultInstance;
-        var token = await settings.GetSecretAsync(SettingKeys.GitLabToken, ct);
-        if (string.IsNullOrEmpty(token)) return new Remote(project.CloneUrl(instance), null, null, instance, repo.FullName);
-        var basic = Convert.ToBase64String(Encoding.UTF8.GetBytes("oauth2:" + token));
-        return new Remote(project.CloneUrl(instance), $"http.{instance}/.extraheader", "AUTHORIZATION: basic " + basic, instance, repo.FullName,
-            Credentials.CredentialSignals.Hash(token));
+        switch (repo)
+        {
+            case GitHubRepoRef github:
+                return new Remote(github.CloneUrl, null, null, null, repo.FullName);
+            case GitLabRepoRef project:
+            {
+                var instance = GitLabRepoRef.NormalizeInstance(await settings.GetAsync(SettingKeys.GitLabUrl, ct), out _) ?? GitLabRepoRef.DefaultInstance;
+                var token = await settings.GetSecretAsync(SettingKeys.GitLabToken, ct);
+                if (string.IsNullOrEmpty(token)) return new Remote(project.CloneUrl(instance), null, null, instance, repo.FullName);
+                var basic = Convert.ToBase64String(Encoding.UTF8.GetBytes("oauth2:" + token));
+                return new Remote(project.CloneUrl(instance), $"http.{instance}/.extraheader", "AUTHORIZATION: basic " + basic, instance, repo.FullName,
+                    Credentials.CredentialSignals.Hash(token), Credentials.CredentialWatch.GitLabKey);
+            }
+            case GiteaRepoRef gitea:
+            {
+                var host = hosts is null ? null : await hosts.GiteaAsync(gitea.Instance, ct);
+                var token = host is { HasSecret: true } ? await hosts!.SecretAsync(host.Id, ct) : null;
+                if (string.IsNullOrEmpty(token)) return new Remote(gitea.CloneUrl, null, null, gitea.Instance, repo.FullName, Host: host);
+                // Forgejo and Gitea take a token as the password, whoever the user name says.
+                return new Remote(gitea.CloneUrl, $"http.{gitea.Instance}/.extraheader", Basic(host!.Login ?? "gitberth", token), gitea.Instance, repo.FullName,
+                    Credentials.CredentialSignals.Hash(token), host.WatchKey, host);
+            }
+            case BitbucketRepoRef bitbucket:
+            {
+                var host = hosts is null ? null : await hosts.BitbucketAsync(ct);
+                var secret = host is { HasSecret: true } ? await hosts!.SecretAsync(host.Id, ct) : null;
+                if (string.IsNullOrEmpty(secret)) return new Remote(bitbucket.CloneUrl, null, null, BitbucketRepoRef.WebRoot, repo.FullName, Host: host);
+                return new Remote(bitbucket.CloneUrl, $"http.{BitbucketRepoRef.WebRoot}/.extraheader", Basic(BitbucketGitUser(host!.Username), secret),
+                    BitbucketRepoRef.WebRoot, repo.FullName, Credentials.CredentialSignals.Hash(secret), host.WatchKey, host);
+            }
+            case PlainGitRepoRef plain:
+            {
+                var host = hosts is null ? null : await hosts.PlainAsync(plain.Server, ct);
+                if (plain.Ssh)
+                    return new Remote(plain.Url, null, null, plain.Server, repo.FullName, Host: host,
+                        SshKey: host is null ? null : await hosts!.SshKeyAsync(host.Id, ct), Ssh: true);
+                var secret = host is { HasSecret: true } ? await hosts!.SecretAsync(host.Id, ct) : null;
+                if (string.IsNullOrEmpty(secret) || !Uri.TryCreate(plain.Url, UriKind.Absolute, out var url))
+                    return new Remote(plain.Url, null, null, plain.Server, repo.FullName, Host: host);
+                // Only for that server (its scheme, host and port), never for a redirect elsewhere.
+                return new Remote(plain.Url, $"http.{url.Scheme}://{url.Authority}/.extraheader", Basic(host!.Username ?? "git", secret), plain.Server, repo.FullName,
+                    Host: host);
+            }
+            default:
+                throw new GitException($"Gitberth can't clone from {repo.FullName}.");
+        }
     }
+
+    private static string Basic(string user, string secret) => "AUTHORIZATION: basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + secret));
+
+    /// <summary>
+    /// The user git signs in to Bitbucket as: an Atlassian API token goes with the account's email for the API, and with
+    /// x-bitbucket-api-token-auth for git; an app password with the Bitbucket user name for both.
+    /// </summary>
+    internal static string BitbucketGitUser(string? username) =>
+        username is { Length: > 0 } user && !user.Contains('@') ? user : "x-bitbucket-api-token-auth";
 
     /// <summary>
     /// A shallow copy of one ref of the repo (refs/heads/&lt;branch&gt;, or a pull request's head: refs/pull/&lt;n&gt;/head on
@@ -255,8 +309,8 @@ public sealed class GitClient(GitberthOptions options, SettingsService settings,
         }
     }
 
-    // A GitHub repo's commands (and any without a remote) carry the GitHub token's header, as they always have; a GitLab
-    // project's carry the GitLab token's, for its instance only.
+    // A GitHub repo's commands (and any without a remote) carry the GitHub token's header, as they always have; any other
+    // host's carry its own token's, for its address only; a repo over ssh signs in with Gitberth's key for its server.
     private async Task<(ProcessResult Result, bool HasToken)> RunAsync(IReadOnlyList<string> args, string? workDir, Action<string>? onLine, CancellationToken ct,
         int maxCapture = 4 * 1024 * 1024, IReadOnlyDictionary<string, string>? extraEnv = null, Remote? remote = null)
     {
@@ -268,7 +322,13 @@ public sealed class GitClient(GitberthOptions options, SettingsService settings,
         foreach (var (key, value) in extraEnv ?? new Dictionary<string, string>()) env[key] = value;
         bool hasToken;
         var tokenHash = remote?.TokenHash;
-        if (remote is { Instance: not null })
+        string? sshDir = null;
+        if (remote is { Ssh: true })
+        {
+            hasToken = remote.SshKey is not null;
+            sshDir = SshSetup(remote, env);
+        }
+        else if (remote is { Instance: not null })
         {
             // Passed as env-based git config, like GitHub's below: the token never lands in .git/config, the remote URL, or the
             // process arguments.
@@ -303,17 +363,72 @@ public sealed class GitClient(GitberthOptions options, SettingsService settings,
             result = Runner is not null
                 ? await Runner(args, processOptions, ct)
                 : await ProcessRunner.RunAsync(options.GitPath, ["-c", "credential.helper=", .. args], processOptions, ct);
+            if (sshDir is not null && remote?.Host is { } pinned) await KeepHostKeysAsync(pinned, sshDir, ct);
         }
         catch (System.ComponentModel.Win32Exception)
         {
             throw new GitException($"git isn't installed or isn't on PATH ('{options.GitPath}').");
         }
+        finally
+        {
+            if (sshDir is not null) Deploy.DeployPaths.TryDeleteDirectory(sshDir);
+        }
         // The host turned the saved token away: the token watch checks it at once, and says so when it's the token itself.
-        if (!result.Ok && hasToken && remote is not null && signals is not null && AuthFailed(result.ErrorText, remote.Instance is not null))
-            signals.Report(new Credentials.CredentialAnswer(remote.Instance is null ? Credentials.CredentialWatch.GitHubKey : Credentials.CredentialWatch.GitLabKey,
-                tokenHash, Credentials.CredentialVerdict.Refused, Credentials.CredentialText.GitDoing(args[0], remote.Repo)));
+        var watchKey = remote is null ? null : remote.Instance is null ? Credentials.CredentialWatch.GitHubKey : remote.WatchKey;
+        if (!result.Ok && hasToken && watchKey is not null && signals is not null && AuthFailed(result.ErrorText, remote!.Instance is not null))
+            signals.Report(new Credentials.CredentialAnswer(watchKey, tokenHash, Credentials.CredentialVerdict.Refused, Credentials.CredentialText.GitDoing(args[0], remote.Repo)));
         return (result, hasToken);
     }
+
+    /// <summary>
+    /// What ssh needs for a repo over ssh, in a folder of its own (removed after the command): Gitberth's private key for the
+    /// server (only the owner can read it), and the server's host keys pinned so far as known_hosts. ssh takes a host's key
+    /// the first time (accept-new) and refuses one that isn't the pinned key from then on. No agent, no other key, no
+    /// prompt, no config file of the host's.
+    /// </summary>
+    private string SshSetup(Remote remote, Dictionary<string, string> env)
+    {
+        var dir = Path.Combine(options.WorkDir, "ssh-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var known = Path.Combine(dir, "known_hosts");
+        File.WriteAllText(known, string.Join('\n', remote.Host?.HostKeys ?? []) + "\n");
+        var command = new StringBuilder("ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=20")
+            .Append(" -o StrictHostKeyChecking=accept-new -o HashKnownHosts=no -o UpdateHostKeys=no")
+            .Append(" -o UserKnownHostsFile=").Append(ShellQuote(known));
+        if (remote.SshKey is { } key)
+        {
+            var file = Path.Combine(dir, "id");
+            var fileOptions = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+            if (!OperatingSystem.IsWindows()) fileOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            using (var stream = new FileStream(file, fileOptions))
+            using (var writer = new StreamWriter(stream))
+                writer.Write(key.EndsWith('\n') ? key : key + "\n");
+            command.Append(" -i ").Append(ShellQuote(file));
+        }
+        else
+        {
+            command.Append(" -o PubkeyAuthentication=no");
+        }
+        env["GIT_SSH_COMMAND"] = command.ToString();
+        env["GIT_SSH_VARIANT"] = "ssh";
+        return dir;
+    }
+
+    // The host keys ssh pinned during the command (accept-new adds a server's key the first time): kept with the host.
+    private async Task KeepHostKeysAsync(GitHostRecord host, string sshDir, CancellationToken ct)
+    {
+        if (hosts is null) return;
+        var file = Path.Combine(sshDir, "known_hosts");
+        if (!File.Exists(file)) return;
+        var lines = (await File.ReadAllLinesAsync(file, ct)).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')).ToList();
+        var added = lines.Where(l => !host.HostKeys.Contains(l, StringComparer.Ordinal)).ToList();
+        if (added.Count == 0) return;
+        await hosts.UpdateAsync(host.Id, h => h with { HostKeys = [.. h.HostKeys, .. added.Where(a => !h.HostKeys.Contains(a, StringComparer.Ordinal))] }, ct);
+    }
+
+    // A path as one word for the shell that runs GIT_SSH_COMMAND.
+    private static string ShellQuote(string path) => "'" + path.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
 
     /// <summary>
     /// Whether git's error says the host turned the credentials away, or wanted some and got none ("Authentication
@@ -331,6 +446,7 @@ public sealed class GitClient(GitberthOptions options, SettingsService settings,
     {
         var s = stderr.Trim();
         bool Has(string text) => s.Contains(text, StringComparison.OrdinalIgnoreCase);
+        if (repo.Host is GitHost.Gitea or GitHost.Bitbucket or GitHost.Plain) return ExplainOther(s, repo, branch, hasToken);
         var gitLab = repo.Host == GitHost.GitLab;
 
         if (AuthFailed(s, gitLab))
@@ -370,4 +486,44 @@ public sealed class GitClient(GitberthOptions options, SettingsService settings,
     }
 
     private static string HostOf(string? instance) => Uri.TryCreate(instance, UriKind.Absolute, out var uri) ? uri.Authority : instance ?? "GitLab";
+
+    /// <summary>
+    /// git's error on a Forgejo or Gitea instance, Bitbucket or a plain Git server, in a sentence that says where to fix it
+    /// (Settings › Git hosts): credentials refused or missing, an SSH key or host key refused, a repo or branch that isn't
+    /// there, a server out of reach.
+    /// </summary>
+    internal static string ExplainOther(string s, RepoRef repo, string? branch, bool hasToken)
+    {
+        bool Has(string text) => s.Contains(text, StringComparison.OrdinalIgnoreCase);
+        var (where, what) = repo switch
+        {
+            GiteaRepoRef g => ($"{repo.HostName} at {g.Authority}", "a token"),
+            BitbucketRepoRef => ("Bitbucket", "an API token or app password"),
+            _ => (((PlainGitRepoRef)repo).Server, ((PlainGitRepoRef)repo).Ssh ? "Gitberth's SSH key" : "a user name and password"),
+        };
+        var ssh = repo is PlainGitRepoRef { Ssh: true };
+        if (ssh && (Has("REMOTE HOST IDENTIFICATION HAS CHANGED") || Has("Host key verification failed")))
+            return $"{where}'s SSH host key isn't the one Gitberth pinned the first time, so Gitberth didn't connect. If the server's key changed on purpose, "
+                   + "forget the old one in Settings › Git hosts, and the next connection pins the new one.";
+        if (ssh && Has("Permission denied"))
+            return hasToken
+                ? $"{where} refused Gitberth's SSH key for {repo.FullName}. Add the public key Settings › Git hosts shows to the repository as a deploy key (read access is enough)."
+                : $"{repo.FullName} needs an SSH key. Add {where} in Settings › Git hosts, make its key pair there, and add the public key to the repository as a deploy key.";
+        if (ssh && (Has("Could not resolve hostname") || Has("Connection refused") || Has("Connection timed out") || Has("No route to host")))
+            return $"Can't reach {where} over ssh: {s.Split('\n')[^1].Trim()}";
+        if (AuthFailed(s, gitLab: false) || Has("returned error: 401") || Has("returned error: 403"))
+            return hasToken
+                ? $"{where} refused the credentials Gitberth has for it, or they can't read {repo.FullName}. Check them with Test in Settings › Git hosts."
+                : $"{repo.FullName} needs a sign-in. Add {where} in Settings › Git hosts, with {what}.";
+        if (Has("Repository not found") || (Has("repository '") && Has("not found")) || Has("returned error: 404") || Has("does not appear to be a git repository"))
+            return hasToken
+                ? $"{where} can't find {repo.FullName}, or the credentials can't see it. Check the URL."
+                : $"{where} can't find {repo.FullName}. If it's private, add {where} in Settings › Git hosts.";
+        if (branch is not null && Has("Remote branch") && Has("not found")) return $"Branch '{branch}' doesn't exist in {repo.FullName}.";
+        if (Has("Could not resolve host") || Has("Failed to connect") || Has("Connection refused") || Has("SSL certificate problem") || Has("timed out"))
+            return $"Can't reach {where}: {s.Split('\n')[^1].Trim()}";
+        if (Has("dumb http transport does not support shallow"))
+            return $"{where} serves git only over the old \"dumb\" HTTP protocol, which can't make the shallow copies Gitberth fetches. Turn on smart HTTP (git http-backend) on the server.";
+        return s.Length == 0 ? "git failed without saying why." : s;
+    }
 }

@@ -2,7 +2,8 @@ namespace Gitberth.Audit;
 
 /// <summary>Who made a change: a person, a token, a hook, GitHub or GitLab, Gitberth itself, or something outside Gitberth.</summary>
 /// <remarks>Kept by name (the log and Deployment.RequestedBy), so names are only ever added, at the end.</remarks>
-public enum AuditActorKind { Gitberth, User, ApiToken, DeployHook, GitHub, Docker, Cloudflare, GitLab }
+/// (builder A) GitHost: a Forgejo, Gitea or Bitbucket webhook, its Name saying which.
+public enum AuditActorKind { Gitberth, User, ApiToken, DeployHook, GitHub, Docker, Cloudflare, GitLab, GitHost }
 
 /// <summary>
 /// Where the change came in: the UI, an AI agent or script, a webhook, or one of Gitberth's own jobs (KeepRunning: the

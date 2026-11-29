@@ -47,14 +47,17 @@ public sealed record PortInput(
 public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppService apps, AppActions actions, AppSettingsService settings,
     Lazy<AppCreator> creator, ComposeApps compose, GitClient git, ProjectAnalyzer analyzer, RepoVariables repoVariables, PreviewService previews,
     DatabaseService databases, DeployHooks hooks, UptimeSettings uptimeSettings, DomainService domains, GitberthOptions options,
-    TemplateCatalog templates, TemplateInstaller installer, Images.ImageService images, GitLabApi? gitLab = null, Railpack.IRailpackPlanner? railpack = null)
+    TemplateCatalog templates, TemplateInstaller installer, Images.ImageService images, GitLabApi? gitLab = null, Railpack.IRailpackPlanner? railpack = null,
+    Git.GitHostStore? gitHosts = null)
 {
     private static readonly Railpack.NoRailpack NoPlanner = new();
 
     [McpServerTool(Name = "create_app", Title = "Create an app", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
     [ToolAccess(ApiAccess.Admin)]
     [Description("Creates an app as New app does, checked the same way, and deploys or starts it. Sources: " +
-        "git (a GitHub repo, or a project on Gitberth's GitLab (Settings › GitLab: gitlab.com unless another is set), groups and subgroups too, " +
+        "git (any repository URL: a GitHub repo, a project on Gitberth's GitLab (Settings › GitLab: gitlab.com unless another is set), groups and " +
+        "subgroups too, a repo on a Forgejo or Gitea instance or on Bitbucket (Settings › Git hosts, list_git_hosts), or any other Git server over " +
+        "https or ssh, cloned with that host's credentials in Settings › Git hosts if there are any; " +
         "built with what Gitberth detects (Railpack builds a project Gitberth doesn't know), or with its Compose file when it has one: give repo, " +
         "and maybe branch, subdirectory and build); " +
         "image (a registry's image like nginx:1.27 or ghcr.io/owner/app:latest: give image); " +
@@ -65,7 +68,8 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
     public async Task<object> CreateApp(
         [Description("git, image, compose or template.")] string source,
         [Description("The app's name; leave out to take the repo's, the image's or the Compose file's.")] string? name = null,
-        [Description("git: the repository, like https://github.com/owner/repo or https://gitlab.com/group/subgroup/project (a link to a branch or folder works too).")] string? repo = null,
+        [Description("git: the repository's URL, like https://github.com/owner/repo, https://gitlab.com/group/subgroup/project, https://bitbucket.org/workspace/repo, " +
+            "https://git.example.com/owner/repo or git@git.example.com:team/web.git (a link to a branch or folder works too).")] string? repo = null,
         [Description("git: the branch to deploy; the repo's default when left out.")] string? branch = null,
         [Description("git: the folder the app is in, when it isn't the repo's root.")] string? subdirectory = null,
         [Description("git: true to deploy with the repo's Compose file, false to build one container; leave out to choose as New app does.")] bool? use_compose = null,
@@ -88,7 +92,7 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
         var kind = source?.Trim().ToLowerInvariant();
         if (kind != "template" && (template is not null || inputs is not null || domain is not null))
             throw new ToolError("template, inputs and domain go with source template. Any other app gets a domain once it's made, with add_domain.");
-        var fromGit = kind is "git" or "github" or "gitlab" or "repo";
+        var fromGit = kind is "git" or "github" or "gitlab" or "repo" or "forgejo" or "gitea" or "bitbucket";
         if (!fromGit && build is not null) throw new ToolError("build goes with source git: it's how a repo's image is built.");
         var alwaysRailpack = build?.Trim().ToLowerInvariant() switch
         {
@@ -567,10 +571,12 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
         string? webService, IReadOnlyList<EnvVarInput>? env, bool wait, CancellationToken ct)
     {
         if (alwaysRailpack && useCompose == true) throw new ToolError("build railpack builds one container: leave use_compose out, or set it to false.");
-        // A github.com repository, or a project on Gitberth's GitLab.
+        // Any repository URL: github.com, Gitberth's GitLab, a Forgejo or Gitea instance or Bitbucket in Settings › Git hosts, or
+        // any other Git server (https or ssh).
         var instance = gitLab is null ? GitLabRepoRef.DefaultInstance : await gitLab.InstanceAsync(ct);
-        if (!RepoUrls.TryParse(url, instance, out var repo, out var parseError) || repo is null)
-            throw new ToolError(parseError ?? "Give the repo, like https://github.com/owner/repo or https://gitlab.com/group/project.");
+        var hostList = gitHosts is null ? [] : await gitHosts.ListAsync(ct);
+        if (!RepoUrls.TryParse(url, instance, hostList, out var repo, out var parseError) || repo is null)
+            throw new ToolError(parseError ?? "Give the repo's URL, like https://github.com/owner/repo, https://gitlab.com/group/project or any Git URL.");
         var remote = await git.LsRemoteAsync(repo, ct);
         if (remote.Branches.Count == 0) throw ToolError.Conflict("This repository has no branches yet. Push a commit first.");
         var chosenBranch = branch?.Trim() is { Length: > 0 } b ? b : remote.DefaultBranch ?? remote.Branches[0].Name;

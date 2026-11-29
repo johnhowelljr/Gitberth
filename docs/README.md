@@ -65,6 +65,7 @@ demo server, `homelab` at `192.168.50.10`; yours show your own host's name and a
 |---|---|
 | [GitHub integration](guides/github-integration.md) | Deploys reported on commits and pull requests, and deploys that start the moment you push. |
 | [GitLab](guides/gitlab-integration.md) | Deploy from gitlab.com or your own GitLab: merge request previews, CI/CD variables, statuses, a comment on each merge request, and instant deploys. |
+| [Git hosts](guides/git-hosts.md) | Deploy from Forgejo, Gitea, Bitbucket or any Git server over https or ssh: webhooks, statuses and pull request previews where the host has them. |
 | [AI agents and the API](guides/ai-agents.md) | Let Claude Code, VS Code, Cursor, Claude Desktop or a script see and run your apps over MCP or HTTP, each with a token of its own. |
 
 ## Look after Gitberth

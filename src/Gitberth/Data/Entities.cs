@@ -221,12 +221,19 @@ public partial class AppDefinition
     /// <summary>A GitHub app's repo on github.com. A GitLab app's project is on Gitberth's GitLab: <see cref="RepoWebUrlOn"/>.</summary>
     public string RepoWebUrl => RepoWebUrlOn(Git.GitLabRepoRef.DefaultInstance);
 
-    /// <summary>The repo's page: on github.com, or for a GitLab app on <paramref name="gitLabInstance"/> (Settings › GitLab).</summary>
-    public string RepoWebUrlOn(string gitLabInstance) =>
-        Git.RepoRef.Of(Owner, Repo) is Git.GitLabRepoRef project ? project.WebUrl(gitLabInstance) : $"https://github.com/{Owner}/{Repo}";
+    // ---- (builder A) any Git host: the repo's page and its host, for every kind of Git host ----
+    /// <summary>
+    /// The repo's page: on github.com, for a GitLab app on <paramref name="gitLabInstance"/> (Settings › GitLab), on its Forgejo
+    /// or Gitea instance, or on Bitbucket; empty for a plain Git server's repo, which has no page.
+    /// </summary>
+    public string RepoWebUrlOn(string gitLabInstance) => Git.GitHostWords.WebUrl(Owner, Repo, gitLabInstance) ?? "";
 
     /// <summary>Its repo is a GitLab project's (its Owner is "gitlab:" and the namespace).</summary>
     public bool FromGitLab => Git.RepoRef.IsGitLab(Owner);
+
+    /// <summary>Where its repo is: GitHub, GitLab, a Forgejo or Gitea instance, Bitbucket, or a plain Git server.</summary>
+    public Git.GitHost RepoHost => Git.RepoRef.HostOf(Owner);
+    // ---- (builder A) end ----
 }
 
 /// <summary>A port of an app: the container port, who reaches it (its Access), and the host port that leads to it when it's published.</summary>

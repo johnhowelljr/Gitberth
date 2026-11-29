@@ -95,9 +95,9 @@ settings.github-integration.instant-deploys:
 settings.github-integration.hook-host:
   title: Host name for GitHub's webhooks
   text: >-
-    A host name on your domain that nothing else uses. Only `/hooks/github`, `/hooks/gitlab` and `/hooks/deploy/...` on
-    it reach Gitberth, never behind Cloudflare Access; every other address there answers 404. GitLab's project hooks
-    and deploy hooks share it.
+    A host name on your domain that nothing else uses. Only `/hooks/github`, `/hooks/gitlab`, `/hooks/gitea/...`,
+    `/hooks/bitbucket` and `/hooks/deploy/...` on it reach Gitberth, never behind Cloudflare Access; every other
+    address there answers 404. Every Git host's webhooks and deploy hooks share it.
   example: hooks.example.com
   more: guides/github-integration#instant-deploys
 
@@ -265,6 +265,192 @@ settings.gitlab.trigger:
   text: >-
     The events the project hook is sent for. Tick **Push events** and **Merge request events** when you add it by hand.
   more: guides/gitlab-integration#instant-deploys
+
+# ---- Git hosts (builder A) ----
+
+settings.githosts:
+  title: Git hosts
+  text: >-
+    Every Git host besides GitHub and GitLab: Forgejo and Gitea instances, Bitbucket, and any other Git server over
+    https or ssh. A public repository needs nothing here; add a host for private ones, its webhooks, statuses and
+    comments.
+  more: guides/git-hosts
+
+settings.githosts.add:
+  title: Add a host
+  text: >-
+    Opens the form for a new host: pick what it is, fill in its sign-in and save. Gitberth checks a token with the host
+    before it keeps it.
+  more: guides/git-hosts#set-up-a-host
+
+settings.githosts.kind:
+  title: Kind of host
+  text: >-
+    **Forgejo or Gitea**: your own instance, with an access token. **Bitbucket**: bitbucket.org. **Another Git server**:
+    any other, by its host name, signed in over https or with an SSH key.
+  more: guides/git-hosts#set-up-a-host
+
+settings.githosts.state:
+  title: What the host is now
+  text: >-
+    What it is (its version, as it said), whose token Gitberth has, or what's missing. A token the host refused says so
+    here until a new one is saved.
+  more: guides/git-hosts#when-a-token-stops-working
+
+settings.githosts.address:
+  title: Address
+  text: >-
+    The Forgejo or Gitea instance's address, with the path it's served under if it has one. A plain http address on
+    your network works too.
+  example: https://git.example.com
+  more: guides/git-hosts#forgejo-and-gitea
+
+settings.githosts.token:
+  title: Access token
+  text: >-
+    Made in the instance's **Settings › Applications**. Give it read and write on **repository** and read on **user**.
+    It's kept encrypted and never shown again.
+  default: "None: public repositories only"
+  more: guides/git-hosts#forgejo-and-gitea
+
+settings.githosts.bitbucket-user:
+  title: User name or email
+  text: >-
+    Your Atlassian account's email when you use an API token; your Bitbucket user name when you use an app password.
+  more: guides/git-hosts#bitbucket
+
+settings.githosts.bitbucket-token:
+  title: API token or app password
+  text: >-
+    Read on repositories and pull requests, and write on them and on webhooks for statuses, comments and instant
+    deploys. It's kept encrypted and never shown again.
+  more: guides/git-hosts#bitbucket
+
+settings.githosts.server:
+  title: Server
+  text: >-
+    The Git server's host name. Its sign-in is for every repository on it, over https and ssh.
+  example: git.example.com
+  more: guides/git-hosts#any-other-git-server
+
+settings.githosts.username:
+  title: User name (https)
+  text: >-
+    Who Gitberth signs in as for the server's https URLs. Leave it empty for a server that needs no sign-in.
+  more: guides/git-hosts#any-other-git-server
+
+settings.githosts.password:
+  title: Password or token (https)
+  text: >-
+    The password, or a token, for the user name. It's kept encrypted, never shown again, and sent only to this server.
+  more: guides/git-hosts#any-other-git-server
+
+settings.githosts.forget-password:
+  title: Forget the password
+  text: >-
+    Gitberth forgets the saved password, and signs in to this server with the user name alone, or not at all.
+  more: guides/git-hosts#any-other-git-server
+
+settings.githosts.save:
+  title: Save
+  text: >-
+    Saves the host. A Forgejo or Gitea instance is asked what it is and who the token is first, and Bitbucket who the
+    credentials are; a token they refuse isn't saved.
+  more: guides/git-hosts#set-up-a-host
+
+settings.githosts.test:
+  title: Test
+  text: >-
+    Asks the host again who the token is. For another Git server, lists a repository's branches with its sign-in, which
+    pins its SSH host key the first time.
+  more: guides/git-hosts#test-a-host
+
+settings.githosts.test-repo:
+  title: Test with a repository
+  text: >-
+    A repository on this server, https or ssh, that Test lists the branches of. One of your apps' repositories there is
+    filled in when there is one.
+  example: git@git.example.com:team/web.git
+  more: guides/git-hosts#test-a-host
+
+settings.githosts.change:
+  title: Change
+  text: >-
+    Opens the host's panel: its sign-in, what deploys tell it, its webhook, and for another Git server its SSH key and
+    pinned host keys.
+  more: guides/git-hosts#set-up-a-host
+
+settings.githosts.remove:
+  title: Remove
+  text: >-
+    Asks first, then forgets the host and its token, password and SSH key. Its apps stay, and clone without a sign-in;
+    webhooks Gitberth added stay on the host.
+  more: guides/git-hosts#set-up-a-host
+
+settings.githosts.reports:
+  title: What deploys tell the host
+  text: >-
+    A status on each commit Gitberth builds, and a comment on each pull request that has a preview, as on GitHub. Each
+    host has its own two switches.
+  more: guides/git-hosts#commit-statuses-and-comments
+
+settings.githosts.statuses:
+  title: Commit statuses
+  text: >-
+    Each deploy marks its commit: pending while it builds, then success with the app's address, or failure with a link
+    to the deploy log. On Bitbucket it's a build status.
+  default: "On"
+  more: guides/git-hosts#commit-statuses-and-comments
+
+settings.githosts.comments:
+  title: Comments on pull requests
+  text: >-
+    A preview of a pull request keeps one comment on it up to date: its state, address, commit and time.
+  default: "On"
+  more: guides/git-hosts#commit-statuses-and-comments
+
+settings.githosts.webhooks:
+  title: Instant deploys
+  text: >-
+    The host tells Gitberth about a push or a pull request the moment it happens, through the host name for webhooks in
+    **GitHub integration › Instant deploys**. Gitberth adds its webhook to each repository itself.
+  more: guides/git-hosts#instant-deploys
+
+settings.githosts.hook-url:
+  title: Webhook URL
+  text: >-
+    Where the host's webhook sends pushes and pull requests. Each delivery is signed with a secret Gitberth keeps for
+    this host, and one without the right signature is refused.
+  example: https://hooks.example.com/hooks/bitbucket
+  more: guides/git-hosts#instant-deploys
+
+settings.githosts.ssh-key:
+  title: SSH key
+  text: >-
+    The public half of the key pair Gitberth signs in to this server with over ssh. Add it to your repositories as a
+    deploy key; the private half never leaves Gitberth.
+  more: guides/git-hosts#ssh-keys-and-host-keys
+
+settings.githosts.make-key:
+  title: Make an SSH key
+  text: >-
+    Makes the key pair Gitberth signs in with over ssh, and shows its public key. Making a new one replaces it: the old
+    one stops working.
+  more: guides/git-hosts#ssh-keys-and-host-keys
+
+settings.githosts.host-keys:
+  title: Pinned host keys
+  text: >-
+    The server's own keys, pinned the first time Gitberth connected. From then on it refuses to connect to a server
+    that shows another key.
+  more: guides/git-hosts#ssh-keys-and-host-keys
+
+settings.githosts.forget-host-key:
+  title: Forget the host key
+  text: >-
+    Asks first, then forgets the pinned key: the next connection pins whatever key the server shows. Do it only when you
+    know the server's key changed.
+  more: guides/git-hosts#ssh-keys-and-host-keys
 
 # ---- Notifications ----
 

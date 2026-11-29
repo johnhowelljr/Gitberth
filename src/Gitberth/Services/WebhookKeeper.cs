@@ -35,8 +35,15 @@ namespace Gitberth.Services;
 /// <param name="audit">Where webhooks added on GitHub and moved to a new host name are recorded, and the ones GitHub refused.</param>
 /// <param name="gitLab">GitLab's API, for GitLab projects' hooks; without it (in older tests) they're left alone.</param>
 /// <param name="gitLabState">What GitLab refused, as Settings › GitLab shows it.</param>
+/// <param name="gitHosts">
+/// Settings › Git hosts: each Forgejo or Gitea instance with a token, and Bitbucket with one, gets its repos' webhooks the
+/// same way (push and pull request events, a secret of the host's own, at /hooks/gitea/&lt;host&gt; or /hooks/bitbucket on the
+/// same host name). Like GitLab, they make a second webhook with the same URL when asked again, so they wait the same minute
+/// after a lost POST and lose any second copy. Without it (in older tests) they're left alone.
+/// </param>
 public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, SettingsService settings, GitHubWrites github, GitHubIntegrationState state,
-    ILogger<WebhookKeeper> logger, DomainService? domains = null, Audit.AuditLog? audit = null, GitLabApi? gitLab = null, GitLabIntegrationState? gitLabState = null)
+    ILogger<WebhookKeeper> logger, DomainService? domains = null, Audit.AuditLog? audit = null, GitLabApi? gitLab = null, GitLabIntegrationState? gitLabState = null,
+    GitHostStore? gitHosts = null, GiteaApi? gitea = null, BitbucketApi? bitbucket = null, GitHostStates? gitHostStates = null)
     : BackgroundService
 {
     public static readonly TimeSpan Every = TimeSpan.FromMinutes(10);
@@ -87,10 +94,13 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
 
     /// <summary>
     /// One host's webhooks, as the keeper keeps them: where their IDs and secret are saved, the URL they send to, which apps'
-    /// repos are its, what it refused (its state), and how it's called with the token (null when none is saved).
+    /// repos are its (by their Owner column), what it refused (its state), and how it's called with the token (null when
+    /// none is saved). Copies: asked again, the host makes a second webhook with the same URL (GitLab, Forgejo, Gitea,
+    /// Bitbucket; GitHub refuses one), so its secret is made here, a lost POST is asked again a minute later at the soonest,
+    /// and a second copy is removed.
     /// </summary>
     private sealed record HookHost(string Name, string AuditName, string IdsKey, string SecretKey, GitHubIntegrationState State, Func<string, string> UrlOf,
-        bool GitLab, Func<CancellationToken, Task<HookCalls?>> ConnectAsync);
+        Func<string, bool> Owns, bool Copies, Func<CancellationToken, Task<HookCalls?>> ConnectAsync);
 
     /// <summary>
     /// A host's calls for one repo (by the app's Owner and Repo), with its token. Delete removes a second copy of its hook:
@@ -241,14 +251,52 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
 
     // GitHub: the token and its calls, as they've always been.
     private HookHost GitHubHost => new("GitHub", "github", SettingKeys.GitHubWebhookIds, SettingKeys.GitHubWebhookSecret, state, DomainService.WebhookUrl,
-        GitLab: false, async ct => await settings.GetSecretAsync(SettingKeys.GitHubToken, ct) is { } token
+        owner => RepoRef.HostOf(owner) == GitHost.GitHub, Copies: false, async ct => await settings.GetSecretAsync(SettingKeys.GitHubToken, ct) is { } token
             ? new HookCalls((owner, repo, c) => github.ListHooksAsync(token, owner, repo, c),
                 (owner, repo, id, url, secret, c) => github.SaveHookAsync(token, owner, repo, id, url, secret, c))
             : null);
 
+    // Settings › Git hosts: each Forgejo or Gitea instance with a token, and Bitbucket with one, under a secret of its own.
+    private async Task<List<HookHost>> GitHostsAsync(CancellationToken ct)
+    {
+        if (gitHosts is null || gitHostStates is null) return [];
+        var list = new List<HookHost>();
+        foreach (var host in await gitHosts.ListAsync(ct))
+        {
+            if (host.Kind == GitHostKind.Gitea && gitea is not null)
+            {
+                var prefix = RepoRef.GiteaPrefix + host.Address + "/";
+                list.Add(new HookHost(host.Title, "githost", GitHostStore.WebhookIdsKey(host.Id), GitHostStore.WebhookSecretKey(host.Id), gitHostStates.For(host.Id),
+                    name => GitHostWebhookEndpoint.GiteaUrl(name, host.Id), owner => owner.StartsWith(prefix, StringComparison.OrdinalIgnoreCase), Copies: true,
+                    async c =>
+                    {
+                        if (host is not { HasSecret: true } || await gitHosts.SecretAsync(host.Id, c) is not { } token) return null;
+                        var conn = new GiteaApi.Connection(host.Address, token, host.Title);
+                        return new HookCalls((owner, repo, c2) => gitea.ListHooksAsync(conn, (GiteaRepoRef)RepoRef.Of(owner, repo), c2),
+                            (owner, repo, id, url, secret, c2) => gitea.SaveHookAsync(conn, (GiteaRepoRef)RepoRef.Of(owner, repo), id, url, secret, c2),
+                            (owner, repo, id, c2) => gitea.DeleteHookAsync(conn, (GiteaRepoRef)RepoRef.Of(owner, repo), id, c2));
+                    }));
+            }
+            else if (host.Kind == GitHostKind.Bitbucket && bitbucket is not null)
+            {
+                list.Add(new HookHost(host.Title, "githost", GitHostStore.WebhookIdsKey(host.Id), GitHostStore.WebhookSecretKey(host.Id), gitHostStates.For(host.Id),
+                    GitHostWebhookEndpoint.BitbucketUrl, owner => RepoRef.HostOf(owner) == GitHost.Bitbucket, Copies: true,
+                    async c =>
+                    {
+                        var conn = await bitbucket.ConnectionAsync(c);
+                        if (!conn.HasToken) return null;
+                        return new HookCalls((owner, repo, c2) => bitbucket.ListHooksAsync(conn, (BitbucketRepoRef)RepoRef.Of(owner, repo), c2),
+                            (owner, repo, id, url, secret, c2) => bitbucket.SaveHookAsync(conn, (BitbucketRepoRef)RepoRef.Of(owner, repo), id, url, secret, c2),
+                            (owner, repo, id, c2) => bitbucket.DeleteHookAsync(conn, (BitbucketRepoRef)RepoRef.Of(owner, repo), id, c2));
+                    }));
+            }
+        }
+        return list;
+    }
+
     // GitLab: its token and instance, its project hooks (push and merge request events) under its own secret token.
     private HookHost GitLabHost => new("GitLab", "gitlab", SettingKeys.GitLabWebhookIds, SettingKeys.GitLabWebhookSecret, gitLabState!, DomainService.GitLabWebhookUrl,
-        GitLab: true, async ct =>
+        RepoRef.IsGitLab, Copies: true, async ct =>
         {
             var conn = await gitLab!.ConnectionAsync(ct);
             if (!conn.HasToken) return null;
@@ -273,6 +321,7 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
         {
             await EnsureHostAsync(GitHubHost, quick: false, ct);
             if (gitLab is not null && gitLabState is not null) await EnsureHostAsync(GitLabHost, quick: false, ct);
+            foreach (var other in await GitHostsAsync(ct)) await EnsureHostAsync(other, quick: false, ct);
         }
         finally
         {
@@ -294,6 +343,7 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
         {
             await EnsureHostAsync(GitHubHost, quick: true, ct);
             if (gitLab is not null && gitLabState is not null) await EnsureHostAsync(GitLabHost, quick: true, ct);
+            foreach (var other in await GitHostsAsync(ct)) await EnsureHostAsync(other, quick: true, ct);
         }
         finally
         {
@@ -340,7 +390,7 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
         {
             repos = (await db.Apps.AsNoTracking().Where(a => a.Source == AppSource.Git && a.Owner != "" && a.Repo != "")
                     .Select(a => new { a.Owner, a.Repo }).ToListAsync(ct))
-                .Where(a => RepoRef.IsGitLab(a.Owner) == hookHost.GitLab)
+                .Where(a => hookHost.Owns(a.Owner))
                 .Select(a => (a.Owner, a.Repo))
                 .DistinctBy(a => $"{a.Owner}/{a.Repo}".ToLowerInvariant())
                 .OrderBy(a => $"{a.Owner}/{a.Repo}", StringComparer.OrdinalIgnoreCase)
@@ -364,11 +414,11 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
     }
 
     // The host's secret: GitHub's is made with the webhook's host name; GitLab's too, else here for a host name set before
-    // Gitberth knew GitLab.
+    // Gitberth knew GitLab; a Git host's here, the first time.
     private async Task<string?> SecretAsync(HookHost hookHost, CancellationToken ct)
     {
         if (await settings.GetSecretAsync(hookHost.SecretKey, ct) is { } secret) return secret;
-        if (!hookHost.GitLab) return null;
+        if (!hookHost.Copies) return null;
         await settings.SetSecretAsync(hookHost.SecretKey, WebhookSignature.NewSecret(), ct);
         return await settings.GetSecretAsync(hookHost.SecretKey, ct);
     }
@@ -527,7 +577,7 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
                     {
                         // The POST may have made the webhook all the same, its answer lost on the way: the next try finds it,
                         // GitLab's once it's surely made (see GitLabAfterLostPost).
-                        var wait = Soon(key, posting && hookHost.GitLab ? GitLabAfterLostPost : TimeSpan.Zero);
+                        var wait = Soon(key, posting && hookHost.Copies ? GitLabAfterLostPost : TimeSpan.Zero);
                         problem = $"{ex.Message} Gitberth tries again in {In(wait)}.";
                         if (posting && !(posted.TryGetValue(key, out var p) && SameUrl(p.Url, url))) posted[key] = new Posted(url, Said: false);
                     }

@@ -54,6 +54,8 @@ public sealed class AgentToolTests : IDisposable
         ["set_preview_settings"] = ApiAccess.Admin,
         // App templates (TemplateCatalog), and the Postgres server the ones with a database need.
         ["list_templates"] = ApiAccess.Read, ["create_postgres_server"] = ApiAccess.Admin,
+        // Settings › Git hosts (builder A).
+        ["list_git_hosts"] = ApiAccess.Read,
     };
 
     private const string Secret = "s3cr3t-route-7f4e9a";

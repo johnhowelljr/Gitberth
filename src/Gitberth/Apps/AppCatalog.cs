@@ -535,6 +535,7 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
             {
                 RenamedTo = renamedTo,
                 GitLab = row is { FromRepo: true, FromGitLab: true },
+                RepoOwner = row is { FromRepo: true } ? row.Owner : null,
                 Database = role == ContainerRole.Database,
                 TagMoved = c is not null && (rolledBack || image != c.Image && ImageReference.IsImageId(c.Image) && IsTag(image)),
             }, addresses));

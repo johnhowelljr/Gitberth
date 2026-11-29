@@ -164,6 +164,18 @@ builder.Services.AddSingleton<GitHubIntegrationState>();
 builder.Services.AddSingleton<GitLabApi>();
 builder.Services.AddSingleton<GitLabIntegrationState>();
 builder.Services.AddSingleton<GitLabSettings>();
+// ---- (builder A) any Git host: Forgejo and Gitea instances, Bitbucket and plain Git servers (Settings › Git hosts), with
+// their own tokens, statuses, comments and webhooks. GitClient, GitHubReporter, WebhookKeeper, PreviewService and the
+// token watch take them as optional constructor parameters.
+builder.Services.AddHttpClient(GiteaApi.ClientName, c => c.Timeout = TimeSpan.FromSeconds(15));
+builder.Services.AddHttpClient(BitbucketApi.ClientName, c => c.Timeout = TimeSpan.FromSeconds(15));
+builder.Services.AddSingleton<Gitberth.Git.GitHostStore>();
+builder.Services.AddSingleton<GitHostStates>();
+builder.Services.AddSingleton<GiteaApi>();
+builder.Services.AddSingleton<BitbucketApi>();
+builder.Services.AddSingleton<GitHostSettings>();
+builder.Services.AddSingleton<GitHostWebhookEndpoint>();
+// ---- (builder A) end
 builder.Services.AddSingleton<GitHubReporter>();
 // ---- Notifications (1.2): failed deploys, crashes and failing health checks, by mail, Discord, Slack, ntfy or a webhook.
 // Nothing is sent until Settings › Notifications has somewhere to send it.
@@ -440,6 +452,8 @@ app.MapRazorComponents<App>()
 GitHubWebhookEndpoint.Map(app);
 // GitLab's project hooks (instant deploys of GitLab projects): anonymous, with the secret token Gitberth set on the hook.
 GitLabWebhookEndpoint.Map(app);
+// (builder A) Forgejo's, Gitea's and Bitbucket's webhooks: anonymous, signed with the secret Gitberth set on each host's hooks.
+GitHostWebhookEndpoint.Map(app);
 // Deploy hooks: anonymous too, the token in the path being the secret; every method and path under /hooks/deploy is mapped
 // for the same reason.
 DeployHookEndpoint.Map(app);

@@ -48,6 +48,7 @@ sections:
     pages:
       - guides/github-integration
       - guides/gitlab-integration
+      - guides/git-hosts
       - guides/ai-agents
 
   - title: Look after Gitberth

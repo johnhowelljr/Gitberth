@@ -22,6 +22,7 @@ internal static class CredentialText
         CredentialKind.GitLab => "settings#gitlab",
         CredentialKind.Cloudflare => "settings#domains",
         CredentialKind.Registry => "settings#registries",
+        CredentialKind.GitHost => "settings#git-hosts",
         _ => "settings#agents",
     };
 
@@ -32,6 +33,7 @@ internal static class CredentialText
         CredentialKind.GitLab => "Settings › GitLab",
         CredentialKind.Cloudflare => "Settings › Domains",
         CredentialKind.Registry => "Settings › Registries",
+        CredentialKind.GitHost => "Settings › Git hosts",
         _ => "Settings › AI agents and API",
     };
 
@@ -67,6 +69,7 @@ internal static class CredentialText
         CredentialKind.GitHub => "GitHub refused the token",
         CredentialKind.GitLab => "GitLab refused the token",
         CredentialKind.Cloudflare => "Cloudflare refused Gitberth's API token",
+        CredentialKind.GitHost => $"{s.Place} refused the token",
         _ => $"{RegistryName(s.Place)} refused the sign-in",
     };
 
@@ -77,6 +80,7 @@ internal static class CredentialText
         CredentialKind.GitLab => "The GitLab token",
         CredentialKind.Cloudflare => "The Cloudflare API token",
         CredentialKind.Registry => $"The sign-in for {RegistryName(s.Place)}",
+        CredentialKind.GitHost => $"The token for {s.Place}",
         _ => $"The API token {s.Who}",
     };
 
@@ -142,6 +146,8 @@ internal static class CredentialText
                                      + "until you save a new token in Settings › GitLab.",
             CredentialKind.Cloudflare => $"Cloudflare refused Gitberth's API token {lead}: {why} Gitberth can't add, move or remove domains or change their routes "
                                          + "until you save a new token in Settings › Domains; the routes already in your tunnel keep working.",
+            CredentialKind.GitHost => $"{s.Place} refused the token{ForWho(s)} {lead}: {why} Its private repositories don't deploy, and it hears nothing from "
+                                      + "Gitberth, until you save a new token in Settings › Git hosts.",
             _ => $"{RegistryName(s.Place)} refused the sign-in{ForWho(s)} {lead}: {why} Apps on {RegistryName(s.Place)}'s private images can't be pulled or "
                  + "checked for updates until you enter it again in Settings › Registries.",
         };
@@ -154,6 +160,7 @@ internal static class CredentialText
         (CredentialKind.GitLab, _) => refused ? "GitLab token refused" : "GitLab token expired",
         (CredentialKind.Cloudflare, _) => refused ? "Cloudflare token refused" : "Cloudflare token expired",
         (CredentialKind.Registry, _) => $"{RegistryName(s.Place)} sign-in refused",
+        (CredentialKind.GitHost, _) => $"{s.Place} token refused",
         _ => $"API token {s.Who} expired",
     };
 
@@ -168,8 +175,8 @@ internal static class CredentialText
     public static string RefusedProblem(CredentialSubject s, CredentialFact fact) =>
         $"{RefusedTitle(s)}: {Why(s, fact)} {char.ToUpperInvariant(Fix(s.Kind)[0])}{Fix(s.Kind)[1..]}.";
 
-    // Only GitHub's and GitLab's tokens have a login to name; the rest are named by their title already.
-    private static string ForWho(CredentialSubject s, CredentialKind kind) => kind is CredentialKind.GitHub or CredentialKind.GitLab ? ForWho(s) : "";
+    // Only GitHub's, GitLab's and a Git host's tokens have a login to name; the rest are named by their title already.
+    private static string ForWho(CredentialSubject s, CredentialKind kind) => kind is CredentialKind.GitHub or CredentialKind.GitLab or CredentialKind.GitHost ? ForWho(s) : "";
 
     private static string Fix(CredentialKind kind) => kind switch
     {
@@ -186,6 +193,7 @@ internal static class CredentialText
         CredentialKind.GitHub => $"settings.github.token.{what}",
         CredentialKind.GitLab => $"settings.gitlab.token.{what}",
         CredentialKind.Cloudflare => $"domains.token.{what}",
+        CredentialKind.GitHost => $"settings.githosts.token.{what}",
         _ => $"settings.registry.{what}",
     };
 
@@ -196,6 +204,7 @@ internal static class CredentialText
         CredentialKind.GitLab => "GitLab token",
         CredentialKind.Cloudflare => "Cloudflare token",
         CredentialKind.Registry => RegistryName(s.Place),
+        CredentialKind.GitHost => s.Place ?? "Git host",
         _ => s.Who ?? "API token",
     };
 
@@ -220,6 +229,7 @@ internal static class CredentialText
             CredentialKind.GitHub => $"GitHub refused the token{ForWho(s)} {lead}: {Why(s, fact)}",
             CredentialKind.GitLab => $"GitLab refused the token{ForWho(s)} {lead}: {Why(s, fact)}",
             CredentialKind.Cloudflare => $"Cloudflare refused Gitberth's API token {lead}: {Why(s, fact)}",
+            CredentialKind.GitHost => $"{s.Place} refused the token{ForWho(s)} {lead}: {Why(s, fact)}",
             _ => $"{RegistryName(s.Place)} refused the sign-in{ForWho(s)} {lead}: {Why(s, fact)}",
         };
     }
@@ -229,6 +239,7 @@ internal static class CredentialText
         CredentialKind.GitHub => $"GitHub takes the token{ForWho(s)} again.",
         CredentialKind.GitLab => $"GitLab takes the token{ForWho(s)} again.",
         CredentialKind.Cloudflare => "Cloudflare takes Gitberth's API token again.",
+        CredentialKind.GitHost => $"{s.Place} takes the token{ForWho(s)} again.",
         _ => $"{RegistryName(s.Place)} takes the sign-in{ForWho(s)} again.",
     };
 
@@ -240,6 +251,7 @@ internal static class CredentialText
         return s.Kind switch
         {
             CredentialKind.GitHub => s.Who is { Length: > 0 } who ? $"GitHub took the token: it's {who}'s, and {until}." : $"GitHub took the token, and {until}.",
+            CredentialKind.GitHost => s.Who is { Length: > 0 } who ? $"{s.Place} took the token: it's {who}'s." : $"{s.Place} took the token.",
             _ => $"Cloudflare took the token, and {until}.",
         };
     }
@@ -247,11 +259,12 @@ internal static class CredentialText
     public static string RefusedNow(CredentialSubject s) => s.Kind switch
     {
         CredentialKind.GitHub => "GitHub refused the token: it has expired or was revoked. Save a new one.",
+        CredentialKind.GitHost => $"{s.Place} refused the token: it has expired or was revoked. Save a new one.",
         _ => "Cloudflare refused the token: it has expired, or was disabled or deleted. Save a new one.",
     };
 
     public static string CouldNotAsk(CredentialSubject s, string? why) =>
-        $"Couldn't ask {s.Kind switch { CredentialKind.GitHub => "GitHub", CredentialKind.GitLab => "GitLab", _ => "Cloudflare" }}: {FirstSentence(why) ?? "it didn't answer."} Nothing changed.";
+        $"Couldn't ask {s.Kind switch { CredentialKind.GitHub => "GitHub", CredentialKind.GitLab => "GitLab", CredentialKind.GitHost => s.Place ?? "the Git host", _ => "Cloudflare" }}: {FirstSentence(why) ?? "it didn't answer."} Nothing changed.";
 
     // A check's warning was written for a save ("Saved, but api.github.com couldn't be reached…"): its first sentence, as a
     // reason of its own.

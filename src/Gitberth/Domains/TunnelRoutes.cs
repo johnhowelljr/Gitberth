@@ -545,10 +545,17 @@ public static class TunnelRoutes
     // ---- GitHub's and GitLab's webhooks and deploy hooks: three paths of one host name go to Gitberth itself ----
 
     /// <summary>
-    /// The path rule GitHub's and GitLab's webhook deliveries and deploy hooks' calls take to Gitberth: exactly /hooks/github,
-    /// exactly /hooks/gitlab, or /hooks/deploy/ and a token, nothing else.
+    /// The path rule the Git hosts' webhook deliveries and deploy hooks' calls take to Gitberth: exactly /hooks/github,
+    /// /hooks/gitlab or /hooks/bitbucket, /hooks/gitea/ and a Forgejo or Gitea host's own short name, or /hooks/deploy/ and
+    /// a token, nothing else.
     /// </summary>
-    public const string WebhookPath = "^/hooks/(github|gitlab|deploy/[A-Za-z0-9_-]{20,100})$";
+    public const string WebhookPath = "^/hooks/(github|gitlab|bitbucket|gitea/[a-z0-9]{6,32}|deploy/[A-Za-z0-9_-]{20,100})$";
+
+    /// <summary>
+    /// The rule Gitberth wrote before Forgejo, Gitea and Bitbucket (1.4 to 1.10): GitHub's, GitLab's and deploy hooks'.
+    /// Gitberth's own too, and rewritten to <see cref="WebhookPath"/> where it stands.
+    /// </summary>
+    public const string GitLabWebhookPath = "^/hooks/(github|gitlab|deploy/[A-Za-z0-9_-]{20,100})$";
 
     /// <summary>
     /// The rule Gitberth wrote before deploy hooks (1.1): /hooks/github alone. It's still Gitberth's own wherever the webhook's
@@ -563,7 +570,7 @@ public static class TunnelRoutes
     public const string DeployHooksWebhookPath = "^/hooks/(github|deploy/[A-Za-z0-9_-]{20,100})$";
 
     /// <summary>The webhook's rules Gitberth wrote before this one: each is its own, and is brought up to <see cref="WebhookPath"/> where it stands.</summary>
-    private static readonly string[] EarlierWebhookPaths = [OldWebhookPath, DeployHooksWebhookPath];
+    private static readonly string[] EarlierWebhookPaths = [OldWebhookPath, DeployHooksWebhookPath, GitLabWebhookPath];
 
     /// <summary>What the tunnel answers for every other address of the webhook's host name.</summary>
     public const string NotFoundService = "http_status:404";
@@ -627,9 +634,12 @@ public static class TunnelRoutes
                     rewritten = true;
                 }
                 if (rewritten)
-                    notes.Add(new DomainNote(host, earlierPath == OldWebhookPath
-                        ? $"https://{host}{DeployHookPathText} and {GitLabWebhookPathText} go to Gitberth now too, for deploy hooks and GitLab's webhooks"
-                        : $"https://{host}{GitLabWebhookPathText} goes to Gitberth now too, for GitLab's webhooks"));
+                    notes.Add(new DomainNote(host, earlierPath switch
+                    {
+                        OldWebhookPath => $"https://{host}{DeployHookPathText}, {GitLabWebhookPathText}, {GiteaWebhookPathText} and {BitbucketWebhookPathText} go to Gitberth now too, for deploy hooks and the other Git hosts' webhooks",
+                        DeployHooksWebhookPath => $"https://{host}{GitLabWebhookPathText}, {GiteaWebhookPathText} and {BitbucketWebhookPathText} go to Gitberth now too, for the other Git hosts' webhooks",
+                        _ => $"https://{host}{GiteaWebhookPathText} and {BitbucketWebhookPathText} go to Gitberth now too, for Forgejo's, Gitea's and Bitbucket's webhooks",
+                    }));
             }
             else
             {
@@ -638,7 +648,7 @@ public static class TunnelRoutes
                 var at = output.TakeWhile(r => Host(r) is null && !IsCatchAll(r)).Count();
                 output.InsertRange(at, wanted);
                 notes.Add(new DomainNote(host,
-                    $"Routed https://{host}{GitHubWebhookPathText}, {GitLabWebhookPathText} and {DeployHookPathText} to Gitberth, for GitHub's and GitLab's webhooks and deploy hooks"));
+                    $"Routed https://{host}{GitHubWebhookPathText}, {GitLabWebhookPathText}, {GiteaWebhookPathText}, {BitbucketWebhookPathText} and {DeployHookPathText} to Gitberth, for the Git hosts' webhooks and deploy hooks"));
             }
         }
         if (output.Count == 0 || !IsCatchAll(output[^1])) output.Add(new JsonObject { ["service"] = NotFoundService });
@@ -650,10 +660,15 @@ public static class TunnelRoutes
 
     private const string GitLabWebhookPathText = "/hooks/gitlab";
 
+    private const string GiteaWebhookPathText = "/hooks/gitea/…";
+
+    private const string BitbucketWebhookPathText = "/hooks/bitbucket";
+
     private const string DeployHookPathText = "/hooks/deploy/…";
 
-    // The webhook's path rule on the host, as Gitberth writes it now or wrote it before deploy hooks or before GitLab.
-    private static bool IsWebhookRule(JsonObject rule, string host) => SameHost(rule, host) && Path(rule) is WebhookPath or OldWebhookPath or DeployHooksWebhookPath;
+    // The webhook's path rule on the host, as Gitberth writes it now or wrote it before deploy hooks, GitLab or the other Git hosts.
+    private static bool IsWebhookRule(JsonObject rule, string host) =>
+        SameHost(rule, host) && Path(rule) is WebhookPath or OldWebhookPath or DeployHooksWebhookPath or GitLabWebhookPath;
 
     private static bool IsNotFoundRule(JsonObject rule, string host) => SameHost(rule, host) && Path(rule) is null && Service(rule) == NotFoundService;
 

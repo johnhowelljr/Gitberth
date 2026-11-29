@@ -54,7 +54,7 @@ from e2e.audit import last_id, no_network_change_outside
 
 # The tunnel's rule for GitHub's deliveries (and GitLab's, and deploy hooks' calls): exactly these paths of the webhook's
 # host, to Gitberth's published port, as the fake cloudflared (on the host's network, like the live install's) reaches it.
-PATH_RULE = "^/hooks/(github|gitlab|deploy/[A-Za-z0-9_-]{20,100})$"
+PATH_RULE = "^/hooks/(github|gitlab|bitbucket|gitea/[a-z0-9]{6,32}|deploy/[A-Za-z0-9_-]{20,100})$"
 # The rule another service has for its own webhooks on a host of its own: the path Gitberth's rule had before deploy hooks.
 THEIR_PATH = "^/hooks/github$"
 OWN_SERVICE = "http://localhost:8080"
@@ -456,7 +456,7 @@ def test_turning_on_routes_only_the_hook_path_and_adds_the_webhook_to_each_repo(
 
             # ---- Settings: what the change did, and the values to paste by hand.
             shown = notes(settings)
-            for note in (f"Routed https://{host}/hooks/github, /hooks/gitlab and /hooks/deploy/… to Gitberth, for GitHub's and GitLab's webhooks "
+            for note in (f"Routed https://{host}/hooks/github, /hooks/gitlab, /hooks/gitea/…, /hooks/bitbucket and /hooks/deploy/… to Gitberth, for the Git hosts' webhooks "
                          "and deploy hooks", f"Added a DNS record sending {host} to the tunnel"):
                 assert note in shown, shown
             # What the change did is no problem (each repo's webhook line comes as the keeper gets to it, and the lost
@@ -766,7 +766,7 @@ def test_changing_the_host_name_moves_gitberths_webhook_and_route(page, new_page
             assert first in (gitberth.db.setting("github.webhookHostsBefore") or "").split("\n")
             shown = notes(settings)
             for note in (f"Removed the route GitHub's webhook and deploy hooks took through {first}",
-                         f"Routed https://{second}/hooks/github, /hooks/gitlab and /hooks/deploy/… to Gitberth, for GitHub's and GitLab's webhooks and deploy hooks",
+                         f"Routed https://{second}/hooks/github, /hooks/gitlab, /hooks/gitea/…, /hooks/bitbucket and /hooks/deploy/… to Gitberth, for the Git hosts' webhooks and deploy hooks",
                          f"Added a DNS record sending {second} to the tunnel", f"Removed the DNS record Gitberth added for {first}"):
                 assert note in shown, shown
 

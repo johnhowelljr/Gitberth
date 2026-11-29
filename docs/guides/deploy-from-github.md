@@ -11,7 +11,8 @@ The examples deploy `github.com/you/website`, a static site.
 ## Before you start
 
 - The repository is on github.com, or on the GitLab set in **Settings** › **GitLab** (gitlab.com unless you changed it).
-  See [GitLab](gitlab-integration.md) for a GitLab of your own.
+  See [GitLab](gitlab-integration.md) for a GitLab of your own. A repository on Forgejo, Gitea, Bitbucket or any other
+  Git server works the same way: see [Git hosts](git-hosts.md).
 - A private repository needs a token: a GitHub token in **Settings** › **GitHub access** (see
   [Connect GitHub](../getting-started/first-steps.md#connect-github)), or a GitLab token in **Settings** › **GitLab**.
   Without one, New app says **Public repositories only, for now** (or **Public projects only, for now** for GitLab).

@@ -14,7 +14,7 @@ using Gitberth.Services;
 namespace Gitberth.Credentials;
 
 /// <summary>What sort of token or sign-in it is: what it's called, who says when it expires, and what checks it.</summary>
-internal enum CredentialKind { GitHub, GitLab, Cloudflare, Registry, ApiToken }
+internal enum CredentialKind { GitHub, GitLab, Cloudflare, Registry, ApiToken, GitHost }
 
 /// <summary>One token or sign-in Gitberth uses, as its settings have it now. Never the token itself.</summary>
 /// <param name="Key">github, gitlab, cloudflare, registry:&lt;host&gt; or api-token:&lt;id&gt;.</param>
@@ -79,6 +79,9 @@ public sealed class CredentialWatch : BackgroundService
     public const string GitHubKey = "github", GitLabKey = "gitlab", CloudflareKey = "cloudflare";
     public const string RegistryPrefix = "registry:", ApiTokenPrefix = "api-token:";
 
+    /// <summary>A Forgejo, Gitea or Bitbucket host's token in Settings › Git hosts: githost:&lt;its id&gt;.</summary>
+    public const string GitHostPrefix = "githost:";
+
     /// <summary>Whose items these are on the attention board.</summary>
     public const string Source = "credentials";
 
@@ -118,6 +121,9 @@ public sealed class CredentialWatch : BackgroundService
     private readonly ILogger<CredentialWatch> _logger;
     private readonly AuditLog? _audit;
     private readonly TimeProvider _time;
+    private readonly Git.GitHostStore? _gitHosts;
+    private readonly GiteaApi? _gitea;
+    private readonly BitbucketApi? _bitbucket;
 
     // Everything below but the view, the words, the answers and the checking counts is read and changed under the gate.
     // The gate is never held while a service is asked: what to ask is found under it, asked outside it, and what was said
@@ -153,10 +159,15 @@ public sealed class CredentialWatch : BackgroundService
     private sealed record Ask(CredentialSubject Subject, string? Doing, bool Confirming);
 
     /// <param name="time">The clock its waits and its sentences go by; tests hold it.</param>
+    /// <param name="gitHosts">Settings › Git hosts: each Forgejo, Gitea or Bitbucket token is watched too (they say no expiry, so it's their refusals).</param>
     public CredentialWatch(SettingsService settings, GitHubApi github, GitLabApi gitlab, GitLabSettings gitlabSettings, DomainService domains,
         RegistryService registries, ApiTokens apiTokens, Notifier notifier, AttentionBoard board, CredentialSignals signals,
-        ILogger<CredentialWatch> logger, AuditLog? audit = null, TimeProvider? time = null)
+        ILogger<CredentialWatch> logger, AuditLog? audit = null, TimeProvider? time = null,
+        Git.GitHostStore? gitHosts = null, GiteaApi? gitea = null, BitbucketApi? bitbucket = null)
     {
+        _gitHosts = gitHosts;
+        _gitea = gitea;
+        _bitbucket = bitbucket;
         _settings = settings;
         _github = github;
         _gitlab = gitlab;
@@ -496,6 +507,11 @@ public sealed class CredentialWatch : BackgroundService
                 DateOf(await _settings.GetAsync(CredentialKeys.CloudflareTokenExpires, ct)), null, Watched: await _domains.EnabledAsync(ct)));
         foreach (var r in await _registries.StampsAsync(ct))
             list.Add(new CredentialSubject(RegistryPrefix + r.Host, CredentialKind.Registry, r.Stamp, null, null, r.Username, r.Host));
+        // A Forgejo, Gitea or Bitbucket host's token; a plain Git server has no API to ask about its password.
+        if (_gitHosts is not null)
+            foreach (var h in (await _gitHosts.ListAsync(ct)).Where(h => h.HasSecret && h.Kind != Git.GitHostKind.Plain))
+                if (await TokenAsync(Git.GitHostStore.SecretKey(h.Id), ct) is { } token)
+                    list.Add(new CredentialSubject(h.WatchKey, CredentialKind.GitHost, token.Stamp, token.Hash, null, h.Login ?? h.Username, h.Title));
         foreach (var t in await _apiTokens.ListAsync(ct))
         {
             // Only a token something uses: one nobody has used for a month expiring stops nothing.
@@ -624,6 +640,26 @@ public sealed class CredentialWatch : BackgroundService
                         false => new CheckResult(CredentialVerdict.Refused),
                         _ => new CheckResult(null, Problem: $"{CredentialText.RegistryName(s.Place)} or Docker couldn't be asked."),
                     };
+                case CredentialKind.GitHost:
+                {
+                    var host = _gitHosts is null ? null : await _gitHosts.GetAsync(s.Key[GitHostPrefix.Length..], ct);
+                    if (host is null || await _gitHosts!.SecretAsync(host.Id, ct) is not { } secret) return new CheckResult(null, Problem: "No token is saved.");
+                    bool? valid;
+                    string? problem;
+                    if (host.Kind == Git.GitHostKind.Gitea && _gitea is not null)
+                        (valid, problem) = await _gitea.CheckAsync(host.Address, secret, ct) is var g && g.Reached ? (g.Valid, g.Warning) : (null, g.Warning);
+                    else if (host.Kind == Git.GitHostKind.Bitbucket && _bitbucket is not null)
+                        (valid, problem) = await _bitbucket.CheckAsync(host.Username ?? "", secret, ct) is var b ? (b.Valid, b.Warning) : (null, null);
+                    else
+                        return new CheckResult(null);
+                    // Neither says when a token expires: taken is taken, with no expiry to learn.
+                    return valid switch
+                    {
+                        false => new CheckResult(CredentialVerdict.Refused),
+                        true => new CheckResult(CredentialVerdict.Accepted, Clears: true),
+                        _ => new CheckResult(null, Problem: problem),
+                    };
+                }
                 default:
                     return new CheckResult(null);
             }

@@ -106,9 +106,15 @@ public sealed class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettin
             addresses = s.Chips.Select(ch => ch.Value ?? ch.Label).Distinct().ToList(),
             git = row is { Source: AppSource.Git } g ? new
             {
-                // owner/repo on GitHub, group/subgroup/project on Gitberth's GitLab.
-                host = g.FromGitLab ? "gitlab" : "github",
+                // owner/repo on GitHub, group/subgroup/project on Gitberth's GitLab; (builder A) host.example.com/owner/repo on
+                // a Forgejo or Gitea instance, workspace/repo on Bitbucket, a plain Git server's URL without its scheme.
+                host = g.RepoHost switch
+                {
+                    Git.GitHost.GitLab => "gitlab", Git.GitHost.Gitea => Git.GitHostWords.NameOf(g.Owner).ToLowerInvariant(),
+                    Git.GitHost.Bitbucket => "bitbucket", Git.GitHost.Plain => "git", _ => "github",
+                },
                 repo = g.RepoFullName,
+                clone_url = g.RepoHost == Git.GitHost.Plain ? ((Git.PlainGitRepoRef)Git.RepoRef.Of(g.Owner, g.Repo)).Url : null,
                 branch = g.Branch,
                 subdirectory = g.Subdirectory,
                 commit = g.CurrentCommit is { Length: >= 7 } sha ? sha[..7] : g.CurrentCommit,

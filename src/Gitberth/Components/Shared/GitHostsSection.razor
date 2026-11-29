@@ -1,0 +1,539 @@
+@using System.Globalization
+@using Gitberth.Credentials
+@using Gitberth.Git
+@using Microsoft.EntityFrameworkCore
+@inject GitHostStore Store
+@inject GitHostSettings HostSettings
+@inject GitHostStates States
+@inject CredentialWatch Credentials
+@inject DomainService Domains
+@inject WebhookKeeper Webhooks
+@inject WatchState Watch
+@inject IDbContextFactory<Gitberth.Data.GitberthDb> DbFactory
+@inject IDialogService Dialogs
+@inject ISnackbar Snackbar
+@implements IDisposable
+
+@*
+    Settings › Git hosts (builder A): the Git hosts besides GitHub and GitLab. Forgejo and Gitea instances (address and token),
+    Bitbucket (user name and API token or app password), and plain Git servers by host name (a user name and password for
+    https, and an SSH key pair Gitberth makes, with the server's host key pinned on first use). Each has Test; secrets are
+    kept encrypted and never shown again.
+*@
+<section class="gb-card gb-sec" id="git-hosts" aria-labelledby="git-hosts-t">
+    <div class="gb-sec-head">
+        <span class="gb-sec-icon"><SvgIcon Icon="@GitberthIcons.Git" /></span>
+        <div style="min-width:0">
+            <div class="gb-h3"><span id="git-hosts-t">Git hosts</span><Tip Key="settings.githosts" /></div>
+            <p>Forgejo, Gitea, Bitbucket and any other Git server. Paste a repository's URL from any of them in New app.</p>
+        </div>
+        @if (adding is null)
+        {
+            <div style="margin-left:auto"><Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Add" OnClick="StartAdd" Disabled="busy" Tip="settings.githosts.add">Add a host</Btn></div>
+        }
+    </div>
+    <div class="gb-sec-body">
+        <AttentionBanners Where="@(i => i.Key.StartsWith(CredentialWatch.BoardKey(CredentialWatch.GitHostPrefix), StringComparison.Ordinal))" Here="settings#git-hosts" />
+        @if (hosts is null)
+        {
+            <div class="gb-skel" style="height:48px"></div>
+        }
+        else if (hosts.Count == 0 && adding is null)
+        {
+            <EmptyState Small="true" Title="No Git hosts yet" Icon="@GitberthIcons.Git">
+                Public repositories on any host need none: paste one's URL in New app. Add a host for private ones, its webhooks, statuses and comments.
+            </EmptyState>
+        }
+        else if (hosts.Count > 0)
+        {
+            <div class="gb-reglist" aria-label="Git hosts">
+                @foreach (var h in hosts)
+                {
+                    <div class="gb-regrow" @key="h.Id" data-host="@h.Id">
+                        <span class="gb-gith-mark" aria-hidden="true"><SvgIcon Icon="@GitberthIcons.OfHost(KindOf(h), h.Flavor)" /></span>
+                        <div style="min-width:0">
+                            <div class="gb-regrow-t">@h.Title</div>
+                            <div class="gb-regrow-s"><Tip Key="settings.githosts.state">@StateLine(h)</Tip></div>
+                        </div>
+                        <span class="r-when gb-t3" style="font-size:12px">added @h.AddedAt.ToLocalTime().ToString("d MMM yyyy", CultureInfo.InvariantCulture)</span>
+                        <span class="gb-row" style="gap:6px;flex-wrap:nowrap">
+                            @* A Git server is tested with one of its repositories: its Test opens its panel, and tests at once when one is known. *@
+                            <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.VerifiedUser" OnClick="() => RowTestAsync(h)" Busy="@(testing == h.Id)" Disabled="busy" Tip="settings.githosts.test">Test</Btn>
+                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@(open == h.Id ? Icons.Material.Outlined.ExpandLess : Icons.Material.Outlined.Tune)" OnClick="() => Toggle(h)" Disabled="busy" Tip="settings.githosts.change"
+                                 aria-expanded="@(open == h.Id ? "true" : "false")">@(open == h.Id ? "Close" : "Change")</Btn>
+                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Delete" OnClick="() => RemoveAsync(h)" Disabled="busy" Tip="settings.githosts.remove" Label="@($"Remove {h.Title}")">Remove</Btn>
+                        </span>
+                    </div>
+                    @if (open == h.Id)
+                    {
+                        <div class="gb-gith-panel" @key="@($"panel-{h.Id}")">
+                            @Panel(h)
+                        </div>
+                    }
+                }
+            </div>
+        }
+
+        @if (adding is { } kind)
+        {
+            <div class="gb-gith-add">
+                <div class="gb-label">What kind of host?<Tip Key="settings.githosts.kind" /></div>
+                <div class="gb-choices" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))" role="radiogroup" aria-label="What kind of host">
+                    @foreach (var (k, title, sub) in Kinds)
+                    {
+                        var on = k == kind;
+                        <button type="button" class="gb-choice @(on ? "on" : null)" role="radio" aria-checked="@(on ? "true" : "false")" disabled="@busy" @onclick="() => Pick(k)">
+                            <span class="gb-radio @(on ? "on" : null)"></span>
+                            <span style="min-width:0"><span class="gb-choice-title" style="display:block">@title</span><span class="gb-choice-sub">@sub</span></span>
+                        </button>
+                    }
+                </div>
+                @Fields(kind, null)
+                <div class="gb-row gb-row--wrap" style="justify-content:flex-end">
+                    <Btn Kind="BtnKind.Ghost" OnClick="CancelAdd" Disabled="busy">Cancel</Btn>
+                    <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.VerifiedUser" OnClick="() => SaveAsync(null)" Busy="busy" Disabled="@(!CanSave(kind, null))" Tip="settings.githosts.save">@(kind == GitHostKind.Plain ? "Save" : "Check and save")</Btn>
+                </div>
+            </div>
+        }
+        @if (error is not null)
+        {
+            <Banner Tone="critical" Title="Not saved">@error</Banner>
+        }
+        @if (warning is not null)
+        {
+            <Banner Tone="warn" Title="Worth knowing">@warning</Banner>
+        }
+        <p class="gb-help">
+            github.com's token is in <a href="settings#github">GitHub access</a>, and your GitLab's in <a href="settings#gitlab">GitLab</a>. Any other repository's
+            URL works in New app too: Gitberth clones a public one without a sign-in, and checks it for new commits every @Watch.IntervalSeconds seconds.
+        </p>
+    </div>
+</section>
+
+@code {
+    private IReadOnlyList<GitHostRecord>? hosts;
+    // The host whose panel is open, the kind being added (null: none), the host being tested.
+    private string? open, testing;
+    private GitHostKind? adding;
+    private bool busy;
+    private string? error, warning, hookHost;
+    // The form's fields: a Forgejo or Gitea address and token, Bitbucket's user name and secret, a plain server's host name,
+    // user name and password, and the repository a plain server is tested with.
+    private string? address, token, username, secret, server, testRepo;
+
+    private static readonly (GitHostKind Kind, string Title, string Sub)[] Kinds =
+    [
+        (GitHostKind.Gitea, "Forgejo or Gitea", "Your own instance, with an access token"),
+        (GitHostKind.Bitbucket, "Bitbucket", "bitbucket.org, with an API token or app password"),
+        (GitHostKind.Plain, "Another Git server", "Any https or ssh Git URL, by its host name"),
+    ];
+
+    private static GitHost KindOf(GitHostRecord h) => h.Kind switch
+    {
+        GitHostKind.Gitea => GitHost.Gitea,
+        GitHostKind.Bitbucket => GitHost.Bitbucket,
+        _ => GitHost.Plain,
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        Store.Changed += OnChanged;
+        States.Changed += OnChanged;
+        await LoadAsync();
+    }
+
+    public void Dispose()
+    {
+        Store.Changed -= OnChanged;
+        States.Changed -= OnChanged;
+    }
+
+    private void OnChanged() => _ = InvokeAsync(async () =>
+    {
+        hosts = await Store.ListAsync();
+        StateHasChanged();
+    });
+
+    private async Task LoadAsync()
+    {
+        hosts = await Store.ListAsync();
+        hookHost = await Domains.WebhookHostAsync();
+    }
+
+    // What the row says under the host's name: what it is, whose token, or why it's not working.
+    private string StateLine(GitHostRecord h)
+    {
+        if (Credentials.RefusedAt(h.WatchKey) is { } refused)
+            return $"The token was refused at {refused.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)}: save a new one";
+        return h.Kind switch
+        {
+            GitHostKind.Gitea => string.Join(" · ", new[] { h.ShortVersion is { } v ? $"{h.Flavor ?? "Forgejo"} {v}" : null,
+                h.HasSecret ? h.Login is { } who ? $"token for {who}" : "token saved" : "no token: public repositories only" }.OfType<string>()),
+            GitHostKind.Bitbucket => h.HasSecret ? $"{(h.Login is { } who ? $"token for {who}" : "token saved")} · {h.Username}" : "no token",
+            _ => string.Join(" · ", new[]
+            {
+                h.Username is { } user ? h.HasSecret ? $"https as {user}" : $"https as {user}, no password" : h.HasSecret ? "https password saved" : null,
+                h.SshPublicKey is not null ? "SSH key" : null,
+                h.HostKeys.Count > 0 ? h.HostKeys.Count == 1 ? "host key pinned" : $"{h.HostKeys.Count} host keys pinned" : null,
+            }.OfType<string>()) is { Length: > 0 } facts ? facts : "no sign-in yet: public repositories only",
+        };
+    }
+
+    // ---- The form ----
+
+    private RenderFragment Fields(GitHostKind kind, GitHostRecord? h) => kind switch
+    {
+        GitHostKind.Gitea => @<div class="gb-fgrid">
+            <Field Label="Address" For="gh-address" Tip="settings.githosts.address" Help="Its own address, with the path it's served under, if any.">
+                <input id="gh-address" class="gb-input gb-input--mono" placeholder="https://git.example.com" value="@address" @oninput="e => address = e.Value?.ToString()"
+                       autocomplete="off" spellcheck="false" disabled="@busy" />
+            </Field>
+            <Field Label="@(h is { HasSecret: true } ? "Replace the token" : "Access token")" For="gh-token" Tip="settings.githosts.token"
+                   Help="Kept encrypted, and never shown again once it's saved.">
+                <input id="gh-token" type="password" class="gb-input gb-input--mono" value="@token" @oninput="e => token = e.Value?.ToString()" autocomplete="new-password" disabled="@busy" />
+            </Field>
+        </div>,
+        GitHostKind.Bitbucket => @<div class="gb-fgrid">
+            <Field Label="User name or email" For="gh-bb-user" Tip="settings.githosts.bitbucket-user" Help="Your email for an API token; your Bitbucket user name for an app password.">
+                <input id="gh-bb-user" class="gb-input gb-input--mono" value="@username" @oninput="e => username = e.Value?.ToString()" autocomplete="off" spellcheck="false" disabled="@busy" />
+            </Field>
+            <Field Label="@(h is { HasSecret: true } ? "Replace the token" : "API token or app password")" For="gh-bb-secret" Tip="settings.githosts.bitbucket-token"
+                   Help="Kept encrypted, and never shown again once it's saved.">
+                <input id="gh-bb-secret" type="password" class="gb-input gb-input--mono" value="@secret" @oninput="e => secret = e.Value?.ToString()" autocomplete="new-password" disabled="@busy" />
+            </Field>
+        </div>,
+        _ => @<div class="gb-fgrid gb-fgrid--3">
+            <Field Label="Server" For="gh-server" Tip="settings.githosts.server" Help="Its host name, or a URL on it.">
+                <input id="gh-server" class="gb-input gb-input--mono" placeholder="git.example.com" value="@server" @oninput="e => server = e.Value?.ToString()" autocomplete="off" spellcheck="false" disabled="@busy" />
+            </Field>
+            <Field Label="User name (https)" For="gh-user" Tip="settings.githosts.username">
+                <input id="gh-user" class="gb-input gb-input--mono" value="@username" @oninput="e => username = e.Value?.ToString()" autocomplete="off" spellcheck="false" disabled="@busy" />
+            </Field>
+            <Field Label="@(h is { HasSecret: true } ? "Replace the password" : "Password or token (https)")" For="gh-password" Tip="settings.githosts.password"
+                   Help="Kept encrypted, and never shown again once it's saved.">
+                <input id="gh-password" type="password" class="gb-input gb-input--mono" value="@secret" @oninput="e => secret = e.Value?.ToString()" autocomplete="new-password" disabled="@busy" />
+            </Field>
+        </div>,
+    };
+
+    private bool CanSave(GitHostKind kind, GitHostRecord? h) => !busy && kind switch
+    {
+        GitHostKind.Gitea => !string.IsNullOrWhiteSpace(address) && (h is null || !string.IsNullOrWhiteSpace(token) || !string.Equals(GitHostRecord.NormalizeAddress(address, out _), h.Address, StringComparison.OrdinalIgnoreCase)),
+        GitHostKind.Bitbucket => !string.IsNullOrWhiteSpace(username) && (h is { HasSecret: true } || !string.IsNullOrWhiteSpace(secret)),
+        _ => !string.IsNullOrWhiteSpace(server),
+    };
+
+    // ---- A host's panel: its sign-in, what deploys tell it, its webhooks; a plain server's SSH key and host keys ----
+
+    private RenderFragment Panel(GitHostRecord h) => @<div class="gb-stack" style="gap:14px">
+        @Fields(h.Kind, h)
+        <div class="gb-row gb-row--wrap" style="justify-content:flex-end">
+            @if (h.Kind == GitHostKind.Plain && h.HasSecret)
+            {
+                <Btn Kind="BtnKind.Ghost" OnClick="() => ForgetPasswordAsync(h)" Disabled="busy" Tip="settings.githosts.forget-password">Forget the password</Btn>
+            }
+            <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="() => SaveAsync(h)" Busy="busy" Disabled="@(!CanSave(h.Kind, h))" Tip="settings.githosts.save">Save</Btn>
+        </div>
+        @if (h.Kind == GitHostKind.Plain)
+        {
+            @SshPanel(h)
+            <div>
+                <div class="gb-label">Test with a repository<Tip Key="settings.githosts.test-repo" /></div>
+                <div class="gb-row" style="flex-wrap:nowrap">
+                    <input id="gh-test-repo" class="gb-input gb-input--mono gb-grow" placeholder="@($"https://{h.Address}/team/web.git or git@{h.Address}:team/web.git")" value="@testRepo"
+                           @oninput="e => testRepo = e.Value?.ToString()" aria-label="Repository to test with" spellcheck="false" disabled="@busy" />
+                    <Btn Icon="@Icons.Material.Outlined.VerifiedUser" OnClick="() => TestAsync(h)" Busy="@(testing == h.Id)" Disabled="@(busy || string.IsNullOrWhiteSpace(testRepo))" Tip="settings.githosts.test">Test</Btn>
+                </div>
+                <p class="gb-help" style="margin-top:6px">Lists the repository's branches with the credentials above. Over ssh, the first connection pins the server's host key.</p>
+            </div>
+        }
+        else
+        {
+            <div>
+                <div class="gb-h3" style="margin-bottom:4px">What deploys tell @h.KindName<Tip Key="settings.githosts.reports" /></div>
+                <SwitchRow @key="@($"st-{h.Id}-{h.Statuses}")" Title="Commit statuses" Value="h.Statuses" ValueChanged="v => SetReportsAsync(h, v, h.Comments)" Disabled="busy" Tip="settings.githosts.statuses"
+                           Sub="@(h.Kind == GitHostKind.Bitbucket ? "Each deploy marks its commit with a build status: in progress, then successful (with a link) or failed." : "Each deploy marks its commit: pending while it builds, then success (with the app's address) or failure.")" />
+                <SwitchRow @key="@($"cm-{h.Id}-{h.Comments}")" Title="Comments on pull requests" Value="h.Comments" ValueChanged="v => SetReportsAsync(h, h.Statuses, v)" Disabled="busy" Tip="settings.githosts.comments"
+                           Sub="A preview of a pull request keeps one comment on it up to date: its state, address, commit and time." />
+            </div>
+            @Hooks(h)
+        }
+    </div>;
+
+    private RenderFragment SshPanel(GitHostRecord h) => @<div>
+        <div class="gb-label">SSH key<Tip Key="settings.githosts.ssh-key" /></div>
+        @if (h.SshPublicKey is { } key)
+        {
+            <div class="gb-row" style="gap:8px;flex-wrap:nowrap;align-items:flex-start">
+                <code class="gb-gith-key" id="gh-public-key">@key</code>
+                <CopyButton Value="@key" Label="the public key" />
+            </div>
+            <p class="gb-help" style="margin-top:6px">Add it to each repository as a deploy key (read access is enough), or to the account Gitberth signs in as. @SshKeys.Fingerprint(key)</p>
+            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Autorenew" OnClick="() => MakeKeyAsync(h)" Disabled="busy" Tip="settings.githosts.make-key">Make a new key</Btn>
+        }
+        else
+        {
+            <p class="gb-help" style="margin:0 0 8px">For ssh URLs (git@@@(h.Address):…), Gitberth signs in with a key pair of its own. Make it, then add its public key where the server takes deploy keys.</p>
+            <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Key" OnClick="() => MakeKeyAsync(h)" Disabled="busy" Tip="settings.githosts.make-key">Make an SSH key</Btn>
+        }
+        <div class="gb-label" style="margin-top:12px">Pinned host keys<Tip Key="settings.githosts.host-keys" /></div>
+        @if (h.HostKeys.Count == 0)
+        {
+            <p class="gb-help" style="margin:0">None yet: the first ssh connection pins the server's key, and later ones refuse any other.</p>
+        }
+        else
+        {
+            <ul class="gb-dnotes" style="padding-left:0;list-style:none" aria-label="Pinned host keys">
+                @foreach (var line in h.HostKeys)
+                {
+                    <li class="gb-row" style="gap:8px">
+                        <code>@SshKeys.HostOf(line)</code>
+                        <span class="gb-t3">@SshKeys.TypeOf(line)</span>
+                        <code>@SshKeys.Fingerprint(line)</code>
+                        <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="() => ForgetHostKeyAsync(h, line)" Disabled="busy" Tip="settings.githosts.forget-host-key" Label="@($"Forget the host key of {SshKeys.HostOf(line)}")">Forget</Btn>
+                    </li>
+                }
+            </ul>
+        }
+    </div>;
+
+    private RenderFragment Hooks(GitHostRecord h) => @<div>
+        <div class="gb-h3" style="margin-bottom:4px">Instant deploys<Tip Key="settings.githosts.webhooks" /></div>
+        @if (hookHost is null)
+        {
+            <p class="gb-help" style="margin:0">
+                @h.KindName can tell Gitberth about a push or a pull request at once, through the host name for webhooks in
+                <a href="settings#github-integration">GitHub integration › Instant deploys</a>. Until one is set, Gitberth checks for new commits every @Watch.IntervalSeconds seconds.
+            </p>
+        }
+        else
+        {
+            var url = h.Kind == GitHostKind.Bitbucket ? GitHostWebhookEndpoint.BitbucketUrl(hookHost) : GitHostWebhookEndpoint.GiteaUrl(hookHost, h.Id);
+            <dl class="gb-kv">
+                <dt><Tip Key="settings.githosts.hook-url">URL</Tip></dt>
+                <dd><CopyText Text="@url" Label="the webhook's URL" /></dd>
+            </dl>
+            <p class="gb-help">
+                @(h.HasSecret
+                    ? $"Gitberth adds this webhook to every repository on {h.Title} it deploys, with a secret of its own it checks on every delivery. The token needs to be allowed to manage webhooks."
+                    : "Save a token, and Gitberth adds this webhook to every repository it deploys there.")
+            </p>
+            @foreach (var problem in States.For(h.Id).Problems)
+            {
+                <Banner Tone="warn" Title="@ProblemTitle(problem)">@problem.Text</Banner>
+            }
+            @if (States.For(h.Id).Hooks is { Count: > 0 } kept)
+            {
+                <ul class="gb-dnotes" style="padding-left:18px" aria-label="@($"{h.Title}'s webhooks")">
+                    @foreach (var hook in kept)
+                    {
+                        <li style="@(hook.Ok ? null : "color:#ffd98a")"><code>@hook.Repo</code>: @hook.Text</li>
+                    }
+                </ul>
+            }
+        }
+    </div>;
+
+    private static string ProblemTitle(GitHubProblem problem) => (problem.Feature, problem.Repo) switch
+    {
+        (GitHubFeature.Statuses, null) => "Commit statuses aren't set: the token was refused",
+        (GitHubFeature.Statuses, { } repo) => $"Commit statuses aren't set on {repo}",
+        (GitHubFeature.Comments, null) => "Pull request comments aren't made: the token was refused",
+        (GitHubFeature.Comments, { } repo) => $"Pull request comments aren't made on {repo}",
+        (_, null) => "The webhook isn't added to your repositories: the token was refused",
+        (_, { } repo) => $"The webhook isn't added to {repo}",
+    };
+
+    // ---- What the buttons do ----
+
+    private void StartAdd()
+    {
+        (adding, open, error, warning) = (GitHostKind.Gitea, null, null, null);
+        (address, token, username, secret, server, testRepo) = (null, null, null, null, null, null);
+    }
+
+    private void Pick(GitHostKind kind)
+    {
+        adding = kind;
+        error = null;
+        if (kind == GitHostKind.Bitbucket && hosts?.FirstOrDefault(h => h.Kind == GitHostKind.Bitbucket) is { } existing)
+        {
+            // There's one Bitbucket: adding it again changes that one.
+            (adding, open) = (null, existing.Id);
+            Fill(existing);
+        }
+    }
+
+    private void CancelAdd() => (adding, error, warning) = (null, null, null);
+
+    private async Task Toggle(GitHostRecord h)
+    {
+        (adding, error, warning) = (null, null, null);
+        if (open == h.Id)
+        {
+            open = null;
+            return;
+        }
+        open = h.Id;
+        Fill(h);
+        testRepo = h.Kind == GitHostKind.Plain ? await AppRepoOnAsync(h) : null;
+    }
+
+    private void Fill(GitHostRecord h) =>
+        (address, token, username, secret, server) = (h.Kind == GitHostKind.Gitea ? h.Address : null, null, h.Username, null, h.Kind == GitHostKind.Plain ? h.Address : null);
+
+    // A repository of an app on the plain server, to test it with.
+    private async Task<string?> AppRepoOnAsync(GitHostRecord h)
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var owners = await db.Apps.AsNoTracking().Where(a => a.Owner.StartsWith(RepoRef.PlainPrefix)).Select(a => a.Owner).Distinct().ToListAsync();
+        return owners.Select(o => o[RepoRef.PlainPrefix.Length..]).FirstOrDefault(url => string.Equals(RepoUrls.HostNameOf(url), h.Address, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task SaveAsync(GitHostRecord? h)
+    {
+        var kind = h?.Kind ?? adding ?? GitHostKind.Gitea;
+        busy = true;
+        (error, warning) = (null, null);
+        try
+        {
+            var saved = kind switch
+            {
+                GitHostKind.Gitea => await HostSettings.SaveGiteaAsync(h?.Id, address, token),
+                GitHostKind.Bitbucket => await HostSettings.SaveBitbucketAsync(h?.Id, username, secret),
+                _ => await HostSettings.SavePlainAsync(h?.Id, server, username, secret),
+            };
+            if (!saved.Ok)
+            {
+                error = saved.Message;
+                return;
+            }
+            warning = saved.Warning;
+            (token, secret) = (null, null);
+            if (saved.Host is { } host)
+            {
+                // The token watch reads it again: a new token starts over, and what the save's check said of it counts.
+                await Credentials.SavedAsync(host.WatchKey, host.Kind == GitHostKind.Plain ? null : true);
+                // A plain server's panel stays open: its SSH key is made there.
+                (adding, open) = (null, host.Kind == GitHostKind.Plain ? host.Id : null);
+                if (host.Kind == GitHostKind.Plain) Fill(host);
+            }
+            hosts = await Store.ListAsync();
+            Webhooks.Poke();
+            Watch.CheckNow();
+            Snackbar.Add(saved.Message, Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    // The row's Test: a Forgejo, Gitea or Bitbucket host is asked at once; a Git server's panel opens, with one of its apps'
+    // repositories to test with, and is tested when there is one.
+    private async Task RowTestAsync(GitHostRecord h)
+    {
+        if (h.Kind != GitHostKind.Plain)
+        {
+            await TestAsync(h);
+            return;
+        }
+        if (open != h.Id) await Toggle(h);
+        if (!string.IsNullOrWhiteSpace(testRepo)) await TestAsync(h);
+    }
+
+    private async Task TestAsync(GitHostRecord h)
+    {
+        testing = h.Id;
+        (error, warning) = (null, null);
+        try
+        {
+            var result = await HostSettings.TestAsync(h.Id, testRepo);
+            // What Test found counts for the token watch at once: taken ends a refusal, refused starts one.
+            if (h.Kind != GitHostKind.Plain && h.HasSecret && (result.Ok || result.Message.Contains("refused", StringComparison.OrdinalIgnoreCase)))
+                await Credentials.SavedAsync(h.WatchKey, result.Ok);
+            if (result.Ok) Webhooks.Poke();
+            warning = result.Ok ? result.Warning : null;
+            hosts = await Store.ListAsync();
+            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Error);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            testing = null;
+        }
+    }
+
+    private async Task MakeKeyAsync(GitHostRecord h)
+    {
+        if (h.SshPublicKey is not null)
+        {
+            var confirmed = await Dialogs.ShowMessageBoxAsync("Make a new SSH key?",
+                $"The key {h.Address} has now stops working: Gitberth signs in with the new one, so add its public key where the old one was.",
+                yesText: "Make a new key", cancelText: "Cancel");
+            if (confirmed != true) return;
+        }
+        await RunAsync(() => HostSettings.MakeSshKeyAsync(h.Id));
+    }
+
+    private async Task ForgetHostKeyAsync(GitHostRecord h, string line)
+    {
+        var confirmed = await Dialogs.ShowMessageBoxAsync("Forget this host key?",
+            $"The next ssh connection to {SshKeys.HostOf(line)} takes whatever key the server shows and pins that one. Do this only when you know the server's key changed.",
+            yesText: "Forget", cancelText: "Cancel");
+        if (confirmed != true) return;
+        await RunAsync(() => HostSettings.ForgetHostKeyAsync(h.Id, line));
+    }
+
+    private Task ForgetPasswordAsync(GitHostRecord h) => RunAsync(() => HostSettings.SavePlainAsync(h.Id, h.Address, h.Username, null, forgetPassword: true));
+
+    private Task SetReportsAsync(GitHostRecord h, bool statuses, bool comments) => RunAsync(() => HostSettings.SetReportsAsync(h.Id, statuses, comments), info: true);
+
+    private async Task RemoveAsync(GitHostRecord h)
+    {
+        var confirmed = await Dialogs.ShowMessageBoxAsync($"Remove {h.Title}?",
+            "Gitberth forgets its token, password and SSH key. Its apps stay, and clone without a sign-in from now on; webhooks Gitberth added stay on the host.",
+            yesText: "Remove", cancelText: "Cancel");
+        if (confirmed != true) return;
+        busy = true;
+        try
+        {
+            var removed = await HostSettings.RemoveAsync(h.Id);
+            await Credentials.SavedAsync(h.WatchKey);
+            if (open == h.Id) open = null;
+            hosts = await Store.ListAsync();
+            Snackbar.Add(removed.Message, removed.Ok ? Severity.Info : Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task RunAsync(Func<Task<GitHostSave>> act, bool info = false)
+    {
+        busy = true;
+        error = null;
+        try
+        {
+            var result = await act();
+            hosts = await Store.ListAsync();
+            Snackbar.Add(result.Message, result.Ok ? info ? Severity.Info : Severity.Success : Severity.Error);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

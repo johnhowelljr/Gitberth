@@ -2,7 +2,7 @@
 
 The **Settings** page holds the settings for Gitberth as a whole: GitHub, GitLab and registry access, notifications, image updates, domains, uptime checks and the status page, keeping apps running, the network, deploys, Docker's disk, apps' databases, saving and restoring backups, the admin password, tokens for AI agents and the API, the audit log, and what this installation runs on. Open it from **Settings** at the bottom of the sidebar, or from the account menu (**A**) at the top right. Each app has its own settings on its page instead; see [App settings](app-settings.md).
 
-The list on the left jumps to each section: **GitHub access**, **GitHub integration**, **GitLab**, **Notifications**, **Registries**, **Updates**, **Domains** (the **Domains (Cloudflare)** section), **Uptime and status page**, **Keep apps running**, **Network**, **Own LAN addresses**, **Deploys**, **Disk**, **Databases**, **Save and restore**, **Admin password**, **AI agents and API**, **Audit log** and **System**. Each section saves on its own, and every change is recorded in the [audit log](../guides/audit-log.md).
+The list on the left jumps to each section: **GitHub access**, **GitHub integration**, **GitLab**, **Git hosts**, **Notifications**, **Registries**, **Updates**, **Domains** (the **Domains (Cloudflare)** section), **Uptime and status page**, **Keep apps running**, **Network**, **Own LAN addresses**, **Deploys**, **Disk**, **Databases**, **Save and restore**, **Admin password**, **AI agents and API**, **Audit log** and **System**. Each section saves on its own, and every change is recorded in the [audit log](../guides/audit-log.md).
 
 ![The Settings page](../images/settings.webp)
 
@@ -35,7 +35,7 @@ Deploys reported on GitHub, and deploys that start the moment you push. See [Git
 |---|---|---|
 | **Commit statuses** | Each deploy that builds a commit marks it on GitHub: pending while it builds, then live (linking to the app) or failed (linking to the deploy log). A commit that was skipped gets success, saying why. One status per app, named **Gitberth: &lt;app&gt;**, and **Gitberth preview: &lt;app&gt;** for its previews. Needs **Commit statuses: Read and write**. | On |
 | **Comments on pull requests** | A preview of a pull request keeps one comment on it up to date: its state, address, commit and time. Needs **Pull requests: Read and write**. | On |
-| **Host name for GitHub's webhooks** | Instant deploys, shown while domains are on: a host name nothing else uses, like `hooks.example.com`. Only its addresses `/hooks/github`, `/hooks/gitlab` ([GitLab's project hooks](#gitlab)) and `/hooks/deploy/<token>` ([deploy hooks](../guides/deploy-hooks.md)) go to Gitberth through the tunnel, never behind Access; every other address answers 404. **Turn on** routes it and adds the DNS record; **Save** moves it to another name; **Turn off** asks first, then takes its route out. | None: Gitberth checks every 30 seconds, and deploy hooks work on your network only |
+| **Host name for GitHub's webhooks** | Instant deploys, shown while domains are on: a host name nothing else uses, like `hooks.example.com`. Only its addresses `/hooks/github`, `/hooks/gitlab` ([GitLab's project hooks](#gitlab)), `/hooks/gitea/<id>` and `/hooks/bitbucket` ([Git hosts](#git-hosts)) and `/hooks/deploy/<token>` ([deploy hooks](../guides/deploy-hooks.md)) go to Gitberth through the tunnel, never behind Access; every other address answers 404. **Turn on** routes it and adds the DNS record; **Save** moves it to another name; **Turn off** asks first, then takes its route out. | None: Gitberth checks every 30 seconds, and deploy hooks work on your network only |
 | **Payload URL**, **Content type**, **Secret**, **Events** | What GitHub's webhook needs, to add it by hand when the token can't (no **Webhooks: Read and write**). **Show** reveals the secret; the copy buttons copy. | |
 
 When GitHub refuses one of these on a repo, a banner says which permission is missing (for example **Commit statuses aren't set on you/website**) and Gitberth stops asking on that repo for an hour, or until a token is saved again; the banner goes with the hour, and comes back if GitHub refuses again. Other repos carry on. A token GitHub refuses outright stops it everywhere (**Commit statuses aren't set: GitHub refused the token**). A list under the webhook values says, per repo, **Webhook added**, **Webhook set up** or why not. With domains off, the section says instant deploys need them.
@@ -61,6 +61,29 @@ values under **Instant deploys**.
 | **URL**, **Secret token**, **Trigger** | Shown while there's a host name for webhooks (**GitHub integration › Instant deploys**): what GitLab's project hook needs, to add it by hand when the token can't (no **api**, or no Maintainer role). **Show** reveals the secret token; the copy buttons copy. | |
 
 Once saved, the section shows **Token saved**, whose it is, on which GitLab, when it expires (**renew it soon** in its last 3 weeks, **expired** after) and its scopes, and a banner naming each scope it lacks and what for. As for GitHub's, a banner says when the token expires within 3 weeks, a week or a day, when it has expired, and when GitLab refused it ([Tokens and sign-ins](../guides/troubleshooting.md#tokens-and-sign-ins)). When GitLab refuses something on a project, a banner says so (for example **Commit statuses aren't set on you/website**) and Gitberth stops asking on that project for an hour, or until a token is saved again; a token GitLab refuses outright stops it everywhere. A list under the hook's values says, per project, **Webhook added**, **Webhook set up** or why not.
+
+## Git hosts
+
+Every Git host besides GitHub and GitLab: Forgejo and Gitea instances, Bitbucket, and any other Git server. See
+[Git hosts](../guides/git-hosts.md).
+
+Each host is a row: its mark, its name (**Forgejo at git.example.com**, **Bitbucket**, or a server's host name), what it is
+and whose token it has, and its buttons. **Change** opens its panel under the row.
+
+| Field or button | What it does | Default |
+|---|---|---|
+| **Add a host** | Opens the form: pick **Forgejo or Gitea**, **Bitbucket** or **Another Git server**, fill in its fields, and save. | |
+| **Address** (Forgejo or Gitea) | The instance's address, with the path it's served under if any. | |
+| **Access token** (**Replace the token** once one is saved) | Read and write on repository, read on user. Kept encrypted, never shown again. | None: public repositories only |
+| **User name or email**, **API token or app password** (Bitbucket) | Your Atlassian email with an API token, or your Bitbucket user name with an app password. | |
+| **Server**, **User name (https)**, **Password or token (https)** (another Git server) | The server's host name, and the sign-in for its https URLs. | None |
+| **Check and save** / **Save** | Asks a Forgejo or Gitea instance what it is and who the token is, and Bitbucket who the credentials are, then saves; a token they refuse isn't saved. | |
+| **Test** | Asks the host again who the token is. For another Git server: lists the branches of the repository in **Test with a repository**. | |
+| **Commit statuses**, **Comments on pull requests** (Forgejo, Gitea, Bitbucket) | What deploys tell the host, as for GitHub. | On |
+| **URL** (Forgejo, Gitea, Bitbucket) | The host's webhook URL, shown while there's a host name for webhooks (**GitHub integration › Instant deploys**). Gitberth adds the webhook to every repository it deploys there. | |
+| **Make an SSH key** / **Make a new key** (another Git server) | Makes the key pair Gitberth signs in with over ssh, and shows its public key to add as a deploy key. | None |
+| **Pinned host keys**, **Forget** (another Git server) | The server's host keys Gitberth pinned on first use, by fingerprint. **Forget** asks first: the next connection pins the server's key again. | |
+| **Remove** | Asks first, then forgets the host and its secrets. Its apps stay, and clone without a sign-in. | |
 
 ## Notifications
 

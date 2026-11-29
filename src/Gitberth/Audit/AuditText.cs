@@ -61,11 +61,17 @@ public static class AuditText
     /// Whose webhook asked for a deploy: GitLab's when the deploy was asked for by GitLab (its <see cref="Deployment.RequestedBy"/>),
     /// else GitHub's, as every one was before GitLab.
     /// </summary>
-    public static string WebhookHost(Deployment dep) => AuditActors.Parse(dep.RequestedBy)?.Kind == AuditActorKind.GitLab ? "GitLab" : "GitHub";
+    public static string WebhookHost(Deployment dep) => AuditActors.Parse(dep.RequestedBy) switch
+    {
+        { Kind: AuditActorKind.GitLab } => "GitLab",
+        // (builder A) a Forgejo, Gitea or Bitbucket webhook, by its host's name.
+        { Kind: AuditActorKind.GitHost, Name: { Length: > 0 } name } => name,
+        _ => "GitHub",
+    };
 
-    /// <summary>The deploy's trigger in the words the deploy pages use: a GitLab push's is "GitLab webhook".</summary>
+    /// <summary>The deploy's trigger in the words the deploy pages use: a GitLab push's is "GitLab webhook" (a Forgejo one's "Forgejo webhook").</summary>
     public static string Trigger(Deployment dep) =>
-        dep.Trigger == DeployTrigger.Webhook && WebhookHost(dep) == "GitLab" ? "GitLab webhook" : Trigger(dep.Trigger);
+        dep.Trigger == DeployTrigger.Webhook && WebhookHost(dep) is var host && host != "GitHub" ? $"{host} webhook" : Trigger(dep.Trigger);
 
     /// <summary>The trigger in the words the deploy pages use.</summary>
     public static string Trigger(DeployTrigger trigger) => trigger switch

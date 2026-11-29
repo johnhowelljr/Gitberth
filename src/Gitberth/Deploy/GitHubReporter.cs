@@ -125,6 +125,11 @@ public static class GitHubReports
 /// </summary>
 /// <param name="gitLab">GitLab's API; without it (in older tests) GitLab apps' deploys aren't reported.</param>
 /// <param name="gitLabState">What GitLab refused, as Settings › GitLab shows it.</param>
+/// <param name="gitHosts">
+/// Settings › Git hosts: a Forgejo, Gitea or Bitbucket app's deploys are told to its host the same way (a commit status, a
+/// build status on Bitbucket, and one comment on a pull request), each on the host's own two switches, with its token and
+/// a state of its own. A plain Git server has no API: nothing is told. Without it (in older tests) none of them are.
+/// </param>
 public sealed class GitHubReporter(
     IDbContextFactory<GitberthDb> dbFactory,
     SettingsService settings,
@@ -134,15 +139,20 @@ public sealed class GitHubReporter(
     ILogger<GitHubReporter> logger,
     HostScanner? hostScanner = null,
     GitLabApi? gitLab = null,
-    GitLabIntegrationState? gitLabState = null) : IDeployReporter
+    GitLabIntegrationState? gitLabState = null,
+    GitHostStore? gitHosts = null,
+    GiteaApi? gitea = null,
+    BitbucketApi? bitbucket = null,
+    GitHostStates? gitHostStates = null) : IDeployReporter
 {
     /// <summary>
-    /// Where a deploy is reported: a host's two switches, what it refused (its state), and its calls for this repo. GitHub's
-    /// comment is found by the ID Gitberth kept; GitLab's also by its marker (<see cref="FindComment"/>), when that was lost.
+    /// Where a deploy is reported: a host's two switches (settings keys, or a Git host's own: <paramref name="StatusesOn"/>,
+    /// <paramref name="CommentsOn"/>), what it refused (its state), and its calls for this repo. GitHub's comment is found by
+    /// the ID Gitberth kept; the others' also by its marker (<see cref="FindComment"/>), when that was lost.
     /// </summary>
     private sealed record Target(string Name, string StatusesKey, string CommentsKey, GitHubIntegrationState State,
         Func<CommitStatus, string, Task> SetStatus, Func<long, int, string, Task<bool>> UpdateComment, Func<int, string, Task<long>> CreateComment,
-        Func<int, Task<long?>>? FindComment = null);
+        Func<int, Task<long?>>? FindComment = null, bool? StatusesOn = null, bool? CommentsOn = null);
 
     /// <summary>A GitHub commit status's state as GitLab's: pending is running (it builds), failure failed, error canceled.</summary>
     internal static string GitLabState(string gitHubState) => gitHubState switch
@@ -193,15 +203,21 @@ public sealed class GitHubReporter(
     {
         var token = await settings.GetSecretAsync(SettingKeys.GitHubToken, ct);
         var gitLabConn = gitLab is not null && gitLabState is not null ? await gitLab.ConnectionAsync(ct) : null;
-        if (token is null && gitLabConn is not { HasToken: true }) return;
+        if (token is null && gitLabConn is not { HasToken: true } && (gitHosts is null || !(await gitHosts.ListAsync(ct)).Any(h => h.HasSecret && h.Kind != GitHostKind.Plain)))
+            return;
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var app = await db.Apps.AsNoTracking().Include(a => a.Ports).Include(a => a.Domains).AsSplitQuery().FirstOrDefaultAsync(a => a.Id == report.AppId, ct);
         if (app is null || !app.Deployed || app.Owner.Length == 0) return;
         var preview = app.IsPreview ? await db.Previews.AsNoTracking().FirstOrDefaultAsync(p => p.AppId == app.Id, ct) : null;
-        // Each host with its own token: a GitHub repo's deploy is GitHub's to hear, a GitLab project's GitLab's.
-        Target? target = RepoRef.Of(app.Owner, app.Repo) is GitLabRepoRef project
-            ? gitLabConn is { HasToken: true } ? ForGitLab(gitLabConn, project, GitLabRefOf(app, preview, report.Trigger), ct) : null
-            : token is not null ? ForGitHub(token, app.Owner, app.Repo, ct) : null;
+        // Each host with its own token: a GitHub repo's deploy is GitHub's to hear, a GitLab project's GitLab's, and so on.
+        Target? target = RepoRef.Of(app.Owner, app.Repo) switch
+        {
+            GitLabRepoRef project => gitLabConn is { HasToken: true } ? ForGitLab(gitLabConn, project, GitLabRefOf(app, preview, report.Trigger), ct) : null,
+            GiteaRepoRef giteaRepo => await ForGiteaAsync(giteaRepo, ct),
+            BitbucketRepoRef bitbucketRepo => await ForBitbucketAsync(bitbucketRepo, GitLabRefOf(app, preview, report.Trigger), ct),
+            GitHubRepoRef => token is not null ? ForGitHub(token, app.Owner, app.Repo, ct) : null,
+            _ => null,
+        };
         if (target is null) return;
         var parentName = app.ParentAppId is int parentId
             ? await db.Apps.AsNoTracking().Where(a => a.Id == parentId).Select(a => a.Name).FirstOrDefaultAsync(ct) ?? app.Name
@@ -213,14 +229,14 @@ public sealed class GitHubReporter(
         // A repo the host refused rests on its own; other repos' deploys still report. (owner/repo, or group/sub/project.)
         var repo = RepoRef.FullNameOf(app.Owner, app.Repo);
 
-        if (statuses && report.CommitSha is { } sha && await OnAsync(target.StatusesKey, ct) && !target.State.Paused(GitHubFeature.Statuses, repo, Now()))
+        if (statuses && report.CommitSha is { } sha && (target.StatusesOn ?? await OnAsync(target.StatusesKey, ct)) && !target.State.Paused(GitHubFeature.Statuses, repo, Now()))
         {
             var context = GitHubReports.Context(parentName, app.IsPreview);
             var commitStatus = GitHubReports.Status(status, report.Error, context, address, logUrl, app.IsPreview, report.Skip);
             await TryAsync(target, GitHubFeature.Statuses, repo, () => target.SetStatus(commitStatus, sha));
         }
 
-        if (comment && preview is { Kind: PreviewKind.PullRequest, PullRequest: int number } && await OnAsync(target.CommentsKey, ct)
+        if (comment && preview is { Kind: PreviewKind.PullRequest, PullRequest: int number } && (target.CommentsOn ?? await OnAsync(target.CommentsKey, ct))
             && !target.State.Paused(GitHubFeature.Comments, repo, Now()))
         {
             var body = GitHubReports.CommentBody(new PreviewComment(parentName, GitHubReports.CommentState(status),
@@ -271,6 +287,34 @@ public sealed class GitHubReporter(
             (number, body) => gitLab!.CreateNoteAsync(conn, project, number, body, ct),
             async number => (await gitLab!.ListNotesAsync(conn, project, number, ct))
                 .FirstOrDefault(n => !n.System && n.Body.StartsWith(GitHubReports.CommentMarker, StringComparison.Ordinal))?.Id);
+
+    // A Forgejo or Gitea instance's calls, with its token: GitHub's statuses (the same states) and comments on pull requests.
+    private async Task<Target?> ForGiteaAsync(GiteaRepoRef repo, CancellationToken ct)
+    {
+        if (gitHosts is null || gitea is null || gitHostStates is null || await gitHosts.GiteaAsync(repo.Instance, ct) is not { HasSecret: true } host
+            || await gitHosts.SecretAsync(host.Id, ct) is not { } token) return null;
+        var conn = new GiteaApi.Connection(host.Address, token, host.Title);
+        return new Target(host.Title, "", "", gitHostStates.For(host.Id),
+            (status, sha) => gitea.SetStatusAsync(conn, repo, sha, status, ct),
+            (id, _, body) => gitea.UpdateCommentAsync(conn, repo, id, body, ct),
+            (number, body) => gitea.CreateCommentAsync(conn, repo, number, body, ct),
+            number => gitea.FindCommentAsync(conn, repo, number, GitHubReports.CommentMarker, ct),
+            host.Statuses, host.Comments);
+    }
+
+    // Bitbucket's calls, with its sign-in: build statuses (on the branch the deploy builds) and comments on pull requests.
+    private async Task<Target?> ForBitbucketAsync(BitbucketRepoRef repo, string? gitRef, CancellationToken ct)
+    {
+        if (gitHosts is null || bitbucket is null || gitHostStates is null || await gitHosts.BitbucketAsync(ct) is not { HasSecret: true } host) return null;
+        var conn = await bitbucket.ConnectionAsync(ct);
+        if (!conn.HasToken) return null;
+        return new Target(host.Title, "", "", gitHostStates.For(host.Id),
+            (status, sha) => bitbucket.SetStatusAsync(conn, repo, sha, status, gitRef, ct),
+            (id, number, body) => bitbucket.UpdateCommentAsync(conn, repo, number, id, body, ct),
+            (number, body) => bitbucket.CreateCommentAsync(conn, repo, number, body, ct),
+            number => bitbucket.FindCommentAsync(conn, repo, number, GitHubReports.CommentMarker, ct),
+            host.Statuses, host.Comments);
+    }
 
     private async Task<bool> OnAsync(string key, CancellationToken ct) => await settings.GetAsync(key, ct) != "false";
 

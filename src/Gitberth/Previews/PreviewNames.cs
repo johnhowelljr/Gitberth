@@ -53,11 +53,13 @@ public static class PreviewNames
         gitRef?.StartsWith("refs/merge-requests/", StringComparison.Ordinal) == true ? Git.GitHost.GitLab : Git.GitHost.GitHub;
 
     /// <summary>
-    /// What a deploy of it fetches: refs/pull/&lt;n&gt;/head (a GitLab merge request's refs/merge-requests/&lt;iid&gt;/head, which
-    /// the target project keeps for one from a fork too), or refs/heads/&lt;branch&gt;.
+    /// What a deploy of it fetches: refs/pull/&lt;n&gt;/head (GitHub's, and Forgejo's and Gitea's too; a GitLab merge request's
+    /// refs/merge-requests/&lt;iid&gt;/head, which the target project keeps for one from a fork too), or refs/heads/&lt;branch&gt;.
+    /// Bitbucket keeps no ref for a pull request: its preview fetches its branch, which is in the repo (one from a fork
+    /// never gets a preview).
     /// </summary>
     public static string Ref(PreviewKind kind, string branch, int? pullRequest, Git.GitHost host = Git.GitHost.GitHub) =>
-        kind != PreviewKind.PullRequest ? $"refs/heads/{branch}"
+        kind != PreviewKind.PullRequest || host == Git.GitHost.Bitbucket ? $"refs/heads/{branch}"
         : host == Git.GitHost.GitLab ? $"refs/merge-requests/{pullRequest?.ToString(CultureInfo.InvariantCulture)}/head"
         : $"refs/pull/{pullRequest?.ToString(CultureInfo.InvariantCulture)}/head";
 

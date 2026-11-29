@@ -204,7 +204,7 @@ public sealed class RepoWatcher(
             var trigger = poked ? DeployTrigger.Webhook : DeployTrigger.Poll;
             var sender = state.TakeWebhookSender(first.Owner, first.Repo);
             // GitHub (or GitLab) asked for this look: what it starts (deploys, previews) is the host's, through its webhook.
-            using var asked = poked ? Audit.AuditScope.Begin(WebhookActor(RepoRef.HostOf(first.Owner), sender)) : null;
+            using var asked = poked ? Audit.AuditScope.Begin(WebhookActor(RepoRef.HostOf(first.Owner), sender, first.Owner)) : null;
             RemoteInfo remote;
             try
             {
@@ -244,10 +244,13 @@ public sealed class RepoWatcher(
         }
     }
 
-    /// <summary>Who a look a host's webhook asked for is told against: GitHub, or GitLab, through its webhook, from where the delivery came.</summary>
-    internal static Audit.AuditActor WebhookActor(GitHost host, string? sender) => host == GitHost.GitLab
-        ? new Audit.AuditActor(Audit.AuditActorKind.GitLab, "GitLab", Audit.AuditVia.Webhook, sender)
-        : new Audit.AuditActor(Audit.AuditActorKind.GitHub, "GitHub", Audit.AuditVia.Webhook, sender);
+    /// <summary>Who a look a host's webhook asked for is told against: GitHub, GitLab, or a Git host by its name, through its webhook, from where the delivery came.</summary>
+    internal static Audit.AuditActor WebhookActor(GitHost host, string? sender, string? owner = null) => host switch
+    {
+        GitHost.GitLab => new Audit.AuditActor(Audit.AuditActorKind.GitLab, "GitLab", Audit.AuditVia.Webhook, sender),
+        GitHost.Gitea or GitHost.Bitbucket or GitHost.Plain => new Audit.AuditActor(Audit.AuditActorKind.GitHost, GitHostWords.NameOf(owner), Audit.AuditVia.Webhook, sender),
+        _ => new Audit.AuditActor(Audit.AuditActorKind.GitHub, "GitHub", Audit.AuditVia.Webhook, sender),
+    };
 
     /// <summary>
     /// What the watcher starts for an app whose branch is at <paramref name="sha"/>: a deploy of a new commit

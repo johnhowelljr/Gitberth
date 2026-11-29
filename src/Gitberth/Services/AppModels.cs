@@ -283,9 +283,9 @@ public static class Format
     public static string Trigger(DeployTrigger trigger, string? hookName) =>
         trigger == DeployTrigger.Hook && hookName is { Length: > 0 } name ? $"Deploy hook \"{name}\"" : Trigger(trigger);
 
-    /// <summary>What started a deploy, as its page says it: a GitLab project's push is "Push on GitLab".</summary>
+    /// <summary>What started a deploy, as its page says it: a GitLab project's push is "Push on GitLab" (a Forgejo repo's "Push on Forgejo").</summary>
     public static string Trigger(Deployment d) =>
-        d.Trigger == DeployTrigger.Webhook && Audit.AuditText.WebhookHost(d) == "GitLab" ? "Push on GitLab" : Trigger(d.Trigger, d.HookName);
+        d.Trigger == DeployTrigger.Webhook && Audit.AuditText.WebhookHost(d) is var host && host != "GitHub" ? $"Push on {host}" : Trigger(d.Trigger, d.HookName);
 
     /// <summary>
     /// Who asked for the deploy, when that says more than its trigger: "by admin", "by the token ci". Null for Gitberth's own

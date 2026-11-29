@@ -28,7 +28,7 @@ namespace Gitberth.Agents.Tools;
 public sealed class SystemReadTools(AgentContext ctx, AppCatalog catalog, DockerCli docker, ContainerStatsCollector stats, ImageService images,
     DomainService domains, UptimeMonitor uptime, UptimeStore uptimeStore, UptimeSettings uptimeSettings, StatusPage statusPage, AuditLog audit,
     AuditSettings auditSettings, DatabaseService databases, DatabaseServers servers, NotificationSettings notifications, SettingsService settings,
-    IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, TemplateCatalog templates, AttentionBoard attention)
+    IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, TemplateCatalog templates, AttentionBoard attention, Git.GitHostStore? gitHosts = null)
 {
     [McpServerTool(Name = "get_health", Title = "Get the host's health", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [ToolAccess(ApiAccess.Read)]
@@ -487,6 +487,36 @@ public sealed class SystemReadTools(AgentContext ctx, AppCatalog catalog, Docker
                 generated_secrets = t.Secrets.Select(s => s.Name).ToList(),
             }).ToList(),
         });
+    }
+
+    // ---- (builder A) any Git host ----
+    [McpServerTool(Name = "list_git_hosts", Title = "List the Git hosts", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [ToolAccess(ApiAccess.Read)]
+    [Description("The Git hosts in Settings › Git hosts, besides GitHub and GitLab: Forgejo and Gitea instances (address, which of the two, version, " +
+        "whose token), Bitbucket (user name, whose token), and plain Git servers (host name, user name for https, the public half of Gitberth's SSH " +
+        "key and the pinned host keys' fingerprints). Whether a secret is saved, never the secret. create_app takes a repository on any of them, " +
+        "and any other Git URL too.")]
+    public async Task<object> ListGitHosts(CancellationToken ct = default)
+    {
+        var hosts = gitHosts is null ? [] : await gitHosts.ListAsync(ct);
+        return new
+        {
+            hosts = hosts.Select(h => new
+            {
+                id = h.Id,
+                kind = h.Kind switch { Git.GitHostKind.Gitea => (h.Flavor ?? "forgejo").ToLowerInvariant(), Git.GitHostKind.Bitbucket => "bitbucket", _ => "git" },
+                address = h.Address,
+                version = h.Version,
+                username = h.Username,
+                login = h.Login,
+                secret_saved = h.HasSecret,
+                ssh_public_key = h.SshPublicKey,
+                host_keys = h.HostKeys.Count == 0 ? null : h.HostKeys.Select(k => new { host = Git.SshKeys.HostOf(k), type = Git.SshKeys.TypeOf(k), fingerprint = Git.SshKeys.Fingerprint(k) }).ToList(),
+                commit_statuses = h.Kind == Git.GitHostKind.Plain ? (bool?)null : h.Statuses,
+                pull_request_comments = h.Kind == Git.GitHostKind.Plain ? (bool?)null : h.Comments,
+                checked_at = h.CheckedAt,
+            }).ToList(),
+        };
     }
 
     [McpServerTool(Name = "get_settings", Title = "Get Gitberth's settings", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]

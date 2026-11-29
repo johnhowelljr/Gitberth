@@ -258,6 +258,9 @@ public sealed record AppSummary(
     /// <summary>A Git app from a GitLab project rather than a GitHub repo: its source shows GitLab's mark.</summary>
     public bool GitLab { get; init; }
 
+    /// <summary>(builder A) A Git app's repo's Owner column, for its host's mark (GitHub, GitLab, Forgejo, Gitea, Bitbucket, Git); null for any other app.</summary>
+    public string? RepoOwner { get; init; }
+
     /// <summary>
     /// It's a database, cache or queue (<see cref="ContainerService.IsDatabase"/>, the one answer the backend uses for its
     /// stop timeout, the shared-data guards and automatic updates): the Settings tab greys out automatic updates by this.
