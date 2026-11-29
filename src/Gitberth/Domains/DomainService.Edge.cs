@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Gitberth.Data;
 using Gitberth.Detection;
@@ -104,19 +105,43 @@ public sealed partial class DomainService
     /// The routing label of each container's image (vercel.json's routing, as JSON), by container name, from one docker
     /// inspect: an image without one isn't there.
     /// </summary>
-    private async Task<Dictionary<string, string>> RoutesLabelsAsync(IReadOnlyList<string> containers, CancellationToken ct)
+    internal async Task<Dictionary<string, string>> RoutesLabelsAsync(IReadOnlyList<string> containers, CancellationToken ct)
+    {
+        if (containers.Count == 0) return new Dictionary<string, string>(StringComparer.Ordinal);
+        // A container that's gone makes inspect fail, but it still prints the others.
+        var r = await docker.RunAsync(["container", "inspect", "--format", RoutesFormat, .. containers],
+            new ProcessOptions { MaxCapture = 8 * 1024 * 1024 }, ct);
+        return ParseRoutesLabels(r.StdOut);
+    }
+
+    /// <summary>
+    /// What <see cref="RoutesLabelsAsync"/> asks docker inspect for: each container's name and routing label, both as JSON.
+    /// Docker prints a label as it is otherwise, so a label with a line break in it would add a line of its own, read as
+    /// another container's routes. As JSON, a line break is \n and a tab \t: each container is one line.
+    /// </summary>
+    internal const string RoutesFormat = "{{json .Name}}\t{{json (index .Config.Labels \"" + ImageLabels.Routes + "\")}}";
+
+    /// <summary>
+    /// <see cref="RoutesFormat"/>'s output, by container name. A line that isn't two JSON strings (cut short, say) is passed
+    /// over, and so is an empty label: a container without one prints "".
+    /// </summary>
+    internal static Dictionary<string, string> ParseRoutesLabels(string output)
     {
         var found = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (containers.Count == 0) return found;
-        // A container that's gone makes inspect fail, but it still prints the others.
-        var r = await docker.RunAsync(["container", "inspect", "--format", "{{.Name}}\t{{index .Config.Labels \"" + ImageLabels.Routes + "\"}}", .. containers],
-            new ProcessOptions { MaxCapture = 8 * 1024 * 1024 }, ct);
-        foreach (var line in r.StdOut.Split('\n'))
+        foreach (var line in output.Split('\n'))
         {
+            // JSON keeps a tab inside a string as \t: the line's only tab is the one between the two.
             var tab = line.IndexOf('\t');
             if (tab <= 0) continue;
-            var json = line[(tab + 1)..].Trim();
-            if (json.Length > 0 && json != "<no value>") found[line[..tab].Trim().TrimStart('/')] = json;
+            try
+            {
+                var name = JsonSerializer.Deserialize<string>(line[..tab])?.TrimStart('/');
+                var json = JsonSerializer.Deserialize<string>(line[(tab + 1)..]);
+                if (!string.IsNullOrEmpty(name) && !string.IsNullOrWhiteSpace(json)) found[name] = json;
+            }
+            catch (JsonException)
+            {
+            }
         }
         return found;
     }

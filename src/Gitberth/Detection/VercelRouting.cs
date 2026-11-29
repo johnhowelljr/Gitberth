@@ -373,11 +373,13 @@ public static partial class VercelRouting
                     skipped.Add($"Skipped: {what}: its {name} {type} item #{j}'s value isn't a pattern Gitberth can use.");
                     return null;
                 }
-                // Named groups give the destination their values (:sub); unnamed ones are only matched.
+                // Named groups give the destination their values (:sub); unnamed ones are only matched. Each is renamed, in
+                // either spelling, so none takes the name of one of nginx's variables ($host) or Gitberth's ($gb_up).
                 valueRegex = NamedGroup().Replace(raw, m =>
                 {
-                    var variable = $"{prefix}_h_{m.Groups[1].Value}";
-                    captures?.TryAdd(m.Groups[1].Value, variable);
+                    var name = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+                    var variable = $"{prefix}_h_{name}";
+                    captures?.TryAdd(name, variable);
                     return $"(?<{variable}>";
                 });
                 if (f == RouteField.Host) captures?.TryAdd("host", "host");
@@ -915,8 +917,8 @@ public static partial class VercelRouting
     [GeneratedRegex("^[A-Za-z0-9_]+$")]
     private static partial Regex ParamName();
 
-    // Vercel's namedGroupsRegex: the named groups in a has value.
-    [GeneratedRegex(@"\(\?<([a-zA-Z][a-zA-Z0-9_]*)>")]
+    // Vercel's namedGroupsRegex: the named groups in a has value. .NET and nginx's PCRE also take (?'name'…).
+    [GeneratedRegex(@"\(\?(?:<([a-zA-Z][a-zA-Z0-9_]*)>|'([a-zA-Z][a-zA-Z0-9_]*)')")]
     private static partial Regex NamedGroup();
 
     [GeneratedRegex(@"\(\?(?:P?<(?![=!])|')")]

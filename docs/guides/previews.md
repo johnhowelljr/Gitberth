@@ -49,8 +49,10 @@ or at once when GitHub or GitLab tells Gitberth about it (see [Instant deploys](
 
 > **Note**
 > **Also pull requests from forks** builds and runs anyone's code on this server: whoever opens a pull request decides
-> what its preview runs. Leave it off unless you trust everyone who can open one. Turning it off removes the previews of
-> forks' pull requests at once, and none of their code is built or run again.
+> what its preview runs. That code can read every variable a preview gets, secrets included: the app's own for previews,
+> and the [shared variables](environment-variables.md#shared-variables) that reach the app for previews (one every app
+> uses too). Leave it off unless you trust everyone who can open one. Turning it off removes the previews of forks' pull
+> requests at once, and none of their code is built or run again.
 
 Previews follow the app's repository only while the app deploys by itself: **Deploy on push** on, and the app running.
 

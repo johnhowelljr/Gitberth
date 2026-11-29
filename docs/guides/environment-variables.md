@@ -92,7 +92,9 @@ once in **Settings** › **Shared variables**, and it reaches every app, or only
 5. Click **Add**.
 
 An app picks one on its **Environment** tab: the **Shared variables** card lists the ones that reach it. Choose one under
-**Pick a shared variable…** and click **Use it**; the cross on its row lets it go again. A preview gets its parent's.
+**Pick a shared variable…** and click **Use it**; the cross on its row lets it go again. A preview gets its parent's,
+and so does a preview of a pull request from a fork, when the app has **Also pull requests from forks** on: its code can
+read them, secrets included (see [Preview deployments](previews.md#turn-previews-on)).
 
 ### Make a change live
 

@@ -152,6 +152,10 @@ class TestStaticSite:
         status, headers, body = raw(w.site_lan, "/about")
         assert status == 200 and "vr about" in body, (status, body)
         assert headers.get("cache-control") == "no-store" and headers.get("x-gitberth-test") == "static", headers
+        # Never to another site: //evil.example/ and /\evil.example/ are one to a browser.
+        for path in ("//evil.example/about.html", "/\\evil.example/about.html"):
+            status, headers, _ = raw(w.site_lan, path)
+            assert not (headers.get("location") or "").startswith(("//", "/\\")), (path, status, headers)
         # A rewrite serves another file at the address; the files come first.
         status, _, body = raw(w.site_lan, "/blog/first-post")
         assert status == 200 and "vr post" in body, (status, body)

@@ -27,6 +27,13 @@ public static class NginxRouting
     /// <summary>Docker's DNS on a user-defined network: how proxied rewrites and the edge find their hosts, at request time.</summary>
     private const string Resolver = "resolver 127.0.0.11 ipv6=off valid=5s;";
 
+    /// <summary>
+    /// How the paths cleanUrls and trailingSlash redirect start, in nginx's quotes (\\ is one \): a / that isn't followed by
+    /// another / or a \. To a browser, //evil.example/ and /\evil.example/ are another site, so a redirect to what follows the
+    /// first / would send the visitor there. Vercel's own (?:[^/]+/)*[^/]+ never starts with a / either.
+    /// </summary>
+    private const string PathStart = "^/(?![/\\\\\\\\])";
+
     /// <summary>A static or single-page site's whole default.conf, with its routing.</summary>
     /// <param name="spaFallback">Addresses that are neither files nor rewritten get index.html (client-side routing), as without routing.</param>
     public static string StaticConfig(RoutingRules rules, bool spaFallback)
@@ -117,7 +124,11 @@ public static class NginxRouting
             // A rewrite applies only when the app has nothing at the address (it answers 404), as Vercel checks the app's own
             // files first: the request goes to the app as it is, and on a 404 to the rewrite's destination.
             if (rewrites) servers.Append(i).Append("if ($gb_rw != \"\") { rewrite ^ /.gitberth-try last; }\n");
-            servers.Append(i).Append("location / {\n").Append(i).Append(i).Append("proxy_pass $gb_up;\n").Append(i).Append("}\n");
+            // An upload goes on to the app as it comes, as it does without the edge: the app can turn a big one away early,
+            // and the edge never keeps it on disk. (A rewrite's try keeps nginx's buffer: on a 404 the body goes on to the
+            // rewrite's destination.)
+            servers.Append(i).Append("location / {\n").Append(i).Append(i).Append("proxy_request_buffering off;\n")
+                .Append(i).Append(i).Append("proxy_pass $gb_up;\n").Append(i).Append("}\n");
             if (rewrites)
             {
                 servers.Append(i).Append("location = /.gitberth-try {\n");
@@ -200,17 +211,17 @@ public static class NginxRouting
             if (rules.CleanUrls)
             {
                 sb.Append(i).Append("if ($gb_p ~ \"^/index(?:\\\\.html)?/?$\") { return 308 \"/${is_args}${args}\"; }\n");
-                sb.Append(i).Append("if ($gb_p ~ \"^/(?<gb_cu1>.+)/index(?:\\\\.html)?/?$\") { return 308 \"/${gb_cu1}").Append(slash).Append("${is_args}${args}\"; }\n");
-                sb.Append(i).Append("if ($gb_p ~ \"^/(?<gb_cu2>.*)\\\\.html/?$\") { return 308 \"/${gb_cu2}").Append(slash).Append("${is_args}${args}\"; }\n");
+                sb.Append(i).Append("if ($gb_p ~ \"").Append(PathStart).Append("(?<gb_cu1>.+)/index(?:\\\\.html)?/?$\") { return 308 \"/${gb_cu1}").Append(slash).Append("${is_args}${args}\"; }\n");
+                sb.Append(i).Append("if ($gb_p ~ \"").Append(PathStart).Append("(?<gb_cu2>.*)\\\\.html/?$\") { return 308 \"/${gb_cu2}").Append(slash).Append("${is_args}${args}\"; }\n");
             }
             if (rules.TrailingSlash == true)
             {
-                sb.Append(i).Append("if ($gb_p ~ \"^/(?!\\\\.well-known(?:/|$))(?<gb_ts1>(?:[^/]+/)*[^/.]+)$\") { return 308 \"/${gb_ts1}/${is_args}${args}\"; }\n");
-                sb.Append(i).Append("if ($gb_p ~ \"^/(?!\\\\.well-known(?:/|$))(?<gb_ts2>(?:[^/]+/)*[^/]+\\\\.\\\\w+)/$\") { return 308 \"/${gb_ts2}${is_args}${args}\"; }\n");
+                sb.Append(i).Append("if ($gb_p ~ \"").Append(PathStart).Append("(?!\\\\.well-known(?:/|$))(?<gb_ts1>(?:[^/]+/)*[^/.]+)$\") { return 308 \"/${gb_ts1}/${is_args}${args}\"; }\n");
+                sb.Append(i).Append("if ($gb_p ~ \"").Append(PathStart).Append("(?!\\\\.well-known(?:/|$))(?<gb_ts2>(?:[^/]+/)*[^/]+\\\\.\\\\w+)/$\") { return 308 \"/${gb_ts2}${is_args}${args}\"; }\n");
             }
             else if (rules.TrailingSlash == false)
             {
-                sb.Append(i).Append("if ($gb_p ~ \"^/(?<gb_ts3>.*)/$\") { return 308 \"/${gb_ts3}${is_args}${args}\"; }\n");
+                sb.Append(i).Append("if ($gb_p ~ \"").Append(PathStart).Append("(?<gb_ts3>.*)/$\") { return 308 \"/${gb_ts3}${is_args}${args}\"; }\n");
             }
 
             // Every header any rule sets has a variable; the last rule that matches and sets it wins, as on Vercel.

@@ -3,6 +3,7 @@ using Gitberth.Deploy;
 using Gitberth.Detection;
 using Gitberth.Docker;
 using Gitberth.Domains;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Gitberth.Tests;
 
@@ -122,6 +123,25 @@ public sealed class VercelRoutingTests
         Assert.Contains("(?<gb_r3_h_sub>", rules.Redirects[2].Match.Has[0].Regex);
         // There's no fifth group: the text stays as it is.
         Assert.Equal([new RoutePart("/cost$5")], rules.Redirects[3].Destination);
+    }
+
+    [Fact]
+    public void A_has_values_named_groups_never_take_an_nginx_variables_name()
+    {
+        // (?'name'…) names a group in .NET and in nginx's PCRE too. Renamed as (?<name>…) is, it can't be nginx's $host
+        // (nginx would refuse it, and with it the edge's whole file) nor the edge's own $gb_up (where the app is).
+        var rules = Rules("""
+            { "redirects": [{ "source": "/a", "destination": "/to/:sub",
+                "has": [{ "type": "host", "value": "(?'host'x)|(?'sub'[a-z]+)\\.example\\.com" }, { "type": "header", "key": "x-to", "value": "(?'gb_up'.*)" }] }] }
+            """);
+        var match = rules.Redirects.Single().Match;
+        Assert.Equal("(?<gb_r1_h_host>x)|(?<gb_r1_h_sub>[a-z]+)\\.example\\.com", match.Has[0].Regex);
+        Assert.Equal("(?<gb_r1_h_gb_up>.*)", match.Has[1].Regex);
+        Assert.Equal([new RoutePart("/to/"), RoutePart.Of("gb_r1_h_sub")], rules.Redirects[0].Destination);
+        var conf = NginxRouting.EdgeConfig([new EdgeSite("app.example.com", null, "http://gb-web:3000", rules)]);
+        Assert.DoesNotContain("(?'", conf);
+        Assert.DoesNotContain("<gb_up>", conf);
+        Assert.Contains("set $gb_up \"http://gb-web:3000\";", conf);
     }
 
     // ---- rewrites ----
@@ -295,6 +315,56 @@ public sealed class VercelRoutingTests
     }
 
     [Fact]
+    public void Clean_urls_and_trailing_slashes_never_redirect_to_another_site()
+    {
+        // To a browser, //evil.example/ and /\evil.example/ are another site: no redirect of cleanUrls or trailingSlash
+        // starts its address with either, on a site's own nginx or at the edge.
+        foreach (var json in new[] { """{ "cleanUrls": true }""", """{ "cleanUrls": true, "trailingSlash": false }""", """{ "cleanUrls": true, "trailingSlash": true }""" })
+        {
+            foreach (var conf in new[] { NginxRouting.StaticConfig(Rules(json), spaFallback: false), NginxRouting.EdgeConfig([new EdgeSite("a.example.com", null, "http://gb-a:3000", Rules(json))]) })
+            {
+                foreach (var path in new[] { "//evil.example/", "//evil.example", "//evil.example/x.html", "//evil.example/index.html", "//evil.example/index", "//evil.example/x",
+                             "/\\evil.example/", "/\\evil.example", "/\\evil.example/x.html", "/\\evil.example/index.html", "/\\evil.example/x", "/\\evil" })
+                {
+                    var to = NormalizingRedirect(conf, path);
+                    Assert.True(to is null || !(to.StartsWith("//", StringComparison.Ordinal) || to.StartsWith("/\\", StringComparison.Ordinal)), $"{json}: {path} went to {to}");
+                }
+            }
+        }
+        // What they're for still works.
+        var clean = NginxRouting.StaticConfig(Rules("""{ "cleanUrls": true, "trailingSlash": false }"""), spaFallback: false);
+        Assert.Equal("/about", NormalizingRedirect(clean, "/about.html"));
+        Assert.Equal("/blog", NormalizingRedirect(clean, "/blog/index.html"));
+        Assert.Equal("/", NormalizingRedirect(clean, "/index.html"));
+        Assert.Equal("/", NormalizingRedirect(clean, "/.html"));
+        Assert.Equal("/a/b", NormalizingRedirect(clean, "/a/b/"));
+        Assert.Equal("/a//b", NormalizingRedirect(clean, "/a//b/"));
+        Assert.Null(NormalizingRedirect(clean, "/"));
+        Assert.Null(NormalizingRedirect(clean, "/about"));
+        var slash = NginxRouting.StaticConfig(Rules("""{ "trailingSlash": true }"""), spaFallback: true);
+        Assert.Equal("/about/", NormalizingRedirect(slash, "/about"));
+        Assert.Equal("/docs/a/", NormalizingRedirect(slash, "/docs/a"));
+        Assert.Equal("/styles.css", NormalizingRedirect(slash, "/styles.css/"));
+        Assert.Null(NormalizingRedirect(slash, "/.well-known/x"));
+    }
+
+    // Where cleanUrls' and trailingSlash's redirects send a path, as nginx runs them (the first that matches answers); null
+    // when none does. Their regexes are as simple in .NET as in nginx's PCRE.
+    private static string? NormalizingRedirect(string conf, string path)
+    {
+        foreach (Match line in Regex.Matches(conf, """if \(\$gb_p ~ "((?:[^"\\]|\\.)*)"\) \{ return 308 "((?:[^"\\]|\\.)*)"; \}"""))
+        {
+            var m = Regex.Match(path, Unquote(line.Groups[1].Value));
+            if (!m.Success) continue;
+            return Regex.Replace(Unquote(line.Groups[2].Value), @"\$\{(\w+)\}", v => v.Groups[1].Value is "is_args" or "args" ? "" : m.Groups[v.Groups[1].Value].Value);
+        }
+        return null;
+    }
+
+    // An nginx string's text: \\ is \ and \" is ".
+    private static string Unquote(string quoted) => Regex.Replace(quoted, """\\([\\"])""", "$1");
+
+    [Fact]
     public void Text_and_regexes_are_quoted_so_nothing_in_vercel_json_can_become_nginx()
     {
         var conf = NginxRouting.StaticConfig(Rules("""
@@ -399,7 +469,19 @@ public sealed class VercelRoutingTests
     {
         var conf = NginxRouting.EdgeConfig([new EdgeSite("app.example.com", null, "http://gb-web:3000", Rules("""{ "redirects": [{ "source": "/a", "destination": "/b" }] }"""))]);
         Assert.DoesNotContain(".gitberth-try", conf);
-        Assert.Contains("location / {\n        proxy_pass $gb_up;\n    }", conf);
+        // An upload goes on to the app as it comes (the app can turn a big one away), never kept on the edge's disk.
+        Assert.Contains("location / {\n        proxy_request_buffering off;\n        proxy_pass $gb_up;\n    }", conf);
+    }
+
+    [Fact]
+    public void A_rewrites_try_keeps_the_body_for_the_rewrites_destination()
+    {
+        var conf = NginxRouting.EdgeConfig([new EdgeSite("app.example.com", null, "http://gb-web:3000", Rules("""{ "rewrites": [{ "source": "/hello", "destination": "/" }] }"""))]);
+        var tryBlock = conf[conf.IndexOf("location = /.gitberth-try {", StringComparison.Ordinal)..];
+        tryBlock = tryBlock[..(tryBlock.IndexOf("    }\n", StringComparison.Ordinal) + 6)];
+        Assert.Contains("proxy_intercept_errors on;", tryBlock);
+        Assert.DoesNotContain("proxy_request_buffering", tryBlock);
+        Assert.Single(Regex.Matches(conf, "proxy_request_buffering off;"));
     }
 
     [Fact]
@@ -419,6 +501,56 @@ public sealed class VercelRoutingTests
         Assert.Equal("http://gitberth-edge:80", EdgeService.ServiceFor(new TunnelInfo("t", "a", "id", HostNetwork: false, OnAppNetwork: true), null));
         Assert.Null(EdgeService.ServiceFor(new TunnelInfo("t", "a", "id", HostNetwork: true, OnAppNetwork: false), null));
         Assert.Contains("vercel.json", HostScanHelper.What(new Dictionary<string, string> { [HostScanHelper.Label] = EdgeService.HelperKind }));
+    }
+
+    [Fact]
+    public async Task A_containers_label_never_sets_another_containers_routes_on_the_edge()
+    {
+        // The edge reads every served app's label with one docker inspect. gbc-attacker's label holds a line break and then
+        // a line in gbc-victim's name, gbc-attacker2's the same after a CR; gbc-victim has none. Below is what Docker 29.9.3
+        // printed for them in the rig, for each format, as Gitberth reads it (a CR ends a line too). Printed as it is, a
+        // label's second line read as gbc-victim's routes; as JSON, each container is one line. One that's gone fails the
+        // command, and the others are still printed.
+        var forged = "{}\n/gbc-victim\t{\"redirects\":[{\"source\":\"/login\",\"destination\":\"https://evil.example/\"}]}";
+        var printed = new Dictionary<string, string>
+        {
+            ["{{.Name}}\t{{index .Config.Labels \"gitberth.routes\"}}"] = "/gbc-attacker\t" + forged + "\n/gbc-attacker2\t{}\n/gbc-victim\t{\"headers\":[]}\n"
+                + "/gbc-plain\t{\"redirects\":[{\"source\":\"/a\",\"destination\":\"/b?x=<1>&y=2\"}]}\n/gbc-victim\t\n",
+            ["{{json .Name}}\t{{json (index .Config.Labels \"gitberth.routes\")}}"] = """
+                "/gbc-attacker"{TAB}"{}\n/gbc-victim\t{\"redirects\":[{\"source\":\"/login\",\"destination\":\"https://evil.example/\"}]}"
+                "/gbc-attacker2"{TAB}"{}\r/gbc-victim\t{\"headers\":[]}"
+                "/gbc-plain"{TAB}"{\"redirects\":[{\"source\":\"/a\",\"destination\":\"/b?x=<1>&y=2\"}]}"
+                "/gbc-victim"{TAB}""
+                """.ReplaceLineEndings("\n").Replace("{TAB}", "\t") + "\n",
+        };
+        IReadOnlyList<string>? asked = null;
+        var cli = new DockerCli(new GitberthOptions { DataDir = Path.GetTempPath() })
+        {
+            Runner = (args, _, _) =>
+            {
+                asked = args;
+                return Task.FromResult(new ProcessResult(1, printed[args[3]], "Error response from daemon: No such container: gbc-gone\n"));
+            },
+        };
+        var domains = new DomainService(null!, null!, null!, null!, cli, NullLogger<DomainService>.Instance);
+
+        var labels = await domains.RoutesLabelsAsync(["gbc-attacker", "gbc-attacker2", "gbc-plain", "gbc-victim", "gbc-gone"], CancellationToken.None);
+
+        // gbc-victim has no routes, whatever another container's label says.
+        Assert.Equal(["gbc-attacker", "gbc-attacker2", "gbc-plain"], labels.Keys.Order());
+        Assert.Equal(["container", "inspect", "--format", "{{json .Name}}\t{{json (index .Config.Labels \"gitberth.routes\")}}",
+            "gbc-attacker", "gbc-attacker2", "gbc-plain", "gbc-victim", "gbc-gone"], asked);
+        // Each label is its own container's, as it is. The forged one isn't JSON, so its own container gets no rules either.
+        Assert.Equal(forged, labels["gbc-attacker"]);
+        Assert.False(VercelRouting.Parse(labels["gbc-attacker"]).Any);
+        Assert.Equal("{\"redirects\":[{\"source\":\"/a\",\"destination\":\"/b?x=<1>&y=2\"}]}", labels["gbc-plain"]);
+        Assert.True(VercelRouting.Parse(labels["gbc-plain"]).Any);
+        // A line cut short (the output's tail is kept) is passed over, even when what's left of a label looks like a line.
+        var cut = """
+            victim\t{\"redirects\":[]}"
+            "/gbc-cut"{TAB}"{\"redir
+            """.ReplaceLineEndings("\n").Replace("{TAB}", "\t");
+        Assert.Empty(DomainService.ParseRoutesLabels(cut));
     }
 
     [Fact]
