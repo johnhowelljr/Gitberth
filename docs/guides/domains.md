@@ -65,7 +65,7 @@ With cloudflared on the host's network, the tunnel reaches apps through a host p
 
 ## What Gitberth does in Cloudflare
 
-- **Tunnel route.** One route for the domain that covers every path: pages, `/_next` scripts, APIs and sign-in. It goes to the web port where the app's running container publishes it, so settings you haven't applied yet can't break a live domain. While the app can't be served (it's stopped, its container is down, or a deploy has to stop it), the route goes to Gitberth's [down page](#the-down-page) instead, and back to the app once it runs.
+- **Tunnel route.** One route for the domain that covers every path: pages, `/_next` scripts, APIs and sign-in. It goes to the web port where the app's running container publishes it, so settings you haven't applied yet can't break a live domain. An app whose `vercel.json` rules apply on its domains has its route go to [Gitberth's edge](#gitberths-edge) instead, which passes every request on to the app. While the app can't be served (it's stopped, its container is down, or a deploy has to stop it), the route goes to Gitberth's [down page](#the-down-page) instead, and back to the app once it runs.
 - **DNS.** A proxied DNS record that sends the domain to the tunnel. Gitberth marks the records it adds with the comment **Added by Gitberth**.
 - **Checking.** Gitberth checks the routes and records again after every deploy and every change to an app's settings or ports, and moves a route when the app's host port changes. **Check again** at the top of the card reads them again; **Fix** writes what's missing.
 
@@ -94,6 +94,44 @@ container or an address; a protected domain's says nothing beyond its name. See
 ## The main domain
 
 When an app has several domains, one is its main domain, tagged **Main**: the address Gitberth tells the app it has, in `VERCEL_URL` and, for apps that use Auth.js, `AUTH_URL` (see [Environment variables](environment-variables.md)). It's the shortest one unless you click **Make main** on another. Front ends build that address into their code, so a new main domain reaches the app with its next build.
+
+## www and the apex
+
+A site is often wanted at both `example.com` and `www.example.com`, with one of them sending visitors to the other. Give
+the app the one you want people to see, then turn on the switch under it:
+
+- On `example.com`, it reads **Redirect www.example.com here**.
+- On `www.example.com`, it reads **Redirect example.com here**.
+
+Confirm with **Redirect**. Gitberth adds a DNS record for the other name and a route in your tunnel to
+[Gitberth's edge](#gitberths-edge), which answers every request there with a `308` to `https://example.com`, with the
+same path and query. The line next to the switch says **www.example.com redirects to example.com (308).** once it works,
+or what's missing. It works for every app, whatever it runs.
+
+The switch is offered on a zone's apex and its `www` name. The other name can't be a domain of an app, or Gitberth's
+webhook or status page host. Turning it off (confirm with **Stop redirecting**) takes the other name's route out of the
+tunnel, and its DNS record if Gitberth added it. So does removing the domain or its app.
+
+## Redirects, rewrites and headers on domains
+
+An app's `vercel.json` can have `redirects`, `rewrites`, `headers`, `cleanUrls` and `trailingSlash` (see
+[Routing rules from vercel.json](deploy-from-github.md#routing-rules-from-verceljson)). How they apply depends on what
+serves the app:
+
+- **A static site or a front end that Gitberth serves with nginx** has the rules in its own nginx. They apply on every
+  address: its LAN port and its domains alike.
+- **An app with its own server** (Node, Next.js, Nuxt, a Dockerfile, Railpack…) gets the rules on its domains, through
+  [Gitberth's edge](#gitberths-edge). Its LAN port is the app itself, without them. The Domains card says so, and the
+  line under each domain reads **Port 3000, through Gitberth's edge with vercel.json's rules**.
+
+The rules come with the image they were built with, so a rollback goes back to that version's rules too.
+
+### Gitberth's edge
+
+The edge is one small container, `gitberth-edge` (nginx), that Gitberth makes when a domain first needs it and removes
+when none does. It's on the `gitberth` network, where it reaches each app by name, and it's published on `127.0.0.1`
+only, for cloudflared. Gitberth writes its configuration, checks it, and reloads it without dropping a request. It only
+ever answers the domains Gitberth sends it: any other name gets a 404, and it never serves Gitberth's own pages.
 
 ## Protect a domain
 
@@ -156,6 +194,9 @@ The line under a **Not working** domain says why. The button next to it fixes wh
 | The tunnel still shows the down page, though … runs again. | Click **Fix**. |
 | Still behind Cloudflare Access, though it isn't protected any more. Fix takes it out. | Click **Fix**. When the tunnel couldn't take the change, or Cloudflare was busy, Gitberth also tries every 15 minutes by itself. When Cloudflare refused to remove the Access application (the token lost **Account › Access: Apps and Policies › Edit**, say), the note under the list says so: fix that first. |
 | Couldn't be checked. | Cloudflare didn't answer while Gitberth checked the domain; the banner above the list says why. A protected domain says this even while its app isn't running, since it may still be served without Cloudflare Access. Click **Check again** in a moment. |
+| vercel.json's rules don't apply yet: Gitberth's edge doesn't run. Fix starts it. | Click **Fix**. When the edge can't start, the note under the list says why. |
+| www.example.com has no route in the tunnel yet. Fix adds it. | Click **Fix**. |
+| The tunnel sends www.example.com somewhere else, not to Gitberth's edge. | Click **Fix**: Gitberth points it at the edge. |
 
 A domain two or more levels below the zone, like `a.b.example.com`, also shows **Cloudflare's free certificate covers example.com and *.example.com only, so a.b.example.com needs Total TLS or an advanced certificate in Cloudflare.**
 

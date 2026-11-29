@@ -93,7 +93,7 @@ public static class CronJobs
     /// its rootDirectory points at the folder, as Kanban's does. One whose rootDirectory names another folder belongs to
     /// that folder, as for <see cref="VercelConfig.Load"/>.
     /// </summary>
-    private static (JsonElement Config, string File)? Find(string repoRoot, string dir, List<string> warnings)
+    internal static (JsonElement Config, string File)? Find(string repoRoot, string dir, List<string> warnings)
     {
         var folder = dir.Length == 0 ? repoRoot : Path.Combine(repoRoot, dir.Replace('/', Path.DirectorySeparatorChar));
         var name = RepoFiles.Join(dir, "vercel.json");

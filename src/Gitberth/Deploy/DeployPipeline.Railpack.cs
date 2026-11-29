@@ -35,9 +35,10 @@ public sealed partial class DeployPipeline
     /// <param name="buildEnv">The build's values, Vercel's included.</param>
     /// <param name="railpackValues">The app's RAILPACK_ values, which reach the build whatever their mark.</param>
     /// <param name="unrecognized">The analyzer's result when it found nothing it knows (a fallback); null when the app's Build is Railpack.</param>
+    /// <param name="routesLabel">vercel.json's routing for the image's label (<see cref="RoutesLabel"/>), or null.</param>
     private async Task<Prepared> BuildWithRailpackAsync(GitberthDb db, AppDefinition app, Deployment dep, CommitInfo commit, string srcDir, string appDir,
         string folder, AppTraits traits, IReadOnlyList<EnvValue> buildEnv, IReadOnlyList<EnvValue> railpackValues, string? cronLabel,
-        DetectionResult? unrecognized, string buildDir, DeployLog log, CancellationToken ct)
+        DetectionResult? unrecognized, string buildDir, DeployLog log, CancellationToken ct, string? routesLabel = null)
     {
         var railpackDir = Path.Combine(Path.GetDirectoryName(buildDir)!, "railpack");
         Directory.CreateDirectory(railpackDir);
@@ -126,6 +127,8 @@ public sealed partial class DeployPipeline
         ];
         var web = PortRules.WebOf(app.Ports)?.ContainerPort;
         var finish = FinishArgs(app, commit, traits, cronLabel, info, tag, web, Path.Combine(railpackDir, "finish"));
+        // Before the build folder, which comes last.
+        if (routesLabel is not null) finish.InsertRange(finish.Count - 1, ["--label", $"{ImageLabels.Routes}={routesLabel}"]);
 
         if (_buildGate.CurrentCount == 0) log.Step(WaitLine);
         await _buildGate.WaitAsync(ct);

@@ -145,7 +145,11 @@ public sealed class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettin
             web_port = loaded?.Options.WebPort,
             health_path = loaded?.Options.HealthCheckPath,
             ports = c?.Ports.Select(p => new { container_port = p.ContainerPort, protocol = p.Protocol, access = p.Access.ToString(), host_port = p.HostPort, host_ip = p.HostIp }).ToList(),
-            domains = row?.Domains.OrderBy(d => d.Id).Select(d => new { hostname = d.Hostname, main = d.Main ? true : (bool?)null, @protected = d.Protected ? true : (bool?)null }).ToList(),
+            domains = row?.Domains.OrderBy(d => d.Id).Select(d => new
+            {
+                hostname = d.Hostname, main = d.Main ? true : (bool?)null, @protected = d.Protected ? true : (bool?)null,
+                redirect_from = d.RedirectTwin ? Domains.DomainService.TwinOf(d.Hostname) : null,
+            }).ToList(),
             env = c?.Env.Where(e => !e.FromImage).Select(e => EnvOut(e, secretKeys)).ToList(),
             env_from_image = c?.Env.Where(e => e.FromImage).Select(e => e.Key).ToList(),
             command = c?.Command is { } cmd ? string.Join(' ', Masking.Args(cmd, secretKeys)) : null,

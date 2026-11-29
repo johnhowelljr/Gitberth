@@ -138,6 +138,8 @@ builder.Services.AddSingleton<GitHubApi>();
 builder.Services.AddSingleton<RepoVariables>();
 builder.Services.AddSingleton<CloudflareApi>();
 builder.Services.AddSingleton<TunnelLocator>();
+// Gitberth's edge (gitberth-edge): vercel.json's routing on the domains of apps that serve themselves, and www redirects.
+builder.Services.AddSingleton<EdgeService>();
 builder.Services.AddSingleton<DomainService>();
 builder.Services.AddSingleton<GitClient>();
 builder.Services.AddSingleton<DockerCli>();

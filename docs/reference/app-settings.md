@@ -345,6 +345,11 @@ Type a domain such as `app.example.com` and click **Add domain** (or **Add domai
 **Point it here** or **Fix** when they apply, a button that previews its down page, and a button to remove it. See
 [Domains](../guides/domains.md).
 
+A zone's apex (`example.com`) and its `www` name have a switch under them, **Redirect www.example.com here** (or
+**Redirect example.com here**): the other name answers with a `308` to this domain. It's off until you turn it on. See
+[www and the apex](../guides/domains.md#www-and-the-apex). An app whose `vercel.json` has routing and that runs its own
+server says that its rules apply on these domains, through Gitberth's edge.
+
 #### Down page
 
 At the foot of the **Domains** card, once the app has a domain.

@@ -75,6 +75,19 @@
                                     <span style="color:#ffd98a"> @d.Warning</span>
                                 }
                             </div>
+                            @if (d.Twin is { } twin)
+                            {
+                                @* The www redirect: the domain's other name (www.example.com, or example.com) sent here. *@
+                                <div class="gb-drow-twin" data-tip="network.domains.redirect">
+                                    <button type="button" role="switch" aria-checked="@(d.TwinOn ? "true" : "false")" aria-label="@($"Redirect {twin} to {d.Hostname}")"
+                                            class="gb-switch @(d.TwinOn ? "on" : null)" disabled="@busy" @onclick="() => ToggleRedirectAsync(d)"></button>
+                                    <span>Redirect <code>@twin</code> here</span>
+                                    @if (d.TwinOn && d.TwinSummary is { } said)
+                                    {
+                                        <span class="gb-drow-twin-state @(d.TwinWorking ? null : "warn")">@said</span>
+                                    }
+                                </div>
+                            }
                         </div>
                         @if (d.DownPage)
                         {
@@ -133,6 +146,13 @@
                     A protected domain asks visitors to sign in through Cloudflare Access first, with a code emailed to an address allowed in
                     <a href="settings#protection">Settings › Domains › Protection</a>.@(overview.ProtectionProblem is { } why ? $" Not available yet: {why}" : "")
                 </p>
+                @if (overview.EdgeRules)
+                {
+                    <p class="gb-help">
+                        The redirects, rewrites and headers in @(AppName)'s <code>vercel.json</code> apply on these domains, through Gitberth's edge. The LAN port
+                        is the app itself, without them.<Tip Key="network.domains.edge" />
+                    </p>
+                }
             </div>
             @if (AppId is not null)
             {
@@ -466,6 +486,31 @@
         }, d.Hostname);
     }
 
+    // The www redirect of a domain: its other name goes to Gitberth's edge, which sends visitors on to the domain.
+    private async Task ToggleRedirectAsync(DomainState d)
+    {
+        if (d.Twin is not { } twin) return;
+        var on = !d.TwinOn;
+        var confirmed = await Dialogs.ShowMessageBoxAsync(
+            on ? $"Redirect {twin} to {d.Hostname}?" : $"Stop redirecting {twin}?",
+            on ? $"Gitberth adds a DNS record for {twin} and a route in your tunnel to its edge, which sends every visitor there on to https://{d.Hostname} with the same path and query (a 308 redirect)."
+               : $"Gitberth takes {twin}'s route out of your tunnel, and removes its DNS record if Gitberth added it. A record you made yourself stays.",
+            yesText: on ? "Redirect" : "Stop redirecting", cancelText: "Cancel");
+        if (confirmed != true) return;
+        await RunAsync(async () =>
+        {
+            var (error, report) = await Domains.SetRedirectAsync(AppId!.Value, d.Hostname, on);
+            if (error is not null)
+            {
+                Snackbar.Add(error, Severity.Error);
+                return report.Notes.Count > 0 ? report : null;
+            }
+            Snackbar.Add(on ? $"{twin} redirects to {d.Hostname} now." : $"{twin} doesn't redirect to {d.Hostname} any more.",
+                report.Notes.Any(n => n.Problem) ? Severity.Warning : Severity.Success);
+            return report;
+        }, twin);
+    }
+
     private Task MakeMainAsync(string hostname) => RunAsync(async () =>
     {
         if (await Domains.SetMainAsync(AppId!.Value, hostname) is { } error) Snackbar.Add(error, Severity.Error);
@@ -514,7 +559,8 @@
             {
                 var loaded = await Domains.GetOverviewAsync(appId);
                 // A sync covers every app's domains; this card shows what concerns this app's.
-                if (report is not null) notes = report.For([.. loaded.Domains.Select(d => d.Hostname), .. hostname is null ? [] : new[] { hostname }]).Notes;
+                if (report is not null)
+                    notes = report.For([.. loaded.Domains.Select(d => d.Hostname), .. loaded.Domains.Select(d => d.Twin).OfType<string>(), .. hostname is null ? [] : new[] { hostname }]).Notes;
                 overview = loaded;
                 await OnLoaded.InvokeAsync(loaded);
             }

@@ -12,6 +12,13 @@ public static class ImageLabels
     /// <summary>The cron jobs from the app's vercel.json, as JSON: [{"path":"/api/x","schedule":"0 6 * * *"}].</summary>
     public const string Crons = "gitberth.crons";
 
+    /// <summary>
+    /// The routing in the app's vercel.json (redirects, rewrites, headers, cleanUrls, trailingSlash, routes), as compact JSON,
+    /// on an image whose app serves itself: Gitberth's edge applies it on the app's domains. A site Gitberth serves with
+    /// nginx has it in its nginx config instead, and no label.
+    /// </summary>
+    public const string Routes = "gitberth.routes";
+
     /// <summary>The prefix the app's framework gives Vercel's variables, like NEXT_PUBLIC_.</summary>
     public const string EnvPrefix = "gitberth.env-prefix";
 

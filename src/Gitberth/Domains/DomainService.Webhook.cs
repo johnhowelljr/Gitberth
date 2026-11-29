@@ -84,6 +84,7 @@ public sealed partial class DomainService
                     }
                     if (string.Equals(await StatusHostAsync(ct), hostname, StringComparison.OrdinalIgnoreCase))
                         return ($"{hostname} is the status page's (Settings › Uptime and status page). Pick a name of its own for GitHub's webhooks, like hooks.example.com.", SyncReport.Nothing);
+                    if (await RedirectingAsync(db, hostname, ct) is { } redirecting) return (redirecting, SyncReport.Nothing);
                     if (await UsedInTunnelAsync(hostname, ct) is { } used) return (used, SyncReport.Nothing);
                     // Freed by an earlier change and still on its way out: it's this one's again.
                     if (await db.DomainRemovals.FindAsync([hostname], ct) is { } pending) db.DomainRemovals.Remove(pending);

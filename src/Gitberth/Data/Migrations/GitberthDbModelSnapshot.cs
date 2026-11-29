@@ -570,7 +570,13 @@ namespace Gitberth.Data.Migrations
                     b.Property<bool>("Protected")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("RedirectTwin")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("Service")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TwinService")
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");

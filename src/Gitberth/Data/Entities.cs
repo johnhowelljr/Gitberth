@@ -435,6 +435,13 @@ public class CustomDomain
     public bool Protected { get; set; }
     /// <summary>The Cloudflare Access application Gitberth made for it; only one Gitberth made is ever changed or removed.</summary>
     public string? AccessAppId { get; set; }
+    /// <summary>
+    /// Its other name redirects here (www.example.com to example.com, or example.com to www.example.com): Gitberth gives that
+    /// name a DNS record and a tunnel route to its edge, which answers 308 with the path and query kept.
+    /// </summary>
+    public bool RedirectTwin { get; set; }
+    /// <summary>Where Gitberth last sent the other name in the tunnel (its edge), like <see cref="Service"/> for the domain itself.</summary>
+    public string? TwinService { get; set; }
 }
 
 /// <summary>

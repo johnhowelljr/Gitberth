@@ -41,6 +41,20 @@ public static class DockerfileTemplates
         EOF
         """;
 
+    /// <summary>
+    /// A generated nginx Dockerfile (a static site, a front end built with Node, Blazor WebAssembly) with vercel.json's
+    /// routing in its nginx config, checked with nginx -t as the image is built; null when it isn't one of those.
+    /// </summary>
+    internal static string? WithRouting(string dockerfile, RoutingRules rules)
+    {
+        var spa = dockerfile.Contains(SpaNginx, StringComparison.Ordinal);
+        if (!spa && !dockerfile.Contains(StaticNginx, StringComparison.Ordinal)) return null;
+        var block = "COPY <<'EOF' /etc/nginx/conf.d/default.conf\n" + NginxRouting.StaticConfig(rules, spa) + "EOF\n"
+            // A rule nginx can't take fails the build here, with nginx's own words, rather than the container later.
+            + "RUN nginx -t";
+        return dockerfile.Replace(spa ? SpaNginx : StaticNginx, block, StringComparison.Ordinal);
+    }
+
     /// <summary>Starting point when nothing was detected.</summary>
     public const string Starter = """
         # Gitberth couldn't detect how to build this repo. Describe it here.

@@ -1015,6 +1015,8 @@ public sealed partial class DeployPipeline(
         // Gitberth filled in its marker lines (a generated or custom Dockerfile; the repo's own is built as it is).
         var filledIn = true;
         int? movedPort = null, detectedPort = null;
+        // vercel.json's routing, for an image whose app serves itself: Gitberth's edge applies it on the app's domains.
+        string? routesLabel = null;
         if (app.DockerfileMode == DockerfileMode.Custom && !string.IsNullOrWhiteSpace(app.CustomDockerfile))
         {
             log.Step("Using your custom Dockerfile");
@@ -1022,6 +1024,8 @@ public sealed partial class DeployPipeline(
             context = app.CustomDockerfile.Contains(DockerfileMarkers.RepoRootContext, StringComparison.Ordinal) ? srcDir : folder;
             source = app.CustomDockerfile;
             dockerfilePath = WriteDockerfile(buildDir, context, DockerfileMarkers.Expand(source, plainKeys, volumeTargets, secretKeys), null, dep.Id, log);
+            // One started from a generated nginx site with routing applies it itself.
+            if (!app.CustomDockerfile.Contains(NginxRouting.Marker, StringComparison.Ordinal)) routesLabel = RoutesLabel(srcDir, appDir, log);
         }
         else if (app.DockerfileMode == DockerfileMode.Railpack)
         {
@@ -1029,7 +1033,7 @@ public sealed partial class DeployPipeline(
             log.Step(Railpack.RailpackText.Chosen);
             if (HasDockerfile(folder)) log.Line(Railpack.RailpackText.RepoDockerfileUnused);
             return await BuildWithRailpackAsync(db, app, dep, commit, srcDir, appDir, folder, traits, buildEnv, railpackValues, cronLabel, unrecognized: null,
-                buildDir, log, ct);
+                buildDir, log, ct, RoutesLabel(srcDir, appDir, log));
         }
         else
         {
@@ -1041,7 +1045,7 @@ public sealed partial class DeployPipeline(
                 // Nothing Gitberth knows: Railpack's turn, without the analyzer's advice to customize the Dockerfile.
                 log.Step(Railpack.RailpackText.Fallback);
                 return await BuildWithRailpackAsync(db, app, dep, commit, srcDir, appDir, folder, traits, buildEnv, railpackValues, cronLabel, detection,
-                    buildDir, log, ct);
+                    buildDir, log, ct, RoutesLabel(srcDir, appDir, log));
             }
             if (detection.ContainerPort is int port)
             {
@@ -1055,6 +1059,16 @@ public sealed partial class DeployPipeline(
             app.DetectedKind = detection.Kind.ToString();
             app.DetectedSummary = detection.Title;
             foreach (var warning in detection.Warnings) log.Line("warning: " + warning);
+            // A site Gitberth serves with nginx has vercel.json's routing in its nginx config; any other app gets it on its domains.
+            if (detection.AppliesRouting)
+            {
+                if (detection.RoutingSummary is { } summary) log.Step(summary);
+                foreach (var note in detection.RoutingNotes) log.Line(note);
+            }
+            else if (detection.Kind != ProjectKind.Unknown)
+            {
+                routesLabel = RoutesLabel(srcDir, appDir, log);
+            }
             context = Inside(srcDir, detection.BuildContext) ?? throw new DeployException($"The build folder '{detection.BuildContext}' isn't inside the repo.");
             switch (detection.Kind)
             {
@@ -1093,6 +1107,7 @@ public sealed partial class DeployPipeline(
             args.AddRange(["--label", $"{ImageLabels.Port}={published}"]);
         args.AddRange(traits.LabelArgs());
         if (cronLabel is not null) args.AddRange(["--label", $"{ImageLabels.Crons}={cronLabel}"]);
+        if (routesLabel is not null) args.AddRange(["--label", $"{ImageLabels.Routes}={routesLabel}"]);
         var values = await BuildValuesAsync(source, filledIn, buildEnv, gitHubKeys, vercelKeys, () => BuildSecrets.KeyAsync(dbFactory, protector, ct));
         if (values.SetBeforeFrom.Count > 0) log.Line($"Not passed to the build, because the Dockerfile sets them before its first FROM: {string.Join(", ", values.SetBeforeFrom)}");
         args.AddRange(values.Args);

@@ -1138,7 +1138,15 @@ public sealed partial class RestoreService
                     notes.Add($"{d.Hostname} is another app's here, so it's left off");
                     continue;
                 }
-                row.Domains.Add(new CustomDomain { Hostname = d.Hostname, KeepPaths = d.KeepPaths, Service = d.Service, Main = d.Main, Protected = d.Protected, AccessAppId = d.AccessAppId });
+                // Its www redirect comes too, unless the other name is another app's domain here.
+                var other = global::Gitberth.Domains.DomainService.TwinOf(d.Hostname);
+                var twin = d.RedirectTwin && !otherDomains.Contains(other);
+                if (d.RedirectTwin && !twin) notes.Add($"{other} is another app's here, so it doesn't redirect to {d.Hostname}");
+                row.Domains.Add(new CustomDomain
+                {
+                    Hostname = d.Hostname, KeepPaths = d.KeepPaths, Service = d.Service, Main = d.Main, Protected = d.Protected, AccessAppId = d.AccessAppId,
+                    RedirectTwin = twin, TwinService = twin ? d.TwinService : null,
+                });
             }
         await db.SaveChangesAsync(ct);
         plan.AppId = row.Id;

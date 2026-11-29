@@ -105,10 +105,12 @@ public sealed class SystemReadTools(AgentContext ctx, AppCatalog catalog, Docker
                 app = view.Summary.Title,
                 problem = overview.Problem,
                 protection_problem = overview.ProtectionProblem,
+                vercel_rules_on_domains = overview.EdgeRules ? true : (bool?)null,
                 domains = overview.Domains.Select(d => new
                 {
                     hostname = d.Hostname, working = d.Working, summary = d.Summary, warning = d.Warning,
                     main = d.Main ? true : (bool?)null, @protected = d.Protected ? true : (bool?)null, down_page = d.DownPage ? true : (bool?)null,
+                    redirect_from = d.TwinOn ? d.Twin : null, redirect = d.TwinOn ? d.TwinSummary : null,
                 }).ToList(),
             };
         }
@@ -127,6 +129,7 @@ public sealed class SystemReadTools(AgentContext ctx, AppCatalog catalog, Docker
                 app_key = apps.GetValueOrDefault(d.AppId)?.ContainerName,
                 main = d.Main ? true : (bool?)null,
                 @protected = d.Protected ? true : (bool?)null,
+                redirect_from = d.RedirectTwin ? DomainService.TwinOf(d.Hostname) : null,
                 preview = apps.GetValueOrDefault(d.AppId)?.IsPreview == true ? true : (bool?)null,
             }).ToList(),
         };

@@ -474,6 +474,21 @@ network.domains.protected:
     addresses in **Settings › Domains › Protection** get in. Scripts and webhooks can't call it any more.
   more: guides/domains#turn-it-on-for-a-domain
 
+network.domains.redirect:
+  title: Redirect www here
+  text: >-
+    Sends the domain's other name (www.example.com for example.com, or the reverse) to this domain, with the same path
+    and query: a 308 redirect from Gitberth's edge. Gitberth adds that name's DNS record and tunnel route. Asks first.
+  default: "Off"
+  more: guides/domains#www-and-the-apex
+
+network.domains.edge:
+  title: vercel.json on domains
+  text: >-
+    The app runs its own server, so Gitberth's edge applies its vercel.json redirects, rewrites and headers on its
+    domains. Its LAN port goes straight to the app, without them.
+  more: guides/domains#redirects-rewrites-and-headers-on-domains
+
 network.domains.make-main:
   title: Make main
   text: >-
