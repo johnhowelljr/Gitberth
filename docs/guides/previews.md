@@ -38,7 +38,7 @@ flowchart TD
 |---|---|---|
 | **At most running** | How many previews run at once, 1 to 20. More wait, and start when one is removed. | 3 |
 | **Remove after (days without a new commit)** | A preview with no new commit for this long is removed, 1 to 365. A closed or merged pull request, or a deleted branch, takes its preview at once. | 7 |
-| **Also pull requests from forks** | Previews pull requests whose code is in someone else's copy of the repo. | Off |
+| **Also pull requests from forks** | Previews pull requests whose code is in someone else's copy of the repo. On Forgejo and Gitea, also any pull request that isn't from one of the repo's branches (see [Git hosts](git-hosts.md#what-works-on-each-host)). | Off |
 | **Protect previews' domains** | Visitors sign in through Cloudflare Access before they see a preview. | On |
 | **Each preview's database** | **None of its own**, **An empty one** or **A copy of production's**. See [Production's database](#productions-database). | **An empty one** |
 

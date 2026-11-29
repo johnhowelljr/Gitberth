@@ -130,6 +130,13 @@ public static class DrainText
     public static string LokiUrl(string url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var u) && u.AbsolutePath is "" or "/" ? url.TrimEnd('/') + LokiPath : url;
 
+    /// <summary>
+    /// Whether an edit keeps the saved URL (an empty field keeps it). Only then does a password or token left empty keep the
+    /// saved one, so a mistyped new URL never gets it.
+    /// </summary>
+    public static bool SameUrl(LogDrain saved, DrainKind kind, string typed) =>
+        typed.Trim().Length == 0 || string.Equals(kind == DrainKind.Loki ? LokiUrl(typed.Trim()) : typed.Trim(), saved.Url, StringComparison.Ordinal);
+
     /// <summary>What's wrong with a destination as it would be saved, or null when it can be used.</summary>
     public static string? Problem(LogDrain d)
     {

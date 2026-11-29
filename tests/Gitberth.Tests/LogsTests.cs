@@ -320,6 +320,81 @@ public sealed class LogsTests : IDisposable
         Assert.Equal("calm again", queued[^1].Text);
     }
 
+    [Fact]
+    public void Past_256_kb_a_second_the_rest_is_counted_and_skipped_too_so_a_flood_of_long_lines_cant_fill_the_disk()
+    {
+        var (collector, _, _) = Collector();
+        var f = new LogCollector.Follower("c1", "site", Web, CancellationToken.None) { Resume = T0.AddSeconds(-1), Last = T0.AddSeconds(-1) };
+        // A public site's access log under a flood of long requests: 100 lines as long as Gitberth keeps them, in one second.
+        var line = new string('x', LogFrames.MaxLine);
+        for (var i = 0; i < 100; i++) collector.Accept(f, new RawLine(LogStreamKind.Stdout, T0.AddMilliseconds(i), line));
+        collector.Accept(f, new RawLine(LogStreamKind.Stdout, T0.AddSeconds(1), "calm again"));
+        var queued = Queued(collector);
+        // 256 KB of them: 16.
+        var kept = LogCollector.BytesPerSecond / LogFrames.MaxLine;
+        Assert.Equal(16, kept);
+        Assert.Equal(kept + 2, queued.Count);
+        Assert.All(queued.Take(kept), q => Assert.Equal(line, q.Text));
+        Assert.Equal((LogStreamKind.Marker, "Gitberth skipped 84 lines here: site wrote more than 256 KB a second."), (queued[^2].Stream, queued[^2].Text));
+        Assert.Equal("calm again", queued[^1].Text);
+    }
+
+    [Fact]
+    public async Task While_writing_lags_the_queue_holds_64_mb_at_most_and_says_how_many_lines_it_couldnt_keep()
+    {
+        var (collector, store, _) = Collector();
+        var f = new LogCollector.Follower("c1", "site", Web, CancellationToken.None) { Resume = T0.AddSeconds(-1), Last = T0.AddSeconds(-1) };
+        // Long lines, 16 a second (within the limits), for long enough to take more than the queue's memory.
+        var line = new string('y', LogFrames.MaxLine);
+        var fit = (int)(LogCollector.QueueBytes / new PendingLine(Web, "c1", T0, LogStreamKind.Stdout, line).Memory);
+        for (var i = 0; i < fit + 50; i++) collector.Accept(f, new RawLine(LogStreamKind.Stdout, T0.AddSeconds(i / 16).AddTicks(i), line));
+        Assert.Equal(fit, Queued(collector).Count);
+
+        // The writer's next batch says what was lost, where.
+        await collector.WriteAsync([], CancellationToken.None);
+        var marker = Assert.Single((await store.QueryAsync(new LogQuery(["app:web"], null, null, null, LogStreams.All))).Lines);
+        Assert.Equal((LogStreamKind.Marker, "Gitberth couldn't keep 50 lines here: writing them fell behind."), (marker.Stream, marker.Text));
+    }
+
+    [Fact]
+    public async Task Once_new_lines_come_to_5_percent_of_the_most_a_trim_starts_at_once_not_10_minutes_later()
+    {
+        var settings = new LogSettings(_settings);
+        // At most 0.1 GB: a trim once about 5 MB of new lines are written. A line from 3 days ago is past the day kept.
+        await settings.SaveRetentionAsync(1, 0.1);
+        var (collector, store, _) = Collector(settings);
+        await store.AddAsync([Line(Web, DateTime.UtcNow.AddDays(-3), "an old line")]);
+        var trimmed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        collector.Trimmed += () => trimmed.TrySetResult();
+        var text = new string('z', LogFrames.MaxLine);
+        List<PendingLine> Batch() => [.. Enumerable.Range(0, 100).Select(i => Line(Web, DateTime.UtcNow.AddMilliseconds(i), text))];
+
+        // 1.6 MB: under it, nothing is trimmed.
+        await collector.WriteAsync(Batch(), CancellationToken.None);
+        Assert.Null(collector.LastTrimAt);
+        // 6.6 MB in all: past it, the writer starts a trim.
+        for (var i = 0; i < 3; i++) await collector.WriteAsync(Batch(), CancellationToken.None);
+        await trimmed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(1, collector.LastTrim!.Removed);
+        Assert.Empty((await store.QueryAsync(new LogQuery(["app:web"], null, null, "old", LogStreams.All))).Lines);
+    }
+
+    [Fact]
+    public async Task A_destination_that_lags_keeps_32_mb_of_lines_at_most_the_oldest_going_first()
+    {
+        var endpoint = new Endpoint { Respond = (_, _) => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) };
+        var settings = new LogSettings(_settings);
+        await settings.SaveDrainAsync(new LogDrain { Id = "h1", Name = "Collector", Kind = DrainKind.Http, Url = "https://logs.example/in" });
+        using var shipper = new LogShipper(settings, new Factory(endpoint), NullLogger<LogShipper>.Instance) { FirstWait = TimeSpan.FromMinutes(1) };
+        var line = new string('q', LogFrames.MaxLine);
+        for (var i = 0; i < 3000; i++) shipper.Offer(Line(Web, T0.AddMilliseconds(i), line));
+        var fit = LogShipper.MaxQueueBytes / Line(Web, T0, line).Memory;
+        var health = shipper.Health("h1")!;
+        // What waits fits in 32 MB; the rest went, counted, but for the one batch being tried.
+        Assert.InRange(health.Waiting, 1, fit);
+        Assert.InRange(health.Dropped, 3000 - fit - LogShipper.BatchSize, 3000 - fit);
+    }
+
     private static List<PendingLine> Queued(LogCollector collector)
     {
         var field = typeof(LogCollector).GetField("_queue", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
@@ -419,6 +494,19 @@ public sealed class LogsTests : IDisposable
         {
             AllApps = false, Apps = [new("web", ["app:web"]), new("api", ["app:api"]), new("db", ["ctr:db"]), new("x", ["ctr:x"])],
         }));
+    }
+
+    [Fact]
+    public void An_edit_keeps_a_saved_password_or_token_only_while_the_url_stays_the_same()
+    {
+        var loki = DrainText.Clean(new LogDrain { Kind = DrainKind.Loki, Url = "http://loki:3100", Auth = DrainAuth.Bearer, Token = "tok-9f8e7d6c5b4a" });
+        Assert.True(DrainText.SameUrl(loki, DrainKind.Loki, ""));
+        Assert.True(DrainText.SameUrl(loki, DrainKind.Loki, " http://loki:3100 "));
+        Assert.True(DrainText.SameUrl(loki, DrainKind.Loki, "http://loki:3100/loki/api/v1/push"));
+        Assert.False(DrainText.SameUrl(loki, DrainKind.Loki, "http://lokki:3100"));
+        var http = DrainText.Clean(new LogDrain { Kind = DrainKind.Http, Url = "https://logs.example.com/in", Token = "tok-9f8e7d6c5b4a" });
+        Assert.True(DrainText.SameUrl(http, DrainKind.Http, "https://logs.example.com/in"));
+        Assert.False(DrainText.SameUrl(http, DrainKind.Http, "https://logs.example.net/in"));
     }
 
     [Fact]

@@ -244,6 +244,7 @@ public sealed class GitHostApiTests : IDisposable
     }
 
     private readonly SqliteConnection _connection = new("Data Source=:memory:");
+    private readonly SettingsService _settings;
     private readonly GitHostStore _store;
     private readonly GitLabStub _host = new();
     private readonly GiteaApi _gitea;
@@ -256,7 +257,8 @@ public sealed class GitHostApiTests : IDisposable
         _connection.Open();
         var db = new Db(new DbContextOptionsBuilder<GitberthDb>().UseSqlite(_connection).Options);
         using (var context = db.CreateDbContext()) context.Database.EnsureCreated();
-        _store = new GitHostStore(new SettingsService(db, new SecretProtector(new EphemeralDataProtectionProvider())));
+        _settings = new SettingsService(db, new SecretProtector(new EphemeralDataProtectionProvider()));
+        _store = new GitHostStore(_settings);
         _gitea = new GiteaApi(new GitLabStub.Factory(_host), _store);
         _bitbucket = new BitbucketApi(new GitLabStub.Factory(_host), _store);
     }
@@ -295,20 +297,52 @@ public sealed class GitHostApiTests : IDisposable
     }
 
     [Fact]
+    public async Task A_saved_token_never_goes_to_a_new_address_it_has_to_be_entered_again()
+    {
+        var saved = await _store.SaveAsync(new GitHostRecord { Id = "abcdef1234", Kind = GitHostKind.Gitea, Address = "https://git.example.com", Flavor = "Forgejo" },
+            "tok-9f8e7d6c5b4a");
+        var hosts = new GitHostSettings(_store, _gitea, _bitbucket, new GitHostStates(), new GitClient(new GitberthOptions { DataDir = Path.GetTempPath() }, _settings));
+
+        // A new address (a typo, say) without a token: refused, and nothing is sent anywhere.
+        var said = await hosts.SaveGiteaAsync(saved.Id, "https://git.exmaple.com", null);
+        Assert.False(said.Ok);
+        Assert.Equal("The address changed, so enter the token again: Gitberth never sends the saved one to another address.", said.Message);
+        Assert.Empty(_host.Calls);
+        Assert.Equal("https://git.example.com", (await _store.GetAsync(saved.Id))!.Address);
+
+        // With the token entered again, it's checked there and kept.
+        _host.Respond = r => r.RequestUri!.AbsolutePath switch
+        {
+            "/api/forgejo/v1/version" => GitLabStub.Json(HttpStatusCode.OK, """{"version":"11.0.16+gitea-1.22.0"}"""),
+            "/api/v1/user" => GitLabStub.Json(HttpStatusCode.OK, """{"login":"e2e-admin"}"""),
+            _ => null,
+        };
+        Assert.True((await hosts.SaveGiteaAsync(saved.Id, "https://git.example.org", "s3cr3t-api-key")).Ok);
+        Assert.All(_host.Requests, r => Assert.Equal("git.example.org", r.RequestUri!.Host));
+        Assert.Equal("token s3cr3t-api-key", _host.Requests.Last().Headers.GetValues("Authorization").Single());
+        Assert.Equal(("https://git.example.org", "s3cr3t-api-key"), ((await _store.GetAsync(saved.Id))!.Address, await _store.SecretAsync(saved.Id)));
+    }
+
+    [Fact]
     public async Task Pull_requests_say_which_come_from_forks_and_the_webhook_is_found_and_set()
     {
         await _store.SaveAsync(new GitHostRecord { Id = "abcdef1234", Kind = GitHostKind.Gitea, Address = "https://git.example.com" }, "tok-9f8e7d6c5b4a");
         _host.Respond = r => (r.Method.Method, r.RequestUri!.AbsolutePath) switch
         {
+            // As Forgejo answers: a pull request from a branch of the repo, one from a fork, and one pushed for review (AGit,
+            // git push origin HEAD:refs/for/main/topic), which anyone who can read the repo can open: its head is the repo
+            // itself, with no branch.
             ("GET", "/api/v1/repos/acme/web/pulls") => GitLabStub.Json(HttpStatusCode.OK, """
-                [{"number":1,"title":"Mine","html_url":"https://git.example.com/acme/web/pulls/1","head":{"ref":"feature","sha":"1111111111111111111111111111111111111111","repo":{"id":7}},"base":{"repo":{"id":7}}},
-                 {"number":2,"title":"Theirs","head":{"ref":"main","sha":"2222222222222222222222222222222222222222","repo":{"id":9}},"base":{"repo":{"id":7}}}]
+                [{"number":1,"title":"Mine","html_url":"https://git.example.com/acme/web/pulls/1","head":{"label":"feature","ref":"feature","sha":"1111111111111111111111111111111111111111","repo_id":7,"repo":{"id":7}},"base":{"label":"main","ref":"main","repo_id":7,"repo":{"id":7}}},
+                 {"number":2,"title":"Theirs","head":{"label":"main","ref":"main","sha":"2222222222222222222222222222222222222222","repo_id":9,"repo":{"id":9}},"base":{"label":"main","ref":"main","repo_id":7,"repo":{"id":7}}},
+                 {"number":3,"title":"For review","head":{"label":"","ref":"refs/pull/3/head","sha":"3333333333333333333333333333333333333333","repo_id":7,"repo":{"id":7}},"base":{"label":"main","ref":"main","repo_id":7,"repo":{"id":7}}}]
                 """),
             ("GET", "/api/v1/repos/acme/web/hooks") => GitLabStub.Json(HttpStatusCode.OK, """[{"id":5,"type":"gitea","config":{"url":"https://hooks.example.com/hooks/gitea/abcdef1234"},"events":["push"],"active":true}]"""),
             _ => null,
         };
         var pulls = await _gitea.ListOpenPullsAsync(Web);
-        Assert.Equal([(1, "feature", false), (2, "main", true)], pulls.Select(p => (p.Number, p.HeadRef, p.FromFork)));
+        // Only the one from a branch of the repo is the repo's own: the one pushed for review is someone else's code, as a fork's is.
+        Assert.Equal([(1, "feature", false), (2, "main", true), (3, "refs/pull/3/head", true)], pulls.Select(p => (p.Number, p.HeadRef, p.FromFork)));
         Assert.Contains("GET /api/v1/repos/acme/web/pulls?state=open&limit=50&page=1", _host.Calls);
 
         var conn = await _gitea.ConnectionAsync(Web);
@@ -557,6 +591,14 @@ public sealed class GitHostGitTests : IDisposable
         // The key and known_hosts were in a folder of their own, which is gone after the command.
         Assert.False(File.Exists(keyFile));
         Assert.False(File.Exists(knownFile));
+
+        // From then on ssh takes only the pinned key: one of another type is refused too, never pinned as a new one.
+        await git.LsRemoteAsync(repo!);
+        Assert.Contains("-o StrictHostKeyChecking=yes", _runs[^1].Env["GIT_SSH_COMMAND"]);
+        // The same server on another port has nothing pinned yet: its key is taken the first time.
+        Assert.True(PlainGitRepoRef.TryParse("ssh://git@other.example.com:2222/srv/web.git", out var onAnotherPort, out _));
+        await git.LsRemoteAsync(onAnotherPort!);
+        Assert.Contains("-o StrictHostKeyChecking=accept-new", _runs[^1].Env["GIT_SSH_COMMAND"]);
     }
 
     [Theory]

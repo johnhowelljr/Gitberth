@@ -23,16 +23,19 @@ public sealed class DrainException(string message, bool retry) : Exception(messa
 
 /// <summary>
 /// Sends a copy of the kept lines to each destination in Settings › Logs, in the background, never holding the collector
-/// up: each destination has a queue of its own (the newest <see cref="MaxQueue"/> lines; the oldest go first and are
-/// counted), sent in batches of up to <see cref="BatchSize"/> about once a second, tried again with a growing wait (1 s
-/// to a minute) while it fails. After <see cref="NotifyAfter"/> of failing a notification goes out, and another once it
-/// works again.
+/// up: each destination has a queue of its own (the newest <see cref="MaxQueue"/> lines, in <see cref="MaxQueueBytes"/> of
+/// memory at most; the oldest go first and are counted), sent in batches of up to <see cref="BatchSize"/> about once a
+/// second, tried again with a growing wait (1 s to a minute) while it fails. After <see cref="NotifyAfter"/> of failing a
+/// notification goes out, and another once it works again.
 /// </summary>
 public sealed class LogShipper(LogSettings settings, IHttpClientFactory http, ILogger<LogShipper> logger, Notifier? notifier = null,
     DockerApi? docker = null) : BackgroundService
 {
     public const string ClientName = "logdrain";
     public const int MaxQueue = 20_000, BatchSize = 500;
+
+    /// <summary>The most memory one destination's waiting lines take (<see cref="PendingLine.Memory"/>): 32 MB.</summary>
+    public const long MaxQueueBytes = 32L * 1024 * 1024;
     public static readonly TimeSpan NotifyAfter = TimeSpan.FromMinutes(10);
     public static readonly TimeSpan LongestWait = TimeSpan.FromMinutes(1);
 
@@ -171,7 +174,7 @@ public sealed class LogShipper(LogSettings settings, IHttpClientFactory http, IL
         private readonly Lock _gate = new();
         private CancellationTokenSource? _cts;
         private int _count;
-        private long _sent, _dropped, _droppedBefore;
+        private long _bytes, _sent, _dropped, _droppedBefore;
         private DateTime? _lastSent, _failingSince;
         private string? _error;
         private bool _told;
@@ -184,9 +187,13 @@ public sealed class LogShipper(LogSettings settings, IHttpClientFactory http, IL
         public void Enqueue(PendingLine line)
         {
             _queue.Enqueue(line);
-            if (Interlocked.Increment(ref _count) > MaxQueue && _queue.TryDequeue(out _))
+            Interlocked.Increment(ref _count);
+            Interlocked.Add(ref _bytes, line.Memory);
+            // The newest wait: past MaxQueue lines, or MaxQueueBytes of them, the oldest go first, and are counted.
+            while ((Volatile.Read(ref _count) > MaxQueue || Interlocked.Read(ref _bytes) > MaxQueueBytes) && _queue.TryDequeue(out var old))
             {
                 Interlocked.Decrement(ref _count);
+                Interlocked.Add(ref _bytes, -old.Memory);
                 Interlocked.Increment(ref _dropped);
             }
             if (_signal.CurrentCount == 0)
@@ -230,6 +237,7 @@ public sealed class LogShipper(LogSettings settings, IHttpClientFactory http, IL
                         while (batch.Count < BatchSize && _queue.TryDequeue(out var line))
                         {
                             Interlocked.Decrement(ref _count);
+                            Interlocked.Add(ref _bytes, -line.Memory);
                             batch.Add(line);
                         }
                         if (batch.Count == 0) continue;

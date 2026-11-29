@@ -74,7 +74,7 @@ and whose token it has, and its buttons. **Change** opens its panel under the ro
 |---|---|---|
 | **Add a host** | Opens the form: pick **Forgejo or Gitea**, **Bitbucket** or **Another Git server**, fill in its fields, and save. | |
 | **Address** (Forgejo or Gitea) | The instance's address, with the path it's served under if any. | |
-| **Access token** (**Replace the token** once one is saved) | Read and write on repository, read on user. Kept encrypted, never shown again. | None: public repositories only |
+| **Access token** (**Replace the token** once one is saved) | Read and write on repository, read on user. Kept encrypted, never shown again, and sent only to the address it was saved for: a new address needs it again. | None: public repositories only |
 | **User name or email**, **API token or app password** (Bitbucket) | Your Atlassian email with an API token, or your Bitbucket user name with an app password. | |
 | **Server**, **User name (https)**, **Password or token (https)** (another Git server) | The server's host name, and the sign-in for its https URLs. | None |
 | **Check and save** / **Save** | Asks a Forgejo or Gitea instance what it is and who the token is, and Bitbucket who the credentials are, then saves; a token they refuse isn't saved. | |
@@ -82,7 +82,7 @@ and whose token it has, and its buttons. **Change** opens its panel under the ro
 | **Commit statuses**, **Comments on pull requests** (Forgejo, Gitea, Bitbucket) | What deploys tell the host, as for GitHub. | On |
 | **URL** (Forgejo, Gitea, Bitbucket) | The host's webhook URL, shown while there's a host name for webhooks (**GitHub integration › Instant deploys**). Gitberth adds the webhook to every repository it deploys there. | |
 | **Make an SSH key** / **Make a new key** (another Git server) | Makes the key pair Gitberth signs in with over ssh, and shows its public key to add as a deploy key. | None |
-| **Pinned host keys**, **Forget** (another Git server) | The server's host keys Gitberth pinned on first use, by fingerprint. **Forget** asks first: the next connection pins the server's key again. | |
+| **Pinned host keys**, **Forget** (another Git server) | The server's host keys Gitberth pinned on first use, by fingerprint, one for each port it's reached on. Once one is pinned, any other key is refused, of whatever type. **Forget** asks first: the next connection pins the server's key again. | |
 | **Remove** | Asks first, then forgets the host and its secrets. Its apps stay, and clone without a sign-in. | |
 
 ## Notifications
@@ -232,16 +232,16 @@ its **Logs** tab under **History**. A copy can go to Grafana Loki, a syslog serv
 |---|---|---|
 | **Kept now** | What the logs take, from which time on, about how many lines, and how many containers Gitberth follows. | |
 | **Keep logs for** | Lines older than this go, oldest first, every 10 minutes. 1 to 365 days. | 14 days |
-| **At most** | The most room the logs may take, 0.1 to 1000 GB. Past it, the oldest lines go until they take about 85% of it; while Docker's disk is low, three quarters of it, and half when it's almost full. | 2 GB |
+| **At most** | The most room the logs may take, 0.1 to 1000 GB. Past it, the oldest lines go until they take about 85% of it; while Docker's disk is low, three quarters of it, and half when it's almost full. Checked every 10 minutes, and each time new lines come to 5% of it. | 2 GB |
 | **Save** | Saves both and trims the logs to them at once. | |
 | **Add a destination** | Opens a dialog for one place a copy goes: **Loki** (its push URL, and **None**, **User and password** or **Token** to sign in), **Syslog** (server, port, and **UDP**, **TCP** or **TLS**) or **HTTP** (a URL, and a bearer token if it wants one), for **Every app** or **Chosen apps**. **Add and send a test** saves it encrypted and sends a test line. Up to 10. | None |
 | **Test** | Sends a test line to that destination now. | |
-| **Edit** | The same dialog. A password or token left empty keeps the saved one; saved ones are never shown again. | |
+| **Edit** | The same dialog. A password or token left empty keeps the saved one while the URL stays the same; a new URL needs it again. Saved ones are never shown again. | |
 | **Remove** | Asks first, then stops sending there and forgets its secrets. The logs kept here stay. | |
 
 Each destination's row says where it goes (without its secrets) and which apps, and how it's doing: **Sent 12,345 lines,
 the last 2 s ago**, or **Failing for 3 min** with the reason and how many lines wait. While one fails, its newest 20,000
-lines wait and Gitberth tries again, at most a minute apart; after 10 minutes, **Sending logs fails** in
+lines (32 MB at most) wait and Gitberth tries again, at most a minute apart; after 10 minutes, **Sending logs fails** in
 [Notifications](#notifications) tells you. A backup takes the logs only when **App logs** is ticked (see
 [Save and restore](#save-and-restore)). Every change is recorded in the audit log, without addresses' secrets,
 passwords or tokens.

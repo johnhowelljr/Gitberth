@@ -309,7 +309,8 @@ settings.githosts.token:
   title: Access token
   text: >-
     Made in the instance's **Settings › Applications**. Give it read and write on **repository** and read on **user**.
-    It's kept encrypted and never shown again.
+    It's kept encrypted and never shown again. It only goes to the address it was saved for: change the address, and
+    enter it again.
   default: "None: public repositories only"
   more: guides/git-hosts#forgejo-and-gitea
 

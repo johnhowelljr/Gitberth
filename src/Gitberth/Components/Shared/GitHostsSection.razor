@@ -189,7 +189,7 @@
                        autocomplete="off" spellcheck="false" disabled="@busy" />
             </Field>
             <Field Label="@(h is { HasSecret: true } ? "Replace the token" : "Access token")" For="gh-token" Tip="settings.githosts.token"
-                   Help="Kept encrypted, and never shown again once it's saved.">
+                   Help="@(h is { HasSecret: true } ? "Kept encrypted. Enter it again when you change the address." : "Kept encrypted, and never shown again once it's saved.")">
                 <input id="gh-token" type="password" class="gb-input gb-input--mono" value="@token" @oninput="e => token = e.Value?.ToString()" autocomplete="new-password" disabled="@busy" />
             </Field>
         </div>,

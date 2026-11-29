@@ -1104,8 +1104,9 @@ app.settings.previews.expiry:
 app.settings.previews.forks:
   title: Also pull requests from forks
   text: >-
-    Previews pull requests from other people's copies of the repository too. Their code is built and run on this
-    server, without added capabilities, security options or GPUs. Turning it off removes their previews.
+    Previews pull requests from other people's copies of the repository too, and on Forgejo or Gitea any pull request
+    that isn't from one of the repository's branches. Their code is built and run on this server, without added
+    capabilities, security options or GPUs. Turning it off removes their previews.
   default: "Off"
   more: guides/previews#pull-requests-and-github
 

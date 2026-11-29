@@ -30,12 +30,12 @@ The History marks, with a blue rule across the log:
 - each new container: **Deploy #42 started this version: commit 3f9c2ab, from a push.** for an app Gitberth deploys, or **A new container started, from nginx:1.27.** for one it runs from an image;
 - **The container started again.** when the same container stopped and started (a crash and a restart, say).
 
-An amber rule marks lines that weren't kept: **Gitberth skipped 12,345 lines here: web wrote more than 1,000 lines a second.** (see [What's kept](#whats-kept)), and **Gitberth keeps this container's output from here on: the hour before it first saw it.** for a container that ran before Gitberth kept logs.
+An amber rule marks lines that weren't kept: **Gitberth skipped 12,345 lines here: web wrote more than 1,000 lines a second.** (or **256 KB a second**; see [What's kept](#whats-kept)), and **Gitberth keeps this container's output from here on: the hour before it first saw it.** for a container that ran before Gitberth kept logs.
 
 ## What's kept
 
 - Each line as Docker stamped it, and whether it came from stdout or stderr. A line longer than 16 KB is cut there.
-- At most 1,000 lines a second of one container. Past that, the rest of that second is counted and skipped, with a marker that says how many, so an app stuck in a loop can't slow Gitberth down or fill the disk.
+- At most 1,000 lines, and 256 KB, a second of one container. Past either, the rest of that second is counted and skipped, with a marker that says how many. So an app stuck in a loop, or a flood of long requests to a public site that logs each one, can't slow Gitberth down or fill the disk.
 - A container Gitberth starts following goes back to its own start, an hour at most. When Gitberth itself restarts or updates, it reads on from the last line it kept, so nothing is missed in between.
 - A container whose log driver Docker can't read back (`--log-driver none`, say) has nothing kept; Gitberth's own log says so once.
 
@@ -48,7 +48,7 @@ In **Settings › Logs**:
 | **Keep logs for** | Lines older than this go, oldest first. | 14 days |
 | **At most** | The most room the logs may take. Past it, the oldest lines go until they take about 85% of it. | 2 GB |
 
-The logs are trimmed every 10 minutes, and as soon as you click **Save**. **Kept now** says what they take, from which time on, and how many containers Gitberth follows.
+The logs are trimmed every 10 minutes, as soon as you click **Save**, and each time new lines come to 5% of **At most**, so a burst never takes much more room than you allow. **Kept now** says what they take, from which time on, and how many containers Gitberth follows.
 
 The logs are in `logs.db`, in Gitberth's data folder, on Docker's disk. **Settings › Disk** shows what they take there. While Docker's disk is getting low, Gitberth trims them every 2 minutes, to three quarters of **At most**, and to half of it when the disk is almost full.
 
@@ -64,7 +64,7 @@ Under **Settings › Logs › Send logs to**, add up to 10 destinations. Each ne
 2. Fill in its fields (below), choose **Every app** or **Chosen apps**, and give it a **Name** if you like.
 3. Click **Add and send a test**. Gitberth saves it and sends it a test line, from an app called `gitberth`. **Test** sends another.
 
-Passwords and tokens are kept encrypted and never shown again; a field left empty keeps the saved one.
+Passwords and tokens are kept encrypted and never shown again; a field left empty keeps the saved one. A saved one only goes to the URL it was saved for: change the URL, and enter it again.
 
 ### Loki
 
@@ -106,7 +106,7 @@ Any answer from 200 to 299 counts as taken. Gitberth follows no redirect.
 
 Each destination's row says how it's doing: **Sent 12,345 lines, the last 2 s ago**, or **Failing for 3 min** and why, like **Loki refused the sign-in (401): check the user name and password.** While a destination doesn't answer:
 
-- its newest 20,000 lines wait in its own queue; older ones go and are counted (**… dropped since Gitberth started**);
+- its newest 20,000 lines wait in its own queue, in 32 MB at most; older ones go and are counted (**… dropped since Gitberth started**);
 - Gitberth tries again after 1 second, then 2, 4 and so on, at most a minute apart;
 - after 10 minutes it tells you, if **Sending logs fails** is on in [Settings › Notifications](notifications.md), and tells you again once the destination works, with how many lines couldn't wait.
 

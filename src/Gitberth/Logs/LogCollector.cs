@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Gitberth.Docker;
@@ -13,9 +14,11 @@ namespace Gitberth.Logs;
 /// container's log stream from the last line it kept (a container it never saw from its start, at most an hour back), and
 /// writes the lines to <see cref="LogStore"/> by app, so they last through deploys, restarts and recreates. Gitberth's own
 /// short-lived helpers are left out. A new container, and one started again, gets a marker line, so the History shows
-/// which version wrote what. A container that writes more than <see cref="LinesPerSecond"/> lines a second has the rest
-/// counted and skipped, with a marker that says so. Each kept line goes to the destinations too (<see cref="LogShipper"/>).
-/// The store is trimmed every 10 minutes (every 2 while Docker's disk is low, and harder then) to Settings › Logs' days and size.
+/// which version wrote what. A container that writes more than <see cref="LinesPerSecond"/> lines, or
+/// <see cref="BytesPerSecond"/> bytes, a second has the rest counted and skipped, with a marker that says so. Each kept line
+/// goes to the destinations too (<see cref="LogShipper"/>). The store is trimmed to Settings › Logs' days and size every 10
+/// minutes (every 2 while Docker's disk is low, and harder then), and as soon as the lines written since the last trim come
+/// to <see cref="TrimAfterShare"/> of its size, so a flood never takes much more room than Settings allows.
 /// </summary>
 public sealed class LogCollector(
     DockerApi docker,
@@ -29,14 +32,26 @@ public sealed class LogCollector(
     /// <summary>The most lines a second kept of one container; the rest are counted and skipped.</summary>
     public const int LinesPerSecond = 1000;
 
+    /// <summary>
+    /// The most text a second kept of one container, in bytes as it's stored (UTF-8); the rest is counted and skipped. A
+    /// public site's access log under a flood of long requests is 16 KB a line: this keeps it to about 16 lines a second.
+    /// </summary>
+    public const int BytesPerSecond = 256 * 1024;
+
     /// <summary>How far back a container Gitberth never saw is read: its own start, or at most this.</summary>
     public static readonly TimeSpan FirstLookBack = TimeSpan.FromHours(1);
 
     public static readonly TimeSpan LookEvery = TimeSpan.FromSeconds(5);
     public static readonly TimeSpan TrimEvery = TimeSpan.FromMinutes(10), TrimEveryLow = TimeSpan.FromMinutes(2);
 
+    /// <summary>A trim starts as soon as the text written since the last one comes to this share of Settings › Logs' size.</summary>
+    public const double TrimAfterShare = 0.05;
+
     /// <summary>Lines waiting to be written; past it, a line is counted as lost and a marker says how many.</summary>
     public const int QueueSize = 100_000;
+
+    /// <summary>The most memory the lines waiting to be written take (<see cref="PendingLine.Memory"/>); past it, as past <see cref="QueueSize"/>.</summary>
+    public const long QueueBytes = 64L * 1024 * 1024;
 
     // Up to this many lines a transaction, a quarter of a second apart: 20,000 lines a second at most, for every container.
     private const int BatchSize = 5000;
@@ -57,6 +72,11 @@ public sealed class LogCollector(
     private Dictionary<string, DateTime> _cursors = new(StringComparer.Ordinal);
     private DateTime _pruned;
     private bool _lookFailing, _writeFailing;
+    // What the queue's lines take in memory; the text written since the last trim, in bytes; 1 while a trim the writer
+    // started waits or runs.
+    private long _queuedBytes, _writtenSinceTrim;
+    private int _trimStarted;
+    private CancellationToken _stopping;
 
     /// <summary>The last trim, for Settings › Logs.</summary>
     public TrimResult? LastTrim { get; private set; }
@@ -73,6 +93,7 @@ public sealed class LogCollector(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        _stopping = stoppingToken;
         try
         {
             _cursors = await store.CursorsAsync(stoppingToken);
@@ -234,7 +255,7 @@ public sealed class LogCollector(
         _seen.TryGetValue(id, out var seen) ? seen : _cursors.TryGetValue(id, out var kept) ? kept : null;
 
     /// <summary>
-    /// A line read: kept unless it's one kept before (a follow starts again at its cursor), or over the limit. Lines of one
+    /// A line read: kept unless it's one kept before (a follow starts again at its cursor), or over a limit. Lines of one
     /// follow are never compared with each other: a burst can share a stamp to the tenth of a microsecond.
     /// </summary>
     internal void Accept(Follower f, RawLine line)
@@ -250,9 +271,13 @@ public sealed class LogCollector(
                 SkippedLocked(f);
                 f.Second = second;
                 f.InSecond = 0;
+                f.BytesInSecond = 0;
             }
-            if (++f.InSecond > LinesPerSecond)
+            // By lines and by bytes: neither a loop of short lines nor a flood of long ones fills the disk or the memory.
+            f.BytesInSecond += Encoding.UTF8.GetByteCount(line.Text);
+            if (++f.InSecond > LinesPerSecond || f.BytesInSecond > BytesPerSecond)
             {
+                if (f.Skipped == 0) f.SkippedForBytes = f.InSecond <= LinesPerSecond;
                 f.Skipped++;
                 f.SkippedAt = line.Time;
                 return;
@@ -273,17 +298,31 @@ public sealed class LogCollector(
     private void SkippedLocked(Follower f)
     {
         if (f.Skipped == 0) return;
+        var limit = f.SkippedForBytes
+            ? $"{(BytesPerSecond / 1024).ToString(CultureInfo.InvariantCulture)} KB"
+            : $"{LinesPerSecond.ToString("N0", CultureInfo.InvariantCulture)} lines";
         Enqueue(new PendingLine(f.Source, f.Id, f.SkippedAt, LogStreamKind.Marker,
-            $"Gitberth skipped {f.Skipped.ToString("N0", CultureInfo.InvariantCulture)} lines here: {f.Name} wrote more than {LinesPerSecond.ToString("N0", CultureInfo.InvariantCulture)} lines a second."));
+            $"Gitberth skipped {f.Skipped.ToString("N0", CultureInfo.InvariantCulture)} lines here: {f.Name} wrote more than {limit} a second."));
         f.Skipped = 0;
     }
 
     private void Mark(Follower f, DateTime at, string text) => Enqueue(new PendingLine(f.Source, f.Id, at, LogStreamKind.Marker, text));
 
+    // Queued while there's room by lines and by memory; else counted as lost, and a marker says how many.
     private void Enqueue(PendingLine line)
     {
-        if (_queue.Writer.TryWrite(line)) return;
+        var size = line.Memory;
+        if (Interlocked.Add(ref _queuedBytes, size) <= QueueBytes && _queue.Writer.TryWrite(line)) return;
+        Interlocked.Add(ref _queuedBytes, -size);
         _lost.AddOrUpdate(line.Source.Key, _ => new Lost(line.Source, line.ContainerId, 1, line.Time), (_, l) => l with { Count = l.Count + 1, Last = line.Time });
+    }
+
+    // The next line waiting, its memory given back; null when none is.
+    private PendingLine? Next(ChannelReader<PendingLine> reader)
+    {
+        if (!reader.TryRead(out var line)) return null;
+        Interlocked.Add(ref _queuedBytes, -line.Memory);
+        return line;
     }
 
     private async Task WriteLoopAsync(CancellationToken stoppingToken)
@@ -296,7 +335,7 @@ public sealed class LogCollector(
             {
                 // A moment for more, so lines go in batches rather than a transaction each.
                 await Task.Delay(TimeSpan.FromMilliseconds(250), stoppingToken);
-                while (batch.Count < BatchSize && reader.TryRead(out var line)) batch.Add(line);
+                while (batch.Count < BatchSize && Next(reader) is { } line) batch.Add(line);
                 await WriteAsync(batch, stoppingToken);
             }
         }
@@ -304,7 +343,7 @@ public sealed class LogCollector(
         {
         }
         // Gitberth stops: what's queued is written all the same.
-        while (reader.TryRead(out var line))
+        while (Next(reader) is { } line)
         {
             batch.Add(line);
             if (batch.Count >= BatchSize) await WriteAsync(batch, CancellationToken.None);
@@ -312,7 +351,7 @@ public sealed class LogCollector(
         await WriteAsync(batch, CancellationToken.None);
     }
 
-    private async Task WriteAsync(List<PendingLine> batch, CancellationToken ct)
+    internal async Task WriteAsync(List<PendingLine> batch, CancellationToken ct)
     {
         foreach (var key in _lost.Keys.ToList())
             if (_lost.TryRemove(key, out var lost))
@@ -325,6 +364,10 @@ public sealed class LogCollector(
             if (_writeFailing) logger.LogInformation("Keeping logs works again");
             _writeFailing = false;
             Problem = null;
+            // The size is held from here too, not only every 10 minutes: a flood can't take more than a little past it.
+            long written = 0;
+            foreach (var line in batch) written += Encoding.UTF8.GetByteCount(line.Text);
+            if (Interlocked.Add(ref _writtenSinceTrim, written) >= (long)(settings.MaxBytes * TrimAfterShare)) TrimSoon();
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -362,6 +405,30 @@ public sealed class LogCollector(
         }
     }
 
+    // A trim in the background, as the writer asks for one: one at a time, and none while Gitberth stops.
+    private void TrimSoon()
+    {
+        if (_stopping.IsCancellationRequested || Interlocked.Exchange(ref _trimStarted, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await TrimNowAsync(_stopping);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Trimming the logs failed; it's tried again in a while");
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                Volatile.Write(ref _trimStarted, 0);
+            }
+        }, CancellationToken.None);
+    }
+
     /// <summary>
     /// Trims the store now, oldest lines first: past Settings › Logs' days, then past its size, which counts for less while
     /// Docker's disk is getting low (three quarters) or almost full (half).
@@ -371,6 +438,8 @@ public sealed class LogCollector(
         await _trimGate.WaitAsync(ct);
         try
         {
+            // What's written from here on counts toward the next one.
+            Interlocked.Exchange(ref _writtenSinceTrim, 0);
             var cap = settings.MaxBytes;
             if (images?.Disk() is { Known: true } disk) cap = disk.TooLow ? cap / 2 : disk.Low ? cap / 4 * 3 : cap;
             var result = await store.TrimAsync(DateTime.UtcNow - TimeSpan.FromDays(settings.KeepDays), cap, ct);
@@ -451,8 +520,12 @@ public sealed class LogCollector(
         public DateTime Last;
         public long Second;
         public int InSecond;
+        public long BytesInSecond;
         public long Skipped;
         public DateTime SkippedAt;
+
+        /// <summary>The lines skipped since the last marker went over <see cref="BytesPerSecond"/> first, not over <see cref="LinesPerSecond"/>.</summary>
+        public bool SkippedForBytes;
 
         public void Stop()
         {

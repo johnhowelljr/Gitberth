@@ -120,7 +120,12 @@ public sealed class GiteaApi(IHttpClientFactory httpFactory, GitHostStore hosts)
 
     // ---- Pull requests ----
 
-    /// <summary>The repo's open pull requests, for its apps' previews: one whose head is in another repo is from a fork.</summary>
+    /// <summary>
+    /// The repo's open pull requests, for its apps' previews. One counts as from this repo only when its head is one of the
+    /// repo's branches; any other is someone else's code, as a fork's is. A pull request pushed for review (AGit:
+    /// <c>git push origin HEAD:refs/for/main/topic</c>) needs only read access and no fork: its head is the repo itself,
+    /// but with no branch (an empty label, and refs/pull/&lt;n&gt;/head as its ref).
+    /// </summary>
     /// <exception cref="GiteaApiException">The instance couldn't be reached, or said no.</exception>
     public async Task<List<PullRequestInfo>> ListOpenPullsAsync(GiteaRepoRef repo, CancellationToken ct = default)
     {
@@ -132,8 +137,11 @@ public sealed class GiteaApi(IHttpClientFactory httpFactory, GitHostStore hosts)
             var head = Obj(p, "head");
             var headRepo = Obj(head, "repo");
             var baseRepo = Obj(Obj(p, "base"), "repo");
-            var fromFork = headRepo is null || baseRepo is null || Long(headRepo.Value, "id") != Long(baseRepo.Value, "id");
-            all.Add(new PullRequestInfo((int)number, Str(p, "title") ?? "", head is { } h ? Str(h, "ref") ?? "" : "", head is { } hs ? Str(hs, "sha") ?? "" : "", fromFork,
+            var headRef = head is { } h ? Str(h, "ref") ?? "" : "";
+            var label = head is { } hl ? Str(hl, "label") : null;
+            var fromFork = headRepo is null || baseRepo is null || Long(headRepo.Value, "id") != Long(baseRepo.Value, "id")
+                || label is not { Length: > 0 } || headRef.StartsWith("refs/", StringComparison.Ordinal);
+            all.Add(new PullRequestInfo((int)number, Str(p, "title") ?? "", headRef, head is { } hs ? Str(hs, "sha") ?? "" : "", fromFork,
                 Str(p, "html_url")));
         }
         return all;

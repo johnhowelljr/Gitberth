@@ -148,6 +148,10 @@ public sealed class PreviewService(
         // Bitbucket shortens a pull request's commit, and has no refs of its own for one: its head is its branch's tip here.
         if (open is not null && RepoRef.HostOf(owner) == GitHost.Bitbucket)
             open = [.. open.Select(p => remote.Branches.FirstOrDefault(b => b.Name == p.HeadRef) is { } branch ? p with { HeadSha = branch.Sha } : p)];
+        // A Forgejo or Gitea pull request is from this repo only when its head is one of the repo's branches: one pushed for
+        // review (AGit) needs only read access, so it's previewed only as a fork's is, when the app allows forks.
+        if (open is not null && RepoRef.HostOf(owner) == GitHost.Gitea)
+            open = [.. open.Select(p => !p.FromFork && !remote.Branches.Any(b => b.Name == p.HeadRef) ? p with { FromFork = true } : p)];
         var trigger = poked ? DeployTrigger.Webhook : DeployTrigger.Poll;
         foreach (var parent in parents)
         {

@@ -103,8 +103,9 @@ logs.keep-days:
 logs.max-gb:
   title: At most
   text: >-
-    The most room the kept logs may take. Past it, the oldest lines go until they take a little less. While Docker's
-    disk is getting low, Gitberth keeps them to three quarters of it, and to half when it's almost full.
+    The most room the kept logs may take. Past it, the oldest lines go until they take a little less, checked every 10
+    minutes and each time new lines come to 5% of it. While Docker's disk is getting low, Gitberth keeps them to three
+    quarters of it, and to half when it's almost full.
   default: 2 GB
   more: guides/logs#how-long-and-how-much
 
@@ -226,13 +227,14 @@ logs.destination.password:
   title: Password
   text: >-
     The password or access token for that user, kept encrypted. Never shown again: leave it empty to keep the saved one.
+    Change the URL, and enter it again.
   more: guides/logs#loki
 
 logs.destination.token:
   title: Bearer token
   text: >-
     Sent as Authorization: Bearer with each batch, and kept encrypted. Never shown again: leave it empty to keep the
-    saved one.
+    saved one. Change the URL, and enter it again.
   more: guides/logs#any-url
 
 logs.destination.host:

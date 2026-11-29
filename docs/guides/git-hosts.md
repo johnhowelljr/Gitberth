@@ -30,6 +30,8 @@ in the [audit log](audit-log.md), without the secret.
 The list says which one it is (**Forgejo 9.0.3** or **Gitea 1.22.3**, as the instance's version answer says), and
 whose the token is. Add as many instances as you like.
 
+A saved token only goes to the address it was saved for. When you change an instance's address, enter its token again.
+
 ### Bitbucket
 
 1. **User name or email**: your Atlassian account's email for an **API token**, or your Bitbucket user name for an **app
@@ -55,9 +57,9 @@ repository as a **deploy key** (read access is enough), or to the account Gitber
 encrypted in Gitberth and is never shown. **Make a new key** replaces it: the old one stops working.
 
 The first time Gitberth connects to the server, it **pins** the server's host key, and from then on it refuses to
-connect when the server shows another key, so nobody can pretend to be your server. **Pinned host keys** shows each one
-with its fingerprint. When you change the server's key on purpose, **Forget** the old one: the next connection pins the
-new one.
+connect when the server shows another key, of the same type or another, so nobody can pretend to be your server. A server
+on two ports has a key pinned for each. **Pinned host keys** shows each one with its fingerprint. When you change the
+server's key on purpose, **Forget** the old one: the next connection pins the new one.
 
 ## Test a host
 
@@ -99,6 +101,11 @@ When a host has a token, **Browse** next to **Check** lists the repositories it 
 | [Build filters](deploys-and-rollbacks.md#skip-commits-that-dont-need-a-deploy) | Yes, comparing the commits with git | Yes | Yes |
 | Repository variables | No: set them on the app's Environment tab | No | No |
 | Vercel's `VERCEL_GIT_PROVIDER` | `forgejo` or `gitea` | `bitbucket` | `git` |
+
+On Forgejo and Gitea, anyone who can read a repository can open a pull request without a fork, by pushing for review
+(`git push origin HEAD:refs/for/main/my-topic`). Gitberth counts a pull request as the repository's own only when it
+comes from one of the repository's branches. Any other is previewed as a fork's is: only when the app allows forks, and
+then without the app's added capabilities, security options and GPUs.
 
 Bitbucket doesn't serve a fork's commits from the repository a pull request is for, so a pull request from a fork gets
 no preview there. Its previews fetch the pull request's branch, since Bitbucket keeps no ref of its own for it.

@@ -73,8 +73,9 @@
                  Disabled="@(busy || Logs.Drains.Count >= LogSettings.MaxDrains)" Tip="logs.destination.add">Add a destination</Btn>
         </div>
         <p class="gb-help">
-            Lines go in batches, about once a second. While a destination doesn't answer, its newest @LogShipper.MaxQueue.ToString("N0", CultureInfo.InvariantCulture) lines wait
-            and Gitberth tries again, less often each time; after 10 minutes it tells you (Settings › Notifications), and again once it works.
+            Lines go in batches, about once a second. While a destination doesn't answer, its newest @LogShipper.MaxQueue.ToString("N0", CultureInfo.InvariantCulture) lines
+            (@(LogShipper.MaxQueueBytes / (1024 * 1024)) MB at most) wait and Gitberth tries again, less often each time; after 10 minutes it tells you
+            (Settings › Notifications), and again once it works.
         </p>
     </div>
 </section>

@@ -95,8 +95,9 @@ public sealed class GitClient(GitberthOptions options, SettingsService settings,
     /// <param name="WatchKey">The token watch's key for the token (gitlab, githost:&lt;id&gt;); null when nothing watches it (a plain Git server's password).</param>
     /// <param name="Host">The host that has the credentials, when it's in Settings › Git hosts.</param>
     /// <param name="SshKey">The private half of Gitberth's SSH key pair for the host, for a repo over ssh.</param>
+    /// <param name="KnownHost">Over ssh, the server as known_hosts names it: git.example.com, or [git.example.com]:2222.</param>
     private sealed record Remote(string Url, string? HeaderKey, string? HeaderValue, string? Instance, string Repo = "", string? TokenHash = null,
-        string? WatchKey = null, GitHostRecord? Host = null, string? SshKey = null, bool Ssh = false);
+        string? WatchKey = null, GitHostRecord? Host = null, string? SshKey = null, bool Ssh = false, string? KnownHost = null);
 
     // A GitHub repo: github.com, with the GitHub token. A GitLab project: on Settings' GitLab, with its token, as GitLab
     // takes it over HTTPS (user oauth2, the token as the password). The rest: the host's credentials in Settings › Git hosts.
@@ -137,7 +138,8 @@ public sealed class GitClient(GitberthOptions options, SettingsService settings,
                 var host = hosts is null ? null : await hosts.PlainAsync(plain.Server, ct);
                 if (plain.Ssh)
                     return new Remote(plain.Url, null, null, plain.Server, repo.FullName, Host: host,
-                        SshKey: host is null ? null : await hosts!.SshKeyAsync(host.Id, ct), Ssh: true);
+                        SshKey: host is null ? null : await hosts!.SshKeyAsync(host.Id, ct), Ssh: true,
+                        KnownHost: plain.SshPort is int port ? $"[{plain.Server}]:{port.ToString(CultureInfo.InvariantCulture)}" : plain.Server);
                 var secret = host is { HasSecret: true } ? await hosts!.SecretAsync(host.Id, ct) : null;
                 if (string.IsNullOrEmpty(secret) || !Uri.TryCreate(plain.Url, UriKind.Absolute, out var url))
                     return new Remote(plain.Url, null, null, plain.Server, repo.FullName, Host: host);
@@ -383,8 +385,8 @@ public sealed class GitClient(GitberthOptions options, SettingsService settings,
     /// <summary>
     /// What ssh needs for a repo over ssh, in a folder of its own (removed after the command): Gitberth's private key for the
     /// server (only the owner can read it), and the server's host keys pinned so far as known_hosts. ssh takes a host's key
-    /// the first time (accept-new) and refuses one that isn't the pinned key from then on. No agent, no other key, no
-    /// prompt, no config file of the host's.
+    /// the first time (accept-new); once one is pinned for that server and port, it takes only that one (yes), so a key of
+    /// another type is refused too, never pinned as a new one. No agent, no other key, no prompt, no config file of the host's.
     /// </summary>
     private string SshSetup(Remote remote, Dictionary<string, string> env)
     {
@@ -392,9 +394,11 @@ public sealed class GitClient(GitberthOptions options, SettingsService settings,
         Directory.CreateDirectory(dir);
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var known = Path.Combine(dir, "known_hosts");
-        File.WriteAllText(known, string.Join('\n', remote.Host?.HostKeys ?? []) + "\n");
+        var keys = remote.Host?.HostKeys ?? [];
+        File.WriteAllText(known, string.Join('\n', keys) + "\n");
+        var pinned = remote.KnownHost is { } name && keys.Any(k => SshKeys.HostOf(k).Split(',').Contains(name, StringComparer.Ordinal));
         var command = new StringBuilder("ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=20")
-            .Append(" -o StrictHostKeyChecking=accept-new -o HashKnownHosts=no -o UpdateHostKeys=no")
+            .Append(pinned ? " -o StrictHostKeyChecking=yes" : " -o StrictHostKeyChecking=accept-new").Append(" -o HashKnownHosts=no -o UpdateHostKeys=no")
             .Append(" -o UserKnownHostsFile=").Append(ShellQuote(known));
         if (remote.SshKey is { } key)
         {

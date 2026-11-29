@@ -18,7 +18,11 @@ public readonly record struct RawLine(LogStreamKind Stream, DateTime Time, strin
 public sealed record LogSource(string Key, string App, string Container);
 
 /// <summary>A line on its way to the store and to the destinations.</summary>
-public sealed record PendingLine(LogSource Source, string ContainerId, DateTime Time, LogStreamKind Stream, string Text);
+public sealed record PendingLine(LogSource Source, string ContainerId, DateTime Time, LogStreamKind Stream, string Text)
+{
+    /// <summary>About what it takes in memory while it waits in a queue: its text, two bytes a character, and the rest of it.</summary>
+    public long Memory => 2L * Text.Length + 96;
+}
 
 /// <summary>A kept line as the History shows it.</summary>
 public sealed record HistoryLine(long Id, DateTime Time, LogStreamKind Stream, string Text);

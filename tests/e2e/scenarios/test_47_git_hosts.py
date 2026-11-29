@@ -11,7 +11,8 @@ stand-in's git.e2e.test (smart HTTP, a user and password).
   through the webhook Gitberth added there (signed with a secret of its own for each host, through Cloudflare and the
   tunnel's /hooks/gitea/<id> and /hooks/bitbucket routes), with the watcher looking only once a minute.
 - A Forgejo pull request gets a preview built from refs/pull/<n>/head, Gitberth's one comment on it says Ready, and its
-  commit has Gitberth's statuses.
+  commit has Gitberth's statuses. One pushed for review (AGit: refs/for/main/<topic>, no fork and no branch) is someone
+  else's code: it gets no preview while forks are off (security review 1).
 
 Left to the unit tests (GitHostTests): every URL form, the SSH key pair and the pinned host key, refusals' words, the
 webhook endpoints' 401/429/204, Bitbucket's build statuses and webhook UUIDs.
@@ -84,6 +85,21 @@ class Forgejo:
 
     def branch_sha(self, name, branch="main"):
         return self.api("GET", f"repos/{ADMIN}/{name}/branches/{branch}")["commit"]["id"]
+
+    def push_for_review(self, name, topic, message):
+        """A pull request pushed for review (AGit: git push origin HEAD:refs/for/main/<topic>), which anyone who can read
+        the repo can open, without a fork or a branch: one commit, made with git inside Forgejo's container (the token goes
+        on stdin, never on a command line). Returns the pull request as the API lists it."""
+        script = ('set -e; read -r t; d=$(mktemp -d); cd "$d"; '
+                  f'git clone -q "http://{ADMIN}:$t@localhost:3000/{ADMIN}/{name}.git" r; cd r; '
+                  f'echo "{message}" > review.txt; git add review.txt; '
+                  f'git -c user.name=e2e -c user.email=e2e@example.com commit -q -m "{message}"; '
+                  f'git push -q origin "HEAD:refs/for/main/{topic}"; cd /; rm -rf "$d"')
+        docker("exec", "-i", FORGEJO, "sh", "-c", script, input=self.token + "\n", timeout=60)
+        pulls = self.api("GET", f"repos/{ADMIN}/{name}/pulls?state=open")
+        made = next((p for p in pulls if p["title"] == message), None)
+        assert made, f"Forgejo made no pull request of the push for review: {[p['title'] for p in pulls]}"
+        return made
 
 
 def template_files():
@@ -313,9 +329,15 @@ def test_a_forgejo_pull_request_gets_a_preview_with_its_comment_and_statuses(wor
     fj, name = w.fj, w.fj_name
     said = gitberth.set_previews(page, fj, mode="Pull requests")
     assert said.startswith("Saved"), said
+    # A pull request pushed for review: Forgejo gives its head as the repo itself, with no branch. It's someone else's
+    # code, so with forks off (the default) it gets no preview.
+    review = w.forgejo.push_for_review(name, "review-topic", "Pushed for review")
+    assert (review["head"]["label"], review["head"]["ref"], review["head"]["repo"]["id"]) == ("", f"refs/pull/{review['number']}/head", review["base"]["repo"]["id"]), review["head"]
     head = w.forgejo.change(name, {"feature.txt": "a feature"}, "A feature", branch="main", new_branch="feature")
     pull = w.forgejo.api("POST", f"repos/{ADMIN}/{name}/pulls", {"head": "feature", "base": "main", "title": "A feature"})
     preview = gitberth.wait_preview(fj.id, pr=pull["number"], timeout=180)
+    # The list of pull requests this preview came from had the one pushed for review in it too.
+    assert gitberth.preview(fj.id, pr=review["number"]) is None, gitberth.db.previews(fj.id)
     built = wait_deploy_of(gitberth, preview["Id"], head, 0, timeout=300)
     assert built["CommitSha"] == head
     # Gitberth's one comment on the pull request says the preview is ready; the commit has its statuses.

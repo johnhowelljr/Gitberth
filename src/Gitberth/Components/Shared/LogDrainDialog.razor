@@ -52,7 +52,7 @@
                             <Field Label="User name" For="dr-user" Tip="logs.destination.user">
                                 <input id="dr-user" class="gb-input gb-input--mono" @bind="user" @bind:event="oninput" spellcheck="false" autocomplete="off" />
                             </Field>
-                            <Field Label="Password" For="dr-pass" Tip="logs.destination.password" Help="@(HasSaved(Current?.Password) ? "Leave empty to keep the saved one." : null)">
+                            <Field Label="Password" For="dr-pass" Tip="logs.destination.password" Help="@(HasSaved(Current?.Password) ? "Leave empty to keep the saved one, while the URL stays the same." : null)">
                                 <input id="dr-pass" type="password" class="gb-input" placeholder="@(HasSaved(Current?.Password) ? "••••••••" : null)" @bind="password" @bind:event="oninput" autocomplete="new-password" />
                             </Field>
                         </div>
@@ -61,7 +61,7 @@
                 @if (kind == DrainKind.Http || auth == DrainAuth.Bearer)
                 {
                     <Field Label="Bearer token" For="dr-token" Tip="logs.destination.token"
-                           Help="@(HasSaved(Current?.Token) ? "Leave empty to keep the saved one." : kind == DrainKind.Http ? "Sent as Authorization: Bearer …. Optional." : "Sent as Authorization: Bearer ….")">
+                           Help="@(HasSaved(Current?.Token) ? "Leave empty to keep the saved one, while the URL stays the same." : kind == DrainKind.Http ? "Sent as Authorization: Bearer …. Optional." : "Sent as Authorization: Bearer ….")">
                         <input id="dr-token" type="password" class="gb-input gb-input--mono" placeholder="@(HasSaved(Current?.Token) ? "••••••••" : null)" @bind="token" @bind:event="oninput" autocomplete="new-password" />
                     </Field>
                 }
@@ -208,6 +208,14 @@
     {
         var saved = Current;
         var picked = all ? [] : (apps ?? []).Where(a => chosen.Contains(a.Title)).ToList();
+        // A saved password or token only ever goes to the URL it was saved for: with a new URL, it's entered again.
+        var keep = saved is null || DrainText.SameUrl(saved, kind, url);
+        if (!keep && password.Length == 0 && token.Trim().Length == 0
+            && ((kind == DrainKind.Loki && auth == DrainAuth.Basic && HasSaved(saved!.Password)) || ((kind == DrainKind.Http || auth == DrainAuth.Bearer) && HasSaved(saved!.Token))))
+        {
+            error = "The URL changed, so enter the password or token again: Gitberth never sends the saved one to another URL.";
+            return;
+        }
         var drain = new LogDrain
         {
             Id = saved?.Id ?? LogDrain.NewId(),
@@ -220,8 +228,8 @@
             Auth = kind == DrainKind.Http ? DrainAuth.None : auth,
             User = user,
             // Taking the user name away takes the saved password with it.
-            Password = password.Length > 0 ? password : string.IsNullOrWhiteSpace(user) ? null : saved?.Password,
-            Token = token.Trim().Length > 0 ? token : saved?.Token,
+            Password = password.Length > 0 ? password : string.IsNullOrWhiteSpace(user) || !keep ? null : saved?.Password,
+            Token = token.Trim().Length > 0 ? token : keep ? saved?.Token : null,
             AllApps = all,
             Apps = picked,
         };

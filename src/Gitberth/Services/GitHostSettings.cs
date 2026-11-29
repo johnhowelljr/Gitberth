@@ -49,6 +49,9 @@ public sealed class GitHostSettings(GitHostStore store, GiteaApi gitea, Bitbucke
         if (all.FirstOrDefault(h => h.Kind == GitHostKind.Gitea && h.Id != id && string.Equals(h.Address, instance, StringComparison.OrdinalIgnoreCase)) is { } other)
             return new GitHostSave(false, $"{other.Title} is in the list already.");
         var secret = string.IsNullOrWhiteSpace(token) ? null : token.Trim();
+        // A saved token only ever goes to the address it was saved for, so a mistyped new address never gets it.
+        if (secret is null && before is { HasSecret: true } && !string.Equals(before.Address, instance, StringComparison.OrdinalIgnoreCase))
+            return new GitHostSave(false, "The address changed, so enter the token again: Gitberth never sends the saved one to another address.");
         var check = await gitea.CheckAsync(instance, secret ?? (before is { HasSecret: true } ? await store.SecretAsync(before.Id, ct) : null), ct);
         if (!check.Reached) return new GitHostSave(false, check.Warning ?? $"{GitHostRecord.AuthorityOf(instance)} didn't answer like Forgejo or Gitea.");
         if (secret is not null && check.Valid == false)
