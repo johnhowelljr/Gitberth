@@ -105,7 +105,8 @@ public sealed class SystemReadTools(AgentContext ctx, AppCatalog catalog, Docker
                 app = view.Summary.Title,
                 problem = overview.Problem,
                 protection_problem = overview.ProtectionProblem,
-                vercel_rules_on_domains = overview.EdgeRules ? true : (bool?)null,
+                vercel_rules_on_domains = overview.EdgeRules && overview.EdgeRefused is null ? true : (bool?)null,
+                vercel_rules_refused = overview.EdgeRefused,
                 domains = overview.Domains.Select(d => new
                 {
                     hostname = d.Hostname, working = d.Working, summary = d.Summary, warning = d.Warning,

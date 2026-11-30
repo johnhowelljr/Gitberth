@@ -19,8 +19,6 @@ public sealed partial class DeployPipeline
             log.Step($"Routing from {file}: {rules.Summary}. It applies on the app's domains, through Gitberth's edge. The LAN port is the app itself.");
         foreach (var skipped in rules.Skipped) log.Line(skipped);
         if (!rules.Any) return null;
-        if (rules.CleanUrls)
-            log.Line("Skipped: cleanUrls serving /page from page.html: the app's own server answers its addresses. Gitberth's edge still redirects /page.html to /page.");
         if (json.Length > VercelRouting.MaxLabelChars)
         {
             log.Line($"Skipped: {file}'s routing: it's longer than {VercelRouting.MaxLabelChars / 1024} KB, more than an image's label can carry.");

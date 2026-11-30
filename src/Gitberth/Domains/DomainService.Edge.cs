@@ -21,6 +21,12 @@ public sealed partial class DomainService
     // The last sync couldn't get the edge running (its image couldn't be pulled, say): the retry every 15 minutes syncs
     // again (RetryRemovalsAsync). An app's rules nginx refuses aren't tried again: they wait for a new deploy.
     private volatile bool _edgeBehind;
+    // The apps whose vercel.json rules nginx refused at the last sync, with nginx's words: their domains go straight to
+    // them, without the rules, while every other app keeps its own. The Domains card says so.
+    private volatile IReadOnlyDictionary<int, string> _edgeRefused = new Dictionary<int, string>();
+
+    /// <summary>Why nginx refused the app's vercel.json rules at the last sync (so its domains go straight to it), or null.</summary>
+    public string? EdgeRefused(int appId) => _edgeRefused.GetValueOrDefault(appId);
 
     /// <summary>The other name of a domain for its www redirect: example.com for www.example.com, www.example.com for example.com.</summary>
     public static string TwinOf(string hostname) => hostname.StartsWith("www.", StringComparison.Ordinal) ? hostname[4..] : "www." + hostname;
@@ -33,7 +39,7 @@ public sealed partial class DomainService
     /// <param name="Service">Where cloudflared reaches the edge; null when it doesn't run (nothing needs it, or it failed).</param>
     /// <param name="Apps">The apps whose domains go through it: their rules apply there.</param>
     /// <param name="Twins">The domains whose other name it answers with a redirect.</param>
-    private sealed record EdgePlan(string? Service, IReadOnlySet<int> Apps, IReadOnlyList<CustomDomain> Twins, bool Wanted)
+    internal sealed record EdgePlan(string? Service, IReadOnlySet<int> Apps, IReadOnlyList<CustomDomain> Twins, bool Wanted)
     {
         public static EdgePlan None { get; } = new(null, new HashSet<int>(), [], false);
     }
@@ -44,38 +50,70 @@ public sealed partial class DomainService
     /// configuration now, before the tunnel sends anyone to it. When it can't run, the apps' domains go straight to them
     /// (without their rules) and the other names aren't routed; a note says so.
     /// </summary>
-    private async Task<EdgePlan> PlanEdgeAsync(List<AppDefinition> apps, IReadOnlyDictionary<int, (string Service, string Container)> picked, TunnelInfo tunnel,
+    internal async Task<EdgePlan> PlanEdgeAsync(List<AppDefinition> apps, IReadOnlyDictionary<int, (string Service, string Container)> picked, TunnelInfo tunnel,
         List<DomainNote> notes, CancellationToken ct)
     {
         _edgeBehind = false;
+        var refusedBefore = _edgeRefused;
+        _edgeRefused = new Dictionary<int, string>();
         if (edge is null) return EdgePlan.None;
         var served = apps.Where(a => a.Domains.Count > 0 && PortRules.WebOf(a.Ports) is not null).ToList();
         if (served.Count == 0) return EdgePlan.None;
         string ContainerOf(AppDefinition app) => picked.TryGetValue(app.Id, out var p) ? p.Container : app.ContainerName;
         var labels = await RoutesLabelsAsync(served.Select(ContainerOf).Distinct(StringComparer.Ordinal).ToList(), ct);
-        var sites = new List<EdgeSite>();
-        var edgeApps = new HashSet<int>();
+        var appSites = new Dictionary<int, List<EdgeSite>>();
         foreach (var app in served)
         {
             if (!labels.TryGetValue(ContainerOf(app), out var json) || VercelRouting.Parse(json) is not { Any: true } rules) continue;
             var upstream = $"http://{ContainerOf(app)}:{PortRules.WebOf(app.Ports)!.ContainerPort}";
-            foreach (var d in app.Domains) sites.Add(new EdgeSite(d.Hostname, null, upstream, rules));
-            edgeApps.Add(app.Id);
+            appSites[app.Id] = app.Domains.Select(d => new EdgeSite(d.Hostname, null, upstream, rules)).ToList();
         }
+        var edgeApps = appSites.Keys.ToHashSet();
         var twins = served.SelectMany(a => a.Domains).Where(d => d.RedirectTwin).ToList();
         var twinSites = twins.Select(d => new EdgeSite(TwinOf(d.Hostname), d.Hostname)).ToList();
-        sites.AddRange(twinSites);
+        var sites = appSites.Values.SelectMany(s => s).Concat(twinSites).ToList();
         if (sites.Count == 0) return EdgePlan.None;
 
         var (port, error) = await edge.ApplyAsync(NginxRouting.EdgeConfig(sites), ct);
-        if (error is not null && edgeApps.Count > 0 && twinSites.Count > 0 && port is not null)
+        if (error is not null && error.StartsWith(EdgeService.Refused, StringComparison.Ordinal) && edgeApps.Count > 0 && port is not null)
         {
-            // nginx refused an app's rules: the redirects still work without them.
-            var (_, again) = await edge.ApplyAsync(NginxRouting.EdgeConfig(twinSites), ct);
-            if (again is null)
+            // nginx refused the file: each app's rules are checked on their own, and only the ones nginx refuses are left
+            // out. Every other app keeps its rules, and the www redirects stay.
+            var ids = edgeApps.Order().ToList();
+            var verdicts = await edge.CheckAsync(ids.Select(id => NginxRouting.EdgeConfig(appSites[id])).ToList(), ct);
+            var refused = new Dictionary<int, string>();
+            for (var n = 0; verdicts is not null && n < ids.Count; n++)
+                if (verdicts[n] is { } why) refused[ids[n]] = why;
+            if (refused.Count > 0)
             {
-                notes.Add(new DomainNote(null, EdgeRulesNote(apps, edgeApps, error), Problem: true));
-                return Wanted(EdgeService.ServiceFor(tunnel, port), new HashSet<int>(), twins, tunnel, notes);
+                var kept = appSites.Where(s => !refused.ContainsKey(s.Key)).SelectMany(s => s.Value).Concat(twinSites).ToList();
+                var (_, again) = kept.Count == 0 ? (port, (string?)null) : await edge.ApplyAsync(NginxRouting.EdgeConfig(kept), ct);
+                if (again is null)
+                {
+                    edgeApps.ExceptWith(refused.Keys);
+                    _edgeRefused = refused;
+                    foreach (var (id, why) in refused)
+                    {
+                        var app = apps.First(a => a.Id == id);
+                        // The app's own note: its deploy log, its Domains card and Gitberth's log say it, the other apps' don't.
+                        notes.Add(new DomainNote(MainOf(app.Domains), RefusedNote(app, why), Problem: true));
+                        if (refusedBefore.GetValueOrDefault(id) != why)
+                            logger.LogWarning("nginx refused the vercel.json rules of {App}: {Why} Its domains go straight to it, without them; the other apps keep theirs", app.Name, why);
+                    }
+                    // Nothing else needs the edge: it goes, as when no app has rules.
+                    if (kept.Count == 0) return EdgePlan.None;
+                    return Wanted(EdgeService.ServiceFor(tunnel, port), edgeApps, twins, tunnel, notes);
+                }
+            }
+            // Each app's rules on their own are fine, or the check couldn't run: the redirects still work without them.
+            if (twinSites.Count > 0)
+            {
+                var (_, again) = await edge.ApplyAsync(NginxRouting.EdgeConfig(twinSites), ct);
+                if (again is null)
+                {
+                    notes.Add(new DomainNote(null, EdgeRulesNote(apps, edgeApps, error), Problem: true));
+                    return Wanted(EdgeService.ServiceFor(tunnel, port), new HashSet<int>(), twins, tunnel, notes);
+                }
             }
         }
         if (error is not null)
@@ -100,6 +138,11 @@ public sealed partial class DomainService
 
     private static string EdgeRulesNote(List<AppDefinition> apps, HashSet<int> edgeApps, string error) =>
         $"vercel.json's rules don't apply on the domains of {string.Join(", ", apps.Where(a => edgeApps.Contains(a.Id)).Select(a => a.Name))}: {error} Their domains go straight to the apps meanwhile.";
+
+    /// <summary>What an app's deploy log and Domains card say when nginx refuses its rules: nginx's words, and what happens now.</summary>
+    internal static string RefusedNote(AppDefinition app, string why) =>
+        $"nginx refused the routing rules in {app.Name}'s vercel.json: {why} Gitberth's edge leaves them out, so its domains go straight to the app, "
+        + "without them, until a deploy brings rules nginx takes. The other apps keep theirs.";
 
     /// <summary>
     /// The routing label of each container's image (vercel.json's routing, as JSON), by container name, from one docker
@@ -208,6 +251,8 @@ public sealed partial class DomainService
                 if (on)
                 {
                     if (await TwinTakenAsync(db, twin, hostname, ct) is { } taken) return (taken, SyncReport.Nothing);
+                    // Offered on a zone's apex and its www name, as the Domains card offers it.
+                    if (await NoTwinAsync(hostname, ct) is { } none) return (none, SyncReport.Nothing);
                     // Still on its way out from before: its old route is this redirect's to replace.
                     if (await db.DomainRemovals.FindAsync([twin], ct) is { } removal)
                     {
@@ -231,6 +276,26 @@ public sealed partial class DomainService
         finally
         {
             _gate.Release();
+        }
+    }
+
+    // Why a domain has no other name to redirect: it isn't its zone's apex or www name (or the zone can't be read). Null
+    // when it has one.
+    private async Task<string?> NoTwinAsync(string hostname, CancellationToken ct)
+    {
+        if (await settings.GetSecretAsync(SettingKeys.CloudflareToken, ct) is not { } token) return "Gitberth has no Cloudflare token. Add one in Settings.";
+        var (tunnel, problem) = await ResolveTunnelAsync(connect: false, ct);
+        if (tunnel is null) return problem ?? "Gitberth can't find the tunnel on this host.";
+        try
+        {
+            var zone = await ZoneAsync(token, tunnel, hostname, [], ct);
+            if (zone is null) return $"Gitberth's token can't see a Cloudflare zone for {hostname} in the tunnel's account.";
+            return OffersTwin(hostname, zone.Name) ? null
+                : $"{hostname} isn't {zone.Name} or www.{zone.Name}, so it has no other name to redirect: the redirect is for a zone's apex and its www name.";
+        }
+        catch (CloudflareApiException ex)
+        {
+            return ex.Message;
         }
     }
 

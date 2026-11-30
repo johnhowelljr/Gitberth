@@ -349,7 +349,9 @@ Type a domain such as `app.example.com` and click **Add domain** (or **Add domai
 A zone's apex (`example.com`) and its `www` name have a switch under them, **Redirect www.example.com here** (or
 **Redirect example.com here**): the other name answers with a `308` to this domain. It's off until you turn it on. See
 [www and the apex](../guides/domains.md#www-and-the-apex). An app whose `vercel.json` has routing and that runs its own
-server says that its rules apply on these domains, through Gitberth's edge.
+server (or a Compose app's web service) says that its rules apply on these domains, through Gitberth's edge. When nginx
+refuses them, the card shows **vercel.json's rules are left out** with nginx's words instead: see
+[When nginx refuses an app's rules](../guides/domains.md#when-nginx-refuses-an-apps-rules).
 
 #### Down page
 

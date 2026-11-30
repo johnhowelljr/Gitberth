@@ -591,6 +591,18 @@ Access: **Admin** · idempotent
 | `hostname` | string | yes | One of the app's domains. |
 | `on` | boolean | yes | true to protect it, false to open it to everyone again. |
 
+### `set_domain_redirect`
+
+Turns a domain's www redirect on or off, as the switch under it on the Domains card does: on, the domain's other name (www.example.com for example.com, or example.com for www.example.com) gets a DNS record and a tunnel route to Gitberth's edge, which answers 308 to the domain with the path and query kept. Off, that route goes, and the DNS record if Gitberth added it. For a zone's apex and its www name; the other name must be free.
+
+Access: **Admin** · idempotent
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
+| `hostname` | string | yes | One of the app's domains: the zone's apex (example.com) or its www name. |
+| `on` | boolean | yes | true to redirect the other name here, false to stop. |
+
 ### `list_shared_variables`
 
 Settings › Shared variables: each variable many apps use (its name, scope, value unless it's secret, whether it's for every app or the apps that picked it), and every app a change of them isn't live in yet, with what changed and how applying makes it live. Secret values are never returned.

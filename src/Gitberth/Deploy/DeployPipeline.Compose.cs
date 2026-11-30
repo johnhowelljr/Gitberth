@@ -138,6 +138,8 @@ public sealed partial class DeployPipeline
         var (resolved, error) = await Composer.ConfigAsync(app.ComposeProject, source.ComposePath, source.ProjectDir, source.ReleaseDir, sandbox: preview is not null, ct);
         if (resolved is null) throw new DeployException($"Compose couldn't read {source.Shown}: {error}");
         var target = await TargetAsync(app, dep, source, values, preview is not null);
+        // The repo's vercel.json routing goes on the web service's container: Gitberth's edge applies it on the app's domains.
+        if (app.Source != Apps.AppSource.Compose) target = target with { Routes = RoutesLabel(source.ReleaseDir, app.Subdirectory?.Trim().Trim('/') ?? "", log) };
         var plan = ComposeTransform.Apply(resolved, target);
         foreach (var note in plan.Notes) log.Line(note);
         if (plan.Problems.Count > 0) throw new DeployException(string.Join(" ", plan.Problems));

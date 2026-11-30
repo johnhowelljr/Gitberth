@@ -112,6 +112,9 @@ The switch is offered on a zone's apex and its `www` name. The other name can't 
 webhook or status page host. Turning it off (confirm with **Stop redirecting**) takes the other name's route out of the
 tunnel, and its DNS record if Gitberth added it. So does removing the domain or its app.
 
+An AI agent or a script with an Admin token does the same with `set_domain_redirect` (see
+[Tools for AI agents and the HTTP API](../reference/api.md#set_domain_redirect)), with the same checks.
+
 ## Redirects, rewrites and headers on domains
 
 An app's `vercel.json` can have `redirects`, `rewrites`, `headers`, `cleanUrls` and `trailingSlash` (see
@@ -123,6 +126,11 @@ serves the app:
 - **An app with its own server** (Node, Next.js, Nuxt, a Dockerfile, Railpack…) gets the rules on its domains, through
   [Gitberth's edge](#gitberths-edge). Its LAN port is the app itself, without them. The Domains card says so, and the
   line under each domain reads **Port 3000, through Gitberth's edge with vercel.json's rules**.
+- **A Compose app** from a repo or a folder gets them the same way, on its web service's domains.
+
+At the edge the app comes first, as Vercel's own files do: an address goes to the app as it is, and only when the app
+answers 404 there does the edge try what applies once nothing is at an address (`cleanUrls`' `page.html`, a rewrite, an
+older route's error page). With nothing to try, the app's own answer comes through untouched.
 
 The rules come with the image they were built with, so a rollback goes back to that version's rules too.
 
@@ -132,6 +140,19 @@ The edge is one small container, `gitberth-edge` (nginx), that Gitberth makes wh
 when none does. It's on the `gitberth` network, where it reaches each app by name, and it's published on `127.0.0.1`
 only, for cloudflared. Gitberth writes its configuration, checks it, and reloads it without dropping a request. It only
 ever answers the domains Gitberth sends it: any other name gets a 404, and it never serves Gitberth's own pages.
+
+### When nginx refuses an app's rules
+
+A rule can pass Gitberth's checks and still be one nginx won't take, such as a regular expression its PCRE2 can't
+compile. Then Gitberth checks each app's rules on their own and leaves out only the app whose rules nginx refuses:
+
+- Every other app keeps its rules, and every `www` redirect keeps working.
+- The refused app's domains go straight to the app, without its rules. They still work.
+- Its Domains card shows **vercel.json's rules are left out** with nginx's own words, and the line under each domain
+  reads **Port 3000, straight to the app: nginx refused its vercel.json rules**.
+- Its deploy log and Gitberth's log say the same.
+
+Fix the rule in `vercel.json` and deploy again: the rules apply as soon as nginx takes them.
 
 ## Protect a domain
 

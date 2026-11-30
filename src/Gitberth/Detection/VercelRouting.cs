@@ -6,8 +6,8 @@ using System.Text.RegularExpressions;
 
 namespace Gitberth.Detection;
 
-/// <summary>Where a has or missing item looks.</summary>
-public enum RouteField { Host, Header, Query, Cookie }
+/// <summary>Where a has or missing item looks. Method is the older routes' methods: the request's method.</summary>
+public enum RouteField { Host, Header, Query, Cookie, Method }
 
 /// <summary>A piece of a destination or a header value: text as written, or the value an nginx variable holds.</summary>
 /// <param name="Var">The variable (gb_r1_1, host, http_x_user): a part of the path a rule matched, or a condition's value. Null for text.</param>
@@ -17,7 +17,7 @@ public sealed record RoutePart(string Text, string? Var = null)
 }
 
 /// <summary>One has or missing item, ready for nginx.</summary>
-/// <param name="Key">The header (lower case), query or cookie name; null for the host.</param>
+/// <param name="Key">The header (lower case), query or cookie name; null for the host and the method.</param>
 /// <param name="Regex">The pattern the whole value must match, its named groups renamed after nginx variables; null: present is enough.</param>
 /// <param name="Capture">The variable a query or cookie value is read into (unique to the item), so a destination can use it.</param>
 public sealed record RouteCondition(RouteField Field, string? Key, string? Regex, string? Capture = null);
@@ -27,16 +27,46 @@ public sealed record RouteCondition(RouteField Field, string? Key, string? Regex
 /// <param name="Regex">The path regex, anchored, every group named after an nginx variable (gb_r1_1).</param>
 public sealed record RouteMatch(string Source, string Regex, IReadOnlyList<RouteCondition> Has, IReadOnlyList<RouteCondition> Missing);
 
-/// <summary>A redirect: the destination, and the status it answers with (301, 302, 303, 307 or 308).</summary>
-public sealed record RedirectRule(RouteMatch Match, IReadOnlyList<RoutePart> Destination, int Status);
+/// <summary>
+/// A redirect: the destination, and the status it answers with (301, 302, 303, 307 or 308). Without a destination, an
+/// answer with the status alone (the older routes' { "src": "/old", "status": 410 }).
+/// </summary>
+public sealed record RedirectRule(RouteMatch Match, IReadOnlyList<RoutePart> Destination, int Status)
+{
+    public bool StatusOnly => Destination.Count == 0;
+}
 
-/// <summary>A rewrite: to a path of the app, or, <paramref name="External"/>, to an absolute URL, which is proxied.</summary>
-public sealed record RewriteRule(RouteMatch Match, IReadOnlyList<RoutePart> Destination, bool External);
+/// <summary>
+/// What applies once the files (or, at the edge, the app) have nothing at the address: a rewrite to a path of the app, or,
+/// <paramref name="External"/>, to an absolute URL, which is proxied, answered with its own <paramref name="Status"/> when
+/// it has one (a rewrite's statusCode); or, from the older routes after handle "filesystem", a redirect
+/// (<paramref name="Redirect"/>) or an answer with a status alone (no destination).
+/// </summary>
+public sealed record RewriteRule(RouteMatch Match, IReadOnlyList<RoutePart> Destination, bool External, int? Status = null, bool Redirect = false)
+{
+    public bool StatusOnly => Destination.Count == 0;
+}
 
-/// <summary>Headers set on every response a source matches.</summary>
-public sealed record HeaderRule(RouteMatch Match, IReadOnlyList<RouteHeader> Headers);
+/// <summary>When a header rule's headers apply: on every answer, only on one that isn't an error (the older routes' handle "hit"), or only on an error (handle "error").</summary>
+public enum HeaderWhen { Always, Hit, Error }
+
+/// <summary>Headers set on every response a source matches (or, with <paramref name="When"/>, on its hits or its errors).</summary>
+public sealed record HeaderRule(RouteMatch Match, IReadOnlyList<RouteHeader> Headers, HeaderWhen When = HeaderWhen.Always);
 
 public sealed record RouteHeader(string Key, IReadOnlyList<RoutePart> Value);
+
+/// <summary>
+/// An error page, from the older routes' handle "error": when the answer at an address it matches is an error with
+/// <paramref name="Status"/> (with none: 404, 500, 502, 503 or 504), the destination, a path of the app's, is served in
+/// its place, with the error's status.
+/// </summary>
+public sealed record ErrorRule(RouteMatch Match, IReadOnlyList<RoutePart> Destination, int? Status)
+{
+    /// <summary>The errors a page without a status of its own is for.</summary>
+    public static readonly int[] EveryError = [404, 500, 502, 503, 504];
+
+    public IReadOnlyList<int> Statuses => Status is int s ? [s] : EveryError;
+}
 
 /// <summary>
 /// The routing in an app's vercel.json, with Vercel's meaning, ready for nginx (<see cref="NginxRouting"/>). Anything that
@@ -44,23 +74,31 @@ public sealed record RouteHeader(string Key, IReadOnlyList<RoutePart> Value);
 /// </summary>
 /// <param name="CleanUrls">cleanUrls: /about.html and /about/index.html redirect to /about, which serves about.html.</param>
 /// <param name="TrailingSlash">trailingSlash: true adds a slash to addresses without a file extension, false takes it off; null leaves both.</param>
+/// <param name="Errors">The older routes' error pages (handle "error"); null for none.</param>
 public sealed record RoutingRules(IReadOnlyList<RedirectRule> Redirects, IReadOnlyList<RewriteRule> Rewrites, IReadOnlyList<HeaderRule> Headers,
-    bool CleanUrls, bool? TrailingSlash, IReadOnlyList<string> Skipped)
+    bool CleanUrls, bool? TrailingSlash, IReadOnlyList<string> Skipped, IReadOnlyList<ErrorRule>? Errors = null)
 {
     public static RoutingRules None { get; } = new([], [], [], false, null, []);
 
+    public IReadOnlyList<ErrorRule> ErrorPages => Errors ?? [];
+
     /// <summary>Whether there's anything to apply.</summary>
-    public bool Any => Redirects.Count > 0 || Rewrites.Count > 0 || Headers.Count > 0 || CleanUrls || TrailingSlash is not null;
+    public bool Any => Redirects.Count > 0 || Rewrites.Count > 0 || Headers.Count > 0 || ErrorPages.Count > 0 || CleanUrls || TrailingSlash is not null;
 
     /// <summary>What the rules are, in a few words: "2 redirects, 1 rewrite, 3 header rules and clean URLs".</summary>
     public string Summary
     {
         get
         {
+            var redirects = Redirects.Count(r => !r.StatusOnly) + Rewrites.Count(r => r.Redirect);
+            var rewrites = Rewrites.Count(r => !r.Redirect && !r.StatusOnly);
+            var answers = Redirects.Count(r => r.StatusOnly) + Rewrites.Count(r => !r.Redirect && r.StatusOnly);
             var parts = new List<string>();
-            if (Redirects.Count > 0) parts.Add(Count(Redirects.Count, "redirect"));
-            if (Rewrites.Count > 0) parts.Add(Count(Rewrites.Count, "rewrite"));
+            if (redirects > 0) parts.Add(Count(redirects, "redirect"));
+            if (rewrites > 0) parts.Add(Count(rewrites, "rewrite"));
+            if (answers > 0) parts.Add(Count(answers, "status answer"));
             if (Headers.Count > 0) parts.Add(Count(Headers.Count, "header rule"));
+            if (ErrorPages.Count > 0) parts.Add(Count(ErrorPages.Count, "error page"));
             if (CleanUrls) parts.Add("clean URLs");
             if (TrailingSlash is bool slash) parts.Add(slash ? "trailing slashes added" : "trailing slashes taken off");
             return parts.Count <= 1 ? string.Concat(parts) : string.Join(", ", parts[..^1]) + " and " + parts[^1];
@@ -71,11 +109,13 @@ public sealed record RoutingRules(IReadOnlyList<RedirectRule> Redirects, IReadOn
 }
 
 /// <summary>
-/// Reads vercel.json's redirects, rewrites, headers, cleanUrls and trailingSlash (and the simple shapes of the older
-/// routes) the way Vercel does (@vercel/routing-utils): sources are path-to-regexp 6 patterns, strict and case-sensitive,
-/// with "/" as the only delimiter; has and missing look at the host, a header, a query value or a cookie; a redirect is
-/// 308 when permanent (the default) and 307 when not, unless statusCode says otherwise; a rewrite to an absolute URL is
-/// proxied; a rewrite whose destination path uses none of the source's named parts gets them in its query.
+/// Reads vercel.json's redirects, rewrites, headers, cleanUrls and trailingSlash (and the older routes) the way Vercel does
+/// (@vercel/routing-utils): sources are path-to-regexp 6 patterns, strict and case-sensitive, with "/" as the only
+/// delimiter; has and missing look at the host, a header, a query value or a cookie, and their value is a regex or an
+/// object of conditions (eq, neq, inc, ninc, pre, suf, re, gt, gte, lt, lte); a redirect is 308 when permanent (the
+/// default) and 307 when not, unless statusCode says otherwise; a rewrite to an absolute URL is proxied, and its own
+/// statusCode is the status it answers with; a rewrite whose destination path uses none of the source's named parts gets
+/// them in its query.
 /// </summary>
 public static partial class VercelRouting
 {
@@ -89,6 +129,12 @@ public static partial class VercelRouting
     internal static readonly string[] Keys = ["redirects", "rewrites", "headers", "cleanUrls", "trailingSlash", "routes"];
 
     private const int MaxConditions = 20;
+
+    /// <summary>The value object's conditions, as vercel.json names them.</summary>
+    private static readonly string[] ValueConditions = ["eq", "neq", "inc", "ninc", "pre", "suf", "re", "gt", "gte", "lt", "lte"];
+
+    /// <summary>The older routes' phases a handle starts. Before any, a route is in Vercel's first phase.</summary>
+    private static readonly string[] Phases = ["filesystem", "miss", "rewrite", "resource", "hit", "error"];
 
     /// <summary>
     /// The routing part of the vercel.json that configures the app in <paramref name="appDir"/> (its own, or the repo root's
@@ -131,7 +177,7 @@ public static partial class VercelRouting
         var redirects = new List<RedirectRule>();
         var rewrites = new List<RewriteRule>();
         var headers = new List<HeaderRule>();
-        var hasNew = Keys.Take(5).Any(k => root.TryGetProperty(k, out var v) && v.ValueKind != JsonValueKind.Null);
+        var errors = new List<ErrorRule>();
 
         foreach (var (entry, n) in Entries(root, "redirects", skipped))
         {
@@ -162,16 +208,30 @@ public static partial class VercelRouting
             else if (slash.ValueKind != JsonValueKind.Null) skipped.Add("Skipped: trailingSlash: it isn't true or false.");
         }
 
+        // Vercel takes routes next to the newer keys too: its routes come after theirs.
         if (root.TryGetProperty("routes", out var routes) && routes.ValueKind != JsonValueKind.Null)
         {
-            if (hasNew)
-                skipped.Add("Skipped: routes: Vercel refuses it next to redirects, rewrites, headers, cleanUrls or trailingSlash, so Gitberth uses those.");
-            else if (routes.ValueKind != JsonValueKind.Array)
-                skipped.Add("Skipped: routes: it isn't a list.");
-            else
-                LegacyRoutes(routes, redirects, rewrites, headers, skipped);
+            if (routes.ValueKind != JsonValueKind.Array) skipped.Add("Skipped: routes: it isn't a list.");
+            else LegacyRoutes(routes, redirects, rewrites, headers, errors, skipped);
         }
-        return new RoutingRules(redirects, rewrites, headers, cleanUrls, trailingSlash, skipped);
+        StatusesFit(rewrites, skipped);
+        return new RoutingRules(redirects, rewrites, headers, cleanUrls, trailingSlash, skipped, errors.Count == 0 ? null : errors);
+    }
+
+    /// <summary>The most different statuses rewrites may answer with in one vercel.json: nginx gives each a code of its own.</summary>
+    internal const int MaxStatuses = 39;
+
+    // A rewrite's own status takes one of nginx's inner codes (NginxRouting): past MaxStatuses different ones, the rest go.
+    private static void StatusesFit(List<RewriteRule> rewrites, List<string> skipped)
+    {
+        var statuses = new HashSet<int>();
+        for (var i = 0; i < rewrites.Count; i++)
+        {
+            if (rewrites[i] is not { Status: int s, Redirect: false, StatusOnly: false } r || statuses.Contains(s)) continue;
+            if (statuses.Count < MaxStatuses) { statuses.Add(s); continue; }
+            skipped.Add($"Skipped: the rewrite of {r.Match.Source}: Gitberth takes up to {MaxStatuses} different statusCodes, and this would be one more.");
+            rewrites.RemoveAt(i--);
+        }
     }
 
     private static IEnumerable<(JsonElement Entry, int Number)> Entries(JsonElement root, string key, List<string> skipped)
@@ -207,7 +267,7 @@ public static partial class VercelRouting
         }
         else if (e.TryGetProperty("statusCode", out var code) && code.ValueKind != JsonValueKind.Null)
         {
-            if (code.ValueKind != JsonValueKind.Number || !code.TryGetInt32(out status) || status is not (301 or 302 or 303 or 307 or 308))
+            if (code.ValueKind != JsonValueKind.Number || !code.TryGetInt32(out status) || !IsRedirect(status))
             {
                 skipped.Add($"Skipped: {what}: its statusCode isn't 301, 302, 303, 307 or 308.");
                 return null;
@@ -227,13 +287,19 @@ public static partial class VercelRouting
         var what = $"the rewrite {(source is null ? $"#{n}" : $"of {source}")}";
         if (Destination(e, what, skipped) is not { } destination) return null;
         if (Match(e, source, prefix, what, skipped) is not var (match, segments)) return null;
+        int? status = null;
         if (e.TryGetProperty("statusCode", out var code) && code.ValueKind != JsonValueKind.Null)
         {
-            skipped.Add($"Skipped: {what}: a rewrite with its own statusCode isn't something Gitberth can do.");
-            return null;
+            // The status the rewritten answer goes out with (a custom 404 page, say): one nginx can answer with.
+            if (code.ValueKind != JsonValueKind.Number || !code.TryGetInt32(out var s) || !IsAnswer(s))
+            {
+                skipped.Add($"Skipped: {what}: its statusCode isn't one Gitberth answers with (200 to 559).");
+                return null;
+            }
+            status = s;
         }
         if (Template(destination, segments, isRedirect: false, what, skipped) is not { } parts) return null;
-        return new RewriteRule(match, parts, External: IsAbsolute(destination));
+        return new RewriteRule(match, parts, External: IsAbsolute(destination), Status: status);
     }
 
     private static HeaderRule? Headers(JsonElement e, string prefix, List<string> skipped, int n)
@@ -256,28 +322,58 @@ public static partial class VercelRouting
                 skipped.Add($"Skipped: a header in {what}: it needs a key and a value.");
                 continue;
             }
-            if (HeaderProblem(key, value) is { } problem)
-            {
-                skipped.Add($"Skipped: the header {key} in {what}: {problem}");
-                continue;
-            }
-            headers.Add(new RouteHeader(key, Parts(value, segments, segmentsOnly: true)));
+            if (Header(key, value, segments, legacy: false, HeaderWhen.Always, what, skipped) is { } header) headers.Add(header);
         }
         return headers.Count == 0 ? null : new HeaderRule(match, headers);
     }
 
+    // One header of a rule, or null with a Skipped line.
+    private static RouteHeader? Header(string key, string value, Segments segments, bool legacy, HeaderWhen when, string what, List<string> skipped)
+    {
+        if (HeaderProblem(key, value) is { } problem)
+        {
+            skipped.Add($"Skipped: the header {key} in {what}: {problem}");
+            return null;
+        }
+        var parts = legacy ? LegacyParts(value, segments) : Parts(value, segments, segmentsOnly: true);
+        if (IsContentType(key))
+        {
+            // nginx gives a file its type itself: a rule's takes its place as text written out, for every answer.
+            if (parts.Any(p => p.Var is not null))
+            {
+                skipped.Add($"Skipped: the header {key} in {what}: Gitberth sets Content-Type to text as it's written, without parts of the address in it.");
+                return null;
+            }
+            if (when != HeaderWhen.Always)
+            {
+                skipped.Add($"Skipped: the header {key} in {what}: Gitberth sets Content-Type for every answer at an address, not only in the {(when == HeaderWhen.Hit ? "hit" : "error")} phase.");
+                return null;
+            }
+        }
+        return new RouteHeader(key, parts);
+    }
+
+    internal static bool IsContentType(string key) => key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Why a header can't be set by Gitberth's nginx, or null when it can.</summary>
     internal static string? HeaderProblem(string key, string value) =>
         !HeaderName().IsMatch(key) ? "its name can only have letters, digits and dashes."
-        : NginxOwned.Contains(key) ? "nginx sets it itself."
-        : value.Length > 8192 ? "its value is longer than 8,192 characters."
+        : key.ToLowerInvariant() switch
+        {
+            "date" or "server" => "nginx sets it itself.",
+            "content-length" or "transfer-encoding" => "nginx sets it from the body it sends.",
+            "connection" or "keep-alive" or "upgrade" => "it's about the connection, which nginx keeps itself.",
+            "location" => "nginx writes it on redirects, which a redirect rule sets.",
+            _ => null,
+        }
+        ?? (value.Length > 8192 ? "its value is longer than 8,192 characters."
         : value.Any(char.IsControl) ? "its value has a line break or another control character."
-        : null;
+        : null);
 
-    private static readonly HashSet<string> NginxOwned = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Content-Type", "Content-Length", "Transfer-Encoding", "Connection", "Keep-Alive", "Upgrade", "Date", "Server", "Location",
-    };
+    private static bool IsRedirect(int status) => status is 301 or 302 or 303 or 307 or 308;
+
+    // What a rule can answer with: 200 to 559 (nginx keeps the codes from 560 up for itself, NginxRouting.FirstInnerCode).
+    private static bool IsAnswer(int status) => status >= 200 && status < NginxRouting.FirstInnerCode;
 
     // ---- what a rule matches: its source, has and missing ----
 
@@ -362,26 +458,20 @@ public static partial class VercelRouting
             string? valueRegex = null;
             if (item.TryGetProperty("value", out var value) && value.ValueKind != JsonValueKind.Null)
             {
-                if (value.ValueKind != JsonValueKind.String)
-                {
-                    skipped.Add($"Skipped: {what}: its {name} {type} item #{j} gives its value as {(value.ValueKind == JsonValueKind.Object ? "an object" : "something other than text")}, which Gitberth can't match yet.");
-                    return null;
-                }
-                var raw = value.GetString()!;
-                if (raw.Any(char.IsControl) || RegexProblem("^(?:" + raw + ")$") is { } bad)
-                {
-                    skipped.Add($"Skipped: {what}: its {name} {type} item #{j}'s value isn't a pattern Gitberth can use.");
-                    return null;
-                }
                 // Named groups give the destination their values (:sub); unnamed ones are only matched. Each is renamed, in
-                // either spelling, so none takes the name of one of nginx's variables ($host) or Gitberth's ($gb_up).
-                valueRegex = NamedGroup().Replace(raw, m =>
+                // any spelling, so none takes the name of one of nginx's variables ($host) or Gitberth's ($gb_up).
+                var (regex, problem) = value.ValueKind switch
                 {
-                    var name = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
-                    var variable = $"{prefix}_h_{name}";
-                    captures?.TryAdd(name, variable);
-                    return $"(?<{variable}>";
-                });
+                    JsonValueKind.String => TextValue(value.GetString()!, $"{prefix}_h_", captures),
+                    JsonValueKind.Object => ObjectValue(value, $"{prefix}_h_", captures),
+                    _ => (null, " gives its value as something other than text or an object."),
+                };
+                if (regex is null)
+                {
+                    skipped.Add($"Skipped: {what}: its {name} {type} item #{j}{problem}");
+                    return null;
+                }
+                valueRegex = regex;
                 if (f == RouteField.Host) captures?.TryAdd("host", "host");
             }
             var capture = f is RouteField.Query or RouteField.Cookie ? $"{prefix}_{(name == "has" ? "c" : "m")}{j}" : null;
@@ -391,6 +481,155 @@ public static partial class VercelRouting
             list.Add(new RouteCondition(f, key, valueRegex, capture));
         }
         return list;
+    }
+
+    /// <summary>A value given as text: a regex the whole value must match, as Vercel anchors it (^(?:value)$).</summary>
+    private static (string? Regex, string? Problem) TextValue(string raw, string groupPrefix, Dictionary<string, string>? captures)
+    {
+        if (raw.Any(char.IsControl)) return (null, "'s value has a line break or another control character.");
+        var renamed = RenameGroups(raw, groupPrefix, captures);
+        if (RegexProblem("^(?:" + renamed + ")$") is { } bad) return (null, $"'s value isn't a pattern Gitberth can use ({bad}).");
+        return (renamed, null);
+    }
+
+    /// <summary>
+    /// A value given as an object of conditions, which must all hold (Vercel's): eq and neq (the value, or a number), inc and
+    /// ninc (one of a list), pre and suf (how it starts and ends), re (a regex found anywhere in it), and gt, gte, lt and lte
+    /// (compared as a number). Each is a lookahead, so the whole is one regex the value must match.
+    /// </summary>
+    private static (string? Regex, string? Problem) ObjectValue(JsonElement value, string groupPrefix, Dictionary<string, string>? captures)
+    {
+        var sb = new StringBuilder();
+        foreach (var p in value.EnumerateObject())
+        {
+            var v = p.Value;
+            switch (p.Name)
+            {
+                case "eq" or "neq":
+                {
+                    var exact = v.ValueKind == JsonValueKind.Number ? NumberOf(v) is decimal number ? NumberPattern.Compare("eq", number) : null
+                        : v.ValueKind == JsonValueKind.String && !v.GetString()!.Any(char.IsControl) ? Literal(v.GetString()!) : null;
+                    if (exact is null) return (null, $"'s value has {p.Name} that isn't text or a number Gitberth can compare.");
+                    sb.Append(p.Name == "eq" ? "(?=(?:" : "(?!(?:").Append(exact).Append(")$)");
+                    break;
+                }
+                case "inc" or "ninc":
+                {
+                    if (v.ValueKind != JsonValueKind.Array) return (null, $"'s value has {p.Name} that isn't a list.");
+                    var options = new List<string>();
+                    foreach (var option in v.EnumerateArray())
+                    {
+                        var text = option.ValueKind switch { JsonValueKind.String => option.GetString(), JsonValueKind.Number => option.GetRawText(), _ => null };
+                        if (text is null || text.Any(char.IsControl)) return (null, $"'s value has {p.Name} with something other than text in it.");
+                        options.Add(Literal(text));
+                    }
+                    // Nothing is in an empty list.
+                    if (options.Count == 0) sb.Append(p.Name == "inc" ? "(?!)" : "");
+                    else sb.Append(p.Name == "inc" ? "(?=(?:" : "(?!(?:").Append(string.Join('|', options)).Append(")$)");
+                    break;
+                }
+                case "pre" or "suf":
+                {
+                    if (v.ValueKind != JsonValueKind.String || v.GetString()!.Any(char.IsControl)) return (null, $"'s value has {p.Name} that isn't text.");
+                    sb.Append(p.Name == "pre" ? "(?=" + Literal(v.GetString()!) + ")" : @"(?=[\s\S]*" + Literal(v.GetString()!) + "$)");
+                    break;
+                }
+                case "re":
+                {
+                    if (v.ValueKind != JsonValueKind.String || v.GetString()!.Any(char.IsControl)) return (null, "'s value has re that isn't text.");
+                    var renamed = RenameGroups(v.GetString()!, groupPrefix, captures);
+                    if (RegexProblem(renamed) is { } bad) return (null, $"'s value has re, which isn't a pattern Gitberth can use ({bad}).");
+                    // Found anywhere in the value, as Vercel's re is.
+                    sb.Append(@"(?=[\s\S]*?(?:").Append(renamed).Append("))");
+                    break;
+                }
+                case "gt" or "gte" or "lt" or "lte":
+                {
+                    if (NumberOf(v) is not decimal number) return (null, $"'s value has {p.Name} that isn't a number Gitberth can compare.");
+                    sb.Append("(?=(?:").Append(NumberPattern.Compare(p.Name, number)).Append(")$)");
+                    break;
+                }
+                default:
+                    return (null, $"'s value has {p.Name}, and Gitberth knows {string.Join(", ", ValueConditions[..^1])} and {ValueConditions[^1]}.");
+            }
+        }
+        var regex = sb.Append(@"[\s\S]*").ToString();
+        if (RegexProblem("^(?:" + regex + ")$") is { } problem) return (null, $"'s value isn't a pattern Gitberth can use ({problem}).");
+        return (regex, null);
+    }
+
+    // A number in a value object: a JSON number, or text that's a plain number.
+    private static decimal? NumberOf(JsonElement v) => v.ValueKind switch
+    {
+        JsonValueKind.Number => NumberPattern.Parse(v.GetRawText()),
+        JsonValueKind.String => NumberPattern.PlainNumber().IsMatch(v.GetString()!) ? NumberPattern.Parse(v.GetString()!) : null,
+        _ => null,
+    };
+
+    /// <summary>Text as a regex that matches just it.</summary>
+    private static string Literal(string text) => EscapeString(text);
+
+    /// <summary>
+    /// A has value's regex with every named group renamed &lt;prefix&gt;&lt;name&gt; (gb_r1_h_sub), however it's written:
+    /// (?&lt;name&gt;…), (?'name'…) or (?P&lt;name&gt;…). Each name a destination can use (:sub) goes into
+    /// <paramref name="captures"/>. Escaped characters and character classes are left alone.
+    /// </summary>
+    internal static string RenameGroups(string pattern, string prefix, Dictionary<string, string>? captures)
+    {
+        var sb = new StringBuilder();
+        var at = 0;
+        foreach (var (start, length, name) in NamedGroups(pattern))
+        {
+            // A name nginx can't take (a number, a balancing group) stays as it is, for RegexProblem to say so.
+            if (!GroupName().IsMatch(name)) continue;
+            sb.Append(pattern, at, start - at);
+            var variable = prefix + name;
+            captures?.TryAdd(name, variable);
+            sb.Append("(?<").Append(variable).Append('>');
+            at = start + length;
+        }
+        return sb.Append(pattern, at, pattern.Length - at).ToString();
+    }
+
+    /// <summary>
+    /// Every named group's opening in a regex, written (?&lt;name&gt;, (?'name' or (?P&lt;name&gt;, with its name as written
+    /// (anything up to the closing &gt; or '): where it starts, how long the opening is. Escapes and character classes
+    /// are passed over, and so are lookbehinds.
+    /// </summary>
+    internal static IEnumerable<(int Start, int Length, string Name)> NamedGroups(string pattern)
+    {
+        var inClass = false;
+        for (var i = 0; i < pattern.Length; i++)
+        {
+            var c = pattern[i];
+            if (c == '\\') { i++; continue; }
+            if (inClass)
+            {
+                if (c == ']') inClass = false;
+                continue;
+            }
+            if (c == '[')
+            {
+                inClass = true;
+                // A ] right after [ or [^ is a character of the class.
+                if (i + 1 < pattern.Length && pattern[i + 1] == '^') i++;
+                if (i + 1 < pattern.Length && pattern[i + 1] == ']') i++;
+                continue;
+            }
+            if (c != '(' || i + 2 >= pattern.Length || pattern[i + 1] != '?') continue;
+            var open = pattern[i + 2] switch
+            {
+                '<' when i + 3 < pattern.Length && pattern[i + 3] is not ('=' or '!') => 3,
+                '\'' => 3,
+                'P' when i + 3 < pattern.Length && pattern[i + 3] == '<' => 4,
+                _ => 0,
+            };
+            if (open == 0) continue;
+            var close = pattern[i + open - 1] == '\'' ? '\'' : '>';
+            var end = pattern.IndexOf(close, i + open);
+            if (end < 0) continue;
+            yield return (i, end + 1 - i, pattern[(i + open)..end]);
+        }
     }
 
     // ---- path-to-regexp 6, as Vercel calls it ----
@@ -576,7 +815,7 @@ public static partial class VercelRouting
                 if (count != 0) throw new FormatException($"its pattern at {i} isn't closed.");
                 if (pattern.Length == 0) throw new FormatException($"it has an empty pattern at {i}.");
                 // Named groups inside a pattern would number the groups differently from Vercel's.
-                if (InnerNamedGroup().IsMatch(pattern.ToString())) throw new FormatException($"its pattern at {i} names a group, which Gitberth can't number the way Vercel does.");
+                if (NamedGroups(pattern.ToString()).Any()) throw new FormatException($"its pattern at {i} names a group, which Gitberth can't number the way Vercel does.");
                 tokens.Add(new('P', i, pattern.ToString()));
                 i = j;
                 continue;
@@ -590,12 +829,25 @@ public static partial class VercelRouting
     /// <summary>path-to-regexp's escapeString: every character a regex gives a meaning gets a backslash.</summary>
     internal static string EscapeString(string s) => RegexSpecial().Replace(s, @"\$1");
 
-    /// <summary>Why .NET can't compile a pattern (PCRE and JavaScript agree with it on everything vercel.json uses), or null.</summary>
+    /// <summary>
+    /// Why a pattern can't go into nginx, or null when it can: .NET can't compile it (PCRE and JavaScript agree with it on
+    /// everything vercel.json uses), or it uses what .NET takes and nginx's PCRE2 refuses (a group named with a number, or
+    /// with more than letters, digits and _, or longer than 128, two groups named alike, .NET's balancing groups).
+    /// </summary>
     internal static string? RegexProblem(string pattern)
     {
         if (pattern.Contains('\n') || pattern.Contains('\r') || pattern.Contains('\0')) return "it has a line break";
         // PCRE's verbs and conditionals, and .NET's balancing groups, are no JavaScript.
         if (pattern.Contains("(*", StringComparison.Ordinal) || pattern.Contains("(?(", StringComparison.Ordinal)) return "it uses PCRE-only syntax";
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (_, _, name) in NamedGroups(pattern))
+        {
+            if (name.Contains('-')) return "it uses a .NET balancing group";
+            if (name.Length > 0 && char.IsAsciiDigit(name[0])) return "it names a group with a number";
+            if (!GroupName().IsMatch(name)) return "a group's name has more than letters, digits and _";
+            if (name.Length > 128) return "a group's name is longer than 128 characters";
+            if (!names.Add(name)) return "it names two groups alike";
+        }
         try
         {
             _ = new Regex(pattern, RegexOptions.None, TimeSpan.FromSeconds(1));
@@ -610,9 +862,10 @@ public static partial class VercelRouting
 
     // ---- destinations and header values ----
 
-    private static string? Destination(JsonElement e, string what, List<string> skipped)
+    private static string? Destination(JsonElement e, string what, List<string> skipped) => CheckDestination(Str(e, "destination"), what, skipped);
+
+    private static string? CheckDestination(string? destination, string what, List<string> skipped)
     {
-        var destination = Str(e, "destination");
         if (destination is null)
         {
             skipped.Add($"Skipped: {what}: it has no destination.");
@@ -749,73 +1002,206 @@ public static partial class VercelRouting
         return (origin, rest, query, hash);
     }
 
-    // ---- the older routes, as far as they map onto the rules above ----
+    // ---- the older routes ----
 
-    private static void LegacyRoutes(JsonElement routes, List<RedirectRule> redirects, List<RewriteRule> rewrites, List<HeaderRule> headers, List<string> skipped)
+    /// <summary>
+    /// The older routes, in order, by Vercel's phases: before any handle, redirects (a 3xx status with a Location header)
+    /// and answers with a status apply before the files, and rewrites after them, as rewrites do; after handle
+    /// "filesystem" (or "miss", "rewrite", "resource") each applies only once the files have nothing at the address; after
+    /// "hit", headers apply to answers that aren't errors; after "error", headers apply to errors, and a route with a
+    /// destination is the page for its status's errors. A route's headers apply where it matches. methods limits it to
+    /// those methods; caseSensitive true makes src match case; check makes no difference (a rewrite's destination is
+    /// always looked up first).
+    /// </summary>
+    private static void LegacyRoutes(JsonElement routes, List<RedirectRule> redirects, List<RewriteRule> rewrites, List<HeaderRule> headers, List<ErrorRule> errors,
+        List<string> skipped)
     {
+        string? phase = null;
         var n = 0;
         foreach (var route in routes.EnumerateArray())
         {
             n++;
             var what = $"routes #{n}";
             if (route.ValueKind != JsonValueKind.Object) { skipped.Add($"Skipped: {what}: it isn't an object."); continue; }
-            // The file system comes before rewrites anyway.
-            if (Str(route, "handle") is { } handle)
+            if (route.TryGetProperty("handle", out var handleValue) && handleValue.ValueKind != JsonValueKind.Null)
             {
-                if (handle != "filesystem") skipped.Add($"Skipped: {what}: handle \"{handle}\" is Vercel's own step, which Gitberth doesn't have.");
-                continue;
-            }
-            var unknown = route.EnumerateObject().Select(p => p.Name).FirstOrDefault(k => k is not ("src" or "dest" or "headers" or "status" or "continue" or "has" or "missing"));
-            if (unknown is not null) { skipped.Add($"Skipped: {what}: Gitberth reads src, dest, headers, status and continue, not {unknown}."); continue; }
-            var src = Str(route, "src");
-            if (src is null) { skipped.Add($"Skipped: {what}: it has no src."); continue; }
-            var dest = Str(route, "dest");
-            var status = route.TryGetProperty("status", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt32(out var code) ? code : (int?)null;
-            var keepGoing = route.TryGetProperty("continue", out var c) && c.ValueKind == JsonValueKind.True;
-            var set = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (route.TryGetProperty("headers", out var h) && h.ValueKind == JsonValueKind.Object)
-                foreach (var p in h.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.String)) set[p.Name] = p.Value.GetString()!;
-
-            var kind = status is >= 300 and < 400 && set.ContainsKey("Location") && dest is null ? "r"
-                : dest is not null && status is null && set.Count == 0 && !keepGoing ? "w"
-                : dest is null && status is null && set.Count > 0 && keepGoing ? "h"
-                : null;
-            if (kind is null)
-            {
-                skipped.Add($"Skipped: {what}: Gitberth takes a redirect (a 3xx status with a Location header), a rewrite (src and dest) or headers with continue, not this mix.");
-                continue;
-            }
-            var prefix = kind switch { "r" => $"gb_r{redirects.Count + 1}", "w" => $"gb_w{rewrites.Count + 1}", _ => $"gb_h{headers.Count + 1}" };
-            var anchored = (src.StartsWith('^') ? "" : "^") + src + (src.EndsWith('$') ? "" : "$");
-            var (regex, groups) = NumberGroups(anchored, prefix);
-            if (RegexProblem(regex) is { } bad) { skipped.Add($"Skipped: {what}: its src isn't a pattern Gitberth can use ({bad})."); continue; }
-            var conditions = new Dictionary<string, string>(StringComparer.Ordinal);
-            if (Conditions(route, "has", prefix, conditions, what, skipped) is not { } has || Conditions(route, "missing", prefix, null, what, skipped) is not { } missing) continue;
-            var match = new RouteMatch(src, regex, has, missing);
-            var segments = new Segments(groups, prefix, conditions);
-            if (kind == "h")
-            {
-                var list = new List<RouteHeader>();
-                foreach (var (key, value) in set)
+                var handle = handleValue.ValueKind == JsonValueKind.String ? handleValue.GetString() : null;
+                if (handle is null || !Phases.Contains(handle))
                 {
-                    if (HeaderProblem(key, value) is { } problem) skipped.Add($"Skipped: the header {key} in {what}: {problem}");
-                    else list.Add(new RouteHeader(key, LegacyParts(value, segments)));
+                    skipped.Add($"Skipped: {what}: handle {(handle is null ? "isn't text" : $"\"{handle}\" isn't one of Vercel's phases")}, so the routes after it stay in the phase before it.");
+                    continue;
                 }
-                if (list.Count > 0) headers.Add(new HeaderRule(match, list));
+                phase = handle;
+                if (route.EnumerateObject().Any(p => p.Name != "handle"))
+                    skipped.Add($"Skipped: {what}'s src, dest and status: a handle entry starts the \"{handle}\" phase, which is all Gitberth reads of it.");
                 continue;
             }
-            var target = kind == "r" ? set["Location"] : dest!;
-            if (!target.StartsWith('/') && !IsAbsolute(target)) { skipped.Add($"Skipped: {what}: its destination must start with / or be an http or https URL."); continue; }
-            if (kind == "r")
+            if (rewrites.Count + redirects.Count + headers.Count + errors.Count >= 4 * MaxRules) { skipped.Add($"Skipped: routes from #{n} on: that's more rules than Gitberth takes."); break; }
+            LegacyRoute(route, what, phase, redirects, rewrites, headers, errors, skipped);
+        }
+    }
+
+    private static readonly HashSet<string> RouteKeys = new(StringComparer.Ordinal)
+    {
+        "src", "source", "dest", "destination", "headers", "status", "statusCode", "continue", "has", "missing", "methods", "check", "caseSensitive",
+    };
+
+    private static void LegacyRoute(JsonElement route, string what, string? phase, List<RedirectRule> redirects, List<RewriteRule> rewrites, List<HeaderRule> headers,
+        List<ErrorRule> errors, List<string> skipped)
+    {
+        var unknown = route.EnumerateObject().Select(p => p.Name).FirstOrDefault(k => !RouteKeys.Contains(k));
+        if (unknown is not null)
+        {
+            skipped.Add($"Skipped: {what}: Gitberth reads src, dest, headers, status, methods, has, missing, continue, check and caseSensitive, not {unknown}.");
+            return;
+        }
+        var src = Str(route, "src") ?? Str(route, "source");
+        if (src is null) { skipped.Add($"Skipped: {what}: it has no src."); return; }
+        var dest = Str(route, "dest") ?? Str(route, "destination");
+        int? status = null;
+        if ((route.TryGetProperty("status", out var s) || route.TryGetProperty("statusCode", out s)) && s.ValueKind != JsonValueKind.Null)
+        {
+            if (s.ValueKind != JsonValueKind.Number || !s.TryGetInt32(out var code)) { skipped.Add($"Skipped: {what}: its status isn't a number."); return; }
+            status = code;
+        }
+        var keepGoing = route.TryGetProperty("continue", out var c) && c.ValueKind == JsonValueKind.True;
+        var caseSensitive = route.TryGetProperty("caseSensitive", out var cs) && cs.ValueKind == JsonValueKind.True;
+        var set = new List<(string Key, string Value)>();
+        if (route.TryGetProperty("headers", out var h) && h.ValueKind != JsonValueKind.Null)
+        {
+            if (h.ValueKind != JsonValueKind.Object) { skipped.Add($"Skipped: {what}: its headers aren't an object."); return; }
+            foreach (var p in h.EnumerateObject())
             {
-                if (status is not (301 or 302 or 303 or 307 or 308)) { skipped.Add($"Skipped: {what}: its status isn't 301, 302, 303, 307 or 308."); continue; }
-                redirects.Add(new RedirectRule(match, LegacyParts(target, segments), status.Value));
-            }
-            else
-            {
-                rewrites.Add(new RewriteRule(match, LegacyParts(target, segments), IsAbsolute(target)));
+                if (p.Value.ValueKind == JsonValueKind.String) set.Add((p.Name, p.Value.GetString()!));
+                else skipped.Add($"Skipped: the header {p.Name} in {what}: its value isn't text.");
             }
         }
+        var location = set.FirstOrDefault(x => x.Key.Equals("Location", StringComparison.OrdinalIgnoreCase)).Value;
+        set.RemoveAll(x => x.Key.Equals("Location", StringComparison.OrdinalIgnoreCase));
+
+        List<string>? methods = null;
+        if (route.TryGetProperty("methods", out var m) && m.ValueKind != JsonValueKind.Null)
+        {
+            if (m.ValueKind != JsonValueKind.Array || m.EnumerateArray().Any(x => x.ValueKind != JsonValueKind.String || !MethodName().IsMatch(x.GetString()!)))
+            {
+                skipped.Add($"Skipped: {what}: its methods aren't a list of HTTP methods, like GET and POST.");
+                return;
+            }
+            methods = m.EnumerateArray().Select(x => x.GetString()!).Distinct(StringComparer.Ordinal).ToList();
+            if (methods.Count == 0) { skipped.Add($"Skipped: {what}: its methods list is empty, so it never applies."); return; }
+        }
+
+        // What the route does, and where.
+        string kind;
+        string? why = null;
+        if (location is not null)
+        {
+            kind = "redirect";
+            if (status is not int code || !IsRedirect(code)) why = "a Location header goes with a 301, 302, 303, 307 or 308 status";
+            else if (dest is not null) why = "it has both a dest and a Location header";
+            else if (keepGoing) why = "a redirect with continue changes the answer the routes after it make, which Gitberth doesn't follow";
+        }
+        else if (dest is not null)
+        {
+            kind = "rewrite";
+            if (keepGoing) why = "with continue, a dest changes the path the routes after it see, which Gitberth's rules don't follow";
+            else if (status is int code && IsRedirect(code)) why = "its 3xx status has no Location header, which a redirect needs";
+            else if (status is int other && !IsAnswer(other)) why = "its status isn't one Gitberth answers with (200 to 559)";
+        }
+        else if (status is not null)
+        {
+            kind = "status";
+            if (keepGoing) why = "with continue, a status changes the answer the routes after it make, which Gitberth doesn't follow";
+            else if (IsRedirect(status.Value)) why = "its 3xx status has no Location header, which a redirect needs";
+            else if (!IsAnswer(status.Value)) why = "its status isn't one Gitberth answers with (200 to 559)";
+        }
+        else if (set.Count > 0)
+        {
+            kind = "headers";
+        }
+        else
+        {
+            skipped.Add($"Skipped: {what}: it has no dest, status or headers, so it does nothing Gitberth can apply.");
+            return;
+        }
+        // Each phase takes what it can.
+        why ??= (phase, kind) switch
+        {
+            ("hit", not "headers") => "in the hit phase Gitberth only sets headers: a file was found",
+            ("error", "redirect" or "status") => "in the error phase Gitberth takes error pages (a dest) and headers",
+            ("error", "rewrite") when status is int e && e < 400 => "an error page's status is the error's, from 400 to 559",
+            ("error", "rewrite") when IsAbsolute(dest!) => "an error page is a path of the app's, not another site",
+            _ => null,
+        };
+        if (why is not null) { skipped.Add($"Skipped: {what}: {why}."); return; }
+
+        // The match, made for each rule it becomes: each has groups of its own.
+        (RouteMatch Match, Segments Segments)? Build(string prefix)
+        {
+            var anchored = (src.StartsWith('^') ? "" : "^") + src + (src.EndsWith('$') ? "" : "$");
+            var (numbered, groups) = NumberGroups(anchored, prefix);
+            // Vercel also matches the path without its first /, and case-insensitively unless caseSensitive is true.
+            var regex = (caseSensitive ? "" : "(?i)") + "^/?(?:" + numbered[1..] + ")";
+            if (RegexProblem(regex) is { } bad) { skipped.Add($"Skipped: {what}: its src isn't a pattern Gitberth can use ({bad})."); return null; }
+            var conditions = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (Conditions(route, "has", prefix, conditions, what, skipped) is not { } has || Conditions(route, "missing", prefix, null, what, skipped) is not { } missing) return null;
+            if (methods is not null) has.Add(new RouteCondition(RouteField.Method, null, string.Join('|', methods.Select(Literal))));
+            return (new RouteMatch(src, regex, has, missing), new Segments(groups, prefix, conditions));
+        }
+
+        var afterFiles = phase is not null;
+        switch (kind)
+        {
+            case "redirect":
+            {
+                if (CheckDestination(location, what, skipped) is not { } target) return;
+                if (afterFiles)
+                {
+                    if (Build($"gb_w{rewrites.Count + 1}") is not var (match, segments)) return;
+                    rewrites.Add(new RewriteRule(match, LegacyParts(target, segments), External: false, status, Redirect: true));
+                }
+                else
+                {
+                    if (Build($"gb_r{redirects.Count + 1}") is not var (match, segments)) return;
+                    redirects.Add(new RedirectRule(match, LegacyParts(target, segments), status!.Value));
+                }
+                break;
+            }
+            case "rewrite":
+            {
+                if (CheckDestination(dest, what, skipped) is not { } target) return;
+                if (phase == "error")
+                {
+                    if (Build($"gb_e{errors.Count + 1}") is not var (match, segments)) return;
+                    errors.Add(new ErrorRule(match, LegacyParts(target, segments), status));
+                }
+                else
+                {
+                    if (Build($"gb_w{rewrites.Count + 1}") is not var (match, segments)) return;
+                    rewrites.Add(new RewriteRule(match, LegacyParts(target, segments), IsAbsolute(target), status));
+                }
+                break;
+            }
+            case "status":
+            {
+                if (afterFiles)
+                {
+                    if (Build($"gb_w{rewrites.Count + 1}") is not var (match, _)) return;
+                    rewrites.Add(new RewriteRule(match, [], External: false, status));
+                }
+                else
+                {
+                    if (Build($"gb_r{redirects.Count + 1}") is not var (match, _)) return;
+                    redirects.Add(new RedirectRule(match, [], status!.Value));
+                }
+                break;
+            }
+        }
+        if (set.Count == 0) return;
+        if (Build($"gb_h{headers.Count + 1}") is not var (headerMatch, headerSegments)) return;
+        var when = phase switch { "hit" => HeaderWhen.Hit, "error" => HeaderWhen.Error, _ => HeaderWhen.Always };
+        var list = set.Select(x => Header(x.Key, x.Value, headerSegments, legacy: true, when, what, skipped)).OfType<RouteHeader>().ToList();
+        if (list.Count > 0) headers.Add(new HeaderRule(headerMatch, list, when));
     }
 
     /// <summary>A routes destination: $1 for a group by number, $name for one by name.</summary>
@@ -917,12 +1303,13 @@ public static partial class VercelRouting
     [GeneratedRegex("^[A-Za-z0-9_]+$")]
     private static partial Regex ParamName();
 
-    // Vercel's namedGroupsRegex: the named groups in a has value. .NET and nginx's PCRE also take (?'name'…).
-    [GeneratedRegex(@"\(\?(?:<([a-zA-Z][a-zA-Z0-9_]*)>|'([a-zA-Z][a-zA-Z0-9_]*)')")]
-    private static partial Regex NamedGroup();
+    // What nginx's PCRE2 takes as a group's name.
+    [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]*$")]
+    private static partial Regex GroupName();
 
-    [GeneratedRegex(@"\(\?(?:P?<(?![=!])|')")]
-    private static partial Regex InnerNamedGroup();
+    // An HTTP method, as routes' methods name them.
+    [GeneratedRegex("^[A-Za-z]{1,32}$")]
+    private static partial Regex MethodName();
 
     [GeneratedRegex(@"\G\(\?(?:P?<|')([A-Za-z_][A-Za-z0-9_]*)[>']")]
     private static partial Regex NamedAt();

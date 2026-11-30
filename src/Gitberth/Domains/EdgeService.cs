@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
 using Gitberth.Docker;
 using Gitberth.Services;
 
@@ -13,7 +15,7 @@ namespace Gitberth.Domains;
 /// (<see cref="Detection.NginxRouting.EdgeConfig"/>): each change is checked with nginx -t and then reloaded, which drops no
 /// request; one nginx refuses is put back. It never serves Gitberth's own pages: any other host gets a 404.
 /// </summary>
-public sealed class EdgeService(DockerCli docker, SettingsService settings, GitberthOptions options, ILogger<EdgeService> logger)
+public sealed partial class EdgeService(DockerCli docker, SettingsService settings, GitberthOptions options, ILogger<EdgeService> logger)
 {
     public const string Container = "gitberth-edge";
 
@@ -42,10 +44,28 @@ public sealed class EdgeService(DockerCli docker, SettingsService settings, Gitb
         + "if ! out=$(nginx -t 2>&1); then cp /tmp/gitberth-edge.prev \"$f\" 2>/dev/null; echo \"$out\" | grep -v -e 'syntax is ok' -e 'test failed' >&2; exit 3; fi; "
         + "nginx -s reload";
 
+    // Configurations on their own, one a line in base64 on stdin: each in place of the edge's own (the image's nginx.conf,
+    // its include of conf.d swapped for the one checked), with nginx -t. "N ok", or "N refused " and nginx's words in base64.
+    internal const string Check =
+        "w=/tmp/gitberth-edge-check.conf; c=/tmp/gitberth-edge.check; "
+        + "sed 's#include /etc/nginx/conf.d/\\*.conf;#include /tmp/gitberth-edge.check;#' /etc/nginx/nginx.conf > \"$w\" || exit 1; "
+        + "grep -q gitberth-edge.check \"$w\" || exit 4; n=0; "
+        + "while IFS= read -r line; do n=$((n+1)); "
+        + "if ! printf '%s' \"$line\" | base64 -d > \"$c\" 2>/dev/null; then echo \"$n bad\"; continue; fi; "
+        + "if out=$(nginx -t -c \"$w\" 2>&1); then echo \"$n ok\"; "
+        + "else echo \"$n refused $(printf '%s' \"$out\" | grep -v -e 'syntax is ok' -e 'test failed' | head -n 1 | base64 | tr -d '\\n')\"; fi; "
+        + "done; rm -f \"$w\" \"$c\"";
+
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     // The configuration the edge runs now, and the container it was written to.
     private (string Id, string Config)? _written;
+
+    // The last configuration nginx refused, in that container, and what nginx said: asked again, it isn't pushed again.
+    private (string Id, string Config, string Error)? _refused;
+
+    // What nginx said of configurations checked on their own (CheckAsync), by their text: they're checked once.
+    private readonly Dictionary<string, string?> _checked = new(StringComparer.Ordinal);
 
     /// <summary>Where cloudflared reaches the edge: its port on 127.0.0.1 from the host's network, its name on Gitberth's.</summary>
     public static string? ServiceFor(TunnelInfo tunnel, int? port) =>
@@ -86,13 +106,20 @@ public sealed class EdgeService(DockerCli docker, SettingsService settings, Gitb
             if (port is int p && await settings.GetAsync(SettingKeys.EdgePort, ct) != p.ToString(CultureInfo.InvariantCulture))
                 await settings.SetAsync(SettingKeys.EdgePort, p.ToString(CultureInfo.InvariantCulture), ct);
             if (_written is { } w && w.Id == found.Id && w.Config == config) return (port, null);
+            // nginx refused this very configuration already: it keeps the one it had, as it did then.
+            if (_refused is { } r && r.Id == found.Id && r.Config == config) return (port, r.Error);
             var pushed = await docker.ExecAsync(Container, ["sh", "-c", Push], config, ct: ct, maxCapture: 64 * 1024);
             if (!pushed.Ok)
             {
-                _written = null;
-                return (port, pushed.ExitCode == 3 ? $"{Refused} ({Words(pushed)}), so the edge keeps the one it had."
-                    : $"the configuration couldn't be written to {Container} ({Words(pushed)}).");
+                var error = pushed.ExitCode == 3 ? $"{Refused} ({Words(pushed)}), so the edge keeps the one it had."
+                    : $"the configuration couldn't be written to {Container} ({Words(pushed)}).";
+                // Only nginx's refusal is remembered: a write that failed may work next time. After a refusal the edge
+                // still runs what it had (the push put it back); after a failed write, that isn't known.
+                if (pushed.ExitCode == 3) _refused = (found.Id, config, error);
+                if (pushed.ExitCode != 3 || _written is { } kept && kept.Id != found.Id) _written = null;
+                return (port, error);
             }
+            // What nginx refused stays refused in this container (_refused), whatever runs now.
             _written = (found.Id, config);
             return (port, null);
         }
@@ -101,6 +128,92 @@ public sealed class EdgeService(DockerCli docker, SettingsService settings, Gitb
             _gate.Release();
         }
     }
+
+    /// <summary>
+    /// What nginx makes of each of these configurations on its own, in place of the edge's (nginx -t in the edge's
+    /// container, which keeps running what it runs): null for one it takes, nginx's words for one it refuses. Each text is
+    /// checked once. Null when the check can't run (the edge isn't there, say).
+    /// </summary>
+    public async Task<IReadOnlyList<string?>?> CheckAsync(IReadOnlyList<string> configs, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var verdicts = new string?[configs.Count];
+            var todo = new List<int>();
+            for (var n = 0; n < configs.Count; n++)
+            {
+                if (_checked.TryGetValue(configs[n], out var known)) verdicts[n] = known;
+                else todo.Add(n);
+            }
+            if (todo.Count == 0) return verdicts;
+            var input = string.Concat(todo.Select(n => Convert.ToBase64String(Encoding.UTF8.GetBytes(configs[n])) + "\n"));
+            var r = await docker.ExecAsync(Container, ["sh", "-c", Check], input, ct: ct, maxCapture: 1024 * 1024);
+            if (!r.Ok) return null;
+            var said = ParseCheck(r.StdOut);
+            if (_checked.Count > 512) _checked.Clear();
+            for (var k = 0; k < todo.Count; k++)
+            {
+                // A line that's missing or unreadable: the check didn't finish.
+                if (!said.TryGetValue(k + 1, out var verdict)) return null;
+                verdicts[todo[k]] = verdict;
+                _checked[configs[todo[k]]] = verdict;
+            }
+            return verdicts;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// <see cref="Check"/>'s output, by the configuration's number: null when nginx took it, its first words when it
+    /// refused it. A number not there wasn't checked.
+    /// </summary>
+    internal static Dictionary<int, string?> ParseCheck(string output)
+    {
+        var said = new Dictionary<int, string?>();
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var parts = line.Split(' ', 3);
+            if (parts.Length < 2 || !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var n)) continue;
+            if (parts[1] == "ok") said[n] = null;
+            else if (parts[1] == "refused")
+            {
+                string words;
+                try
+                {
+                    words = parts.Length == 3 ? Encoding.UTF8.GetString(Convert.FromBase64String(parts[2])) : "";
+                }
+                catch (FormatException)
+                {
+                    continue;
+                }
+                said[n] = NginxWords(words);
+            }
+        }
+        return said;
+    }
+
+    /// <summary>
+    /// nginx's line as a sentence for people: without its time, level and process ("2026/11/30 15:29:34 [emerg] 46#46: "),
+    /// and without the file and line it names ("in /tmp/…:5"), which are Gitberth's.
+    /// </summary>
+    internal static string NginxWords(string line)
+    {
+        var words = NginxPrefix().Replace(line.Trim(), "");
+        words = NginxPlace().Replace(words, "");
+        if (words.Length == 0) words = "nginx -t failed";
+        if (words.Length > 300) words = words[..300] + "…";
+        return words.EndsWith('.') ? words : words + ".";
+    }
+
+    [GeneratedRegex(@"^(?:nginx: )?(?:\d{4}/\d\d/\d\d \d\d:\d\d:\d\d )?(?:\[\w+\] )?(?:\d+#\d+: )?")]
+    private static partial Regex NginxPrefix();
+
+    [GeneratedRegex(@" in /[^ ]*:\d+$")]
+    private static partial Regex NginxPlace();
 
     /// <summary>Takes the edge away: nothing needs it any more. Nothing happens when there's none.</summary>
     public async Task RemoveAsync(CancellationToken ct = default)
@@ -113,6 +226,7 @@ public sealed class EdgeService(DockerCli docker, SettingsService settings, Gitb
             if (removed.Ok) logger.LogInformation("Removed {Container}: no domain needs Gitberth's edge any more", Container);
             else logger.LogWarning("Removing {Container} failed: {Why}", Container, Words(removed));
             _written = null;
+            _refused = null;
         }
         finally
         {

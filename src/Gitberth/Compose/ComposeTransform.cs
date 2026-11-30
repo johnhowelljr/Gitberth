@@ -47,6 +47,11 @@ public sealed record ComposeTarget
     /// the ones whose tag moved since; they run in place of the tag.
     /// </summary>
     public IReadOnlyDictionary<string, string>? Pins { get; init; }
+    /// <summary>
+    /// The repo's vercel.json routing (<see cref="Docker.ImageLabels.Routes"/>), for the web service's container: Gitberth's
+    /// edge applies it on the app's domains. Null for none.
+    /// </summary>
+    public string? Routes { get; init; }
 }
 
 /// <summary>A member's place on Gitberth's shared network: joined (with the app's name as its alias, for the web service), or not.</summary>
@@ -199,6 +204,9 @@ public static class ComposeTransform
         labels[ComposeNames.ServiceLabel] = name;
         labels[Docker.ContainerSpecFactory.DeploymentLabel] = target.DeploymentId.ToString(CultureInfo.InvariantCulture);
         labels[Docker.ContainerSpecFactory.TriggerLabel] = target.Trigger.ToString();
+        // The repo's vercel.json routing, on the web service, where the app's domains go. Compose reads a $ in the file it
+        // runs as the start of a variable: $$ is one $.
+        if (name == target.WebService && target.Routes is { } routes) labels[Docker.ImageLabels.Routes] = routes.Replace("$", "$$", StringComparison.Ordinal);
         service["labels"] = labels;
     }
 

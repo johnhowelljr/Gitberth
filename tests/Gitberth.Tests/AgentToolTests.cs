@@ -58,6 +58,8 @@ public sealed class AgentToolTests : IDisposable
         ["list_git_hosts"] = ApiAccess.Read,
         // [B6] Settings › Shared variables: Admin, for listing too.
         ["list_shared_variables"] = ApiAccess.Admin, ["set_shared_variable"] = ApiAccess.Admin,
+        // [lo-E] A domain's www redirect, as the switch under it on the Domains card: Admin, like the other domain changes.
+        ["set_domain_redirect"] = ApiAccess.Admin,
     };
 
     private const string Secret = "s3cr3t-route-7f4e9a";
@@ -331,6 +333,33 @@ public sealed class AgentToolTests : IDisposable
         Assert.Contains("orb.example.com", body);
         await using var check = _agents.Rig.Db.CreateDbContext();
         Assert.True(await check.Domains.AnyAsync(d => d.Hostname == "orb.example.com"));
+    }
+
+    [Fact]
+    public async Task A_domains_www_redirect_is_admins_like_the_other_domain_changes_and_says_why_it_cant()
+    {
+        await using (var db = _agents.Rig.Db.CreateDbContext())
+        {
+            db.Domains.Add(new CustomDomain { AppId = _agents.Rig.KanbanId, Hostname = "kanban.example.com" });
+            await db.SaveChangesAsync();
+        }
+        var tool = ToolCatalog.Find("set_domain_redirect")!;
+        Assert.False(tool.Destructive);
+        Assert.False(tool.ReadOnly);
+        Assert.True(tool.Annotations.IdempotentHint);
+        Assert.Equal(["app", "hostname", "on"], AgentDocs.Arguments(tool.InputSchema).Select(a => a.Name));
+        Assert.NotNull(AgentEndpoints.Refusal(Operator, tool, audit: null));
+        Assert.Null(AgentEndpoints.Refusal(Admin, tool, audit: null));
+        // Only the app's own domains, as for the other domain tools.
+        var (missing, where) = await CallAsync("set_domain_redirect", new { app = "kanban", hostname = "shop.example.com", on = true }, Admin);
+        Assert.Equal(404, missing);
+        Assert.Contains("list_domains", where);
+        // Domains off: nothing changes, and it says so in the UI's words.
+        var (off, why) = await CallAsync("set_domain_redirect", new { app = "kanban", hostname = "kanban.example.com", on = true }, Admin);
+        Assert.Equal(409, off);
+        Assert.Contains("Domains are off", why);
+        await using var check = _agents.Rig.Db.CreateDbContext();
+        Assert.False((await check.Domains.SingleAsync(d => d.Hostname == "kanban.example.com")).RedirectTwin);
     }
 
     [Fact]

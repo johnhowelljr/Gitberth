@@ -138,7 +138,7 @@ factor = 0.75
 # redirect on and off, then the edge removed. test_minutes measured on the first rig (2026-11-29, its 9 tests in 43 s,
 # nginx:stable-alpine already pulled; a fresh rig volume adds that pull once); minutes is the estimate for production
 # timings (two deploys' 15 s stay-up checks).
-"48" = { file = "test_48_vercel_routing.py", minutes = 1.5, test_minutes = 0.75 }
+"48" = { file = "test_48_vercel_routing.py", minutes = 4, test_minutes = 2.75 }
 # Shared variables and Telegram, Gotify, Pushover (B6): Telegram's and Pushover's stand-ins and a real Gotify in the rig
 # (gotify/server, pulled once per rig volume) through Settings › Notifications; shared variables picked by a Git app and an
 # app from an image, applied to both, changed and applied again, with scopes; then a picked restore of the image app.
@@ -540,6 +540,9 @@ refine = [
 [[rule]]
 globs = ["src/Gitberth/Deploy/DeployPipeline.Compose.cs"]
 groups = ["28", "30", "32"]
+refine = [
+    { match = 'Routes|RoutesLabel', groups = ["48"] },   # [lo-E] a Compose app's vercel.json, on its web service's domains
+]
 
 [[rule]]
 globs = ["src/Gitberth/Deploy/DeployPipeline.cs"]
@@ -771,8 +774,8 @@ refine = [
 
 [[rule]]
 globs = ["src/Gitberth/Detection/VercelRouting.cs", "src/Gitberth/Detection/NginxRouting.cs", "src/Gitberth/Domains/EdgeService.cs",
-         "src/Gitberth/Domains/DomainService.Edge.cs", "src/Gitberth/Deploy/DeployPipeline.Routing.cs"]
-groups = ["48"]                                # vercel.json's routing, the edge, and www redirects (A5)
+         "src/Gitberth/Domains/DomainService.Edge.cs", "src/Gitberth/Deploy/DeployPipeline.Routing.cs", "src/Gitberth/Detection/NumberPattern.cs"]
+groups = ["48"]                                # vercel.json's routing, the edge, and www redirects (A5; lo-E's leftovers)
 
 [[rule]]
 globs = ["src/Gitberth/Domains/DomainService.cs", "src/Gitberth/Components/Shared/Network/DomainsCard.razor"]
@@ -817,7 +820,10 @@ refine = [
 
 [[rule]]
 globs = ["src/Gitberth/Agents/Tools/NetworkAdminTools.cs"]
-groups = ["29"]                                # no scenario calls the domain tools (unit AgentToolTests, AgentGuardTests)
+groups = ["29"]                                # unit AgentToolTests, AgentGuardTests
+refine = [
+    { match = 'set_domain_redirect|SetDomainRedirect|SetRedirectAsync', groups = ["48"] },   # [lo-E] 48 turns the www redirect on and off over the API
+]
 
 [[rule]]
 globs = ["src/Gitberth/Components/Shared/ApiTokensSection.razor"]
@@ -1186,6 +1192,7 @@ globs = ["src/Gitberth/Components/Apps/NetworkTab.razor", "src/Gitberth/Componen
 groups = ["17", "18", "20", "25"]              # the Network tab renders in every domain scenario; ReachDiagram is in New app too
 refine = [
     { match = 'gb-dh-|gb-tp-|gb-resrow', groups = ["39"] },   # the image search's rows and the tag picker
+    { match = 'gb-drefused', groups = ["48"] },   # [lo-E] the Domains card's refused-rules banner
 ]
 
 [[rule]]
@@ -1346,6 +1353,9 @@ refine = [
 [[rule]]
 globs = ["src/Gitberth/Compose/**"]
 groups = ["28", "30", "32"]
+refine = [
+    { match = 'Routes', groups = ["48"] },   # [lo-E] the web service's routes label
+]
 
 [[rule]]
 globs = ["src/Gitberth/Databases/**"]

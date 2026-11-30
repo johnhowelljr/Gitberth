@@ -10,7 +10,7 @@ namespace Gitberth.Agents.Tools;
 
 /// <summary>
 /// An app's domains, as its Domains card changes them: add (publishing the web port first when the tunnel needs a host
-/// port, as the card's button does), remove, main, and Cloudflare Access protection. Admin access.
+/// port, as the card's button does), remove, main, Cloudflare Access protection, and the www redirect. Admin access.
 /// </summary>
 [McpServerToolType]
 public sealed class NetworkAdminTools(AgentContext ctx, AppCatalog catalog, DomainService domains, AppSettingsService settings)
@@ -99,6 +99,34 @@ public sealed class NetworkAdminTools(AgentContext ctx, AppCatalog catalog, Doma
             hostname = host,
             @protected = on,
             message = on ? $"{host} is protected: visitors sign in first." : $"{host} is open to everyone again.",
+            notes = Notes(report),
+        };
+    }
+
+    [McpServerTool(Name = "set_domain_redirect", Title = "Redirect a domain's other name", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true)]
+    [ToolAccess(ApiAccess.Admin)]
+    [Description("Turns a domain's www redirect on or off, as the switch under it on the Domains card does: on, the domain's other name (www.example.com for example.com, " +
+        "or example.com for www.example.com) gets a DNS record and a tunnel route to Gitberth's edge, which answers 308 to the domain with the path and query kept. " +
+        "Off, that route goes, and the DNS record if Gitberth added it. For a zone's apex and its www name; the other name must be free.")]
+    public async Task<object> SetDomainRedirect(
+        [Description("The app: its key, name or number.")] string app,
+        [Description("One of the app's domains: the zone's apex (example.com) or its www name.")] string hostname,
+        [Description("true to redirect the other name here, false to stop.")] bool on,
+        CancellationToken ct = default)
+    {
+        var view = await ctx.AppAsync(app, ct);
+        var host = Own(view, hostname);
+        if (!await domains.EnabledAsync(ct)) throw ToolError.Conflict("Domains are off: a person turns them on in Settings › Domains.");
+        var (error, report) = await domains.SetRedirectAsync(view.Summary.AppId!.Value, host, on, ct);
+        if (error is not null) throw ToolError.Conflict(error);
+        var twin = DomainService.TwinOf(host);
+        return new
+        {
+            app = view.Summary.Title,
+            hostname = host,
+            redirect_from = twin,
+            redirect = on,
+            message = on ? $"{twin} redirects to {host} now." : $"{twin} doesn't redirect to {host} any more.",
             notes = Notes(report),
         };
     }
