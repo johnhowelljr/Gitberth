@@ -1,6 +1,6 @@
 """Scenario 36: Docker's disk (the disk cleanup, src/Gitberth/Disk).
 
-- Settings has its section, Disk, in the list on the left right after Deploys, with its tip, and Settings ›
+- Settings has its section, Disk, in the list on the left after Deploys (Shared variables sits between them), with its tip, and Settings ›
   Notifications has its switch, Docker's disk gets full, on unless someone turned it off.
 - Settings › Disk says how full the disk is and where its two lines are, has the build cache's row and the cleanup's
   switch, and cleans up on request: Clean up now says what it did, and the audit log has it as the person's.
@@ -55,7 +55,8 @@ def test_settings_has_the_disk_section_and_its_notification_switch(page, gitbert
     links = page.locator(".gb-toc a")
     links.first.wait_for()
     names = [t.strip() for t in links.all_inner_texts()]
-    assert "Disk" in names and names.index("Disk") == names.index("Deploys") + 1, names
+    # The whole list's order is pinned by WordsAndLabelsTests; here, Disk comes after Deploys.
+    assert "Disk" in names and names.index("Disk") > names.index("Deploys"), names
     link = page.locator(".gb-toc a[href='settings#disk']")
     assert link.get_attribute("data-tip") == "settings.disk"
     section = page.locator("section#disk")

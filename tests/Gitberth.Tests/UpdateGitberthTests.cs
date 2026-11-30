@@ -42,6 +42,17 @@ public class UpdateGitberthTests
         Assert.Equal(newer, UpdateGitberthRules.Newer(latest, current));
 
     [Fact]
+    public void A_stopped_version_is_described_by_its_exit_code_only_while_that_code_is_its_own()
+    {
+        // Stopped, or between two restarts: Docker's exit code is the run that stopped.
+        Assert.Equal("It stopped right after it started (exit code 3)", GitberthUpdater.StoppedReason(runningAgain: false, exitCode: 3, restarts: 0));
+        Assert.Equal("It stopped right after it started (exit code 3)", GitberthUpdater.StoppedReason(runningAgain: false, exitCode: 3, restarts: 2));
+        // Started again by its restart policy: the exit code is the new run's (0), so it says how many times instead.
+        Assert.Equal("It stopped right after it started, and Docker has started it again 1 time", GitberthUpdater.StoppedReason(runningAgain: true, exitCode: 0, restarts: 1));
+        Assert.Equal("It stopped right after it started, and Docker has started it again 4 times", GitberthUpdater.StoppedReason(runningAgain: true, exitCode: 0, restarts: 4));
+    }
+
+    [Fact]
     public void Gitberth_replaces_itself_only_from_its_published_image_in_a_container()
     {
         Assert.Contains("isn't running in a container", UpdateGitberthRules.CantUpdate(false, null, Published));

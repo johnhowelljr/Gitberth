@@ -378,9 +378,10 @@ def test_instant_deploys_need_domains_and_a_host_name_of_their_own(page, new_pag
         assert flat(section.locator("label[for='hook-host']").inner_text()) == "Host name for GitHub's webhooks"
         assert box.get_attribute("placeholder") == "hooks.example.com"
         field = section.locator(".gb-field").filter(has=page.locator("#hook-host"))
-        assert flat(field.locator(".gb-help").inner_text()) == ("Only its addresses /hooks/github, /hooks/gitlab (GitLab's project hooks) and "
-                                                                 "/hooks/deploy/… (deploy hooks) go to Gitberth, never behind Access; every other "
-                                                                 "address on it answers 404. Use a name nothing else uses.")
+        assert flat(field.locator(".gb-help").inner_text()) == ("Only its addresses /hooks/github, /hooks/gitlab, /hooks/gitea/… and "
+                                                                 "/hooks/bitbucket (the other Git hosts' webhooks) and /hooks/deploy/… (deploy hooks) "
+                                                                 "go to Gitberth, never behind Access; every other address on it answers 404. "
+                                                                 "Use a name nothing else uses.")
         turn_on = section.get_by_role("button", name="Turn on", exact=True)
         assert turn_on.is_disabled(), "Turn on works without a host name"
         assert section.get_by_role("button", name="Turn off", exact=True).count() == 0
