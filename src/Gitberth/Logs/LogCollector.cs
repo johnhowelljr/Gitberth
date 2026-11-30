@@ -66,6 +66,9 @@ public sealed class LogCollector(
     private readonly ConcurrentDictionary<string, DateTime> _seen = new(StringComparer.Ordinal);
     // Containers whose logs Docker can't give (a log driver without reading), by ID: tried again after a while.
     private readonly ConcurrentDictionary<string, DateTime> _unreadable = new(StringComparer.Ordinal);
+    // The start (State.StartedAt) each followed container had when Gitberth last looked, by ID: a new one is a restart.
+    // Guarded by itself.
+    private readonly Dictionary<string, DateTime> _starts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Lost> _lost = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly SemaphoreSlim _trimGate = new(1, 1);
@@ -139,12 +142,44 @@ public sealed class LogCollector(
         }
     }
 
-    // A container started: looked at now, not at the next round.
+    // A container started: looked at now, not at the next round. One started again while its old follow still reads (a
+    // quick restart: Docker ends that follow only once it has read the file to its end) gets its marker from here.
     private void OnStarted(string container)
     {
+        if (_followers.Values.FirstOrDefault(f => f.Name == container) is { } running) _ = Task.Run(() => MarkRestartAsync(running), CancellationToken.None);
         if (_wake.CurrentCount > 0) return;
         try { _wake.Release(); }
         catch (SemaphoreFullException) { }
+    }
+
+    private async Task MarkRestartAsync(Follower f)
+    {
+        try
+        {
+            if (await docker.InspectContainerAsync(f.Id, _stopping) is { } inspect && Time(inspect["State"]?["StartedAt"]) is { } started
+                && Restarted(f.Id, started, cursor: null))
+                Mark(f, started, "The container started again.");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogDebug(ex, "Couldn't look at how {Container} started", f.Name);
+        }
+    }
+
+    /// <summary>
+    /// Whether the container started again since Gitberth last looked at it: its start time changed, or, when this
+    /// Gitberth hasn't seen it start (Gitberth itself restarted), it started after its last line kept. The start time is
+    /// what says it after a quick restart, when the old follow read the new run's first lines, so the last line kept is
+    /// later than the new start. Each start is said once, whichever of the follow and the start event sees it first.
+    /// </summary>
+    internal bool Restarted(string id, DateTime started, DateTime? cursor)
+    {
+        lock (_starts)
+        {
+            var known = _starts.TryGetValue(id, out var before);
+            _starts[id] = started;
+            return known ? before != started : cursor is { } last && started > last;
+        }
     }
 
     /// <summary>One look at the containers: a follower for each running one that has none, and the skipped lines' markers due.</summary>
@@ -167,6 +202,8 @@ public sealed class LogCollector(
             var ids = listed.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
             foreach (var gone in _seen.Keys.Where(id => !ids.Contains(id)).ToList()) _seen.TryRemove(gone, out _);
             foreach (var gone in _unreadable.Keys.Where(id => !ids.Contains(id)).ToList()) _unreadable.TryRemove(gone, out _);
+            lock (_starts)
+                foreach (var gone in _starts.Keys.Where(id => !ids.Contains(id)).ToList()) _starts.Remove(gone);
             try
             {
                 await store.ForgetCursorsAsync(ids, ct);
@@ -194,8 +231,8 @@ public sealed class LogCollector(
                 since = cursor;
                 // Docker gives the lines from the cursor on, that one included: those are kept already.
                 f.Resume = f.Last = cursor;
-                // It stopped and started again since its last line: the History shows where.
-                if (started is { } s && s > cursor) Mark(f, s, "The container started again.");
+                // It stopped and started again since Gitberth last looked: the History shows where.
+                if (started is { } s && Restarted(f.Id, s, cursor)) Mark(f, s, "The container started again.");
             }
             else
             {
@@ -207,6 +244,8 @@ public sealed class LogCollector(
                 // Its marker counts as its first line, so a container that never writes isn't new again at its restart.
                 f.Last = at;
                 Mark(f, at, NewContainer(inspect, before));
+                // Its start is known from here on: the next one is a restart.
+                if (started is { } first) Restarted(f.Id, first, cursor: null);
             }
             using var response = await docker.FollowLogsAsync(f.Id, since, token);
             await using var body = await response.Content.ReadAsStreamAsync(token);

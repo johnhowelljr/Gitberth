@@ -301,6 +301,22 @@ public sealed class LogsTests : IDisposable
     }
 
     [Fact]
+    public void A_restart_is_known_by_the_containers_start_time_even_when_the_old_follow_read_past_it()
+    {
+        var (collector, _, _) = Collector();
+        // First seen: its start is noted, and nothing is said.
+        Assert.False(collector.Restarted("c1", T0, cursor: null));
+        Assert.False(collector.Restarted("c1", T0, cursor: T0.AddSeconds(30)));
+        // A quick restart: the old follow read the new run's first lines, so the last line kept is later than the new
+        // start. The start time changed, so it's a restart all the same, said once.
+        Assert.True(collector.Restarted("c1", T0.AddSeconds(10), cursor: T0.AddSeconds(12)));
+        Assert.False(collector.Restarted("c1", T0.AddSeconds(10), cursor: T0.AddSeconds(12)));
+        // A Gitberth that hasn't seen a container start (it restarted itself) goes by the last line kept, as before.
+        Assert.True(collector.Restarted("c2", T0.AddSeconds(5), cursor: T0));
+        Assert.False(collector.Restarted("c3", T0, cursor: T0.AddSeconds(5)));
+    }
+
+    [Fact]
     public void Past_a_thousand_lines_a_second_the_rest_are_counted_and_skipped_with_a_marker()
     {
         var (collector, _, _) = Collector();
