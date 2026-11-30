@@ -111,10 +111,13 @@ public sealed class GitLabRefTests
         Assert.True(RepoUrls.TryParse("github.com/acme/web", "https://gitlab.example.com", out var bare, out _));
         Assert.IsType<GitHubRepoRef>(bare);
 
-        Assert.False(RepoUrls.TryParse("https://bitbucket.org/acme/web", GitLabCom, out _, out var other));
-        Assert.Equal("Gitberth deploys from github.com and from its GitLab, gitlab.com. For another GitLab, set its address in Settings › GitLab.", other);
+        // Any other host is its own: Bitbucket's, or plain Git (see GitHostRefTests).
+        Assert.True(RepoUrls.TryParse("https://bitbucket.org/acme/web", GitLabCom, out var other, out _));
+        Assert.Equal(GitHost.Bitbucket, other!.Host);
+        Assert.True(RepoUrls.TryParse("https://gitlab.example.com/acme/web", GitLabCom, out var plain, out _));
+        Assert.Equal(GitHost.Plain, plain!.Host);
         Assert.False(RepoUrls.TryParse(" ", GitLabCom, out _, out var empty));
-        Assert.Equal("Paste a GitHub repository or GitLab project URL.", empty);
+        Assert.Equal("Paste a repository's URL.", empty);
     }
 
     [Fact]

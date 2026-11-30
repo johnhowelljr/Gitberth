@@ -1,0 +1,244 @@
+@using Gitberth.Logs
+@inject AppCatalog Catalog
+@inject IDbContextFactory<GitberthDb> DbFactory
+
+@* Adds or edits where a copy of the logs goes (Settings › Logs). A saved password or token is never shown again: left
+   empty, the saved one stays. *@
+<MudDialog>
+    <TitleContent>
+        <div class="gb-dialog-title">
+            <MudIcon Icon="@Icons.Material.Outlined.CallSplit" />
+            <span>@(Current is null ? "Send logs to" : $"Edit {Current.Title}")</span>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <div class="gb-stack" style="gap:14px" id="drain-dialog">
+            @if (Current is null)
+            {
+                <Field Label="Destination" Tip="logs.destination.kind">
+                    <Seg T="DrainKind" Options="KindOptions" Value="kind" ValueChanged="v => { kind = v; error = null; }" Label="Kind of destination" />
+                </Field>
+            }
+            <Field Label="Name" For="dr-name" Tip="logs.destination.name" Help="What the list calls it. Optional.">
+                <input id="dr-name" class="gb-input" placeholder="@DrainText.KindName(kind)" @bind="name" @bind:event="oninput" maxlength="60" />
+            </Field>
+            @if (kind == DrainKind.Syslog)
+            {
+                <div class="gb-fgrid">
+                    <Field Label="Server" For="dr-host" Tip="logs.destination.host" Help="The syslog server's name or address on your network.">
+                        <input id="dr-host" class="gb-input gb-input--mono" placeholder="logs.example.com" @bind="host" @bind:event="oninput" spellcheck="false" autocomplete="off" />
+                    </Field>
+                    <Field Label="Port" For="dr-port" Tip="logs.destination.port" Help="Usually 514, or 6514 for TLS.">
+                        <input id="dr-port" type="number" min="1" max="65535" class="gb-input gb-input--mono" @bind="port" />
+                    </Field>
+                </div>
+                <Field Label="Over" Tip="logs.destination.transport">
+                    <Seg T="SyslogTransport" Options="TransportOptions" Value="transport" ValueChanged="SetTransport" Label="How messages travel" />
+                </Field>
+            }
+            else
+            {
+                <Field Label="@(kind == DrainKind.Loki ? "Push URL" : "URL")" For="dr-url" Tip="@UrlTip" Help="@UrlHelp">
+                    <input id="dr-url" class="gb-input gb-input--mono" placeholder="@UrlPlaceholder" @bind="url" @bind:event="oninput" spellcheck="false" autocomplete="off" />
+                </Field>
+                @if (kind == DrainKind.Loki)
+                {
+                    <Field Label="Sign-in" Tip="logs.destination.auth">
+                        <Seg T="DrainAuth" Options="AuthOptions" Value="auth" ValueChanged="v => auth = v" Label="How Gitberth signs in" />
+                    </Field>
+                    @if (auth == DrainAuth.Basic)
+                    {
+                        <div class="gb-fgrid">
+                            <Field Label="User name" For="dr-user" Tip="logs.destination.user">
+                                <input id="dr-user" class="gb-input gb-input--mono" @bind="user" @bind:event="oninput" spellcheck="false" autocomplete="off" />
+                            </Field>
+                            <Field Label="Password" For="dr-pass" Tip="logs.destination.password" Help="@(HasSaved(Current?.Password) ? "Leave empty to keep the saved one, while the URL stays the same." : null)">
+                                <input id="dr-pass" type="password" class="gb-input" placeholder="@(HasSaved(Current?.Password) ? "••••••••" : null)" @bind="password" @bind:event="oninput" autocomplete="new-password" />
+                            </Field>
+                        </div>
+                    }
+                }
+                @if (kind == DrainKind.Http || auth == DrainAuth.Bearer)
+                {
+                    <Field Label="Bearer token" For="dr-token" Tip="logs.destination.token"
+                           Help="@(HasSaved(Current?.Token) ? "Leave empty to keep the saved one, while the URL stays the same." : kind == DrainKind.Http ? "Sent as Authorization: Bearer …. Optional." : "Sent as Authorization: Bearer ….")">
+                        <input id="dr-token" type="password" class="gb-input gb-input--mono" placeholder="@(HasSaved(Current?.Token) ? "••••••••" : null)" @bind="token" @bind:event="oninput" autocomplete="new-password" />
+                    </Field>
+                }
+            }
+            <Field Label="Apps" Tip="logs.destination.apps">
+                <Seg T="bool" Options="AppOptions" Value="all" ValueChanged="v => all = v" Label="Which apps' logs" />
+            </Field>
+            @if (!all)
+            {
+                @if (apps is null)
+                {
+                    <p class="gb-help">Reading the apps…</p>
+                }
+                else
+                {
+                    <div class="gb-drain-apps" role="group" aria-label="Apps whose logs go there">
+                        @foreach (var app in apps)
+                        {
+                            <label class="gb-check-wrap" @key="app.Title">
+                                <input type="checkbox" checked="@chosen.Contains(app.Title)" @onchange="e => Choose(app.Title, e.Value is true)" />@app.Title
+                            </label>
+                        }
+                    </div>
+                }
+            }
+            @if (error is not null)
+            {
+                <Banner Tone="critical" Title="Not saved">@error</Banner>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="() => MudDialog.Cancel()">Cancel</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Save" data-tip="logs.destination.save">@(Current is null ? "Add and send a test" : "Save")</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    /// <summary>The destination being edited; null to add one.</summary>
+    [Parameter] public LogDrain? Current { get; set; }
+
+    private static readonly List<SegOption<DrainKind>> KindOptions =
+    [
+        new(DrainKind.Loki, "Loki", Icons.Material.Outlined.Insights, Tip: "logs.destination.kind.loki"),
+        new(DrainKind.Syslog, "Syslog", Icons.Material.Outlined.Dns, Tip: "logs.destination.kind.syslog"),
+        new(DrainKind.Http, "HTTP", Icons.Material.Outlined.Webhook, Tip: "logs.destination.kind.http"),
+    ];
+
+    private static readonly List<SegOption<SyslogTransport>> TransportOptions =
+    [
+        new(SyslogTransport.Udp, "UDP", Tip: "logs.destination.transport.udp"),
+        new(SyslogTransport.Tcp, "TCP", Tip: "logs.destination.transport.tcp"),
+        new(SyslogTransport.Tls, "TLS", Icons.Material.Outlined.Lock, Tip: "logs.destination.transport.tls"),
+    ];
+
+    private static readonly List<SegOption<DrainAuth>> AuthOptions =
+    [
+        new(DrainAuth.None, "None", Tip: "logs.destination.auth.none"),
+        new(DrainAuth.Basic, "User and password", Tip: "logs.destination.auth.basic"),
+        new(DrainAuth.Bearer, "Token", Tip: "logs.destination.auth.bearer"),
+    ];
+
+    private static readonly List<SegOption<bool>> AppOptions =
+    [
+        new(true, "Every app", Tip: "logs.destination.apps.all"),
+        new(false, "Chosen apps", Tip: "logs.destination.apps.chosen"),
+    ];
+
+    // The URL's tip by kind, each key written out (Tip: "…") so the tips' test finds it.
+    private string UrlTip => kind == DrainKind.Loki ? Key(Tip: "logs.destination.url.loki") : Key(Tip: "logs.destination.url.http");
+
+    private static string Key(string Tip) => Tip;
+
+    private DrainKind kind = DrainKind.Loki;
+    private SyslogTransport transport = SyslogTransport.Udp;
+    private DrainAuth auth = DrainAuth.None;
+    private string name = "", url = "", host = "", user = "", password = "", token = "";
+    private int port = 514;
+    private bool all = true;
+    private readonly HashSet<string> chosen = new(StringComparer.Ordinal);
+    private List<DrainApp>? apps;
+    private string? error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (Current is { } c)
+        {
+            (kind, name, host, port, transport, auth, user, all) = (c.Kind, c.Name, c.Host, c.Port, c.Transport, c.Auth, c.User ?? "", c.AllApps);
+            // A URL can carry a key of its own: never shown again, as passwords and tokens aren't.
+            foreach (var app in c.Apps) chosen.Add(app.Title);
+        }
+        try
+        {
+            apps = await AppsAsync();
+            // An app chosen before that's gone stays chosen, by its keys, until it's unticked.
+            if (Current is { } saved)
+                foreach (var gone in saved.Apps.Where(a => apps.All(x => x.Title != a.Title))) apps.Add(gone);
+            apps.Sort((a, b) => string.Compare(a.Title, b.Title, StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception ex)
+        {
+            apps = Current?.Apps.ToList() ?? [];
+            error = $"The apps couldn't be read: {ex.Message.TrimEnd('.')}.";
+        }
+    }
+
+    // Every app, with the keys its lines are kept under (its slug's, when Gitberth made it, and its container's).
+    private async Task<List<DrainApp>> AppsAsync()
+    {
+        var list = await Catalog.ListAsync("");
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var rows = await db.Apps.AsNoTracking().ToDictionaryAsync(a => a.Id);
+        return list.Apps
+            .Where(a => a.Role != ContainerRole.Helper)
+            .Select(a => new DrainApp(a.Title, LogSources.KeysFor(a.AppId is int id ? rows.GetValueOrDefault(id) : null, a.Container, null)))
+            .GroupBy(a => a.Title, StringComparer.Ordinal).Select(g => g.First())
+            .ToList();
+    }
+
+    private static bool HasSaved(string? secret) => !string.IsNullOrEmpty(secret);
+
+    private void SetTransport(SyslogTransport value)
+    {
+        // The port follows the transport while it's the usual one.
+        if (port == (transport == SyslogTransport.Tls ? 6514 : 514)) port = value == SyslogTransport.Tls ? 6514 : 514;
+        transport = value;
+    }
+
+    private void Choose(string title, bool on)
+    {
+        if (on) chosen.Add(title); else chosen.Remove(title);
+    }
+
+    private string UrlPlaceholder => HasSaved(Current?.Url) ? "Saved: " + DrainText.Target(Current!) : kind == DrainKind.Loki
+        ? "http://loki:3100/loki/api/v1/push"
+        : "https://logs.example.com/ingest";
+
+    private string UrlHelp => (HasSaved(Current?.Url) ? "Leave empty to keep the saved one. " : "") + (kind == DrainKind.Loki
+        ? "Loki's push API. Each line goes with the labels app, container and stream."
+        : "Gitberth POSTs a JSON array of lines to it: time, app, container, stream and line.");
+
+    private void Save()
+    {
+        var saved = Current;
+        var picked = all ? [] : (apps ?? []).Where(a => chosen.Contains(a.Title)).ToList();
+        // A saved password or token only ever goes to the URL it was saved for: with a new URL, it's entered again.
+        var keep = saved is null || DrainText.SameUrl(saved, kind, url);
+        if (!keep && password.Length == 0 && token.Trim().Length == 0
+            && ((kind == DrainKind.Loki && auth == DrainAuth.Basic && HasSaved(saved!.Password)) || ((kind == DrainKind.Http || auth == DrainAuth.Bearer) && HasSaved(saved!.Token))))
+        {
+            error = "The URL changed, so enter the password or token again: Gitberth never sends the saved one to another URL.";
+            return;
+        }
+        var drain = new LogDrain
+        {
+            Id = saved?.Id ?? LogDrain.NewId(),
+            Kind = kind,
+            Name = name,
+            Url = url.Trim().Length > 0 ? url : saved?.Url ?? "",
+            Host = host,
+            Port = port,
+            Transport = transport,
+            Auth = kind == DrainKind.Http ? DrainAuth.None : auth,
+            User = user,
+            // Taking the user name away takes the saved password with it.
+            Password = password.Length > 0 ? password : string.IsNullOrWhiteSpace(user) || !keep ? null : saved?.Password,
+            Token = token.Trim().Length > 0 ? token : keep ? saved?.Token : null,
+            AllApps = all,
+            Apps = picked,
+        };
+        var clean = DrainText.Clean(drain);
+        if (DrainText.Problem(clean) is { } problem)
+        {
+            error = problem;
+            return;
+        }
+        MudDialog.Close(DialogResult.Ok(clean));
+    }
+}

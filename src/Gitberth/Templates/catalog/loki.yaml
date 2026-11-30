@@ -1,0 +1,43 @@
+id: loki
+name: Grafana Loki
+tagline: One place for all your apps' logs, searched from Grafana.
+description: >-
+  Grafana Loki keeps logs cheaply by indexing only their labels, and searches them with LogQL from Grafana's Explore
+  page and dashboards. Gitberth can send it every app's logs, and so can Alloy, Promtail and anything that speaks its
+  push API. It keeps them for as many days as you choose.
+category: Monitoring
+website: https://grafana.com/oss/loki
+source: https://github.com/grafana/loki
+license: AGPL-3.0
+icon: loki.svg
+icon_source: monogram
+memory: 256
+open_until_setup: true
+web:
+  service: loki
+  port: 3100
+  health: /ready
+inputs:
+  - name: KEEP_DAYS
+    label: Days to keep logs
+    help: Older logs are deleted.
+    default: "30"
+    required: true
+    kind: number
+notes:
+  - It has no sign-in of its own, so keep its domain Protected on its Network tab.
+  - To send it your apps' logs, add a Loki destination in Settings › Logs with its LAN address.
+  - To search them, add it to Grafana as a Loki data source at the same address.
+compose: |
+  services:
+    loki:
+      image: grafana/loki:3.7.11
+      command:
+        - -config.file=/etc/loki/local-config.yaml
+        - -compactor.retention-enabled=true
+        - -compactor.delete-request-store=filesystem
+        - -store.retention=${KEEP_DAYS}d
+      volumes:
+        - data:/loki
+  volumes:
+    data:

@@ -1,0 +1,294 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Gitberth.Data;
+using Gitberth.Detection;
+using Gitberth.Docker;
+using Gitberth.Services;
+using Microsoft.EntityFrameworkCore;
+
+namespace Gitberth.Domains;
+
+/// <summary>
+/// Gitberth's edge (<see cref="EdgeService"/>) in the domains' routes: the domains of an app that serves itself and whose
+/// image carries vercel.json's routing (<see cref="ImageLabels.Routes"/>) go through it, so the rules apply there; and a
+/// domain whose www redirect is on (example.com, or www.example.com) has its other name routed to it, which answers 308 to
+/// the domain with the path and query kept.
+/// </summary>
+public sealed partial class DomainService
+{
+    // A sync wanted the edge (it has sites): one waiting to remove it leaves it.
+    private volatile bool _edgeWanted;
+    // The last sync couldn't get the edge running (its image couldn't be pulled, say): the retry every 15 minutes syncs
+    // again (RetryRemovalsAsync). An app's rules nginx refuses aren't tried again: they wait for a new deploy.
+    private volatile bool _edgeBehind;
+
+    /// <summary>The other name of a domain for its www redirect: example.com for www.example.com, www.example.com for example.com.</summary>
+    public static string TwinOf(string hostname) => hostname.StartsWith("www.", StringComparison.Ordinal) ? hostname[4..] : "www." + hostname;
+
+    /// <summary>Whether a domain is its zone's apex or the zone's www name: the ones that offer the www redirect.</summary>
+    public static bool OffersTwin(string hostname, string? zone) =>
+        zone is { Length: > 0 } z && (hostname == z || hostname == "www." + z);
+
+    /// <summary>What a sync does with the edge.</summary>
+    /// <param name="Service">Where cloudflared reaches the edge; null when it doesn't run (nothing needs it, or it failed).</param>
+    /// <param name="Apps">The apps whose domains go through it: their rules apply there.</param>
+    /// <param name="Twins">The domains whose other name it answers with a redirect.</param>
+    private sealed record EdgePlan(string? Service, IReadOnlySet<int> Apps, IReadOnlyList<CustomDomain> Twins, bool Wanted)
+    {
+        public static EdgePlan None { get; } = new(null, new HashSet<int>(), [], false);
+    }
+
+    /// <summary>
+    /// The edge for this sync: each app whose container's image carries vercel.json's routing gets its domains there with
+    /// its rules, and each domain whose www redirect is on gets its other name there. The edge is made and given its
+    /// configuration now, before the tunnel sends anyone to it. When it can't run, the apps' domains go straight to them
+    /// (without their rules) and the other names aren't routed; a note says so.
+    /// </summary>
+    private async Task<EdgePlan> PlanEdgeAsync(List<AppDefinition> apps, IReadOnlyDictionary<int, (string Service, string Container)> picked, TunnelInfo tunnel,
+        List<DomainNote> notes, CancellationToken ct)
+    {
+        _edgeBehind = false;
+        if (edge is null) return EdgePlan.None;
+        var served = apps.Where(a => a.Domains.Count > 0 && PortRules.WebOf(a.Ports) is not null).ToList();
+        if (served.Count == 0) return EdgePlan.None;
+        string ContainerOf(AppDefinition app) => picked.TryGetValue(app.Id, out var p) ? p.Container : app.ContainerName;
+        var labels = await RoutesLabelsAsync(served.Select(ContainerOf).Distinct(StringComparer.Ordinal).ToList(), ct);
+        var sites = new List<EdgeSite>();
+        var edgeApps = new HashSet<int>();
+        foreach (var app in served)
+        {
+            if (!labels.TryGetValue(ContainerOf(app), out var json) || VercelRouting.Parse(json) is not { Any: true } rules) continue;
+            var upstream = $"http://{ContainerOf(app)}:{PortRules.WebOf(app.Ports)!.ContainerPort}";
+            foreach (var d in app.Domains) sites.Add(new EdgeSite(d.Hostname, null, upstream, rules));
+            edgeApps.Add(app.Id);
+        }
+        var twins = served.SelectMany(a => a.Domains).Where(d => d.RedirectTwin).ToList();
+        var twinSites = twins.Select(d => new EdgeSite(TwinOf(d.Hostname), d.Hostname)).ToList();
+        sites.AddRange(twinSites);
+        if (sites.Count == 0) return EdgePlan.None;
+
+        var (port, error) = await edge.ApplyAsync(NginxRouting.EdgeConfig(sites), ct);
+        if (error is not null && edgeApps.Count > 0 && twinSites.Count > 0 && port is not null)
+        {
+            // nginx refused an app's rules: the redirects still work without them.
+            var (_, again) = await edge.ApplyAsync(NginxRouting.EdgeConfig(twinSites), ct);
+            if (again is null)
+            {
+                notes.Add(new DomainNote(null, EdgeRulesNote(apps, edgeApps, error), Problem: true));
+                return Wanted(EdgeService.ServiceFor(tunnel, port), new HashSet<int>(), twins, tunnel, notes);
+            }
+        }
+        if (error is not null)
+        {
+            var refused = error.StartsWith(EdgeService.Refused, StringComparison.Ordinal);
+            _edgeBehind = !refused;
+            notes.Add(new DomainNote(null, $"Gitberth's edge isn't working: {error} "
+                + (edgeApps.Count > 0 ? "vercel.json's rules don't apply on the domains of " + string.Join(", ", apps.Where(a => edgeApps.Contains(a.Id)).Select(a => a.Name)) + " for now. " : "")
+                + (twins.Count > 0 ? "The www redirects aren't routed. " : "")
+                + (refused ? "Fix tries again." : $"Gitberth tries again every {RemovalRetry.Every.TotalMinutes:0} minutes, and Fix tries at once."), Problem: true));
+            return EdgePlan.None with { Wanted = true };
+        }
+        return Wanted(EdgeService.ServiceFor(tunnel, port), edgeApps, twins, tunnel, notes);
+    }
+
+    private static EdgePlan Wanted(string? service, HashSet<int> edgeApps, List<CustomDomain> twins, TunnelInfo tunnel, List<DomainNote> notes)
+    {
+        if (service is not null) return new EdgePlan(service, edgeApps, twins, true);
+        notes.Add(new DomainNote(null, $"cloudflared ({tunnel.ContainerName}) can't reach Gitberth's edge, so vercel.json's rules don't apply on domains and the www redirects aren't routed.", Problem: true));
+        return EdgePlan.None with { Wanted = true };
+    }
+
+    private static string EdgeRulesNote(List<AppDefinition> apps, HashSet<int> edgeApps, string error) =>
+        $"vercel.json's rules don't apply on the domains of {string.Join(", ", apps.Where(a => edgeApps.Contains(a.Id)).Select(a => a.Name))}: {error} Their domains go straight to the apps meanwhile.";
+
+    /// <summary>
+    /// The routing label of each container's image (vercel.json's routing, as JSON), by container name, from one docker
+    /// inspect: an image without one isn't there.
+    /// </summary>
+    internal async Task<Dictionary<string, string>> RoutesLabelsAsync(IReadOnlyList<string> containers, CancellationToken ct)
+    {
+        if (containers.Count == 0) return new Dictionary<string, string>(StringComparer.Ordinal);
+        // A container that's gone makes inspect fail, but it still prints the others.
+        var r = await docker.RunAsync(["container", "inspect", "--format", RoutesFormat, .. containers],
+            new ProcessOptions { MaxCapture = 8 * 1024 * 1024 }, ct);
+        return ParseRoutesLabels(r.StdOut);
+    }
+
+    /// <summary>
+    /// What <see cref="RoutesLabelsAsync"/> asks docker inspect for: each container's name and routing label, both as JSON.
+    /// Docker prints a label as it is otherwise, so a label with a line break in it would add a line of its own, read as
+    /// another container's routes. As JSON, a line break is \n and a tab \t: each container is one line.
+    /// </summary>
+    internal const string RoutesFormat = "{{json .Name}}\t{{json (index .Config.Labels \"" + ImageLabels.Routes + "\")}}";
+
+    /// <summary>
+    /// <see cref="RoutesFormat"/>'s output, by container name. A line that isn't two JSON strings (cut short, say) is passed
+    /// over, and so is an empty label: a container without one prints "".
+    /// </summary>
+    internal static Dictionary<string, string> ParseRoutesLabels(string output)
+    {
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var line in output.Split('\n'))
+        {
+            // JSON keeps a tab inside a string as \t: the line's only tab is the one between the two.
+            var tab = line.IndexOf('\t');
+            if (tab <= 0) continue;
+            try
+            {
+                var name = JsonSerializer.Deserialize<string>(line[..tab])?.TrimStart('/');
+                var json = JsonSerializer.Deserialize<string>(line[(tab + 1)..]);
+                if (!string.IsNullOrEmpty(name) && !string.IsNullOrWhiteSpace(json)) found[name] = json;
+            }
+            catch (JsonException)
+            {
+            }
+        }
+        return found;
+    }
+
+    /// <summary>
+    /// After a sync wrote the tunnel: when nothing needs the edge any more, it goes, once the tunnel sends nobody there (once
+    /// cloudflared runs the configuration that took its routes away, when that's what this sync did).
+    /// </summary>
+    private async Task TidyEdgeAsync(EdgePlan plan, JsonArray final, long? version, CancellationToken ct)
+    {
+        if (edge is null || plan.Wanted) return;
+        var (exists, port) = await edge.FindAsync(ct);
+        if (!exists) return;
+        // Someone's rule still goes there (a route Gitberth is still to remove): it stays until that's gone.
+        var services = new[] { port is int p ? $"http://127.0.0.1:{p}" : null, $"http://{EdgeService.Container}:80" };
+        if (final.OfType<JsonObject>().Any(r => services.Any(s => TunnelRoutes.SameService(Text(r, "service"), s)))) return;
+        if (version is not long written)
+        {
+            await edge.RemoveAsync(ct);
+            return;
+        }
+        var since = DateTime.UtcNow;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await WaitForTunnelAsync(written, since, TimeSpan.FromSeconds(30));
+                await _gate.WaitAsync();
+                try
+                {
+                    if (!_edgeWanted) await edge.RemoveAsync(CancellationToken.None);
+                }
+                finally
+                {
+                    _gate.Release();
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                logger.LogWarning(ex, "Removing Gitberth's edge failed");
+            }
+        }, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Turns a domain's www redirect on or off: its other name (www.example.com for example.com, or example.com for
+    /// www.example.com) gets a DNS record and a tunnel route to Gitberth's edge, which answers 308 to the domain with the path
+    /// and query kept. Offered on a zone's apex and its www name. The other name must be free: no app's domain, nor the
+    /// webhooks' or the status page's host. Off, its route and the DNS record Gitberth added go, as a removed domain's do.
+    /// </summary>
+    public async Task<(string? Error, SyncReport Report)> SetRedirectAsync(int appId, string hostname, bool on, CancellationToken ct = default)
+    {
+        var twin = TwinOf(hostname);
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (!await EnabledAsync(ct)) return (TurnedOff, SyncReport.Nothing);
+            if (edge is null) return ("This Gitberth can't run its edge, which the redirect needs.", SyncReport.Nothing);
+            await using (var db = await dbFactory.CreateDbContextAsync(ct))
+            {
+                var row = await db.Domains.FirstOrDefaultAsync(d => d.AppId == appId && d.Hostname == hostname, ct);
+                if (row is null) return ($"{hostname} isn't one of this app's domains.", SyncReport.Nothing);
+                if (row.RedirectTwin == on) return (null, SyncReport.Nothing);
+                if (on)
+                {
+                    if (await TwinTakenAsync(db, twin, hostname, ct) is { } taken) return (taken, SyncReport.Nothing);
+                    // Still on its way out from before: its old route is this redirect's to replace.
+                    if (await db.DomainRemovals.FindAsync([twin], ct) is { } removal)
+                    {
+                        row.TwinService = removal.Service;
+                        db.DomainRemovals.Remove(removal);
+                    }
+                }
+                else
+                {
+                    await AddTwinRemovalAsync(db, row, ct);
+                    row.TwinService = null;
+                }
+                row.RedirectTwin = on;
+                await db.SaveChangesAsync(ct);
+            }
+            await AuditAppAsync(appId, on ? "app.domain.redirect.on" : "app.domain.redirect.off", hostname,
+                name => on ? $"{twin} redirects to {hostname} ({name}) now." : $"{twin} doesn't redirect to {hostname} ({name}) any more: its route and the DNS record Gitberth added go.",
+                changes: [new($"Redirect from {twin}", on ? "off" : "on", on ? "on" : "off")]);
+            return (null, await SyncCoreAsync(widen: null, ct));
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    // Why a domain's other name can't redirect to it: it's an app's domain, another domain's redirect, or Gitberth's own host.
+    private static async Task<string?> TwinTakenAsync(GitberthDb db, string twin, string hostname, CancellationToken ct)
+    {
+        if (await db.Domains.AsNoTracking().FirstOrDefaultAsync(d => d.Hostname == twin, ct) is { } owner)
+        {
+            var name = await db.Apps.AsNoTracking().Where(a => a.Id == owner.AppId).Select(a => a.Name).FirstOrDefaultAsync(ct);
+            return $"{twin} is a domain of {name ?? "an app"} already. Remove it there first, then {twin} can redirect to {hostname}.";
+        }
+        if (await db.Settings.AsNoTracking().AnyAsync(s => (s.Key == SettingKeys.GitHubWebhookHost || s.Key == SettingKeys.StatusHost) && s.Value == twin, ct))
+            return $"{twin} is where Gitberth's webhooks or its status page are reached, so it can't redirect to {hostname}.";
+        return null;
+    }
+
+    /// <summary>Why a host name can't be added anywhere: it's the other name of a domain whose www redirect is on. Null when it isn't.</summary>
+    private static async Task<string?> RedirectingAsync(GitberthDb db, string hostname, CancellationToken ct)
+    {
+        var target = TwinOf(hostname);
+        if (await db.Domains.AsNoTracking().FirstOrDefaultAsync(d => d.Hostname == target && d.RedirectTwin, ct) is not { } domain) return null;
+        var name = await db.Apps.AsNoTracking().Where(a => a.Id == domain.AppId).Select(a => a.Name).FirstOrDefaultAsync(ct);
+        return $"{hostname} redirects to {target} ({name ?? "another app"}'s domain). Turn that redirect off first.";
+    }
+
+    // The other name's route and DNS record go the way a removed domain's do.
+    private static async Task AddTwinRemovalAsync(GitberthDb db, CustomDomain domain, CancellationToken ct)
+    {
+        if (!domain.RedirectTwin) return;
+        var twin = TwinOf(domain.Hostname);
+        if (await db.DomainRemovals.FindAsync([twin], ct) is { } existing) existing.Service = domain.TwinService ?? existing.Service;
+        else db.DomainRemovals.Add(new DomainRemoval { Hostname = twin, Service = domain.TwinService });
+    }
+
+    /// <summary>Whether a domain's other name reaches the edge: its route goes there, and its DNS record to the tunnel.</summary>
+    private static (bool Ok, string Summary) TwinState(JsonArray ingress, string twin, string hostname, string? edgeService, (bool Ok, string Summary) dns)
+    {
+        var rules = ingress.OfType<JsonObject>().Where(r => string.Equals(Text(r, "hostname"), twin, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (edgeService is null) return (false, $"{twin} isn't routed yet: Gitberth's edge doesn't run. Fix starts it.");
+        if (rules.Count == 0) return (false, $"{twin} has no route in the tunnel yet. Fix adds it.");
+        if (!rules.Any(r => string.IsNullOrEmpty(Text(r, "path")) && TunnelRoutes.SameService(Text(r, "service"), edgeService)))
+            return (false, $"The tunnel sends {twin} somewhere else, not to Gitberth's edge. Fix points it there.");
+        return dns.Ok ? (true, $"{twin} redirects to {hostname} (308).") : (false, $"{twin}: {dns.Summary}");
+    }
+
+    /// <summary>
+    /// For the Domains card: whether the app's container's image carries vercel.json's routing, and where cloudflared reaches
+    /// the edge (null when it doesn't run). Only asked of Docker when it matters: the routing, or a www redirect that's on.
+    /// </summary>
+    private async Task<(bool Rules, string? Service)> EdgeOfAsync(string container, TunnelInfo tunnel, CancellationToken ct, bool redirects = true)
+    {
+        if (edge is null) return (false, null);
+        var labels = await RoutesLabelsAsync([container], ct);
+        var rules = labels.TryGetValue(container, out var json) && VercelRouting.Parse(json).Any;
+        if (!rules && !redirects) return (false, null);
+        var (exists, port) = await edge.FindAsync(ct);
+        return (rules, exists ? EdgeService.ServiceFor(tunnel, port) : null);
+    }
+
+    private static string? Text(JsonObject o, string name) => o[name] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+}

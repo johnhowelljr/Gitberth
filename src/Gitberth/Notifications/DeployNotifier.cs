@@ -27,7 +27,9 @@ public sealed class DeployNotifier(IDbContextFactory<GitberthDb> dbFactory, Noti
         if (app is null) return;
         var link = await notifier.LinkAsync($"apps/{app.Id}/deployments/{report.DeploymentId}", ct);
         var main = app.IsPreview || kind != NotifyEvent.DeploySucceeded ? null : DomainService.MainOf(app.Domains);
-        notifier.Publish(Build(report, kind, app.Name, app.ContainerName, app.IsPreview, main, link, DateTime.UtcNow, gitLab: app.FromGitLab));
+        // (builder A) a Forgejo, Gitea or Bitbucket push says its host too.
+        notifier.Publish(Build(report, kind, app.Name, app.ContainerName, app.IsPreview, main, link, DateTime.UtcNow, gitLab: app.FromGitLab,
+            host: app.FromRepo && app.RepoHost is not (Git.GitHost.GitHub or Git.GitHost.GitLab) ? Git.GitHostWords.NameOf(app.Owner) : null));
     }
 
     /// <summary>What a finished deploy is told as, or null when it isn't told. A skipped commit changed nothing that runs, so it isn't.</summary>
@@ -46,11 +48,13 @@ public sealed class DeployNotifier(IDbContextFactory<GitberthDb> dbFactory, Noti
 
     /// <summary>The message: pure, so each wording is tested.</summary>
     /// <param name="gitLab">The app is from a GitLab project: a push its webhook told about is GitLab's.</param>
+    /// <param name="host">(builder A) The app's Forgejo, Gitea or Bitbucket host, by name: a push its webhook told about is that host's.</param>
     public static Notice Build(DeployReport report, NotifyEvent kind, string app, string container, bool preview, string? mainDomain, string? link, DateTime at,
-        bool gitLab = false)
+        bool gitLab = false, string? host = null)
     {
         var commit = report.CommitSha is { Length: >= 7 } sha ? sha[..7] : null;
-        var trigger = gitLab && report.Trigger == DeployTrigger.Webhook ? "Push on GitLab" : Format.Trigger(report.Trigger, report.HookName);
+        var trigger = report.Trigger == DeployTrigger.Webhook && (host ?? (gitLab ? "GitLab" : null)) is { } pushedOn ? $"Push on {pushedOn}"
+            : Format.Trigger(report.Trigger, report.HookName);
         var what = $"{trigger}{(commit is null ? "" : $", commit {commit}")}";
         var (level, title, text) = (kind, report.Status) switch
         {

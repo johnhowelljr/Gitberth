@@ -378,10 +378,17 @@ newapp.preview.data:
 newapp.git.repo:
   title: Git repository
   text: >-
-    A github.com repository, or a project on your GitLab, groups and subgroups too. A link to a branch or a folder works
-    as well. A private one needs the token in **Settings**.
+    Any repository's URL: github.com, your GitLab, a Forgejo, Gitea or Bitbucket host, or any Git server over https or
+    ssh. A link to a branch or a folder works as well. A private one needs its host's sign-in in **Settings**.
   example: https://github.com/you/website
   more: guides/deploy-from-github#pick-the-repository
+
+newapp.git.browse:
+  title: Browse
+  text: >-
+    Lists the repositories each Forgejo, Gitea or Bitbucket token in **Settings › Git hosts** can see. Click one to
+    check it.
+  more: guides/git-hosts#a-repositorys-url
 
 newapp.git.check:
   title: Check

@@ -120,7 +120,7 @@ The buttons are:
 | **Network** | How it's reached, its ports, domains, networks and own LAN address. See [Networking](networking.md) and [Domains](domains.md). |
 | **Previews** | A Git app's previews of its pull requests and branches. See [Preview deployments](previews.md#the-previews-tab). |
 | **Settings** | Every other setting, in sections. See [Change settings](#change-settings) and [App settings](../reference/app-settings.md). |
-| **Logs** | Its live output, with timestamps. The menu chooses how much history to show (**Last 100 lines**, **Last 500 lines** or **Last 2000 lines**); the button next to it reconnects. A Compose app's **Service** picker shows another service's log. See [Read an app's logs](#read-an-apps-logs). |
+| **Logs** | **Live**, its output as it comes, with timestamps: the menu chooses how much to show first (**Last 100 lines**, **Last 500 lines** or **Last 2000 lines**); the button next to it reconnects. **History**, everything Gitberth kept of it across deploys and restarts, searchable (see [App logs](logs.md)). A Compose app's **Service** picker shows another service's log. See [Read an app's logs](#read-an-apps-logs). |
 | **Terminal** | A shell in its running container, in the browser. See [The terminal](terminal-and-files.md#the-terminal). |
 | **Files** | Its volumes and host folders: browse, download, upload, rename, delete, and edit small text files. See [The Files tab](terminal-and-files.md#the-files-tab). |
 | **Activity** | What happened to it, newest first: deploys, settings changes, updates, starts, stops and crashes. See [Deploys and rollbacks](deploys-and-rollbacks.md#the-activity-tab). |
@@ -135,7 +135,9 @@ parent's.
 ### Read an app's logs
 
 The **Logs** tab shows what the app's container writes, as `docker logs` would, and follows it live. **Logs** in the
-header (when it has no **Open** or **Connect**), and in an Apps row's menu, open it too.
+header (when it has no **Open** or **Connect**), and in an Apps row's menu, open it too. That's **Live**, the current
+container's log; **History**, next to it, has what Gitberth kept of every version before it, with search and download:
+see [App logs](logs.md).
 
 - **How much history**: it opens with the container's last 500 lines, then adds new ones as they come. The menu,
   **Last 500 lines**, picks **Last 100 lines**, **Last 500 lines** or **Last 2000 lines**; choosing one reads the log

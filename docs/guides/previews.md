@@ -38,7 +38,7 @@ flowchart TD
 |---|---|---|
 | **At most running** | How many previews run at once, 1 to 20. More wait, and start when one is removed. | 3 |
 | **Remove after (days without a new commit)** | A preview with no new commit for this long is removed, 1 to 365. A closed or merged pull request, or a deleted branch, takes its preview at once. | 7 |
-| **Also pull requests from forks** | Previews pull requests whose code is in someone else's copy of the repo. | Off |
+| **Also pull requests from forks** | Previews pull requests whose code is in someone else's copy of the repo. On Forgejo and Gitea, also any pull request that isn't from one of the repo's branches (see [Git hosts](git-hosts.md#what-works-on-each-host)). | Off |
 | **Protect previews' domains** | Visitors sign in through Cloudflare Access before they see a preview. | On |
 | **Each preview's database** | **None of its own**, **An empty one** or **A copy of production's**. See [Production's database](#productions-database). | **An empty one** |
 
@@ -49,8 +49,10 @@ or at once when GitHub or GitLab tells Gitberth about it (see [Instant deploys](
 
 > **Note**
 > **Also pull requests from forks** builds and runs anyone's code on this server: whoever opens a pull request decides
-> what its preview runs. Leave it off unless you trust everyone who can open one. Turning it off removes the previews of
-> forks' pull requests at once, and none of their code is built or run again.
+> what its preview runs. That code can read every variable a preview gets, secrets included: the app's own for previews,
+> and the [shared variables](environment-variables.md#shared-variables) that reach the app for previews (one every app
+> uses too). Leave it off unless you trust everyone who can open one. Turning it off removes the previews of forks' pull
+> requests at once, and none of their code is built or run again.
 
 Previews follow the app's repository only while the app deploys by itself: **Deploy on push** on, and the app running.
 

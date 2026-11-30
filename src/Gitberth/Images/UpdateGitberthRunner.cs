@@ -199,12 +199,13 @@ internal sealed class GitberthUpdater(IUpdaterDocker docker, Func<string, Cancel
             var c = await docker.InspectContainerAsync(id, ct) ?? throw new UpdateRefusedException("Its container was removed while it started.");
             // Stopped, or stopped and started again by its restart policy: Docker then says it's restarting, and counts it.
             var state = c["State"];
-            if (state?["Running"]?.GetValue<bool>() != true || state["Restarting"]?.GetValue<bool>() == true
-                || c["RestartCount"] is JsonValue restarts && restarts.TryGetValue<int>(out var times) && times > 0)
+            var running = state?["Running"]?.GetValue<bool>() == true;
+            var restarting = state?["Restarting"]?.GetValue<bool>() == true;
+            var times = c["RestartCount"] is JsonValue restarts && restarts.TryGetValue<int>(out var n) ? n : 0;
+            if (!running || restarting || times > 0)
             {
-                var code = c["State"]?["ExitCode"]?.GetValue<int>() ?? 0;
                 var said = LastLine(await docker.ContainerLogsAsync(id, 20, CancellationToken.None));
-                throw new UpdateRefusedException($"It stopped right after it started (exit code {code.ToString(CultureInfo.InvariantCulture)})" + (said is null ? "." : $": {said}"));
+                throw new UpdateRefusedException(StoppedReason(running && !restarting, state?["ExitCode"]?.GetValue<int>() ?? 0, times) + (said is null ? "." : $": {said}"));
             }
             if (HealthUrl(c, plan) is { } url && await healthz(url, ct) is { } answered)
             {
@@ -215,6 +216,14 @@ internal sealed class GitberthUpdater(IUpdaterDocker docker, Func<string, Cancel
             await Task.Delay(AskEvery, _time, ct);
         }
     }
+
+    /// <summary>
+    /// Why the new version is taken as stopped. Its exit code is known while it's stopped or waiting to be restarted; once
+    /// its restart policy has started it again it runs, and Docker's exit code is the new run's (0), so it isn't said then.
+    /// </summary>
+    internal static string StoppedReason(bool runningAgain, int exitCode, int restarts) => runningAgain
+        ? $"It stopped right after it started, and Docker has started it again {restarts.ToString(CultureInfo.InvariantCulture)} {(restarts == 1 ? "time" : "times")}"
+        : $"It stopped right after it started (exit code {exitCode.ToString(CultureInfo.InvariantCulture)})";
 
     /// <summary>Where a container answers /healthz: its address on the plan's network, or the host's own on the host's network.</summary>
     internal static string? HealthUrl(JsonObject c, GitberthUpdatePlan plan)

@@ -11,6 +11,9 @@
 @inject HostScanner Scanner
 @inject ContainerStatsCollector Stats
 @inject GitLabApi GitLab
+@inject GitHostStore GitHosts
+@inject GiteaApi Gitea
+@inject BitbucketApi Bitbucket
 @inject NavigationManager Nav
 
 @*
@@ -24,28 +27,56 @@
             <span class="gb-sec-icon"><SvgIcon Icon="@HostIcon" /></span>
             <div style="min-width:0">
                 <div class="gb-h3">Git repository<Tip Key="newapp.git.repo" /></div>
-                <p>A github.com repository, or a project on your GitLab (@GitLabHost), groups and subgroups too. A link to a branch or a folder works as well.</p>
+                <p>Any repository's URL: github.com, your GitLab (@GitLabHost), a Forgejo, Gitea or Bitbucket host, or any Git server over https or ssh. A link to a branch or a folder works as well.</p>
             </div>
         </div>
         <div class="gb-sec-body">
             <div class="gb-row gb-row--wrap" style="flex-wrap:nowrap">
                 <label class="gb-input gb-grow">
                     <SvgIcon Icon="@HostIcon" />
-                    <input placeholder="https://github.com/you/your-app or @(gitLabInstance)/group/project" value="@url" @oninput="e => url = e.Value?.ToString() ?? string.Empty" @onkeydown="OnUrlKeyDown"
+                    <input placeholder="https://github.com/you/your-app, or any Git URL" value="@url" @oninput="e => url = e.Value?.ToString() ?? string.Empty" @onkeydown="OnUrlKeyDown"
                            disabled="@Busy" aria-label="Repository URL" spellcheck="false" />
                 </label>
+                @if (browsable.Count > 0)
+                {
+                    <Btn Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.FolderOpen" OnClick="BrowseAsync" Busy="browsing" Disabled="Busy" Tip="newapp.git.browse">Browse</Btn>
+                }
                 <Btn Kind="@(remote is null ? BtnKind.Primary : BtnKind.Secondary)" OnClick="CheckAsync" Busy="checking" Disabled="@(Busy || string.IsNullOrWhiteSpace(url))" Tip="newapp.git.check">Check</Btn>
             </div>
-            @if (TypedGitLab)
+            @if (browsed is not null)
             {
-                @if (!hasGitLabToken)
-                {
-                    <Banner Tone="info" Title="Public projects only, for now">No GitLab token is saved yet. <a href="settings#gitlab">Add one in Settings › GitLab</a> for private ones.</Banner>
-                }
+                <div class="gb-stack" style="gap:10px" aria-label="Your repositories">
+                    @foreach (var (hostTitle, repos, problem) in browsed)
+                    {
+                        <div>
+                            <div class="gb-label" style="margin-bottom:6px">On @hostTitle</div>
+                            @if (problem is not null)
+                            {
+                                <p class="gb-help" style="margin:0">@problem</p>
+                            }
+                            else if (repos.Count == 0)
+                            {
+                                <p class="gb-help" style="margin:0">The token sees no repositories there.</p>
+                            }
+                            else
+                            {
+                                <div class="gb-choices" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))">
+                                    @foreach (var r in repos)
+                                    {
+                                        <button type="button" class="gb-choice" disabled="@Busy" @onclick="() => PickAsync(r.Url)">
+                                            <span style="min-width:0"><span class="gb-choice-title gb-mono" style="display:block">@r.FullName</span>
+                                                <span class="gb-choice-sub">@(r.Private ? "Private" : "Public")@(r.Description is { Length: > 0 } d ? " · " + d : "")</span></span>
+                                        </button>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
             }
-            else if (!hasToken)
+            @if (SignInHint() is { } hint)
             {
-                <Banner Tone="info" Title="Public repositories only, for now">No GitHub token is saved yet. <a href="settings">Add one in Settings</a> for private ones.</Banner>
+                <Banner Tone="info" Title="@hint.Title">@hint.Text <a href="@hint.Href">@hint.Link</a> for private ones.</Banner>
             }
             @if (error is not null)
             {
@@ -304,10 +335,84 @@
 
     private string GitLabHost => Uri.TryCreate(gitLabInstance, UriKind.Absolute, out var u) ? u.Authority : gitLabInstance;
 
-    // What's typed is on Gitberth's GitLab (or the checked repo is a GitLab project): its mark and its token's banner.
-    private bool TypedGitLab => repo is GitLabRepoRef && remote is not null || GitLabRepoRef.TryParse(url, gitLabInstance, out _, out _);
+    // Settings › Git hosts: a URL on one of its Forgejo or Gitea instances is that instance's; those with a token (and
+    // Bitbucket with one) can be browsed.
+    private IReadOnlyList<GitHostRecord> gitHosts = [];
+    private List<GitHostRecord> browsable = [];
+    private List<(string Host, List<HostRepo> Repos, string? Problem)>? browsed;
+    private bool browsing;
 
-    private string HostIcon => TypedGitLab ? GitberthIcons.GitLab : Icons.Custom.Brands.GitHub;
+    // The repo what's typed names (the checked one once it's checked): its host's mark and its sign-in banner.
+    private RepoRef? Typed => remote is not null && repo is not null ? repo
+        : !string.IsNullOrWhiteSpace(url) && RepoUrls.TryParse(url, gitLabInstance, gitHosts, out var typed, out _) ? typed : null;
+
+    private bool TypedGitLab => Typed is GitLabRepoRef;
+
+    private string HostIcon => Typed is { } r ? GitberthIcons.OfHost(r.Host, r is GiteaRepoRef g ? GitHostWords.Name(GitHost.Gitea, g.Instance) : null) : Icons.Custom.Brands.GitHub;
+
+    /// <summary>A sign-in banner: the host the typed URL is on has none saved, so only its public repositories work.</summary>
+    private (string Title, string Text, string Href, string Link)? SignInHint()
+    {
+        switch (Typed)
+        {
+            case GitLabRepoRef:
+                return hasGitLabToken ? null : ("Public projects only, for now", "No GitLab token is saved yet.", "settings#gitlab", "Add one in Settings › GitLab");
+            case GiteaRepoRef gitea:
+                return gitHosts.FirstOrDefault(h => h.Kind == GitHostKind.Gitea && string.Equals(h.Address, gitea.Instance, StringComparison.OrdinalIgnoreCase)) is { HasSecret: true } ? null
+                    : ("Public repositories only, for now", $"No token is saved for {gitea.HostName} at {gitea.Authority} yet.", "settings#git-hosts", "Add one in Settings › Git hosts");
+            case BitbucketRepoRef:
+                return gitHosts.Any(h => h.Kind == GitHostKind.Bitbucket && h.HasSecret) ? null
+                    : ("Public repositories only, for now", "Bitbucket isn't signed in yet.", "settings#git-hosts", "Add it in Settings › Git hosts");
+            case PlainGitRepoRef plain:
+                var host = gitHosts.FirstOrDefault(h => h.Kind == GitHostKind.Plain && string.Equals(h.Address, plain.Server, StringComparison.OrdinalIgnoreCase));
+                return (plain.Ssh ? host?.SshPublicKey is not null : host?.HasSecret == true) ? null
+                    : ("Public repositories only, for now", plain.Ssh ? $"Gitberth has no SSH key for {plain.Server} yet." : $"No sign-in for {plain.Server} is saved yet.",
+                        "settings#git-hosts", "Add one in Settings › Git hosts");
+            default:
+                return hasToken ? null : ("Public repositories only, for now", "No GitHub token is saved yet.", "settings", "Add one in Settings");
+        }
+    }
+
+    // Browse: the repositories each host's token can see, newest change first.
+    private async Task BrowseAsync()
+    {
+        if (browsed is not null)
+        {
+            browsed = null;
+            return;
+        }
+        browsing = true;
+        try
+        {
+            var all = new List<(string, List<HostRepo>, string?)>();
+            foreach (var h in browsable)
+            {
+                try
+                {
+                    var repos = h.Kind == GitHostKind.Bitbucket
+                        ? await Bitbucket.ListReposAsync(await Bitbucket.ConnectionAsync())
+                        : await Gitea.ListReposAsync(new GiteaApi.Connection(h.Address, await GitHosts.SecretAsync(h.Id), h.Title));
+                    all.Add((h.Title, repos.Take(60).ToList(), null));
+                }
+                catch (HostApiException ex)
+                {
+                    all.Add((h.Title, [], ex.Message));
+                }
+            }
+            browsed = all;
+        }
+        finally
+        {
+            browsing = false;
+        }
+    }
+
+    private async Task PickAsync(string repoUrl)
+    {
+        url = repoUrl;
+        browsed = null;
+        await CheckAsync();
+    }
 
     // Where the repo's own variables are kept, as a hint says it.
     private string VariablesWhere => repo is GitLabRepoRef ? "Set in the project's GitLab CI/CD variables" : "Set in the repo's GitHub variables";
@@ -547,6 +652,8 @@
         hasToken = await Settings.GetAsync(SettingKeys.GitHubToken) is not null;
         hasGitLabToken = await Settings.GetAsync(SettingKeys.GitLabToken) is not null;
         gitLabInstance = await GitLab.InstanceAsync();
+        gitHosts = await GitHosts.ListAsync();
+        browsable = gitHosts.Where(h => h.HasSecret && h.Kind is GitHostKind.Gitea or GitHostKind.Bitbucket).ToList();
         if (!string.IsNullOrWhiteSpace(PrefillUrl)) url = PrefillUrl;
         lanHost = AddressBook.HostPart(await Apps.GetPublicHostAsync(Nav.BaseUri));
         try
@@ -617,8 +724,8 @@
         (composeFiles, composeTexts, composeFile, composeInfo, useCompose, composeWeb) = ([], new(StringComparer.Ordinal), null, null, false, "");
         (gitberthDetection, railpackDetection, railpackPlan, railpackOn, planRailpackNext) = (null, null, null, false, false);
         await OnStage.InvokeAsync(NewAppStep.Source);
-        // A github.com repository, or a project on Gitberth's GitLab.
-        if (!RepoUrls.TryParse(url, gitLabInstance, out var parsed, out var parseError))
+        // Any repository's URL: github.com, Gitberth's GitLab, a host in Settings › Git hosts, or any other Git server.
+        if (!RepoUrls.TryParse(url, gitLabInstance, gitHosts, out var parsed, out var parseError))
         {
             error = parseError;
             return;

@@ -109,7 +109,8 @@ else
                          Value="LogService" ValueChanged="ShowServiceLog" Label="Service" />
                 </div>
             }
-            <ContainerLogs @key="LogContainer" ContainerName="@LogContainer" />
+            @* [builder B, logs that last] Live and History. *@
+            <AppLogs @key="LogContainer" View="view" ContainerName="@LogContainer" Service="@(view.Row?.IsCompose == true ? LogService : null)" />
             break;
         case "activity":
             <AppActivityTab View="view" Changed="ReloadAsync" />
@@ -391,8 +392,8 @@ else
     private string gitLabInstance = Gitberth.Git.GitLabRepoRef.DefaultInstance;
 
     private RenderFragment HeroMeta(AppSummary app) => @<text>
-        <SourceBadge Source="app.Source" Large="true" GitLab="@(view?.Row is { FromGitLab: true })"
-                     Href="@(view?.Row is { } row && app.Source == AppSource.Git ? row.RepoWebUrlOn(gitLabInstance) : null)" />
+        <SourceBadge Source="app.Source" Large="true" GitLab="@(view?.Row is { FromGitLab: true })" Owner="@(app.Source == AppSource.Git ? view?.Row?.Owner : null)"
+                     Href="@(view?.Row is { } row && app.Source == AppSource.Git && row.RepoWebUrlOn(gitLabInstance) is { Length: > 0 } web ? web : null)" />
         @if (app.Source == AppSource.Git && view?.Row is { } r)
         {
             <span class="gb-mono">@r.RepoFullName</span>
@@ -684,7 +685,10 @@ else
                     }
                 </ChildContent>
                 <Actions>
-                    <Btn Size="BtnSize.Sm" Href="@of.Url" Target="_blank" Icon="@(of.Host == Gitberth.Git.GitHost.GitLab ? GitberthIcons.GitLab : Icons.Custom.Brands.GitHub)">@(of.Info.Kind != PreviewKind.PullRequest ? "Branch" : of.Host == Gitberth.Git.GitHost.GitLab ? "Merge request" : "Pull request")</Btn>
+                    @if (of.Url.Length > 0)
+                    {
+                        <Btn Size="BtnSize.Sm" Href="@of.Url" Target="_blank" Icon="@GitberthIcons.OfHost(of.Host, Gitberth.Git.GitHostWords.Name(of.Host, null))">@(of.Info.Kind != PreviewKind.PullRequest ? "Branch" : of.Host == Gitberth.Git.GitHost.GitLab ? "Merge request" : "Pull request")</Btn>
+                    }
                     <Btn Size="BtnSize.Sm" Href="@($"apps/{Uri.EscapeDataString(of.ParentKey)}/previews")" Icon="@Icons.Material.Outlined.Preview">All previews</Btn>
                 </Actions>
             </Banner>

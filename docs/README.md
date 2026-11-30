@@ -26,7 +26,7 @@ demo server, `homelab` at `192.168.50.10`; yours show your own host's name and a
 | [Use a local image](guides/use-a-local-image.md) | An image already on the host, with no pull. |
 | [Paste a docker run or Compose file](guides/paste-docker-run-or-compose.md) | Bring an existing command, service or whole Compose file across as it is. |
 | [Compose apps](guides/compose-apps.md) | A repo's `compose.yaml`, or a pasted one, deployed as one app with all its services. |
-| [App templates](guides/templates.md) | Popular self-hosted apps (Uptime Kuma, Vaultwarden, n8n, Nextcloud…) installed in one click with their database, secrets and domain. |
+| [App templates](guides/templates.md) | About 40 popular self-hosted apps (Uptime Kuma, Vaultwarden, n8n, Nextcloud, Forgejo, Node-RED…) installed in one click with their database, secrets and domain. |
 
 ## Run your apps
 
@@ -54,6 +54,7 @@ demo server, `homelab` at `192.168.50.10`; yours show your own host's name and a
 | | |
 |---|---|
 | [Health and monitoring](guides/health-and-monitoring.md) | The Health page, CPU and memory charts, and health checks. |
+| [App logs](guides/logs.md) | Every app's output kept through deploys and restarts, searched and downloaded, and sent to Loki, syslog or a URL. |
 | [Uptime checks, the status page and the down page](guides/uptime-and-status-page.md) | Each app checked from outside, a public status page, and a clean page while an app can't be served. |
 | [Notifications](guides/notifications.md) | A message by email, Discord, Slack, ntfy or webhook when a deploy fails, an app crashes or goes down. |
 | [Audit log](guides/audit-log.md) | Every change, who made it, from where and how it ended, Docker changes made outside Gitberth too; search, export and check it. |
@@ -64,6 +65,7 @@ demo server, `homelab` at `192.168.50.10`; yours show your own host's name and a
 |---|---|
 | [GitHub integration](guides/github-integration.md) | Deploys reported on commits and pull requests, and deploys that start the moment you push. |
 | [GitLab](guides/gitlab-integration.md) | Deploy from gitlab.com or your own GitLab: merge request previews, CI/CD variables, statuses, a comment on each merge request, and instant deploys. |
+| [Git hosts](guides/git-hosts.md) | Deploy from Forgejo, Gitea, Bitbucket or any Git server over https or ssh: webhooks, statuses and pull request previews where the host has them. |
 | [AI agents and the API](guides/ai-agents.md) | Let Claude Code, VS Code, Cursor, Claude Desktop or a script see and run your apps over MCP or HTTP, each with a token of its own. |
 
 ## Look after Gitberth

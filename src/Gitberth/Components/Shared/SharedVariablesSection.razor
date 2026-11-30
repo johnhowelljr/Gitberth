@@ -1,0 +1,282 @@
+@using Gitberth.SharedVariables
+@inject SharedVariableService Shared
+@inject SharedStore Store
+@inject AppService Apps
+@inject IDialogService Dialogs
+@inject ISnackbar Snackbar
+@implements IDisposable
+
+@* [B6] Settings › Shared variables: values many apps use (src/Gitberth/SharedVariables), each for every app or for the apps
+   that pick it on their Environment tab; and every app they aren't live in yet, with Apply for each and for all. *@
+<section class="gb-card gb-sec" id="shared-variables" aria-labelledby="shared-t">
+    <div class="gb-sec-head">
+        <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.DataObject" /></span>
+        <div style="min-width:0">
+            <div class="gb-h3"><span id="shared-t">Shared variables</span><Tip Key="settings.shared-variables" /></div>
+            <p>Values many apps use, set once: for every app, or for the apps that pick them on their Environment tab. An app's own variable of the same name wins.</p>
+        </div>
+    </div>
+    <div class="gb-sec-body">
+        @if (pending is { Count: > 0 })
+        {
+            <div class="gb-sv-pending" id="shared-pending">
+                <div class="gb-row gb-row--wrap" style="justify-content:space-between;gap:8px 12px">
+                    <span class="gb-label" style="margin:0"><Tip Key="settings.shared-variables.pending">@PendingTitle</Tip></span>
+                    @if (pending.Count(p => p.CantTake is null) > 1)
+                    {
+                        <Btn Size="BtnSize.Sm" Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Sync" OnClick="ApplyAllAsync" Busy="@applyingAll" Disabled="@(applying.Count > 0)"
+                             Tip="settings.shared-variables.apply-all">@($"Apply to all {pending.Count(p => p.CantTake is null)}")</Btn>
+                    }
+                </div>
+                <div class="gb-reglist" role="list" aria-label="Apps the shared variables aren't live in yet">
+                    @foreach (var p in pending)
+                    {
+                        <div class="gb-notirow" role="listitem" @key="p.AppId" data-app="@p.Key">
+                            <span class="gb-notirow-icon"><SvgIcon Icon="@(p.CantTake is null ? Icons.Material.Outlined.Sync : Icons.Material.Outlined.Block)" /></span>
+                            <div style="min-width:0">
+                                <div class="gb-regrow-t"><a href="@($"apps/{Uri.EscapeDataString(p.Key)}/environment")">@p.Name</a></div>
+                                <div class="gb-regrow-s">@(p.CantTake ?? $"{p.Diff.Text}. Apply: {p.How}.")</div>
+                            </div>
+                            <div class="gb-row gb-row--wrap gb-notirow-go">
+                                @if (p.CantTake is null)
+                                {
+                                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Sync" OnClick="() => ApplyAsync(p)" Busy="@applying.Contains(p.Key)"
+                                         Disabled="@(applyingAll || applying.Contains(p.Key))" Label="@($"Apply the shared variables to {p.Name}")" Tip="settings.shared-variables.apply">Apply</Btn>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+
+        @if (variables is null)
+        {
+            <div class="gb-skel" style="height:48px"></div>
+        }
+        else if (variables.Count == 0)
+        {
+            <EmptyState Small="true" Title="No shared variables yet" Icon="@Icons.Material.Outlined.DataObject">Add one for a value many apps use, like TZ or SMTP_HOST.</EmptyState>
+        }
+        else
+        {
+            <div class="gb-envtbl" role="table" aria-label="Shared variables">
+                <div class="gb-envrow gb-envrow--head" role="row"><span role="columnheader">Name</span><span role="columnheader">Value</span><span></span></div>
+                @foreach (var v in variables)
+                {
+                    var secret = v.IsSecret || Security.Masking.IsSecret(v.Key, Shared.ValueOf(v));
+                    var masked = secret && !revealed.Contains(v.Id);
+                    <div class="gb-envrow" role="row" @key="v.Id" data-shared="@v.Key">
+                        <span class="gb-envkey" role="cell">
+                            <span>@v.Key</span>
+                            @if (secret)
+                            {
+                                <span class="gb-tag" data-tip="settings.shared-variables.secret"><SvgIcon Icon="@Icons.Material.Filled.Lock" />Secret</span>
+                            }
+                            @if (v.BuildTime)
+                            {
+                                <span class="gb-tag gb-tag--accent" data-tip="settings.shared-variables.build-time">Build time</span>
+                            }
+                            @if (v.Scope != EnvScope.All)
+                            {
+                                <span class="gb-tag gb-tag--outline" data-tip="settings.shared-variables.scope">@SharedText.Scope(v.Scope)</span>
+                            }
+                            <span class="gb-tag gb-tag--outline" data-tip="settings.shared-variables.used-by" data-tip-detail="@UsedByDetail(v)">@UsedBy(v)</span>
+                        </span>
+                        <span class="gb-envval" role="cell"><span class="@(masked ? "gb-mask" : null)">@(masked ? "••••••••••" : Shared.ValueOf(v))</span></span>
+                        <span class="gb-envrow-actions" role="cell">
+                            @if (secret)
+                            {
+                                <button type="button" class="gb-iconbtn" data-tip-text="@(masked ? "Show" : "Hide")" aria-label="@($"{(masked ? "Show" : "Hide")} {v.Key}")" @onclick="() => Reveal(v.Id)">
+                                    <SvgIcon Icon="@(masked ? Icons.Material.Outlined.Visibility : Icons.Material.Outlined.VisibilityOff)" />
+                                </button>
+                            }
+                            <CopyButton Value="@Shared.ValueOf(v)" Label="@($"the value of {v.Key}")" />
+                            <button type="button" class="gb-iconbtn" data-tip="settings.shared-variables.edit" aria-label="@($"Edit {v.Key}")" @onclick="() => EditAsync(v)" disabled="@busy">
+                                <SvgIcon Icon="@Icons.Material.Outlined.Edit" />
+                            </button>
+                            <button type="button" class="gb-iconbtn" data-tip="settings.shared-variables.remove" aria-label="@($"Remove {v.Key}")" @onclick="() => RemoveAsync(v)" disabled="@busy">
+                                <SvgIcon Icon="@Icons.Material.Outlined.Close" />
+                            </button>
+                        </span>
+                    </div>
+                }
+            </div>
+        }
+        <div class="gb-row gb-row--wrap">
+            <Btn Kind="@(variables is { Count: 0 } ? BtnKind.Secondary : BtnKind.Ghost)" Icon="@Icons.Material.Outlined.Add" OnClick="() => EditAsync(null)" Disabled="busy"
+                 Tip="settings.shared-variables.add">Add a shared variable</Btn>
+        </div>
+        <p class="gb-help">
+            Each deploy of a Git, upload or Compose app sets them beside its own variables (previews by scope, release and scheduled commands too). Any other app gets them in its
+            container when you apply. A change is live in an app once it's applied there: here, or on its page.
+        </p>
+    </div>
+</section>
+
+@code {
+    private List<SharedVariable>? variables;
+    private IReadOnlyList<SharedAppState>? pending;
+    private Dictionary<int, string> names = [];
+    private readonly HashSet<int> revealed = [];
+    private readonly HashSet<string> applying = new(StringComparer.Ordinal);
+    private bool busy, applyingAll;
+    private CancellationTokenSource? _follow;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Store.Changed += Refresh;
+        await LoadAsync();
+    }
+
+    public void Dispose()
+    {
+        Store.Changed -= Refresh;
+        _follow?.Cancel();
+        _follow?.Dispose();
+    }
+
+    private void Refresh() => _ = InvokeAsync(async () =>
+    {
+        await LoadAsync();
+        StateHasChanged();
+    });
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            variables = await Shared.ListAsync();
+            names = (await Apps.ListNavAsync()).ToDictionary(a => a.Id, a => a.Name);
+            pending = await Shared.StatesAsync();
+        }
+        catch (Exception)
+        {
+            variables ??= [];
+            pending ??= [];
+        }
+    }
+
+    private string PendingTitle => pending is null ? "" : pending.Count(p => p.CantTake is null) switch
+    {
+        0 => "Apps that can't take them",
+        1 => "Not live in 1 app yet",
+        var n => $"Not live in {n} apps yet",
+    };
+
+    private string UsedBy(SharedVariable v) => v.EveryApp ? "Every app" : v.Apps.Count switch { 0 => "No app yet", 1 => "1 app", var n => $"{n} apps" };
+
+    private string UsedByDetail(SharedVariable v) =>
+        SharedText.UsedBy(v.EveryApp, v.Apps.Select(a => names.TryGetValue(a.AppId, out var name) ? name : $"app {a.AppId}").Order(StringComparer.OrdinalIgnoreCase).ToList());
+
+    private void Reveal(int id)
+    {
+        if (!revealed.Remove(id)) revealed.Add(id);
+    }
+
+    private async Task EditAsync(SharedVariable? current)
+    {
+        var parameters = new DialogParameters<SharedVariableDialog> { { d => d.Current, current }, { d => d.CurrentValue, current is null ? null : Shared.ValueOf(current) } };
+        var dialog = await Dialogs.ShowAsync<SharedVariableDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not SharedEdit edit) return;
+        busy = true;
+        try
+        {
+            var saved = await Shared.SaveAsync(edit);
+            await LoadAsync();
+            var users = pending?.Count(p => p.CantTake is null) ?? 0;
+            Snackbar.Add(users == 0 ? $"Saved {saved.Key}." : $"Saved {saved.Key}. It isn't live in {users} app{(users == 1 ? "" : "s")} yet: apply it above.", Severity.Success);
+        }
+        catch (ArgumentException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        catch (InvalidOperationException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task RemoveAsync(SharedVariable v)
+    {
+        var who = v.EveryApp ? "every app" : v.Apps.Count == 1 ? "the app that uses it" : $"the {v.Apps.Count} apps that use it";
+        if (await Dialogs.ShowMessageBoxAsync($"Remove {v.Key}?", $"Gitberth forgets it, and {who} goes without it once it's applied there (an app's own {v.Key} stays).",
+                yesText: "Remove", cancelText: "Cancel") != true) return;
+        busy = true;
+        try
+        {
+            await Shared.RemoveAsync(v.Id);
+            await LoadAsync();
+            Snackbar.Add($"Removed {v.Key}.", Severity.Info);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task ApplyAsync(SharedAppState app)
+    {
+        applying.Add(app.Key);
+        try
+        {
+            var done = await Shared.ApplyAsync(app.Key);
+            Snackbar.Add(done.Message, done.Ok ? Severity.Success : Severity.Error);
+        }
+        finally
+        {
+            applying.Remove(app.Key);
+        }
+        await LoadAsync();
+        Follow();
+    }
+
+    private async Task ApplyAllAsync()
+    {
+        applyingAll = true;
+        try
+        {
+            var done = await Shared.ApplyAllAsync();
+            var failed = done.Where(d => !d.Done.Ok).ToList();
+            Snackbar.Add(failed.Count == 0 ? $"Applied to {done.Count} app{(done.Count == 1 ? "" : "s")}." : $"Applied to {done.Count - failed.Count} of {done.Count}. {failed[0].App.Name}: {failed[0].Done.Message}",
+                failed.Count == 0 ? Severity.Success : Severity.Warning);
+        }
+        finally
+        {
+            applyingAll = false;
+        }
+        await LoadAsync();
+        Follow();
+    }
+
+    // A deploy or a recreate takes a moment: the list is read again every few seconds for two minutes, until it's empty.
+    private void Follow()
+    {
+        _follow?.Cancel();
+        _follow = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var token = _follow.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (!token.IsCancellationRequested && pending is { Count: > 0 })
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(3), token);
+                    await InvokeAsync(async () =>
+                    {
+                        await LoadAsync();
+                        StateHasChanged();
+                    });
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }, CancellationToken.None);
+    }
+}

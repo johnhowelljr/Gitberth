@@ -14,7 +14,7 @@
             @if (Current is null)
             {
                 <Field Label="Send to" Tip="settings.notifications.destination.kind">
-                    <Seg T="DestinationKind" Options="KindOptions" Value="kind" ValueChanged="v => { kind = v; error = null; }" Label="Kind of destination" />
+                    <Seg T="DestinationKind" Options="KindOptions" Value="kind" ValueChanged="v => { kind = v; error = null; }" Label="Kind of destination" Class="gb-seg--wrap" />
                 </Field>
             }
             <Field Label="Name" For="nd-name" Tip="settings.notifications.destination.name" Help="What the list calls it. Optional.">
@@ -50,15 +50,38 @@
                     </Field>
                 </div>
             }
+            else if (kind == DestinationKind.Telegram)
+            {
+                @* [B6] A bot (its token, from @BotFather) and the chat it writes to. *@
+                <Field Label="Bot token" For="nd-token" Tip="settings.notifications.destination.token.telegram"
+                       Help="@(HasSaved(Current?.Token) ? "Leave empty to keep the saved one." : "In Telegram, talk to @BotFather: /newbot gives the bot and its token.")">
+                    <input id="nd-token" type="password" class="gb-input gb-input--mono" placeholder="@(HasSaved(Current?.Token) ? "••••••••" : "123456789:AA…")" @bind="token" @bind:event="oninput" autocomplete="new-password" />
+                </Field>
+                <Field Label="Chat ID" For="nd-chat" Tip="settings.notifications.destination.chat"
+                       Help="@ChatHelp">
+                    <input id="nd-chat" class="gb-input gb-input--mono" placeholder="-1001234567890" @bind="chatId" @bind:event="oninput" spellcheck="false" autocomplete="off" />
+                </Field>
+            }
+            else if (kind == DestinationKind.Pushover)
+            {
+                @* [B6] The user (or group) a message goes to, and the application Gitberth sends as. *@
+                <Field Label="User key" For="nd-user-key" Tip="settings.notifications.destination.user-key"
+                       Help="@(HasSaved(Current?.UserKey) ? "Leave empty to keep the saved one." : "At the top of your Pushover dashboard, or a delivery group's key.")">
+                    <input id="nd-user-key" type="password" class="gb-input gb-input--mono" placeholder="@(HasSaved(Current?.UserKey) ? "••••••••" : null)" @bind="userKey" @bind:event="oninput" autocomplete="new-password" />
+                </Field>
+                <Field Label="API token" For="nd-token" Tip="settings.notifications.destination.token.pushover"
+                       Help="@(HasSaved(Current?.Token) ? "Leave empty to keep the saved one." : "Make an application for Gitberth on Pushover's website: its API token.")">
+                    <input id="nd-token" type="password" class="gb-input gb-input--mono" placeholder="@(HasSaved(Current?.Token) ? "••••••••" : null)" @bind="token" @bind:event="oninput" autocomplete="new-password" />
+                </Field>
+            }
             else
             {
                 <Field Label="@UrlLabel" For="nd-url" Tip="@UrlTip" Help="@UrlHelp">
                     <input id="nd-url" class="gb-input gb-input--mono" placeholder="@UrlPlaceholder" @bind="url" @bind:event="oninput" spellcheck="false" autocomplete="off" />
                 </Field>
-                @if (kind is DestinationKind.Ntfy or DestinationKind.Webhook)
+                @if (kind is DestinationKind.Ntfy or DestinationKind.Webhook or DestinationKind.Gotify)
                 {
-                    <Field Label="@(kind == DestinationKind.Ntfy ? "Access token" : "Bearer token")" For="nd-token" Tip="@TokenTip"
-                           Help="@(HasSaved(Current?.Token) ? "Leave empty to keep the saved one." : kind == DestinationKind.Ntfy ? "For a topic that needs signing in: a token from your ntfy server (tk_…). Optional." : "Sent as Authorization: Bearer …. Optional.")">
+                    <Field Label="@TokenLabel" For="nd-token" Tip="@TokenTip" Help="@TokenHelp">
                         <input id="nd-token" type="password" class="gb-input gb-input--mono" placeholder="@(HasSaved(Current?.Token) ? "••••••••" : null)" @bind="token" @bind:event="oninput" autocomplete="new-password" />
                     </Field>
                 }
@@ -94,6 +117,10 @@
         new(DestinationKind.Slack, "Slack", Icons.Material.Outlined.Tag, Tip: "settings.notifications.destination.kind.slack"),
         new(DestinationKind.Ntfy, "ntfy", Icons.Material.Outlined.NotificationsActive, Tip: "settings.notifications.destination.kind.ntfy"),
         new(DestinationKind.Webhook, "Webhook", Icons.Material.Outlined.Webhook, Tip: "settings.notifications.destination.kind.webhook"),
+        // [B6]
+        new(DestinationKind.Telegram, "Telegram", Icons.Material.Outlined.Send, Tip: "settings.notifications.destination.kind.telegram"),
+        new(DestinationKind.Gotify, "Gotify", Icons.Material.Outlined.Campaign, Tip: "settings.notifications.destination.kind.gotify"),
+        new(DestinationKind.Pushover, "Pushover", Icons.Material.Outlined.PhoneAndroid, Tip: "settings.notifications.destination.kind.pushover"),
     ];
 
     private static readonly List<SegOption<SmtpSecurity>> SecurityOptions =
@@ -108,17 +135,37 @@
         DestinationKind.Discord => Key(Tip: "settings.notifications.destination.url.discord"),
         DestinationKind.Slack => Key(Tip: "settings.notifications.destination.url.slack"),
         DestinationKind.Ntfy => Key(Tip: "settings.notifications.destination.url.ntfy"),
+        DestinationKind.Gotify => Key(Tip: "settings.notifications.destination.url.gotify"),
         _ => Key(Tip: "settings.notifications.destination.url.webhook"),
     };
 
-    private string TokenTip => kind == DestinationKind.Ntfy
-        ? Key(Tip: "settings.notifications.destination.token.ntfy")
-        : Key(Tip: "settings.notifications.destination.token.webhook");
+    private string TokenTip => kind switch
+    {
+        DestinationKind.Ntfy => Key(Tip: "settings.notifications.destination.token.ntfy"),
+        DestinationKind.Gotify => Key(Tip: "settings.notifications.destination.token.gotify"),
+        _ => Key(Tip: "settings.notifications.destination.token.webhook"),
+    };
+
+    private string TokenLabel => kind switch
+    {
+        DestinationKind.Ntfy => "Access token",
+        DestinationKind.Gotify => "Application token",
+        _ => "Bearer token",
+    };
+
+    private string TokenHelp => HasSaved(Current?.Token) ? "Leave empty to keep the saved one: it's kept only while the URL stays the same." : kind switch
+    {
+        DestinationKind.Ntfy => "For a topic that needs signing in: a token from your ntfy server (tk_…). Optional.",
+        DestinationKind.Gotify => "On Gotify's Apps page: Create Application, then copy its token.",
+        _ => "Sent as Authorization: Bearer …. Optional.",
+    };
 
     private static string Key(string Tip) => Tip;
 
+    private const string ChatHelp = "Send the bot a message first (or add it to the group). A chat's ID is a number, a group's starts with -; a public channel's @name works too.";
+
     private DestinationKind kind = DestinationKind.Discord;
-    private string name = "", url = "", token = "", smtpHost = "", smtpUser = "", smtpPassword = "", from = "", to = "";
+    private string name = "", url = "", token = "", smtpHost = "", smtpUser = "", smtpPassword = "", from = "", to = "", chatId = "", userKey = "";
     private int smtpPort = 587;
     private SmtpSecurity security = SmtpSecurity.StartTls;
     private string? error;
@@ -128,6 +175,8 @@
         if (Current is not { } c) return;
         (kind, name, smtpHost, smtpPort, security, smtpUser, from, to) = (c.Kind, c.Name, c.SmtpHost ?? "", c.SmtpPort, c.Security, c.SmtpUser ?? "", c.From ?? "", c.To ?? "");
         // A Discord or Slack URL is the key to the channel, and an ntfy topic's or a webhook's can hold one too: never shown again.
+        // A Telegram chat's ID isn't a secret; a bot's token and a Pushover user key are, and stay saved unless replaced.
+        chatId = c.ChatId ?? "";
     }
 
     private static bool HasSaved(string? secret) => !string.IsNullOrEmpty(secret);
@@ -136,6 +185,7 @@
     {
         DestinationKind.Ntfy => "Topic URL",
         DestinationKind.Webhook => "URL",
+        DestinationKind.Gotify => "Server address",
         _ => "Webhook URL",
     };
 
@@ -144,6 +194,7 @@
         DestinationKind.Discord => "https://discord.com/api/webhooks/…",
         DestinationKind.Slack => "https://hooks.slack.com/services/…",
         DestinationKind.Ntfy => "https://ntfy.sh/your-topic",
+        DestinationKind.Gotify => "https://gotify.example.com",
         _ => "https://example.com/hooks/gitberth",
     };
 
@@ -152,12 +203,20 @@
         DestinationKind.Discord => "In Discord: the channel's settings › Integrations › Webhooks › New Webhook › Copy Webhook URL.",
         DestinationKind.Slack => "In Slack: an app with Incoming Webhooks turned on, and its webhook URL for the channel.",
         DestinationKind.Ntfy => "ntfy.sh or your own ntfy server, then a topic. Pick one nobody can guess: anyone who knows it can read it.",
+        DestinationKind.Gotify => "Your Gotify server, as you open it in a browser. The priority follows how bad it is: 8 for a failure.",
         _ => "Gitberth POSTs one JSON object to it: event, level, title, text, url, app, container, deployment, commit and time.",
     };
 
     private void Save()
     {
         var saved = Current;
+        // A saved token goes only where it went before: a new address needs it typed again (it may be someone else's server).
+        var newUrl = url.Trim().Length > 0 && saved is not null && url.Trim() != saved.Url.Trim();
+        if (newUrl && token.Trim().Length == 0 && HasSaved(saved!.Token) && kind is DestinationKind.Ntfy or DestinationKind.Webhook or DestinationKind.Gotify)
+        {
+            error = "The address changed, so enter the token again: Gitberth never sends the saved one to another address.";
+            return;
+        }
         var destination = new Destination
         {
             Id = saved?.Id ?? Destination.NewId(),
@@ -165,6 +224,8 @@
             Name = name,
             Url = url.Trim().Length > 0 ? url : saved?.Url ?? "",
             Token = token.Trim().Length > 0 ? token : saved?.Token,
+            ChatId = chatId,
+            UserKey = userKey.Trim().Length > 0 ? userKey : saved?.UserKey,
             SmtpHost = smtpHost,
             SmtpPort = smtpPort,
             Security = security,

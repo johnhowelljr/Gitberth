@@ -1,0 +1,44 @@
+id: audiobookshelf
+name: Audiobookshelf
+tagline: Your own server for audiobooks and podcasts, with apps for your phone.
+description: >-
+  Audiobookshelf streams your audiobooks and podcasts to its web player and its Android and iOS apps, and keeps each
+  listener's progress in sync. It fetches covers and details, downloads new podcast episodes as they come out, and
+  reads ebooks too.
+category: Media
+website: https://www.audiobookshelf.org
+source: https://github.com/advplyr/audiobookshelf
+license: GPL-3.0
+icon: audiobookshelf.svg
+icon_source: monogram
+memory: 256
+open_until_setup: true
+web:
+  service: audiobookshelf
+  port: 80
+  health: /healthcheck
+inputs:
+  - name: TZ
+    label: Time zone
+    help: When its podcast downloads run, like Europe/Berlin or America/New_York.
+    default: UTC
+    kind: text
+notes:
+  - The first visit makes the root user. Then add a library with the folder /audiobooks or /podcasts.
+  - Put your audiobooks in its audiobooks volume from its Files tab. To use a folder of your own instead, change the volume in its Compose file on the Settings tab.
+compose: |
+  services:
+    audiobookshelf:
+      image: advplyr/audiobookshelf:2.38.0
+      environment:
+        TZ: ${TZ}
+      volumes:
+        - config:/config
+        - metadata:/metadata
+        - audiobooks:/audiobooks
+        - podcasts:/podcasts
+  volumes:
+    config:
+    metadata:
+    audiobooks:
+    podcasts:

@@ -26,6 +26,9 @@ internal sealed class BackupInventory
 {
     public const string GitberthItem = "gitberth";
 
+    /// <summary>[builder B, logs that last] The apps' kept logs: a row under Gitberth's data, left out unless it's ticked.</summary>
+    public const string LogsItem = "gitberth-logs";
+
     public List<BackupItem> Items { get; } = [];
 
     /// <summary>Every container saved with its item, by name (a Git or Compose app's own are deployed again, not created).</summary>
@@ -279,6 +282,9 @@ internal sealed class BackupInventory
         // ---- The list: Gitberth's data, then apps, containers and volumes nothing uses, each followed by its children.
         inv.Items.Add(new BackupItem(GitberthItem, BackupItemKind.GitberthData, "Gitberth's data",
             "Settings, apps, secrets, keys, Health, uptime and audit history, Compose releases", dataBytes, true, true, null));
+        // [builder B, logs that last] The apps' logs (Settings › Logs) can be large: in a backup only when they're ticked.
+        if (LogsBytes(options) is { } logs)
+            inv.Items.Add(new BackupItem(LogsItem, BackupItemKind.GitberthData, "App logs", "Every app's kept output, from Settings › Logs", logs, false, false, GitberthItem));
         foreach (var app in apps)
         {
             var id = appItems[app.Id];
@@ -292,6 +298,22 @@ internal sealed class BackupInventory
         }
         inv.Items.AddRange(orphans);
         return inv;
+    }
+
+    // [builder B, logs that last] What the apps' logs take (logs.db and its write-ahead log); null when there are none yet.
+    internal static long? LogsBytes(GitberthOptions options)
+    {
+        try
+        {
+            var file = new FileInfo(Path.Combine(options.DataDir, BackupPaths.LogsFile));
+            if (!file.Exists) return null;
+            var wal = new FileInfo(file.FullName + "-wal");
+            return file.Length + (wal.Exists ? wal.Length : 0);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private const string RailpackBuildKitPrefix = Railpack.RailpackRelease.BuildKitContainer;

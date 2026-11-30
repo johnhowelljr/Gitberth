@@ -339,9 +339,19 @@ public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffR
         {
             if (await api.InspectContainerAsync(container, CancellationToken.None) is not { } inspect) return [];
             var body = new System.Text.Json.Nodes.JsonObject { ["Env"] = inspect["Config"]?["Env"]?.DeepClone() };
-            return ReleaseCommands.SecretValues(body, app);
+            // [B6] Names marked secret on a deployed app's Environment tab, and secret shared variables that reach the app,
+            // are masked too, as its deploys mask them.
+            List<string> marked;
+            await using (var db = await dbFactory.CreateDbContextAsync())
+            {
+                var owner = app.ParentAppId ?? app.Id;
+                marked = await db.EnvVars.AsNoTracking().Where(v => v.AppId == owner && v.IsSecret).Select(v => v.Key)
+                    .Concat(db.SharedVariables.AsNoTracking().Where(v => v.IsSecret && (v.EveryApp || v.Apps.Any(a => a.AppId == owner))).Select(v => v.Key))
+                    .ToListAsync();
+            }
+            return ReleaseCommands.SecretValues(body, app, marked);
         }
-        catch (Exception ex) when (ex is DockerApiException or HttpRequestException or TimeoutException or IOException)
+        catch (Exception ex) when (ex is DockerApiException or HttpRequestException or TimeoutException or IOException or Microsoft.Data.Sqlite.SqliteException)
         {
             return [];
         }

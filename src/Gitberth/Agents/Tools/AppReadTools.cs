@@ -24,7 +24,8 @@ namespace Gitberth.Agents.Tools;
 [McpServerToolType]
 public sealed class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettingsService settings, AppService apps, DockerCli docker,
     ContainerStatsCollector stats, PreviewService previews, DatabaseService databases, DeployHooks hooks, CronScheduler crons,
-    UpdateService updates, UptimeMonitor uptime, UptimeSettings uptimeSettings, ComposeApps compose, AppActions actions)
+    UpdateService updates, UptimeMonitor uptime, UptimeSettings uptimeSettings, ComposeApps compose, AppActions actions,
+    SharedVariables.SharedVariableService? shared = null)
 {
     [McpServerTool(Name = "list_apps", Title = "List apps", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [ToolAccess(ApiAccess.Read)]
@@ -106,9 +107,15 @@ public sealed class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettin
             addresses = s.Chips.Select(ch => ch.Value ?? ch.Label).Distinct().ToList(),
             git = row is { Source: AppSource.Git } g ? new
             {
-                // owner/repo on GitHub, group/subgroup/project on Gitberth's GitLab.
-                host = g.FromGitLab ? "gitlab" : "github",
+                // owner/repo on GitHub, group/subgroup/project on Gitberth's GitLab; (builder A) host.example.com/owner/repo on
+                // a Forgejo or Gitea instance, workspace/repo on Bitbucket, a plain Git server's URL without its scheme.
+                host = g.RepoHost switch
+                {
+                    Git.GitHost.GitLab => "gitlab", Git.GitHost.Gitea => Git.GitHostWords.NameOf(g.Owner).ToLowerInvariant(),
+                    Git.GitHost.Bitbucket => "bitbucket", Git.GitHost.Plain => "git", _ => "github",
+                },
                 repo = g.RepoFullName,
+                clone_url = g.RepoHost == Git.GitHost.Plain ? ((Git.PlainGitRepoRef)Git.RepoRef.Of(g.Owner, g.Repo)).Url : null,
                 branch = g.Branch,
                 subdirectory = g.Subdirectory,
                 commit = g.CurrentCommit is { Length: >= 7 } sha ? sha[..7] : g.CurrentCommit,
@@ -139,9 +146,28 @@ public sealed class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettin
             web_port = loaded?.Options.WebPort,
             health_path = loaded?.Options.HealthCheckPath,
             ports = c?.Ports.Select(p => new { container_port = p.ContainerPort, protocol = p.Protocol, access = p.Access.ToString(), host_port = p.HostPort, host_ip = p.HostIp }).ToList(),
-            domains = row?.Domains.OrderBy(d => d.Id).Select(d => new { hostname = d.Hostname, main = d.Main ? true : (bool?)null, @protected = d.Protected ? true : (bool?)null }).ToList(),
+            domains = row?.Domains.OrderBy(d => d.Id).Select(d => new
+            {
+                hostname = d.Hostname, main = d.Main ? true : (bool?)null, @protected = d.Protected ? true : (bool?)null,
+                redirect_from = d.RedirectTwin ? Domains.DomainService.TwinOf(d.Hostname) : null,
+            }).ToList(),
             env = c?.Env.Where(e => !e.FromImage).Select(e => EnvOut(e, secretKeys)).ToList(),
             env_from_image = c?.Env.Where(e => e.FromImage).Select(e => e.Key).ToList(),
+            // [B6] The shared variables that reach it (Settings › Shared variables) and how each does; never a value.
+            shared_variables = shared is null ? null : await Try(async () => (await shared.ForAppAsync(s, row, c?.Env, loaded?.Access, ct)) is var forApp
+                ? new
+                {
+                    variables = forApp.Rows.Select(r => new
+                    {
+                        name = r.Variable.Key,
+                        scope = r.Variable.Scope == EnvScope.All ? null : SharedVariables.SharedText.Scope(r.Variable.Scope),
+                        secret = r.Secret ? true : (bool?)null,
+                        every_app = !r.Picked,
+                        use = r.Use,
+                    }).ToList(),
+                    not_live = forApp.Pending.Any ? forApp.Pending.Text : null,
+                    cant_take = forApp.CantTake,
+                } : null),
             command = c?.Command is { } cmd ? string.Join(' ', Masking.Args(cmd, secretKeys)) : null,
             volumes = c?.Mounts.Select(m => new { kind = m.Kind.ToString(), source = m.Source, target = m.Target, read_only = m.ReadOnly ? true : (bool?)null }).ToList(),
             restart_policy = c?.Restart.Name,

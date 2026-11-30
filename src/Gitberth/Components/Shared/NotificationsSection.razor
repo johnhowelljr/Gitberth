@@ -11,7 +11,7 @@
         <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.NotificationsActive" /></span>
         <div style="min-width:0">
             <div class="gb-h3"><span id="notify-t">Notifications</span><Tip Key="settings.notifications" /></div>
-            <p>Failed deploys, crashes, failing health checks, apps that go down, tokens about to expire and a disk getting full, by email, Discord, Slack, ntfy or a webhook.</p>
+            <p>Failed deploys, crashes, failing health checks, apps that go down, tokens about to expire and a disk getting full, by email, Discord, Slack, ntfy, Telegram, Gotify, Pushover or a webhook.</p>
         </div>
     </div>
     <div class="gb-sec-body">
@@ -81,6 +81,9 @@
         @* [builder B, B2] *@
         <SwitchRow @key="@($"jb{switchKey}")" Title="A scheduled command fails" Value="@Notify.IsOn(NotifyEvent.JobFailed)" ValueChanged="v => SetAsync(NotifyEvent.JobFailed, v)" Disabled="busy" Tip="jobs.notify"
                    Sub="A command on an app's Scheduled commands card ends with an error or runs too long; and once it passes again." />
+        @* [builder B, logs that last] *@
+        <SwitchRow @key="@($"lg{switchKey}")" Title="Sending logs fails" Value="@Notify.IsOn(NotifyEvent.LogDrainFailed)" ValueChanged="v => SetAsync(NotifyEvent.LogDrainFailed, v)" Disabled="busy" Tip="logs.notify"
+                   Sub="A destination of Settings › Logs (Loki, syslog or a URL) hasn't taken the lines for 10 minutes; and once it works again." />
         <SwitchRow @key="@($"pv{switchKey}")" Title="Previews too" Value="@Notify.Previews" ValueChanged="SetPreviewsAsync" Disabled="busy" Tip="settings.notifications.previews"
                    Sub="Deploys of previews. Off, only production apps are told about." />
         <p class="gb-help">
@@ -115,6 +118,10 @@
         DestinationKind.Discord => Icons.Material.Outlined.Forum,
         DestinationKind.Slack => Icons.Material.Outlined.Tag,
         DestinationKind.Ntfy => Icons.Material.Outlined.NotificationsActive,
+        // [B6]
+        DestinationKind.Telegram => Icons.Material.Outlined.Send,
+        DestinationKind.Gotify => Icons.Material.Outlined.Campaign,
+        DestinationKind.Pushover => Icons.Material.Outlined.PhoneAndroid,
         _ => Icons.Material.Outlined.Webhook,
     };
 

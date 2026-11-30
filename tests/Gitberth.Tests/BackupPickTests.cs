@@ -720,4 +720,48 @@ public sealed class BackupPickTests
         Assert.True(copy.Env[1].Secret && copy.Env[3].Secret);
         Assert.Equal(("site2", "site"), (copy.Labels["gitberth.app"], copy.Labels["other"]));
     }
+
+    [Fact]
+    public async Task A_restored_app_brings_its_shared_variables_and_never_overwrites_one_that_is_here()
+    {
+        // [B6] Saved: TZ for every app, API_URL picked by site, CLASH for every app, OTHER picked by no app.
+        using var old = new BackupHost(migrated: true);
+        var (_, item) = await SaveAsync(old);
+        var siteId = int.Parse(item["app:".Length..], System.Globalization.CultureInfo.InvariantCulture);
+        await using (var db = old.Db.CreateDbContext())
+        {
+            db.SharedVariables.AddRange(
+                new SharedVariable { Key = "TZ", ProtectedValue = old.Protector.Protect("Europe/Berlin"), EveryApp = true },
+                new SharedVariable { Key = "API_URL", ProtectedValue = old.Protector.Protect(Secret), IsSecret = true, Apps = [new SharedVariableApp { AppId = siteId }] },
+                new SharedVariable { Key = "CLASH", ProtectedValue = old.Protector.Protect("the saved value"), EveryApp = true },
+                new SharedVariable { Key = "OTHER", ProtectedValue = old.Protector.Protect("not site's") });
+            await db.SaveChangesAsync();
+        }
+        var file = await FileAsync(old);
+        // Here: a CLASH of its own, for the apps that pick it.
+        using var host = await HereAsync(async (db, here) =>
+        {
+            db.SharedVariables.Add(new SharedVariable { Key = "CLASH", ProtectedValue = here.Protector.Protect("this Gitberth's value") });
+            await db.SaveChangesAsync();
+        });
+        var restore = host.Restore();
+        await restore.ReceiveAsync(new MemoryStream(file), default);
+        var check = await restore.CheckAsync(BackupHost.Passphrase);
+        Assert.Equal("The shared variable CLASH is here with another value: it keeps that one, and the app uses it.", check.Targets!.Single(t => t.ItemId == item).Note);
+
+        var (_, log) = await RunAsync(restore, 0, new RestorePick(item, RestoreAction.Restore));
+        Assert.Contains("the shared variable TZ came back for it alone (it was every app's)", log);
+        Assert.Contains("the shared variable API_URL came back", log);
+        Assert.Contains("the shared variable CLASH here keeps its own value, and it uses that one", log);
+
+        await using var after = host.Db.CreateDbContext();
+        var site = await after.Apps.SingleAsync(a => a.Slug == "site");
+        var shared = await after.SharedVariables.Include(v => v.Apps).OrderBy(v => v.Key).ToListAsync();
+        Assert.Equal(["API_URL", "CLASH", "TZ"], shared.Select(v => v.Key));
+        // Each picked by the restored app alone: TZ isn't every app's here, so blog doesn't get it.
+        Assert.All(shared, v => Assert.Equal((false, site.Id), (v.EveryApp, Assert.Single(v.Apps).AppId)));
+        Assert.Equal("this Gitberth's value", host.Protector.TryUnprotect(shared.Single(v => v.Key == "CLASH").ProtectedValue));
+        Assert.Equal(Secret, host.Protector.TryUnprotect(shared.Single(v => v.Key == "API_URL").ProtectedValue));
+        Assert.True(shared.Single(v => v.Key == "API_URL").IsSecret);
+    }
 }

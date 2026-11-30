@@ -41,8 +41,9 @@ ADD --checksum=sha256:8f7fa64c3d08ba515aac501f18f6f43c00c381793185380fd1a92c411c
 FROM mise-${TARGETARCH} AS mise
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
+# git, and ssh for repositories on Git servers reached over ssh (Settings › Git hosts makes their key pairs).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git ca-certificates \
+    && apt-get install -y --no-install-recommends git openssh-client ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 # Pinned (Docker Hub's tag has no v), by its index's digest too: Railpack's builds go through its remote driver and --load.

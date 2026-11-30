@@ -1,0 +1,44 @@
+id: forgejo
+name: Forgejo
+tagline: A community-run Git service, with pull requests, issues, packages and CI.
+description: >-
+  Forgejo hosts Git repositories with everything around them: pull requests and code review, issues and projects, a
+  wiki, package registries and Forgejo Actions for CI. It's light, run by a non-profit community, and keeps its data in
+  Postgres.
+category: Development
+website: https://forgejo.org
+source: https://codeberg.org/forgejo/forgejo
+license: GPL-3.0
+icon: forgejo.svg
+icon_source: monogram
+memory: 256
+open_until_setup: true
+web:
+  service: forgejo
+  port: 3000
+  health: /
+databases:
+  - kind: postgres
+    variable: DATABASE_URL
+notes:
+  - The first visit shows Forgejo's installation page with its database filled in. Add an administrator account at the bottom, then install.
+  - It clones over HTTPS or HTTP; SSH is turned off, since its SSH port isn't published.
+  - To deploy its repositories with Gitberth, add it in Settings › Git hosts with an access token.
+compose: |
+  services:
+    forgejo:
+      image: codeberg.org/forgejo/forgejo:17.0.2
+      environment:
+        USER_UID: "1000"
+        USER_GID: "1000"
+        FORGEJO__database__DB_TYPE: postgres
+        FORGEJO__database__HOST: ${DATABASE_URL_HOST}:${DATABASE_URL_PORT}
+        FORGEJO__database__NAME: ${DATABASE_URL_NAME}
+        FORGEJO__database__USER: ${DATABASE_URL_USER}
+        FORGEJO__database__PASSWD: ${DATABASE_URL_PASSWORD}
+        FORGEJO__server__ROOT_URL: ${APP_URL}/
+        FORGEJO__server__DISABLE_SSH: "true"
+      volumes:
+        - data:/data
+  volumes:
+    data:

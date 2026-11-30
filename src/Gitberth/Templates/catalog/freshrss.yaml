@@ -1,0 +1,62 @@
+id: freshrss
+name: FreshRSS
+tagline: A fast, full-featured feed reader that syncs with your phone and desktop apps.
+description: >-
+  FreshRSS follows your RSS and Atom feeds, and websites without one through its scraper, in a clean reader with
+  filters, labels and full-text search. Its Google Reader and Fever APIs sync with phone and desktop apps, and
+  extensions add more. It needs no database server.
+category: Reading
+website: https://freshrss.org
+source: https://github.com/FreshRSS/FreshRSS
+license: AGPL-3.0
+icon: freshrss.svg
+icon_source: monogram
+memory: 128
+web:
+  service: freshrss
+  port: 80
+  health: /
+inputs:
+  - name: ADMIN_USER
+    label: Admin's user name
+    help: The account FreshRSS makes on its first start. Letters and digits only.
+    default: admin
+    required: true
+    kind: text
+  - name: TZ
+    label: Time zone
+    help: Like Europe/Berlin or America/New_York.
+    default: UTC
+    kind: text
+secrets:
+  - name: ADMIN_PASSWORD
+    length: 20
+  - name: API_PASSWORD
+    length: 20
+notes:
+  - Sign in as ADMIN_USER with the password in ADMIN_PASSWORD. Both are on its Environment tab, where Show reveals the password.
+  - Phone and desktop apps sign in with the password in API_PASSWORD, at its address followed by /api/greader.php.
+  - It refreshes your feeds every 20 minutes.
+compose: |
+  services:
+    freshrss:
+      image: freshrss/freshrss:1.31.0
+      environment:
+        TZ: ${TZ}
+        CRON_MIN: "2,22,42"
+        FRESHRSS_INSTALL: |-
+          --api-enabled
+          --base-url ${APP_URL}
+          --default-user ${ADMIN_USER}
+          --language en
+        FRESHRSS_USER: |-
+          --api-password ${API_PASSWORD}
+          --language en
+          --password ${ADMIN_PASSWORD}
+          --user ${ADMIN_USER}
+      volumes:
+        - data:/var/www/FreshRSS/data
+        - extensions:/var/www/FreshRSS/extensions
+  volumes:
+    data:
+    extensions:

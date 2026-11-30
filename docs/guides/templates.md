@@ -9,24 +9,45 @@ any other: a [Compose app](compose-apps.md) whose settings, variables, services,
 | Template | What it is | Needs | Its first sign-in |
 |---|---|---|---|
 | Actual Budget | Envelope budgeting that's fast, private and works offline | | Its first visitor sets its password |
+| Audiobookshelf | Audiobooks and podcasts, with apps for your phone | | Its first visitor makes the root user |
+| changedetection.io | Watch websites for changes | | Open until you set a password |
+| code-server | VS Code in the browser | | A generated password |
+| Docmost | A wiki for teams, edited together in real time | Postgres and Redis | Its first visitor sets up the workspace |
 | Excalidraw | A whiteboard for sketches and diagrams that look hand-drawn | | No accounts |
+| Firefly III | A personal finance manager | Postgres | Its first visitor registers the owner |
+| Forgejo | A community-run Git service, with pull requests, issues, packages and CI | Postgres | Its first visitor installs it |
+| FreshRSS | A feed reader that syncs with your phone and desktop apps | | A generated admin password |
 | Ghost | Blogs, newsletters and paid memberships | A MySQL of its own | Its first visitor makes the owner |
+| Ghostfolio | Your stocks, ETFs and crypto in one wealth dashboard | Postgres and Redis | Its first visitor makes the admin |
 | Gitea | Your own Git service, with pull requests, issues, packages and CI | Postgres | Its first visitor installs it |
+| Gotify | Push notifications, with a web page and an Android app | | A generated admin password |
 | Grafana | Dashboards and alerts for your metrics and logs | | A generated admin password |
+| Grafana Loki | One place for all your apps' logs, searched from Grafana | | No sign-in: its domain stays behind Access |
 | Homepage | A start page for your home lab, with your services' status | | No accounts |
 | IT-Tools | Handy tools for developers and IT people | | No accounts |
 | Jellyfin | Stream your movies, shows and music | | Its first visitor makes the admin |
+| Kavita | A reading server for comics, manga and ebooks | | Its first visitor makes the admin |
 | Linkding | A bookmark manager with tags and a browser extension | | A generated admin password |
+| listmonk | Newsletters and mailing lists | Postgres | A generated admin password |
 | Mealie | Recipes, meal plans and shopping lists | | A default admin, changed at first sign-in |
+| Meilisearch | A fast search engine for your apps and websites | | A generated master key |
 | Memos | Quick notes in a timeline, in Markdown | | Its first account is the admin |
 | Miniflux | A minimalist feed reader | Postgres | A generated admin password |
 | n8n | Workflow automation with AI steps and code | Postgres | Its first visitor makes the owner |
+| Navidrome | Stream your music collection | | Its first visitor makes the admin |
 | Nextcloud | Files, calendars, contacts and much more | Postgres and Redis | A generated admin password |
+| NocoDB | Databases that work like a spreadsheet | Postgres | Its first visitor makes the super admin |
+| Node-RED | Wire devices, APIs and services together in a visual editor | | No sign-in until you turn one on: its domain stays behind Access |
+| ntfy | Push notifications with a simple HTTP request | | No accounts: whoever knows a topic's name can use it |
 | Paperless-ngx | Scan your paper, and find any document in seconds | Postgres and Redis | A generated admin password |
 | Stirling-PDF | Edit, merge, split, convert and sign PDFs | | A generated admin password |
 | Syncthing | Keep folders in sync between your devices | | Open until you set a password |
+| Trilium Notes | A tree of notes for a large personal knowledge base | | Its first visitor sets its password |
+| Umami | Private analytics for your websites, with no cookies | Postgres | A default admin, changed at first sign-in |
 | Uptime Kuma | Watch your sites and services | | Its first visitor makes the admin |
 | Vaultwarden | A password manager server for the Bitwarden apps | | No sign-ups: you invite yourself with a generated admin token |
+| Vikunja | To-do lists, kanban boards and Gantt charts | Postgres | Its first visitor makes an account, then you turn sign-ups off |
+| wallabag | Save web pages to read later | | A default admin, changed at first sign-in |
 | WordPress | The website and blog builder | A MariaDB of its own | Its first visitor installs it |
 
 Every template runs images pinned to the exact version Gitberth tested it with (Excalidraw publishes only `latest`, so
@@ -49,7 +70,7 @@ flowchart TD
     deploy --> steps["The deploy's page: Open, and its first steps"]
 ```
 
-1. Open **New app** and choose **Templates**. Search by name or what it does (**Search 20 templates**), or pick a
+1. Open **New app** and choose **Templates**. Search by name or what it does (**Search 41 templates**), or pick a
    category.
 2. Click a template. Its page has **Website** and **Source** links, **What it is**, and **What it needs**: its
    **Database**, at least how much **Memory**, its **Images**, the **Secrets** Gitberth makes for it, and the
@@ -120,8 +141,13 @@ internet open:
   turn **Protected** off on its **Network** tab. Its first steps say so.
 - Without it, the domain is refused at install: add it on the Network tab once you've signed in.
 
-The other templates make their admin's password (or Vaultwarden's admin token) at install, so their domain is added as
-it is.
+Grafana Loki and Node-RED have no sign-in of their own (Node-RED's editor has one once you turn it on in its settings
+file), so their domain goes behind Cloudflare Access the same way. Keep it **Protected** for as long as there's no
+sign-in.
+
+The other templates make their admin's password (or Vaultwarden's admin token, Meilisearch's master key) at install, so
+their domain is added as it is. ntfy's topics need no sign-in, as on ntfy.sh: whoever knows a topic's name can send to
+it and read it.
 
 ## What Install does
 
@@ -157,13 +183,16 @@ yet**, and **Apply now** (a deploy without a build) gives it the new address. It
 
 Two apps store their address at their first start, so a later domain needs a step of yours: WordPress keeps the address
 you install it from as the site's, and Nextcloud answers only at the addresses it was installed for (add another with its
-`occ config:system:set trusted_domains` command). Their first steps say so.
+`occ config:system:set trusted_domains` command). listmonk keeps its root URL in its own settings, which you set once.
+Their first steps say so.
 
 ## After it's installed
 
 An installed app is a Compose app like any other:
 
 - Its **Settings** tab shows its Compose file, which you can change (say, a folder of yours for Jellyfin's media).
+- A library volume, such as Navidrome's music, Kavita's library or Audiobookshelf's audiobooks, is filled from its
+  [**Files**](terminal-and-files.md#the-files-tab) tab, unless you change it to a folder of yours.
 - Its **Environment** tab has its variables, and what Gitberth sets: its databases' connection strings (and their parts)
   and where it's reached.
 - Its **Services** card, domains, [uptime checks](uptime-and-status-page.md), down page and notifications work as for any

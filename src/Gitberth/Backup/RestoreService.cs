@@ -783,7 +783,8 @@ public sealed partial class RestoreService : IRestoreService
     private async Task StageFileAsync(BackupPart part, CancellationToken ct)
     {
         var name = Path.GetFileName(part.Name);
-        if (!BackupPaths.DataFiles.Contains(name, StringComparer.Ordinal)) return;
+        // [builder B, logs that last] The apps' logs too, when the backup has them.
+        if (!BackupPaths.AllDataFiles.Contains(name, StringComparer.Ordinal)) return;
         await using var file = new FileStream(Path.Combine(_paths.Staged, name), FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20, useAsync: true);
         await part.Content.CopyToAsync(file, ct);
     }

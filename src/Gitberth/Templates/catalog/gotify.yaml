@@ -1,0 +1,41 @@
+id: gotify
+name: Gotify
+tagline: Your own push notifications, with a web page and an Android app.
+description: >-
+  Gotify is a small server for sending and receiving messages: scripts, servers and apps post to its REST API, and its
+  web page and Android app show each message the moment it arrives. Gitberth's own notifications can go to it too.
+category: Messaging
+website: https://gotify.net
+source: https://github.com/gotify/server
+license: MIT
+icon: gotify.svg
+icon_source: monogram
+memory: 64
+web:
+  service: gotify
+  port: 80
+  health: /health
+inputs:
+  - name: ADMIN_USER
+    label: Admin's user name
+    help: The account Gotify makes on its first start.
+    default: admin
+    required: true
+    kind: text
+secrets:
+  - name: ADMIN_PASSWORD
+    length: 20
+notes:
+  - Sign in as ADMIN_USER with the password in ADMIN_PASSWORD. Both are on its Environment tab, where Show reveals the password.
+  - Under Apps, make an application for each sender. Its token is what the sender posts with, Gitberth's own notifications too (Settings › Notifications).
+compose: |
+  services:
+    gotify:
+      image: gotify/server:3.1.1
+      environment:
+        GOTIFY_DEFAULTUSER_NAME: ${ADMIN_USER}
+        GOTIFY_DEFAULTUSER_PASS: ${ADMIN_PASSWORD}
+      volumes:
+        - data:/app/data
+  volumes:
+    data:

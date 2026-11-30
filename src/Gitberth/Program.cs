@@ -138,6 +138,8 @@ builder.Services.AddSingleton<GitHubApi>();
 builder.Services.AddSingleton<RepoVariables>();
 builder.Services.AddSingleton<CloudflareApi>();
 builder.Services.AddSingleton<TunnelLocator>();
+// Gitberth's edge (gitberth-edge): vercel.json's routing on the domains of apps that serve themselves, and www redirects.
+builder.Services.AddSingleton<EdgeService>();
 builder.Services.AddSingleton<DomainService>();
 builder.Services.AddSingleton<GitClient>();
 builder.Services.AddSingleton<DockerCli>();
@@ -164,6 +166,18 @@ builder.Services.AddSingleton<GitHubIntegrationState>();
 builder.Services.AddSingleton<GitLabApi>();
 builder.Services.AddSingleton<GitLabIntegrationState>();
 builder.Services.AddSingleton<GitLabSettings>();
+// ---- (builder A) any Git host: Forgejo and Gitea instances, Bitbucket and plain Git servers (Settings › Git hosts), with
+// their own tokens, statuses, comments and webhooks. GitClient, GitHubReporter, WebhookKeeper, PreviewService and the
+// token watch take them as optional constructor parameters.
+builder.Services.AddHttpClient(GiteaApi.ClientName, c => c.Timeout = TimeSpan.FromSeconds(15));
+builder.Services.AddHttpClient(BitbucketApi.ClientName, c => c.Timeout = TimeSpan.FromSeconds(15));
+builder.Services.AddSingleton<Gitberth.Git.GitHostStore>();
+builder.Services.AddSingleton<GitHostStates>();
+builder.Services.AddSingleton<GiteaApi>();
+builder.Services.AddSingleton<BitbucketApi>();
+builder.Services.AddSingleton<GitHostSettings>();
+builder.Services.AddSingleton<GitHostWebhookEndpoint>();
+// ---- (builder A) end
 builder.Services.AddSingleton<GitHubReporter>();
 // ---- Notifications (1.2): failed deploys, crashes and failing health checks, by mail, Discord, Slack, ntfy or a webhook.
 // Nothing is sent until Settings › Notifications has somewhere to send it.
@@ -270,6 +284,22 @@ builder.Services.AddSingleton<Gitberth.Workbench.TerminalSessions>();
 builder.Services.AddSingleton<Gitberth.Workbench.AppFiles>();
 builder.Services.AddSingleton<Gitberth.Workbench.ConfigFiles>();
 // ---- end of builder B's registrations.
+// ---- [builder B, logs that last] Every container's output kept by app (/data/logs.db), an app's Logs tab › History,
+// Settings › Logs, and copies sent to Loki, syslog or any URL. Destinations' answers are never followed elsewhere.
+builder.Services.AddHttpClient(Gitberth.Logs.LogShipper.ClientName, c => c.Timeout = TimeSpan.FromSeconds(15))
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+builder.Services.AddSingleton<Gitberth.Logs.LogStore>();
+builder.Services.AddSingleton<Gitberth.Logs.LogSettings>();
+builder.Services.AddSingleton<Gitberth.Logs.LogShipper>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Gitberth.Logs.LogShipper>());
+builder.Services.AddSingleton<Gitberth.Logs.LogCollector>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Gitberth.Logs.LogCollector>());
+// ---- end of logs that last.
+// ---- [B6] Shared variables (Settings › Shared variables): values many apps use, which every deploy sets beside the app's
+// own and any other app's Apply puts in its container through the change engine.
+builder.Services.AddSingleton<Gitberth.SharedVariables.SharedStore>();
+builder.Services.AddSingleton<Gitberth.SharedVariables.SharedVariableService>();
+// ---- [B6] end.
 // Deploy hooks (1.2): secret URLs that build a Git app again or update an image app, for a CMS, a scheduled job or CI.
 builder.Services.AddSingleton<DeployHooks>();
 builder.Services.AddSingleton<DeployHookEndpoint>();
@@ -376,6 +406,7 @@ await app.Services.GetRequiredService<ContainerTitles>().LoadAsync();
 await app.Services.GetRequiredService<RestartSchedules>().LoadAsync();
 await app.Services.GetRequiredService<NotificationSettings>().LoadAsync();
 await app.Services.GetRequiredService<Gitberth.Audit.AuditSettings>().LoadAsync();
+await app.Services.GetRequiredService<Gitberth.Logs.LogSettings>().LoadAsync();  // [builder B, logs that last]
 
 // The docs and the tips are part of the build: what's wrong with them stops a developer's Gitberth at once (the unit tests
 // hold them to the same), and a release says it in the log and shows what it can.
@@ -428,6 +459,8 @@ app.MapRazorComponents<App>()
 GitHubWebhookEndpoint.Map(app);
 // GitLab's project hooks (instant deploys of GitLab projects): anonymous, with the secret token Gitberth set on the hook.
 GitLabWebhookEndpoint.Map(app);
+// (builder A) Forgejo's, Gitea's and Bitbucket's webhooks: anonymous, signed with the secret Gitberth set on each host's hooks.
+GitHostWebhookEndpoint.Map(app);
 // Deploy hooks: anonymous too, the token in the path being the secret; every method and path under /hooks/deploy is mapped
 // for the same reason.
 DeployHookEndpoint.Map(app);
@@ -473,6 +506,8 @@ UploadEndpoints.Map(app);
 Gitberth.Workbench.TerminalEndpoint.Map(app);
 Gitberth.Workbench.FileEndpoints.Map(app);
 // ---- end of builder B's endpoints.
+// [builder B, logs that last] An app's History as text, as it's filtered (signed in only).
+Gitberth.Logs.LogEndpoints.Map(app);
 // The help's pictures and the tips' catalog (signed in only).
 Gitberth.Help.HelpEndpoints.Map(app);
 

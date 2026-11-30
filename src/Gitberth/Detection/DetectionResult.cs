@@ -54,5 +54,17 @@ public sealed class DetectionResult
     /// <summary>The plan behind a <see cref="ProjectKind.Railpack"/> result, for New app's card and create_app.</summary>
     public global::Gitberth.Railpack.RailpackPlanResult? RailpackPlan { get; set; }
 
+    /// <summary>
+    /// The generated Dockerfile serves the site with nginx and carries vercel.json's routing in its nginx config, so the rules
+    /// apply on every address: the image needs no routes label, and the edge applies nothing more.
+    /// </summary>
+    public bool AppliesRouting { get; set; }
+
+    /// <summary>What the generated nginx does with vercel.json's routing, for the deploy log; null when it has none.</summary>
+    public string? RoutingSummary { get; set; }
+
+    /// <summary>Each rule of vercel.json's routing that the generated nginx can't do: "Skipped: …", one line each.</summary>
+    public List<string> RoutingNotes { get; } = [];
+
     public bool CanBuild => Kind != ProjectKind.Unknown;
 }

@@ -1,0 +1,310 @@
+@using Gitberth.Logs
+@inject LogStore Store
+@inject IJSRuntime JS
+@implements IDisposable
+
+@* The History of an app's Logs tab: what Gitberth kept of its output (src/Gitberth/Logs), newest at the bottom, in a time
+   range, found by words, stdout or stderr or both, with a marker where each new version started. Read a page at a time
+   (older ones with Load older), so it's quick however much is kept; Download gives every matching line as text. *@
+<div class="gb-lh" id="logs-history">
+    <div class="gb-lh-bar">
+        <Seg T="HistoryRange" Options="Ranges" Value="range" ValueChanged="SetRangeAsync" Label="Time range" />
+        @if (range == HistoryRange.Custom)
+        {
+            <div class="gb-lh-custom">
+                <input type="datetime-local" class="gb-input" id="lh-from" aria-label="From" value="@Local(customFrom)" @onchange="e => SetCustomAsync(e, from: true)" />
+                <span class="gb-t3">to</span>
+                <input type="datetime-local" class="gb-input" id="lh-to" aria-label="To" value="@Local(customTo)" @onchange="e => SetCustomAsync(e, from: false)" />
+                <Tip Key="logs.range.custom" />
+            </div>
+        }
+        <label class="gb-lh-search" data-tip="logs.search">
+            <SvgIcon Icon="@Icons.Material.Outlined.Search" />
+            <input id="lh-search" class="gb-input" type="search" placeholder="@SearchHint" value="@search" spellcheck="false" autocomplete="off"
+                   aria-label="Search the history" @oninput="OnSearchInput" @onkeydown="OnSearchKey" />
+        </label>
+        <Seg T="LogStreams" Options="StreamOptions" Value="streams" ValueChanged="SetStreamsAsync" Label="Streams" />
+        <span class="gb-spacer"></span>
+        <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Download" Href="@ExportUrl" Tip="logs.download" download="">Download</Btn>
+    </div>
+
+    <div class="gb-terminal" style="height: 62vh">
+        <div class="gb-terminal-bar">
+            <MudIcon Icon="@Icons.Material.Outlined.History" Size="Size.Small" />
+            <span class="gb-terminal-title">@Title</span>
+            <span class="gb-terminal-status" id="lh-count">@CountText</span>
+            <span class="gb-spacer"></span>
+            <MudIconButton Icon="@Icons.Material.Outlined.Refresh" Size="Size.Small" OnClick="ReloadAsync" aria-label="Show the newest lines" data-tip-text="Show the newest lines" />
+            <MudIconButton Icon="@Icons.Material.Outlined.WrapText" Size="Size.Small" Color="@(wrap ? Color.Primary : Color.Default)"
+                           OnClick="() => wrap = !wrap" aria-label="Toggle line wrap" data-tip-text="@(wrap ? "Don't wrap long lines" : "Wrap long lines")" />
+        </div>
+        <div class="gb-terminal-body @(wrap ? "gb-terminal-body--wrap" : "")" @ref="element" id="lh-lines">
+            @if (problem is not null)
+            {
+                <div class="gb-ln gb-ln--error"><span class="gb-ln-text">@problem</span></div>
+            }
+            else if (loading && lines.Count == 0)
+            {
+                <div class="gb-ln gb-ln--dim"><span class="gb-ln-text">Reading the history…</span></div>
+            }
+            else if (lines.Count == 0)
+            {
+                <div class="gb-ln gb-ln--dim"><span class="gb-ln-text">@EmptyText</span></div>
+            }
+            else
+            {
+                @if (more)
+                {
+                    <div class="gb-lh-more">
+                        @if (lines.Count >= MaxShown)
+                        {
+                            <span class="gb-t3">The newest @MaxShown.ToString("N0", CultureInfo.InvariantCulture) lines of this range are shown: download them all, or narrow the range or the search.</span>
+                        }
+                        else
+                        {
+                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ExpandLess" OnClick="LoadOlderAsync" Busy="loading" Tip="logs.load-older">Load older lines</Btn>
+                        }
+                    </div>
+                }
+                @foreach (var line in lines)
+                {
+                    if (line.Stream == LogStreamKind.Marker)
+                    {
+                        <div class="gb-ln gb-lh-mark" @key="line.Id" data-mark="@(line.Text.StartsWith("Deploy #", StringComparison.Ordinal) ? "deploy" : "note")">
+                            <span class="gb-ln-ts">@Stamp(line.Time)</span>
+                            <span class="gb-ln-text">@line.Text</span>
+                        </div>
+                    }
+                    else
+                    {
+                        var look = LogLine.Parse(line.Text);
+                        <div class="gb-ln gb-ln--@look.Kind @(line.Stream == LogStreamKind.Stderr ? "gb-lh-err" : null)" @key="line.Id">
+                            <span class="gb-ln-ts">@Stamp(line.Time)</span>
+                            <span class="gb-lh-stream" title="@(line.Stream == LogStreamKind.Stderr ? "stderr" : "stdout")">@(line.Stream == LogStreamKind.Stderr ? "err" : "out")</span>
+                            <span class="gb-ln-text">@foreach (var (part, hit) in LogSearch.Marks(line.Text, terms))
+                                {
+                                    if (hit)
+                                    {
+                                        <mark class="gb-lh-hit">@part</mark>
+                                    }
+                                    else
+                                    {
+                                        @part
+                                    }
+                                }</span>
+                        </div>
+                    }
+                }
+            }
+        </div>
+    </div>
+</div>
+
+@code {
+    /// <summary>The most lines the page holds; past it, Download has the rest.</summary>
+    private const int MaxShown = 5000;
+    private const int PageSize = 500;
+
+    /// <summary>The app's source keys (LogSources.KeysFor).</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<string> Keys { get; set; } = [];
+    [Parameter] public string Title { get; set; } = "History";
+    /// <summary>The app's name, for the download's file name.</summary>
+    [Parameter] public string Name { get; set; } = "app";
+
+    public enum HistoryRange { Hour, Day, Week, Custom }
+
+    private static readonly List<SegOption<HistoryRange>> Ranges =
+    [
+        new(HistoryRange.Hour, "Last hour", Tip: "logs.range.hour"),
+        new(HistoryRange.Day, "Last day", Tip: "logs.range.day"),
+        new(HistoryRange.Week, "7 days", Tip: "logs.range.week"),
+        new(HistoryRange.Custom, "Custom", Icons.Material.Outlined.DateRange, Tip: "logs.range.custom"),
+    ];
+
+    private static readonly List<SegOption<LogStreams>> StreamOptions =
+    [
+        new(LogStreams.All, "Both", Tip: "logs.streams.all"),
+        new(LogStreams.Stdout, "stdout", Tip: "logs.streams.stdout"),
+        new(LogStreams.Stderr, "stderr", Tip: "logs.streams.stderr"),
+    ];
+
+    private ElementReference element;
+    private HistoryRange range = HistoryRange.Day;
+    private DateTime customFrom = DateTime.Now.AddHours(-1), customTo = DateTime.Now;
+    private LogStreams streams = LogStreams.All;
+    private string search = "";
+    private IReadOnlyList<SearchTerm> terms = [];
+    private List<HistoryLine> lines = [];
+    private bool more, loading, wrap = true, scrollDown;
+    private LogCursor? next;
+    private string? problem;
+    private string? keysShown;
+    private Timer? debounce;
+    private int generation;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var shown = string.Join('\n', Keys);
+        if (shown == keysShown) return;
+        keysShown = shown;
+        await ReloadAsync();
+    }
+
+    public void Dispose() => debounce?.Dispose();
+
+    private const string SearchHint = "Words or \"a phrase\"";
+
+    // The range as times: from, to (null: now on). A custom range is in Gitberth's time zone, as the times shown are.
+    private (DateTime From, DateTime? To) Window()
+    {
+        var now = DateTime.UtcNow;
+        switch (range)
+        {
+            case HistoryRange.Hour: return (now.AddHours(-1), null);
+            case HistoryRange.Week: return (now.AddDays(-7), null);
+            case HistoryRange.Custom:
+                var (a, b) = customFrom <= customTo ? (customFrom, customTo) : (customTo, customFrom);
+                return (DateTime.SpecifyKind(a, DateTimeKind.Local).ToUniversalTime(), DateTime.SpecifyKind(b, DateTimeKind.Local).ToUniversalTime().AddMinutes(1));
+            default: return (now.AddDays(-1), null);
+        }
+    }
+
+    private LogQuery Query(LogCursor? before)
+    {
+        var (from, to) = Window();
+        return new LogQuery(Keys, from, to, search, streams, before, PageSize);
+    }
+
+    private async Task ReloadAsync()
+    {
+        var mine = ++generation;
+        loading = true;
+        problem = null;
+        terms = LogSearch.Terms(search);
+        try
+        {
+            var page = await Store.QueryAsync(Query(null));
+            if (mine != generation) return;
+            lines = [.. page.Lines];
+            (more, next) = (page.More, page.Next);
+            scrollDown = true;
+        }
+        catch (Exception ex)
+        {
+            if (mine != generation) return;
+            lines = [];
+            more = false;
+            problem = $"The history couldn't be read: {ex.Message.TrimEnd('.')}.";
+        }
+        finally
+        {
+            if (mine == generation) loading = false;
+        }
+    }
+
+    private async Task LoadOlderAsync()
+    {
+        if (next is not { } before || loading) return;
+        var mine = generation;
+        loading = true;
+        try
+        {
+            var page = await Store.QueryAsync(Query(before) with { Limit = Math.Min(PageSize, MaxShown - lines.Count) });
+            if (mine != generation) return;
+            lines.InsertRange(0, page.Lines);
+            (more, next) = (page.More, page.Next);
+        }
+        catch (Exception ex)
+        {
+            problem = $"Older lines couldn't be read: {ex.Message.TrimEnd('.')}.";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task SetRangeAsync(HistoryRange value)
+    {
+        range = value;
+        if (value == HistoryRange.Custom && customTo <= customFrom) (customFrom, customTo) = (DateTime.Now.AddHours(-1), DateTime.Now);
+        await ReloadAsync();
+    }
+
+    private async Task SetCustomAsync(ChangeEventArgs e, bool from)
+    {
+        if (!DateTime.TryParse(e.Value?.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var at)) return;
+        if (from) customFrom = at; else customTo = at;
+        await ReloadAsync();
+    }
+
+    private async Task SetStreamsAsync(LogStreams value)
+    {
+        streams = value;
+        await ReloadAsync();
+    }
+
+    // Typing searches a moment after the last key; Enter at once.
+    private void OnSearchInput(ChangeEventArgs e)
+    {
+        search = e.Value?.ToString() ?? "";
+        debounce?.Dispose();
+        debounce = new Timer(_ => _ = InvokeAsync(async () =>
+        {
+            await ReloadAsync();
+            StateHasChanged();
+        }), null, 400, Timeout.Infinite);
+    }
+
+    private async Task OnSearchKey(KeyboardEventArgs e)
+    {
+        if (e.Key != "Enter") return;
+        debounce?.Dispose();
+        await ReloadAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!scrollDown) return;
+        scrollDown = false;
+        try
+        {
+            await JS.InvokeVoidAsync("gitberth.scrollToBottom", element);
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+
+    private string ExportUrl
+    {
+        get
+        {
+            var (from, to) = Window();
+            return LogEndpoints.ExportUrl(Keys, from, to, search, streams, Name);
+        }
+    }
+
+    private string CountText
+    {
+        get
+        {
+            if (lines.Count == 0) return "";
+            var first = lines[0].Time.ToLocalTime();
+            var last = lines[^1].Time.ToLocalTime();
+            var n = lines.Count.ToString("N0", CultureInfo.InvariantCulture);
+            var span = first.Date == last.Date
+                ? $"{first.ToString("MMM d, HH:mm", CultureInfo.InvariantCulture)} to {last.ToString("HH:mm", CultureInfo.InvariantCulture)}"
+                : $"{first.ToString("MMM d, HH:mm", CultureInfo.InvariantCulture)} to {last.ToString("MMM d, HH:mm", CultureInfo.InvariantCulture)}";
+            return $"{n} {(lines.Count == 1 ? "line" : "lines")}{(more ? " (older ones too)" : "")}, {span}";
+        }
+    }
+
+    private string EmptyText => terms.Count > 0
+        ? "No kept line in this range has those words."
+        : range == HistoryRange.Hour ? "Nothing was kept in the last hour. Try a longer range." : "Nothing was kept in this range.";
+
+    private static string Stamp(DateTime utc) => utc.ToLocalTime().ToString("MMM d HH:mm:ss.fff", CultureInfo.InvariantCulture);
+
+    private static string Local(DateTime local) => local.ToString("yyyy-MM-ddTHH:mm", CultureInfo.InvariantCulture);
+}

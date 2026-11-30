@@ -11,7 +11,8 @@ The examples deploy `github.com/you/website`, a static site.
 ## Before you start
 
 - The repository is on github.com, or on the GitLab set in **Settings** › **GitLab** (gitlab.com unless you changed it).
-  See [GitLab](gitlab-integration.md) for a GitLab of your own.
+  See [GitLab](gitlab-integration.md) for a GitLab of your own. A repository on Forgejo, Gitea, Bitbucket or any other
+  Git server works the same way: see [Git hosts](git-hosts.md).
 - A private repository needs a token: a GitHub token in **Settings** › **GitHub access** (see
   [Connect GitHub](../getting-started/first-steps.md#connect-github)), or a GitLab token in **Settings** › **GitLab**.
   Without one, New app says **Public repositories only, for now** (or **Public projects only, for now** for GitLab).
@@ -164,6 +165,39 @@ created yet** box, and creates nothing.
 - **GitHub or GitLab hears how it went**, when the token allows it: a status on each commit, and a comment on each pull
   or merge request that has a [preview](previews.md). See [GitHub integration](github-integration.md) and
   [GitLab](gitlab-integration.md).
+
+## Routing rules from vercel.json
+
+A repo set up for Vercel keeps working: Gitberth reads the routing in its `vercel.json`, with Vercel's meaning, on every
+deploy. A Git app, an uploaded folder and a preview read it alike.
+
+| Key | What Gitberth does |
+|---|---|
+| `redirects` | The first that matches answers: `308` when `permanent` (the default), `307` when it's `false`, or its `statusCode` (301, 302, 303, 307 or 308). The query is kept. |
+| `rewrites` | The first that matches serves its destination. A destination that's a URL (`https://api.example.com/:path*`) is proxied there. As on Vercel, a rewrite applies only to an address that the site's own files (or the app's own server) don't answer. |
+| `headers` | Every rule that matches adds its headers. The last one wins for a header two rules set. |
+| `cleanUrls` | `/about` serves `about.html`, and `/about.html` and `/about/index.html` redirect to `/about`. |
+| `trailingSlash` | `true` adds a slash to addresses without a file extension, `false` takes it off, with a `308`. |
+| `routes` | The older form, as far as its routes are a redirect, a rewrite or headers with `continue`. |
+
+Sources are Vercel's patterns, like `/blog/:slug`, `/docs/:path*` and `/(.*)`, or regular expressions, and they match
+exactly, case and trailing slash included. `has` and `missing` look at the host, a header, a query value or a cookie,
+and a `has` value's named groups (and `:host`) can be used in the destination.
+
+Where the rules apply depends on what serves the app:
+
+- **A static site, or a front end Gitberth builds and serves with nginx** (React, Vite, Angular, Astro, a static export):
+  the rules go into its nginx configuration when it's built. They apply on every address, the LAN port and its domains
+  alike. nginx checks them as the image is built, so a rule it can't take fails the build with nginx's own words.
+- **An app with its own server** (Node, Next.js, Nuxt, a Dockerfile, Railpack…): the rules apply on its domains,
+  through Gitberth's edge (see [Redirects, rewrites and headers on domains](domains.md#redirects-rewrites-and-headers-on-domains)).
+  The LAN port is the app itself. A `cleanUrls` there only redirects `/page.html` to `/page`: the app's own server answers
+  its addresses.
+
+The deploy log says what's applied, like **Routing from vercel.json: 2 redirects, 1 rewrite and clean URLs.** Anything
+Gitberth can't do gets a line of its own that starts with **Skipped:** and says why, and the rest still applies. For
+example, a `has` value given as an object, or a header nginx sets itself (`Content-Type`). A Compose app's `vercel.json`
+isn't read: its services serve themselves.
 
 ## Change it later
 

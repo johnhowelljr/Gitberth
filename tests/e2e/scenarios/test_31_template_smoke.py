@@ -43,7 +43,7 @@ def test_31_template_smoke(request, page, gitberth, engine, apps):
     if "test_31" not in (request.config.getoption("keyword") or ""):
         pytest.skip("the template smoke run is slow: select it with -k test_31_template_smoke")
     ids = gallery_ids(gitberth, page)
-    assert 15 <= len(ids) <= 20, ids
+    assert 35 <= len(ids) <= 45, ids
     if ONLY:
         ids = [t for t in ids if t in ONLY]
     made_server = not engine.exists(SERVER)

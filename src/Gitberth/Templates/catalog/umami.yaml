@@ -1,0 +1,40 @@
+id: umami
+name: Umami
+tagline: Simple, private analytics for your websites, with no cookies.
+description: >-
+  Umami counts your websites' visitors, page views, referrers, devices and events in a clear dashboard, without cookies
+  or personal data, so no consent banner is needed. Add its small script to each site; its data lives in Postgres.
+category: Websites
+website: https://umami.is
+source: https://github.com/umami-software/umami
+license: MIT
+icon: umami.svg
+icon_source: monogram
+memory: 256
+open_until_setup: true
+web:
+  service: umami
+  port: 3000
+  health: /api/heartbeat
+secrets:
+  - name: APP_SECRET
+    length: 48
+databases:
+  - kind: postgres
+    variable: DATABASE_URL
+notes:
+  - Sign in as admin with the password umami, then change the password right away in Settings › Profile.
+compose: |
+  services:
+    umami:
+      image: umamisoftware/umami:3.5.0
+      environment:
+        DATABASE_URL: ${DATABASE_URL}
+        APP_SECRET: ${APP_SECRET}
+        DISABLE_TELEMETRY: "1"
+      healthcheck:
+        test: ["CMD-SHELL", "curl -fs http://localhost:3000/api/heartbeat || exit 1"]
+        interval: 10s
+        timeout: 5s
+        retries: 6
+        start_period: 3m

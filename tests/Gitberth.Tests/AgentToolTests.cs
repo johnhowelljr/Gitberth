@@ -54,6 +54,10 @@ public sealed class AgentToolTests : IDisposable
         ["set_preview_settings"] = ApiAccess.Admin,
         // App templates (TemplateCatalog), and the Postgres server the ones with a database need.
         ["list_templates"] = ApiAccess.Read, ["create_postgres_server"] = ApiAccess.Admin,
+        // Settings › Git hosts (builder A).
+        ["list_git_hosts"] = ApiAccess.Read,
+        // [B6] Settings › Shared variables: Admin, for listing too.
+        ["list_shared_variables"] = ApiAccess.Admin, ["set_shared_variable"] = ApiAccess.Admin,
     };
 
     private const string Secret = "s3cr3t-route-7f4e9a";
@@ -215,6 +219,37 @@ public sealed class AgentToolTests : IDisposable
         Assert.Contains("PAYMENT_ROUTE", orbApp);
         Assert.Contains(Plain, orbApp);
         Assert.Contains("POSTGRES_PASSWORD", outputs.Last(o => o.Tool == "get_app").Body);
+    }
+
+    [Fact]
+    public async Task Shared_variables_are_set_and_listed_without_a_secrets_value_and_get_app_says_which_reach_an_app()
+    {
+        // [B6] One for every app, secret; one for the apps that pick it, picked by orb.
+        var (status, body) = await CallAsync("set_shared_variable", new { name = "SHARED_TOKEN", value = Secret, every_app = true }, Admin);
+        Assert.True(status == 200, body);
+        Assert.DoesNotContain(Secret, body);
+        (status, body) = await CallAsync("set_shared_variable", new { name = "API_URL", value = Plain, apps = new[] { "orb" } }, Admin);
+        Assert.True(status == 200, body);
+        var vars = JsonNode.Parse((await CallAsync("list_shared_variables", null, Admin)).Body)!["shared_variables"]!.AsArray();
+        var token = vars.Single(v => v!["name"]!.GetValue<string>() == "SHARED_TOKEN")!;
+        Assert.True(token["secret"]!.GetValue<bool>());
+        Assert.Null(token["value"]);
+        var api = vars.Single(v => v!["name"]!.GetValue<string>() == "API_URL")!;
+        Assert.Equal(Plain, api["value"]!.GetValue<string>());
+        Assert.Equal([_agents.Rig.ObsId], api["app_ids"]!.AsArray().Select(n => n!.GetValue<int>()));
+
+        // get_app says which reach the app and how, never a value.
+        var app = JsonNode.Parse((await CallAsync("get_app", new { app = "orb" }, Admin)).Body)!["shared_variables"]!;
+        Assert.Equal(["SHARED_TOKEN", "API_URL"], app["variables"]!.AsArray().Select(v => v!["name"]!.GetValue<string>()).OrderDescending());
+        Assert.DoesNotContain(Plain, app.ToJsonString());
+        Assert.DoesNotContain(Secret, app.ToJsonString());
+        Assert.Equal("API_URL and SHARED_TOKEN are new", app["not_live"]!.GetValue<string>());
+
+        // Removed by name; one that isn't there says so.
+        Assert.Equal(200, (await CallAsync("set_shared_variable", new { name = "API_URL", remove = true }, Admin)).Status);
+        Assert.Equal(404, (await CallAsync("set_shared_variable", new { name = "API_URL", remove = true }, Admin)).Status);
+        Assert.Equal(400, (await CallAsync("set_shared_variable", new { name = "X", value = "1", scope = "staging" }, Admin)).Status);
+        Assert.Contains(_agents.Audit.Entries, e => e.Action == "settings.shared-variables.removed" && e.Actor?.Name == "ci-agent");
     }
 
     [Fact]
@@ -567,12 +602,19 @@ internal sealed class AgentsRig : IDisposable
         // New apps from an image aren't made here.
         s.AddSingleton(new Lazy<AppCreator>(() => throw new InvalidOperationException("No new apps from images here.")));
         s.AddSingleton<IHttpContextAccessor>(new HttpContextAccessor());
+        // [B6] Shared variables, on the rig's own services.
+        Shared = new Gitberth.SharedVariables.SharedVariableService(rig.Db, rig.Protector, new Gitberth.SharedVariables.SharedStore(rig.Db, rig.Protector),
+            NullLogger<Gitberth.SharedVariables.SharedVariableService>.Instance, new Lazy<AppActions>(() => rig.Actions), new Lazy<AppSettingsService>(() => settings),
+            rig.Catalog, audit: Audit);
+        s.AddSingleton(Shared);
         s.AddSingleton<AgentContext>();
         foreach (var type in ToolCatalog.Types) s.AddSingleton(type);
         Services = s.BuildServiceProvider();
     }
 
     public AppsRig Rig { get; } = new();
+    /// <summary>[B6] Settings › Shared variables, as the tools reach them.</summary>
+    public Gitberth.SharedVariables.SharedVariableService Shared { get; }
     /// <summary>The image calls ImageService makes here (pulls among them); no network for it: Docker Hub can't be reached.</summary>
     public ImageKit.Engine ImageEngine { get; } = new();
     public AuditLog Audit { get; } = new();

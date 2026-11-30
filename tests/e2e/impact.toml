@@ -61,7 +61,9 @@ factor = 0.75
 "28" = { file = "test_28_compose.py", minutes = 10 }
 "29" = { file = "test_29_mcp.py", minutes = 1.6 }
 "30" = { file = "test_30_templates.py", minutes = 3.5 }
-"31" = { file = "test_31_template_smoke.py", minutes = 20, template_smoke = true }
+# The template smoke, every template: 41 since builder C's B3 (2026-11-29). The first 20 took 16-30 min; the new ones are
+# alike, a few with longer first starts (their Compose file's start_period). Estimate until a release run measures it.
+"31" = { file = "test_31_template_smoke.py", minutes = 40, template_smoke = true }
 "32" = { file = "test_32_agent_templates.py", minutes = 1.25 }
 # GitLab: test_minutes measured on the first rig (2026-11-16, two runs of its 13 tests: 231 s and 261 s); minutes
 # estimated for production timings (no run with them): 8 deploys' 15 s stay-up checks, and a merge found by the
@@ -121,6 +123,27 @@ factor = 0.75
 # a socket without a ticket, or from another Origin, is refused), its Files tab uploads, downloads and deletes in the
 # volume and refuses a path out of it, and a config file appears in it and changes in place. Estimates.
 "43" = { file = "test_43_workbench.py", minutes = 5, test_minutes = 4 }
+# Logs that last (builder B): an uploaded app's History across a redeploy and a docker restart (markers, a quoted search,
+# Download), then Settings › Logs sending a hand-made container's lines to a real Grafana Loki in the rig, to syslog over
+# UDP and TCP and to an HTTP listener (both in the runner), and old lines trimmed on Save. Estimates: two nginx builds;
+# Loki's and busybox's images once per rig volume.
+"49" = { file = "test_49_logs.py", minutes = 5, test_minutes = 4 }
+# Any Git host (builder A, A1): a real Forgejo in the rig (codeberg.org's image, pulled once per rig volume), the
+# Bitbucket stand-in and a plain Git server (bb.py); three apps, a push to each, a Forgejo pull request's preview.
+# test_minutes measured on the first rig (2026-11-28, its 3 tests in 98 s, Forgejo's image already pulled); minutes is
+# the estimate for production timings (seven deploys' 15 s stay-up checks).
+"47" = { file = "test_47_git_hosts.py", minutes = 4, test_minutes = 1.7 }
+# vercel.json's routing and www redirects (A5): a static site's rules over its LAN port, the test app's through
+# gitberth-edge on its domain (through the fake cloudflared, and a Host header straight to the edge), and the apex's www
+# redirect on and off, then the edge removed. test_minutes measured on the first rig (2026-11-29, its 9 tests in 43 s,
+# nginx:stable-alpine already pulled; a fresh rig volume adds that pull once); minutes is the estimate for production
+# timings (two deploys' 15 s stay-up checks).
+"48" = { file = "test_48_vercel_routing.py", minutes = 1.5, test_minutes = 0.75 }
+# Shared variables and Telegram, Gotify, Pushover (B6): Telegram's and Pushover's stand-ins and a real Gotify in the rig
+# (gotify/server, pulled once per rig volume) through Settings › Notifications; shared variables picked by a Git app and an
+# app from an image, applied to both, changed and applied again, with scopes; then a picked restore of the image app.
+# Estimates: one test-app build, redis's image once per rig volume.
+"50" = { file = "test_50_shared_variables.py", minutes = 5, test_minutes = 4 }
 
 [aliases]
 # The core smoke: sign in, and one app from GitHub deployed and answering. Always in an impact pass of a change outside
@@ -139,8 +162,8 @@ factor = 0.75
 # Every group, slow tests included, but the template smoke: ≈2 h 40-50 min serial.
 "@full" = ["00", "01", "02", "03", "04", "05", "06", "07", "09", "10", "11", "12+slow", "13", "14+slow", "15",
            "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "32", "33", "34",
-           "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46"]
-"@release" = ["@full", "31"]  # and every template: + 16-30 min
+           "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50"]
+"@release" = ["@full", "31"]  # and every template: + 35-60 min
 "@none" = []
 # Single tests the rules name.
 "@t00-cloudflared" = ["test_00_rig.py::test_gitberth_finds_the_fake_cloudflared"]
@@ -224,8 +247,21 @@ factor = 0.75
 "test_40_save_restore.py::test_a_saved_host_comes_back_on_a_wiped_gitberth" = 3.85
 
 # How the template smoke is split into shards: heavier templates count for more (the default is 1).
-[templates]
-weight = { nextcloud = 3, stirling-pdf = 3, paperless-ngx = 2, jellyfin = 2, ghost = 2, wordpress = 2 }
+[templates.weight]
+nextcloud = 3
+stirling-pdf = 3
+paperless-ngx = 2
+jellyfin = 2
+ghost = 2
+wordpress = 2
+# B3's: the big images (code-server, changedetection.io, Umami) and the long first starts (their database's setup).
+code-server = 2
+changedetection = 2
+firefly-iii = 2
+ghostfolio = 2
+nocodb = 2
+umami = 2
+wallabag = 2
 
 # ===== A. Nothing to run in the rig (the unit suite still runs) =====
 [[rule]]
@@ -262,6 +298,10 @@ groups = ["12", "13", "15", "16", "17", "22", "24", "25"]
 [[rule]]
 globs = ["tests/e2e/standins/gl.py", "tests/e2e/scenarios/e2e/gitlab.py"]  # the GitLab stand-in and its client
 groups = ["@t00-gitlab", "33"]
+
+[[rule]]
+globs = ["tests/e2e/standins/bb.py"]  # the Bitbucket stand-in and the plain Git server (builder A)
+groups = ["47"]
 
 [[rule]]
 globs = ["tests/e2e/scenarios/e2e/**", "tests/e2e/scenarios/conftest.py"]
@@ -308,6 +348,8 @@ refine = [
     # Docker Hub's and the registry's dispatch (dh.py): its self-tests and the image search's scenario.
     { match = '[Dd]ocker ?[Hh]ub|dockerhub|\bDH\b|registry\.e2e', groups = ["00", "39"] },
     { match = 'github/releases', groups = ["44"] },   # Gitberth's own newest release, as a scenario sets it (builder A)
+    # Bitbucket's and the plain Git server's dispatch (bb.py), builder A.
+    { match = '[Bb]itbucket|\bBB\b|PLAIN|[Pp]lain[Gg]it', groups = ["00", "47"] },
 ]
 
 # The Docker Hub stand-in (hub.docker.com, index.docker.io) and registry.e2e.test: its self-tests and the one scenario
@@ -324,6 +366,8 @@ refine = [
     { match = 'docs', groups = ["@smoke", "34"] },               # the docs copied in for the image's Help
     # Docker Hub's names and registry.e2e.test (certs.py, compose.e2e.yml): its self-tests and the image search's scenario.
     { match = 'docker\.io|[Dd]ocker ?[Hh]ub|registry\.e2e', groups = ["00", "39"] },
+    # Bitbucket's names and git.e2e.test (certs.py, compose.e2e.yml, inner.sh), builder A.
+    { match = 'bitbucket|git\.e2e', groups = ["00", "47"] },
 ]
 
 [[rule]]
@@ -463,6 +507,21 @@ globs = ["src/Gitberth/Deploy/OneOffRunner.cs", "src/Gitberth/Deploy/ReleaseComm
          "src/Gitberth/Help/Tips/jobs.yaml", "src/Gitberth/Help/Tips/release.yaml"]
 groups = ["42"]
 
+# Logs that last (builder B): the collector, the store, the destinations and their formats, the History's download, Docker's
+# followed log stream, the Logs tab's Live and History, Settings › Logs and its dialog, the row in Settings › Disk, the tips.
+[[rule]]
+globs = ["src/Gitberth/Logs/**", "src/Gitberth/Docker/DockerApi.Logs.cs", "src/Gitberth/Components/Shared/AppLogs.razor",
+         "src/Gitberth/Components/Shared/LogHistory.razor*", "src/Gitberth/Components/Shared/LogsSection.razor",
+         "src/Gitberth/Components/Shared/LogDrainDialog.razor*", "src/Gitberth/Components/Shared/LogStoreRow.razor",
+         "src/Gitberth/Help/Tips/logs.yaml"]
+groups = ["49"]
+
+# [B6] Shared variables: the rules, the store and the service, Settings › Shared variables, the Environment tab's card.
+[[rule]]
+globs = ["src/Gitberth/SharedVariables/**", "src/Gitberth/Components/Shared/SharedVariablesSection.razor",
+         "src/Gitberth/Components/Shared/SharedVariableDialog.razor", "src/Gitberth/Components/Apps/SharedVariablesCard.razor"]
+groups = ["50"]
+
 # Builder B's styles: the upload's drop zones and source card (B6), the scheduled commands' rows (B2), the terminal, the
 # files and the config files (B3).
 [[rule]]
@@ -474,6 +533,9 @@ groups = ["46", "42", "43"]
 [[rule]]
 globs = ["src/Gitberth/Railpack/**", "src/Gitberth/Deploy/DeployPipeline.Railpack.cs", "tests/e2e/apps/railpack-*/**"]
 groups = ["38"]
+refine = [
+    { match = 'routesLabel|Routes', groups = ["38", "48"] },   # vercel.json's routing on a Railpack image too (A5)
+]
 
 [[rule]]
 globs = ["src/Gitberth/Deploy/DeployPipeline.Compose.cs"]
@@ -506,6 +568,8 @@ refine = [
     { match = 'Railpack|Prepared\(', groups = ["38"] },   # the branch to Railpack's build (DeployPipeline.Railpack.cs)
     { match = 'Upload|FromUpload', groups = ["46"] },   # an uploaded app's deploy (DeployPipeline.Upload.cs)
     { match = 'ReleaseCommands|ReleaseAsync|commands\)', groups = ["42"] },   # a new version's release command (DeployPipeline.Release.cs)
+    { match = 'routesLabel|RoutesLabel|Routing', groups = ["48"] },   # vercel.json's routing on the image, or in its nginx (A5)
+    { match = 'sharedVariables|sharedTaken|SharedApplied|[Ss]hared variable', groups = ["50"] },   # shared variables in a deploy (B6)
 ]
 
 [[rule]]
@@ -540,13 +604,14 @@ globs = ["src/Gitberth/Deploy/VercelEnv.cs", "src/Gitberth/Docker/ImageLabels.cs
 groups = ["01", "07", "10", "20"]
 refine = [
     { match = '[Gg]it[Ll]ab|Provider', groups = ["01", "07", "10", "20", "@t33-new", "@t33-mr"] },
+    { match = 'Routes', groups = ["48"] },   # vercel.json's routing on an image (A5)
 ]
 
 [[rule]]
 globs = ["src/Gitberth/Deploy/RepoWatcher.cs"]
 groups = ["01", "02", "11", "20", "22"]
 refine = [
-    { match = '[Gg]it[Ll]ab|RepoRef|WebhookActor', groups = ["01", "02", "11", "20", "22", "@t33-push", "@t33-instant"] },
+    { match = '[Gg]it[Ll]ab|RepoRef|WebhookActor', groups = ["01", "02", "11", "20", "22", "@t33-push", "@t33-instant", "47"] },
 ]
 
 [[rule]]
@@ -556,6 +621,8 @@ groups = ["12", "13", "15", "22"]
 refine = [
     # GitLab's statuses and merge request note, beside GitHub's (HostWriteException is both hosts').
     { match = '[Gg]it[Ll]ab|HostWrite', groups = ["12", "13", "@t33-push", "@t33-mr", "@t33-fork"] },
+    # Forgejo's, Gitea's and Bitbucket's statuses and comments (builder A).
+    { match = 'Gitea|Bitbucket|GitHost', groups = ["12", "13", "47"] },
 ]
 
 [[rule]]
@@ -600,7 +667,9 @@ globs = ["src/Gitberth/Services/WebhookKeeper.cs"]
 groups = ["14+slow", "15", "23"]
 refine = [
     # GitLab's project hooks, kept beside GitHub's webhooks (HookHost, HookCalls).
-    { match = '[Gg]it[Ll]ab|HookHost|HookCalls', groups = ["14", "15", "23", "@t33-instant"] },
+    { match = '[Gg]it[Ll]ab|HookHost|HookCalls', groups = ["14", "15", "23", "@t33-instant", "47"] },
+    # Forgejo's, Gitea's and Bitbucket's webhooks (builder A).
+    { match = 'Gitea|Bitbucket|GitHost', groups = ["14", "47"] },
 ]
 
 [[rule]]
@@ -631,6 +700,16 @@ refine = [
     { match = '[Gg]it[Ll]ab|HostApi|Scope|Masked|Protected|IsFile', groups = ["09", "15", "20", "24", "@t33-variables"] },
 ]
 
+# --- Any Git host (scenario 47, builder A): Forgejo's and Gitea's API, Bitbucket's, Settings › Git hosts and their webhooks
+[[rule]]
+globs = ["src/Gitberth/Services/GiteaApi.cs", "src/Gitberth/Services/BitbucketApi.cs", "src/Gitberth/Services/GitHostSettings.cs",
+         "src/Gitberth/Services/GitHostWebhook.cs", "src/Gitberth/Git/GitHosts.cs", "src/Gitberth/Git/GitHostRefs.cs",
+         "src/Gitberth/Components/Shared/GitHostsSection.razor", "src/Gitberth/wwwroot/css/githosts.css"]
+groups = ["47"]
+refine = [
+    { match = 'GitHostWords|RepoUrls|HostNameOf', groups = ["47", "@t33-new", "@t20-new"] },   # every pasted URL's host
+]
+
 # --- GitLab (scenario 33)
 [[rule]]
 globs = ["src/Gitberth/Services/GitLabApi.cs"]
@@ -650,7 +729,7 @@ groups = ["@t33-settings", "@t33-instant", "@t20-settings"]   # on Settings, whi
 
 [[rule]]
 globs = ["src/Gitberth/Git/RepoRef.cs"]
-groups = ["33", "@smoke"]                      # every Git app's repo (GitHub's too): its URL, names and host
+groups = ["33", "47", "@smoke"]                # every Git app's repo (GitHub's too): its URL, names and host
 
 [[rule]]
 globs = ["src/Gitberth/Services/DeployHooks.cs", "src/Gitberth/Components/Apps/DeployHooksSection.razor"]
@@ -691,9 +770,15 @@ refine = [
 ]
 
 [[rule]]
+globs = ["src/Gitberth/Detection/VercelRouting.cs", "src/Gitberth/Detection/NginxRouting.cs", "src/Gitberth/Domains/EdgeService.cs",
+         "src/Gitberth/Domains/DomainService.Edge.cs", "src/Gitberth/Deploy/DeployPipeline.Routing.cs"]
+groups = ["48"]                                # vercel.json's routing, the edge, and www redirects (A5)
+
+[[rule]]
 globs = ["src/Gitberth/Domains/DomainService.cs", "src/Gitberth/Components/Shared/Network/DomainsCard.razor"]
 groups = ["05", "16", "17", "18", "25", "26"]
 refine = [
+    { match = 'Edge|Twin|Redirect|Effective', groups = ["48"] },   # the edge in the routes, and the www redirect (A5)
     { match = 'Protect|Access|Zero ?Trust|[Tt]eam', groups = ["16", "17", "18", "25"] },
     { match = 'Preview', groups = ["05", "16"] },
     { match = 'Remov|Delete', groups = ["05", "18"] },
@@ -712,6 +797,9 @@ groups = ["21"]
 globs = ["src/Gitberth/Components/Shared/NotificationsSection.razor",
          "src/Gitberth/Components/Shared/DestinationDialog.razor"]
 groups = ["21", "26"]
+refine = [
+    { match = 'Telegram|Gotify|Pushover|ChatId|UserKey|chatId|userKey', groups = ["50"] },   # [B6] the three new kinds
+]
 
 # --- agents
 [[rule]]
@@ -724,6 +812,7 @@ groups = ["29", "32"]
 refine = [
     { match = '[Gg]it[Ll]ab|RepoUrls', groups = ["29", "@t33-api"] },   # create_app from a GitLab project
     { match = 'update_app_settings|image =|\bimage\b', groups = ["29", "32", "39"] },   # update_app_settings' image (an app from an image)
+    { match = 'shared_variable|[Ss]hared', groups = ["@none"] },   # [B6] list/set_shared_variable: unit-tested (AgentToolTests)
 ]
 
 [[rule]]
@@ -778,8 +867,10 @@ globs = ["src/Gitberth/Components/NewApp/GitSource.razor"]
 groups = ["20"]
 refine = [
     { match = '[Cc]ompose', groups = ["20", "@t28-repo"] },
-    { match = '[Gg]it[Ll]ab|RepoUrls|RepoRef', groups = ["20", "@t33-new"] },
+    { match = '[Gg]it[Ll]ab|RepoUrls|RepoRef', groups = ["20", "@t33-new", "47"] },
     { match = '[Rr]ailpack', groups = ["20", "38"] },   # Railpack's card, its plan and its switch
+    # Any Git host's URL, its mark, its sign-in banner and Browse (builder A).
+    { match = 'GitHost|Gitea|Bitbucket|Browse|SignInHint|Typed', groups = ["20", "47"] },
 ]
 
 [[rule]]
@@ -966,6 +1057,9 @@ groups = ["@t24-audit"]
 [[rule]]
 globs = ["src/Gitberth/Detection/DockerfileTemplates.cs"]
 groups = ["10", "20"]                          # the build-args marker the test app's Dockerfile uses
+refine = [
+    { match = 'Routing|nginx', groups = ["48"] },   # a static site's nginx with vercel.json's routing (A5)
+]
 
 [[rule]]
 globs = ["src/Gitberth/Detection/ProjectAnalyzer.cs", "src/Gitberth/Detection/AppFinder.cs",
@@ -975,6 +1069,7 @@ globs = ["src/Gitberth/Detection/ProjectAnalyzer.cs", "src/Gitberth/Detection/Ap
 groups = ["07", "20"]
 refine = [
     { match = 'Unrecognized', groups = ["38"] },   # the catch-all Detect automatically hands to Railpack
+    { match = 'Routing', groups = ["48"] },   # vercel.json's routing in a static site's nginx (A5)
 ]
 
 # --- UI pages and tabs
@@ -1189,6 +1284,9 @@ groups = ["36", "@t22-cache"]                  # Settings › Disk takes the bui
 [[rule]]
 globs = ["src/Gitberth/Credentials/**"]
 groups = ["37", "15"]                          # 15: the refusals each feature shows on its own
+refine = [
+    { match = 'GitHost|Gitea|Bitbucket', groups = ["37", "47"] },   # the Git hosts' tokens, watched too (builder A)
+]
 
 [[rule]]
 globs = ["src/Gitberth/Health/AttentionBoard.cs", "src/Gitberth/Components/Shared/AttentionBanners.razor",
@@ -1269,11 +1367,16 @@ refine = [
     { match = '[Bb]ranch', groups = ["01"] },
     { match = '[Pp]ull', groups = ["02"] },
     { match = '[Gg]it[Ll]ab|GitHost|[Mm]erge request', groups = ["@t33-mr", "@t33-fork"] },   # merge requests' previews
+    { match = 'Gitea|Bitbucket|GitHostWords|PlainGit', groups = ["02", "47"] },   # Forgejo's, Gitea's and Bitbucket's pull requests (builder A)
 ]
 
 [[rule]]
 globs = ["src/Gitberth/Domains/**"]
 groups = ["05", "16", "17", "18", "25", "26"]
+refine = [
+    # The webhook host's one path rule (TunnelRoutes.WebhookPath), which every Git host's deliveries take (builder A).
+    { match = 'WebhookPath|PathText|hooks/', groups = ["14", "23", "33", "47"] },
+]
 
 [[rule]]
 globs = ["src/Gitberth/Public/**"]  # PublicPages is the very first middleware
@@ -1286,6 +1389,9 @@ groups = ["26"]
 [[rule]]
 globs = ["src/Gitberth/Notifications/**"]
 groups = ["21", "26"]
+refine = [
+    { match = 'Telegram|Gotify|Pushover|ChatId|UserKey', groups = ["50"] },   # [B6] the three new kinds
+]
 
 # Docker Hub's search, an image's tags and their ranking (the tag picker's backend), and what's kept about the hosts asked:
 # the image search's scenario.
@@ -1333,7 +1439,9 @@ globs = ["src/Gitberth/Git/**"]
 groups = ["01", "02", "03", "11", "20", "29"]
 refine = [
     # git with GitLab's token header, its merge request refs, and the repo kinds (GitHub's too).
-    { match = '[Gg]it[Ll]ab|merge-requests|RepoRef', groups = ["01", "02", "03", "11", "20", "29", "33"] },
+    { match = '[Gg]it[Ll]ab|merge-requests|RepoRef', groups = ["01", "02", "03", "11", "20", "29", "33", "47"] },
+    # Every other host's credentials, ssh and its pinned host keys, and their refusals' words (builder A).
+    { match = 'Gitea|Bitbucket|Plain|[Ss]sh|GitHost|ExplainOther', groups = ["20", "47"] },
 ]
 
 [[rule]]

@@ -9,6 +9,7 @@ To save one on a schedule, to a folder, a network share or an S3 bucket, see [Au
 | What | How it's saved |
 |---|---|
 | Gitberth's data (always) | Its database (settings, apps, ports, domains, variables, deploy history), the keys its secrets are encrypted with, the Health, uptime and audit history, and Compose apps' releases. Copied from a consistent snapshot while Gitberth runs. |
+| App logs (when ticked) | The apps' kept output ([App logs](logs.md)), under **Gitberth's data**. Left out unless you tick it, since it can be large. Restored with the whole backup, it replaces this Gitberth's logs; a restore of picked apps leaves the logs here as they are. |
 | Apps | Their settings come with Gitberth's data. A Git or Compose app is built again from its repo, at the commit it ran; an app from an image is made again from its image. |
 | Volumes | Their files. The containers that use a volume are paused for the moment its copy takes, then go on. |
 | Host folders | A folder of the host a container mounts (`/srv/photos:/photos`), listed under that container: its files, copied the same way. One over 2 GiB is left unticked. Never Docker's socket, the host's system folders or Gitberth's own data ([more](automatic-backups.md#host-folders)). |
@@ -31,7 +32,7 @@ The file holds every secret Gitberth has (tokens, passwords, variables) and the 
 ## Save a backup
 
 1. Open **Settings › Save and restore**.
-2. Look through the list. Each row shows its size on this host; an app's volumes and databases sit under it. Untick what you don't need back, such as a cache's volume or a sample container: unticking an app unticks what's under it. **Gitberth's data** is always saved.
+2. Look through the list. Each row shows its size on this host; an app's volumes and databases sit under it. Untick what you don't need back, such as a cache's volume or a sample container: unticking an app unticks what's under it. **Gitberth's data** is always saved; tick **App logs** under it to take the apps' logs too.
 3. Type a passphrase in **Passphrase** and again in **Passphrase again**.
 4. Click **Save backup**. Your browser downloads `gitberth-backup-<date>.gbak` while Gitberth makes it, so it never takes room on the host. The line under the button says what's being saved and how much is written, then **Saved**.
 
@@ -73,6 +74,8 @@ The file stays uploaded, so you can bring back more from it: open it again with 
 | **Restore as a copy named …** | A new app with that name, next to the one here: its own container and volumes, free host ports, and a copy of its database under its own name, user and password. No domains, deploy hooks or previews. |
 
 A container that isn't an app (cloudflared, one started by hand) comes back from what `docker inspect` said about it. One whose name is taken here can be replaced or copied, not restored as itself.
+
+The [shared variables](environment-variables.md#shared-variables) an app used come back with it, and never overwrite one that's here. One with the same name and scope here keeps its own value, and the app uses that one. One that isn't here comes back for the restored app alone, even if it was for every app. The restore's log names each.
 
 ### Restore everything
 

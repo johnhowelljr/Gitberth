@@ -100,7 +100,9 @@ public sealed class PreviewService(
     Audit.AuditLog? audit = null,
     Databases.DatabaseService? databases = null,
     GitLabApi? gitLab = null,
-    Backup.RestoreGate? restoreGate = null)
+    Backup.RestoreGate? restoreGate = null,
+    GiteaApi? gitea = null,
+    BitbucketApi? bitbucket = null)
 {
     /// <summary>How often a repo's pull requests are asked for at most when nothing says they changed.</summary>
     internal TimeSpan PullsEvery { get; set; } = TimeSpan.FromMinutes(5);
@@ -143,6 +145,13 @@ public sealed class PreviewService(
         var parents = watched.Where(a => a.ParentAppId is null && a.PreviewMode != PreviewMode.Off).ToList();
         if (parents.Count == 0) return;
         var open = await PullsAsync(owner, repo, remote.PullHeads, poked, ct);
+        // Bitbucket shortens a pull request's commit, and has no refs of its own for one: its head is its branch's tip here.
+        if (open is not null && RepoRef.HostOf(owner) == GitHost.Bitbucket)
+            open = [.. open.Select(p => remote.Branches.FirstOrDefault(b => b.Name == p.HeadRef) is { } branch ? p with { HeadSha = branch.Sha } : p)];
+        // A Forgejo or Gitea pull request is from this repo only when its head is one of the repo's branches: one pushed for
+        // review (AGit) needs only read access, so it's previewed only as a fork's is, when the app allows forks.
+        if (open is not null && RepoRef.HostOf(owner) == GitHost.Gitea)
+            open = [.. open.Select(p => !p.FromFork && !remote.Branches.Any(b => b.Name == p.HeadRef) ? p with { FromFork = true } : p)];
         var trigger = poked ? DeployTrigger.Webhook : DeployTrigger.Poll;
         foreach (var parent in parents)
         {
@@ -205,10 +214,17 @@ public sealed class PreviewService(
         if (cache is not null && !poked && !changed && now - cache.At < PullsEvery) return cache.Pulls;
         try
         {
-            // A GitLab project's merge requests, through GitLab's API; a GitHub repo's pull requests through GitHub's.
-            var list = RepoRef.Of(owner, repo) is GitLabRepoRef project
-                ? gitLab is not null ? await gitLab.ListOpenMergeRequestsAsync(project, ct) : throw new GitLabApiException("GitLab isn't set up in this Gitberth.")
-                : await pulls.ListOpenAsync(owner, repo, ct);
+            // A GitLab project's merge requests, through GitLab's API; a GitHub repo's pull requests through GitHub's; and so on.
+            // A plain Git server has none: its branches get previews. A Bitbucket pull request from a fork is never one Gitberth
+            // can build: Bitbucket doesn't serve a fork's commits from the repo.
+            var list = RepoRef.Of(owner, repo) switch
+            {
+                GitLabRepoRef project => gitLab is not null ? await gitLab.ListOpenMergeRequestsAsync(project, ct) : throw new GitLabApiException("GitLab isn't set up in this Gitberth."),
+                GiteaRepoRef giteaRepo => gitea is not null ? await gitea.ListOpenPullsAsync(giteaRepo, ct) : [],
+                BitbucketRepoRef bitbucketRepo => bitbucket is not null ? (await bitbucket.ListOpenPullsAsync(bitbucketRepo, ct)).Where(p => !p.FromFork).ToList() : [],
+                PlainGitRepoRef => [],
+                _ => await pulls.ListOpenAsync(owner, repo, ct),
+            };
             _pulls[key] = new PullCache(now, list, current, null);
             return list;
         }
@@ -280,10 +296,14 @@ public sealed class PreviewService(
     }
 
     // Whether a pull request (or a GitLab merge request) that isn't open any more was merged; null when its host can't say.
-    private async Task<bool?> MergedAsync(AppDefinition parent, int number, CancellationToken ct) =>
-        RepoRef.Of(parent.Owner, parent.Repo) is GitLabRepoRef project
-            ? gitLab is null ? null : await gitLab.MergedAsync(project, number, ct)
-            : await pulls.MergedAsync(parent.Owner, parent.Repo, number, ct);
+    private async Task<bool?> MergedAsync(AppDefinition parent, int number, CancellationToken ct) => RepoRef.Of(parent.Owner, parent.Repo) switch
+    {
+        GitLabRepoRef project => gitLab is null ? null : await gitLab.MergedAsync(project, number, ct),
+        GiteaRepoRef repo => gitea is null ? null : await gitea.MergedAsync(repo, number, ct),
+        BitbucketRepoRef repo => bitbucket is null ? null : await bitbucket.MergedAsync(repo, number, ct),
+        PlainGitRepoRef => null,
+        _ => await pulls.MergedAsync(parent.Owner, parent.Repo, number, ct),
+    };
 
     // A reason as the parent's host says it: a GitLab project's previews are of merge requests.
     private static string Worded(string reason, AppDefinition? parent) =>
@@ -718,15 +738,12 @@ public sealed class PreviewService(
     /// <summary>The pull request on GitHub, or the branch's code.</summary>
     public static string UrlOf(AppDefinition parent, PreviewInfo info) => UrlOf(parent, info, GitLabRepoRef.DefaultInstance);
 
-    /// <summary>The pull request on GitHub (a merge request on Gitberth's GitLab, at <paramref name="gitLabInstance"/>), or the branch's code.</summary>
-    public static string UrlOf(AppDefinition parent, PreviewInfo info, string gitLabInstance)
-    {
-        var web = parent.RepoWebUrlOn(gitLabInstance);
-        var branch = Uri.EscapeDataString(info.Branch).Replace("%2F", "/", StringComparison.Ordinal);
-        if (RepoRef.IsGitLab(parent.Owner))
-            return info.Kind == PreviewKind.PullRequest ? $"{web}/-/merge_requests/{info.PullRequest?.ToString(CultureInfo.InvariantCulture)}" : $"{web}/-/tree/{branch}";
-        return info.Kind == PreviewKind.PullRequest ? $"{web}/pull/{info.PullRequest?.ToString(CultureInfo.InvariantCulture)}" : $"{web}/tree/{branch}";
-    }
+    /// <summary>
+    /// The pull request on its host (a merge request on Gitberth's GitLab, at <paramref name="gitLabInstance"/>), or the
+    /// branch's code; empty for a plain Git server's branch, which has no page.
+    /// </summary>
+    public static string UrlOf(AppDefinition parent, PreviewInfo info, string gitLabInstance) =>
+        GitHostWords.PullOrBranchUrl(parent.Owner, parent.Repo, gitLabInstance, info.Kind == PreviewKind.PullRequest, info.PullRequest, info.Branch) ?? "";
 
     /// <summary>How many previews the app has.</summary>
     public async Task<int> CountAsync(int parentId, CancellationToken ct = default)

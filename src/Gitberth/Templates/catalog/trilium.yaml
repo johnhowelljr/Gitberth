@@ -1,0 +1,29 @@
+id: trilium
+name: Trilium Notes
+tagline: A note-taking app for a large personal knowledge base, in a tree of notes.
+description: >-
+  Trilium keeps your notes in a tree as deep as you like, with rich text, code, diagrams, canvases and maps, links
+  between notes, scripting, and encryption for the notes that need it. Its desktop app syncs with this server, and its
+  web app works on its own.
+category: Documents
+website: https://triliumnotes.org
+source: https://github.com/TriliumNext/Trilium
+license: AGPL-3.0
+icon: trilium.svg
+icon_source: monogram
+memory: 256
+open_until_setup: true
+web:
+  service: trilium
+  port: 8080
+  health: /
+notes:
+  - The first visit asks whether this is a new document or a copy synced from another Trilium, then for the password that protects it.
+compose: |
+  services:
+    trilium:
+      image: triliumnext/trilium:v0.107.0
+      volumes:
+        - data:/home/node/trilium-data
+  volumes:
+    data:

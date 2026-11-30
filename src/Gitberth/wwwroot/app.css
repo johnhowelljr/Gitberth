@@ -4392,6 +4392,11 @@ a.gb-arow-title:focus-visible::after { box-shadow: inset 0 0 0 2px #7aa9ff; bord
 
 .gb-envrow .gb-secretbtn[disabled] { opacity: .75; pointer-events: auto; cursor: default; }
 
+/* [B6] Settings › Shared variables: the apps a change isn't live in yet, above the list; and an app's "Not live yet" line. */
+.gb-sv-pending { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid rgba(76, 141, 255, .28); border-radius: var(--gb-r-md); background: rgba(76, 141, 255, .05); min-width: 0; }
+
+.gb-sv-live { padding: 10px 12px; border-radius: var(--gb-r-md); background: rgba(76, 141, 255, .05); box-shadow: inset 3px 0 0 var(--gb-accent); }
+
 .gb-tbl-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 /* A deploy hook on an app's Settings tab (Apps/DeployHooksSection.razor): its name and last use, then its URLs to copy. */

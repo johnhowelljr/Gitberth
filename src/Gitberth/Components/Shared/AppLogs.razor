@@ -1,0 +1,48 @@
+@using System.Text.Json.Nodes
+@using Gitberth.Logs
+
+@* An app's Logs tab: Live, Docker's own log as it comes (ContainerLogs), and History, what Gitberth kept of it across
+   deploys, restarts and recreates (LogHistory). *@
+<div class="gb-row gb-row--wrap" style="margin-bottom:12px;gap:10px" id="logs-mode">
+    <Seg T="string" Options="Modes" Value="mode" ValueChanged="v => mode = v" Label="Which log" />
+</div>
+@if (mode == "history")
+{
+    <LogHistory Keys="Keys" Title="@ContainerName" Name="@View.Summary.Title" />
+}
+else
+{
+    <ContainerLogs ContainerName="@ContainerName" />
+}
+
+@code {
+    [Parameter, EditorRequired] public AppView View { get; set; } = default!;
+    /// <summary>The container whose log shows: the app's own, or one of a Compose app's services'.</summary>
+    [Parameter, EditorRequired] public string ContainerName { get; set; } = "";
+    /// <summary>The Compose service shown, for a Compose app.</summary>
+    [Parameter] public string? Service { get; set; }
+    /// <summary>?logs=history opens the History.</summary>
+    [SupplyParameterFromQuery(Name = "logs")] public string? Opened { get; set; }
+
+    private static readonly List<SegOption<string>> Modes =
+    [
+        new("live", "Live", Icons.Material.Outlined.Sensors, Tip: "logs.live"),
+        new("history", "History", Icons.Material.Outlined.History, Tip: "logs.history"),
+    ];
+
+    private string mode = "live";
+
+    protected override void OnInitialized()
+    {
+        if (Opened == "history") mode = "history";
+    }
+
+    // Its own labels when it's the app's container (Compose services are known by the app's row and the service's name).
+    private IReadOnlyList<string> Keys => LogSources.KeysFor(View.Row, ContainerName,
+        ContainerName == View.Summary.Container ? Labels(View.Inspect) : null, Service);
+
+    private static IReadOnlyDictionary<string, string>? Labels(JsonObject? inspect) =>
+        inspect?["Config"]?["Labels"] is JsonObject labels
+            ? labels.Where(l => l.Value is JsonValue).ToDictionary(l => l.Key, l => l.Value!.GetValue<string>(), StringComparer.Ordinal)
+            : null;
+}

@@ -1,0 +1,26 @@
+@using Gitberth.Logs
+@inject LogStore Store
+@inject LogSettings Logs
+
+@* Settings › Disk's row for the apps' logs (src/Gitberth/Logs): what they take of Docker's disk, and where their limit is set. *@
+<div class="gb-row gb-row--wrap" id="disk-logs" style="justify-content:space-between;gap:6px 12px">
+    <span class="gb-label" style="margin:0"><Tip Key="logs.disk">App logs</Tip></span>
+    <span class="gb-help" style="margin:0">@text <a href="settings#logs">Settings › Logs</a> sets how much.</span>
+</div>
+
+@code {
+    private string text = "Reading…";
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var size = await Store.SizeAsync();
+            text = $"{LogsSection.Bytes(size.FileBytes)} of the {LogSettings.Gb(Logs.MaxGb)} they may take, trimmed oldest first, and harder while the disk is low.";
+        }
+        catch (Exception ex)
+        {
+            text = $"The log store couldn't be read: {ex.Message.TrimEnd('.')}.";
+        }
+    }
+}

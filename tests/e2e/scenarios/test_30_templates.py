@@ -142,7 +142,7 @@ def test_the_gallery_lists_searches_and_filters_the_templates(page, gitberth):
     gallery.wait_for()
     cards = gallery.locator("a.gb-tpl-card")
     total = cards.count()
-    assert 15 <= total <= 20, total
+    assert 35 <= total <= 45, total
     assert gallery.get_by_role("radio", name=re.compile(r"^All\s*" + str(total) + "$")).get_attribute("aria-checked") == "true"
     # Every card has its icon, served to a signed-in browser only.
     src = cards.first.locator("img").get_attribute("src")
@@ -153,12 +153,12 @@ def test_the_gallery_lists_searches_and_filters_the_templates(page, gitberth):
 
     # Search: every word somewhere in a template.
     gallery.get_by_label("Search templates").fill("rss feeds")
-    until(lambda: [c.strip() for c in cards.locator(".gb-tpl-card-name").all_inner_texts()] == ["Miniflux"], 15, "the search to find Miniflux alone",
-          seen=lambda: cards.locator(".gb-tpl-card-name").all_inner_texts())
+    until(lambda: [c.strip() for c in cards.locator(".gb-tpl-card-name").all_inner_texts()] == ["FreshRSS", "Miniflux"], 15,
+          "the search to find the two feed readers, by name", seen=lambda: cards.locator(".gb-tpl-card-name").all_inner_texts())
     gallery.get_by_label("Search templates").fill("")
     # A category chip.
     gallery.get_by_role("radio", name=re.compile("^Reading")).click()
-    until(lambda: sorted(c.strip() for c in cards.locator(".gb-tpl-card-name").all_inner_texts()) == ["Linkding", "Miniflux"], 15,
+    until(lambda: sorted(c.strip() for c in cards.locator(".gb-tpl-card-name").all_inner_texts()) == ["FreshRSS", "Kavita", "Linkding", "Miniflux", "wallabag"], 15,
           "the Reading chip", seen=lambda: cards.locator(".gb-tpl-card-name").all_inner_texts())
     gallery.get_by_label("Search templates").fill("nothing-matches-this")
     until(lambda: "No template matches" in gallery.inner_text(), 15, "the empty state")

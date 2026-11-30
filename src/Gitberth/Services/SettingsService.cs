@@ -144,6 +144,11 @@ public static class SettingKeys
     /// the down page goes there, which isn't one of the host ports routed to an app.
     /// </summary>
     public const string OwnService = "domains.ownService";
+    /// <summary>
+    /// The port on 127.0.0.1 that Gitberth's edge (gitberth-edge) was published on, so a new edge container keeps it and the
+    /// tunnel's routes to it stay as they are. Unset: Docker picks a free one the first time.
+    /// </summary>
+    public const string EdgePort = "domains.edgePort";
 
     // ---- Databases (1.3) ----
     /// <summary>

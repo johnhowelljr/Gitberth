@@ -1,14 +1,14 @@
 # Notifications
 
-Gitberth can tell you when something goes wrong, without you having to open it: a deploy that failed, an app that crashed or ran out of memory, a health check that started failing, a token about to expire, Docker's disk getting full. It sends a short message with a link to the deploy log or the app's logs, by email, to a Discord or Slack channel, to your phone through [ntfy](https://ntfy.sh), or to any URL that takes a JSON POST (Home Assistant, n8n, a script of your own).
+Gitberth can tell you when something goes wrong, without you having to open it: a deploy that failed, an app that crashed or ran out of memory, a health check that started failing, a token about to expire, Docker's disk getting full. It sends a short message with a link to the deploy log or the app's logs, by email, to a Discord or Slack channel, to a Telegram chat, to your phone through [ntfy](https://ntfy.sh), [Gotify](https://gotify.net) or [Pushover](https://pushover.net), or to any URL that takes a JSON POST (Home Assistant, n8n, a script of your own).
 
 Nothing is sent until you add somewhere to send it. Sending never holds up a deploy, and a deploy never fails because a message couldn't be sent.
 
 ## Add a destination
 
 1. Open **Settings** and go to **Notifications**.
-2. Click **Add a destination** and, under **Send to**, pick what kind: **Email**, **Discord**, **Slack**, **ntfy** or
-   **Webhook**.
+2. Click **Add a destination** and, under **Send to**, pick what kind: **Email**, **Discord**, **Slack**, **ntfy**,
+   **Webhook**, **Telegram**, **Gotify** or **Pushover**.
 3. Fill in its fields (below), and give it a **Name** if you like: the list calls it that.
 4. Click **Add and send a test**. Gitberth saves it and sends a test right away. The message at the bottom right says whether the test went, and the destination's row keeps saying how its last message went.
 
@@ -22,12 +22,15 @@ You can add up to 10 destinations. Every message goes to all of them.
 | **Slack** | An incoming webhook URL: a Slack app with **Incoming Webhooks** turned on, and its webhook URL for the channel. |
 | **ntfy** | The topic's URL, like `https://ntfy.sh/your-topic`, or your own ntfy server's (plain `http://` is fine on your LAN). Pick a topic nobody can guess: anyone who knows it can read it. For a topic that needs signing in, add an **Access token** from your ntfy server (`tk_…`). Failures come as high priority, with a tap that opens the link. |
 | **Webhook** | Any URL that takes a POST. Optionally a **Bearer token**, sent as `Authorization: Bearer …`. See [What a webhook gets](#what-a-webhook-gets). |
+| **Telegram** | A bot's **Bot token** and the **Chat ID** it writes to. In Telegram, talk to [@BotFather](https://t.me/BotFather): `/newbot` gives the bot and its token. Send the bot a message (or add it to a group or channel) first; a chat's ID is a number, a group's starts with `-`, and a public channel's `@name` works too. A message has the title in bold and a link to Gitberth, without a preview. |
+| **Gotify** | Your Gotify server's **Server address** (plain `http://` is fine on your LAN) and an **Application token**: on Gotify's **Apps** page, **Create Application**, then copy its token. The priority follows how bad it is: 8 for a failure (it pops up on the phone), 6 for a warning, 4 for news, 2 (quiet) when something's fine again. Tapping it opens the link. |
+| **Pushover** | Your **User key** (at the top of your Pushover dashboard, or a delivery group's key) and an **API token**: make an application for Gitberth on Pushover's website. The priority follows how bad it is: high for a failure (it comes through quiet hours), normal for a warning or news, low (no sound) when something's fine again. The link comes with it. |
 | **Email** | Your mail server (`smtp.gmail.com`, `smtp.fastmail.com`, …), its port (587), **STARTTLS** or **None**, the user name and password it signs in with (often your mail address and an app password), the address the mail comes **From**, and the addresses it goes **To**, separated by commas. |
 
 > **Note**
 > Port 465, where TLS starts before anything else, doesn't work: Gitberth's mail client speaks STARTTLS on port 587, which every big provider has. For Gmail, use an [app password](https://myaccount.google.com/apppasswords).
 
-A webhook URL is the key to a Discord or Slack channel, so Gitberth keeps every destination encrypted, and never shows a saved URL, token or password again: the list shows only where it goes (`https://discord.com/…`, `ntfy.sh/yo••••`). To change one, click **Edit**; a secret field left empty keeps the saved one. **Remove** asks first.
+A webhook URL is the key to a Discord or Slack channel, so Gitberth keeps every destination encrypted, and never shows a saved URL, token, key or password again: the list shows only where it goes (`https://discord.com/…`, `ntfy.sh/yo••••`, `chat -1001234567890`, `user uQ••••`). To change one, click **Edit**; a secret field left empty keeps the saved one. A saved token is kept only while the address stays the same: give the token again with a new address. **Remove** asks first.
 
 ## What you're told about
 
@@ -45,10 +48,11 @@ Under **Tell me when**:
 | **A token is about to expire or is refused** | A token Gitberth uses: GitHub's, GitLab's or Cloudflare's, a registry sign-in, or an API token in use. Told 3 weeks, a week and a day before it expires (an API token a week and a day before), once it has, and as soon as its service refuses it; a refusal that comes back within a day is shown, not told again. A registry never says when a sign-in expires, so only its refusal is told. See [Tokens and sign-ins](troubleshooting.md#tokens-and-sign-ins). | On |
 | **Docker's disk gets full** | Free space on the disk Docker keeps images, build cache and volumes on drops under the warning line (not again within a day), and again when it's so low that Gitberth stops pulling images, each time after Gitberth [cleared what it could](troubleshooting.md#dockers-disk-is-filling-up) by itself. And a last message once there's room again. | On |
 | **An automatic backup fails** | A scheduled [automatic backup](automatic-backups.md), or **Back up now**, didn't reach its destination: told once, again when the reason changes or a day later while it keeps failing, and once more when a backup works again. | On |
-| **A new version is out** | A new version of Gitberth ([Updating Gitberth](updating-gitberth.md#update-from-gitberth)), unless **When a new version comes out** is **Do nothing**; or a newer image of an app set to **Tell me** ([Image updates](updates.md)). Once for each new version or image; an app left out isn't told about. And how an update of Gitberth itself ended: **Gitberth updated to 1.10.0**, or **The update of Gitberth to 1.10.0 failed** with why and the version it went back to. | On |
+| **A new version is out** | A new version of Gitberth ([Updating Gitberth](updating-gitberth.md#update-from-gitberth)), unless **When a new version comes out** is **Do nothing**; or a newer image of an app set to **Tell me** ([Image updates](updates.md)). Once for each new version or image; an app left out isn't told about. And how an update of Gitberth itself ended: **Gitberth updated to 1.12.0**, or **The update of Gitberth to 1.12.0 failed** with why and the version it went back to. | On |
 | **An app's CPU or memory stays high** | Its CPU or memory stayed above its [health alert's](health-and-monitoring.md#health-alerts) line for the alert's minutes (**website's CPU is high**), and once every reading of those minutes is back under it. | On |
 | **Gitberth restarts an unhealthy app** | Docker said the app's health check kept failing and Gitberth [restarted it](health-and-monitoring.md#when-an-app-turns-unhealthy) (**website was unhealthy, so Gitberth restarted it**), and once more if it stops trying after 3 restarts in an hour. | On |
 | **A scheduled command fails** | A run of one of an app's [scheduled commands](scheduled-jobs-and-restarts.md#scheduled-commands) ends with an error or runs past its time limit, each time. And a message once one passes again after failing. A skipped run isn't a failure. | On |
+| **Sending logs fails** | A [destination of Settings › Logs](logs.md#send-logs-elsewhere) (Loki, a syslog server or a URL) hasn't taken the lines for 10 minutes. And a message once it works again, with how many lines couldn't wait meanwhile. | On |
 | **Previews too** | Deploys of [previews](previews.md). Off, only production apps are told about. | Off |
 
 Crashes of any container count, not only the apps Gitberth deploys. A crash while a deploy is still checking the new version isn't told on its own: the deploy's message says it.
@@ -88,7 +92,7 @@ A `POST` with `Content-Type: application/json`, the header `X-Gitberth-Event` an
 }
 ```
 
-`event` is one of `deploy.failed`, `deploy.succeeded`, `container.crashed`, `container.unhealthy`, `container.healthy`, `uptime.down`, `uptime.up`, `certificate.expiring`, `app.brought-back`, `app.gave-up` (Gitberth stopped bringing an app back), `token.expiring`, `token.refused`, `disk.low`, `disk.ok` (Docker's disk has room again), `backup.failed`, `backup.ok` (automatic backups work again), `update.available`, `gitberth.updated`, `gitberth.update-failed`, `resources.cpu-high`, `resources.memory-high`, `resources.ok` (both back under the line), `app.unhealthy-restarted`, `job.failed`, `job.ok` (a scheduled command passed again) and `test`; `level` is `critical`, `warning`, `good` or `info`. The uptime events also carry `address`, what the check asked (`https://app.example.com/`). The token events carry `credential`, which token it is (`github`, `gitlab`, `cloudflare`, `registry:` and the registry's host, or `api-token:` and the token's name; never the token itself), and `expires`, when it expires or expired (`2026-12-01T00:00:00Z`), when that's known. Fields that don't apply are `null`: a crash has no `deployment`, an app Gitberth doesn't deploy has no `appId`, a message about Docker's disk or a token has no `app`, and `hook` names the [deploy hook](deploy-hooks.md) that started the deploy (its `trigger` is `Hook`).
+`event` is one of `deploy.failed`, `deploy.succeeded`, `container.crashed`, `container.unhealthy`, `container.healthy`, `uptime.down`, `uptime.up`, `certificate.expiring`, `app.brought-back`, `app.gave-up` (Gitberth stopped bringing an app back), `token.expiring`, `token.refused`, `disk.low`, `disk.ok` (Docker's disk has room again), `backup.failed`, `backup.ok` (automatic backups work again), `update.available`, `gitberth.updated`, `gitberth.update-failed`, `resources.cpu-high`, `resources.memory-high`, `resources.ok` (both back under the line), `app.unhealthy-restarted`, `job.failed`, `job.ok` (a scheduled command passed again), `logs.destination-failed`, `logs.destination-ok` (sending logs works again) and `test`; `level` is `critical`, `warning`, `good` or `info`. The uptime events also carry `address`, what the check asked (`https://app.example.com/`). The token events carry `credential`, which token it is (`github`, `gitlab`, `cloudflare`, `registry:` and the registry's host, or `api-token:` and the token's name; never the token itself), and `expires`, when it expires or expired (`2026-12-01T00:00:00Z`), when that's known. Fields that don't apply are `null`: a crash has no `deployment`, an app Gitberth doesn't deploy has no `appId`, a message about Docker's disk or a token has no `app`, and `hook` names the [deploy hook](deploy-hooks.md) that started the deploy (its `trigger` is `Hook`).
 
 ## When a message doesn't arrive
 
@@ -99,6 +103,12 @@ The destination's row says how its last message went: **Sent 2 min ago** with th
 | **… refused it (401)** or **(403)** | For Discord or Slack, the webhook was deleted: make a new one and paste its URL in **Edit**. For ntfy or a webhook, check the token. |
 | **… says the URL doesn't exist (404)** | Paste the URL again; for Discord or Slack, the webhook was deleted. |
 | **… couldn't be reached: its name isn't known (DNS)** | The host can't resolve the name: check the URL, and the host's DNS. |
+| **Telegram refused the bot's token (401)** | Copy the token again from @BotFather (`/token`), and paste it in **Edit**. |
+| **Telegram didn't take it (400): chat not found** | Check the chat's ID, and that the bot is in the chat: send it a message, or add it to the group or channel. |
+| **Telegram refused it (403)** | The bot was blocked, or isn't in the group or channel any more. Send it `/start`, or add it again. |
+| **Gotify refused the application's token (401)** | Copy the application's token again from Gotify's **Apps** page. |
+| **Pushover didn't take it (400): …** | Pushover says what's wrong, like **user identifier is invalid**: check the user key and the API token. |
+| **Pushover says this application has sent all its messages for the month (429)** | Pushover's monthly limit for the application is used up. It starts again next month. |
 | **The mail server refused the sign-in or the connection** | Check the user name and password (an app password for Gmail), and that the server takes STARTTLS on that port. |
 | **The mail server … couldn't be reached on port 587** | The host can't reach the mail server: some networks block outgoing mail ports. |
 

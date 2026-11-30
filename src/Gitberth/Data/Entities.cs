@@ -221,12 +221,28 @@ public partial class AppDefinition
     /// <summary>A GitHub app's repo on github.com. A GitLab app's project is on Gitberth's GitLab: <see cref="RepoWebUrlOn"/>.</summary>
     public string RepoWebUrl => RepoWebUrlOn(Git.GitLabRepoRef.DefaultInstance);
 
-    /// <summary>The repo's page: on github.com, or for a GitLab app on <paramref name="gitLabInstance"/> (Settings › GitLab).</summary>
-    public string RepoWebUrlOn(string gitLabInstance) =>
-        Git.RepoRef.Of(Owner, Repo) is Git.GitLabRepoRef project ? project.WebUrl(gitLabInstance) : $"https://github.com/{Owner}/{Repo}";
+    // ---- (builder A) any Git host: the repo's page and its host, for every kind of Git host ----
+    /// <summary>
+    /// The repo's page: on github.com, for a GitLab app on <paramref name="gitLabInstance"/> (Settings › GitLab), on its Forgejo
+    /// or Gitea instance, or on Bitbucket; empty for a plain Git server's repo, which has no page.
+    /// </summary>
+    public string RepoWebUrlOn(string gitLabInstance) => Git.GitHostWords.WebUrl(Owner, Repo, gitLabInstance) ?? "";
 
     /// <summary>Its repo is a GitLab project's (its Owner is "gitlab:" and the namespace).</summary>
     public bool FromGitLab => Git.RepoRef.IsGitLab(Owner);
+
+    /// <summary>Where its repo is: GitHub, GitLab, a Forgejo or Gitea instance, Bitbucket, or a plain Git server.</summary>
+    public Git.GitHost RepoHost => Git.RepoRef.HostOf(Owner);
+    // ---- (builder A) end ----
+
+    // ---- [B6] shared variables ----
+    /// <summary>
+    /// What Gitberth last put into the app's own container from Settings › Shared variables, as JSON encrypted with
+    /// SecretProtector ({"NAME": value}, and "build:NAME" for what its last build got): a deploy writes it, and so does an
+    /// image app's apply. What an app should get now is compared with it to say what isn't live yet. Null: nothing yet.
+    /// </summary>
+    public string? SharedApplied { get; set; }
+    // ---- [B6] end ----
 }
 
 /// <summary>A port of an app: the container port, who reaches it (its Access), and the host port that leads to it when it's published.</summary>
@@ -362,6 +378,38 @@ public class EnvVar
     public EnvScope Scope { get; set; } = EnvScope.All;
 }
 
+// ---- [B6] shared variables ----
+/// <summary>
+/// A variable many apps use (Settings › Shared variables): a name and a value, secret or not, passed to builds or not, and
+/// for every deploy, production or previews, as an app's own variable is. Every app gets it, or only the apps that pick it
+/// on their Environment tab (<see cref="Apps"/>). An app's own variable of the same name wins. One value per name and scope.
+/// </summary>
+public class SharedVariable
+{
+    public int Id { get; set; }
+    public string Key { get; set; } = "";
+    /// <summary>Value encrypted with SecretProtector.</summary>
+    public string ProtectedValue { get; set; } = "";
+    public bool IsSecret { get; set; }
+    /// <summary>Also passed to builds (a Git, upload or Compose app's), as an app's build-time variable is.</summary>
+    public bool BuildTime { get; set; }
+    public EnvScope Scope { get; set; } = EnvScope.All;
+    /// <summary>Every app gets it; false: only the apps that picked it.</summary>
+    public bool EveryApp { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+    /// <summary>The apps that picked it on their Environment tab (when it isn't every app's).</summary>
+    public List<SharedVariableApp> Apps { get; set; } = [];
+}
+
+/// <summary>An app that picked a shared variable on its Environment tab. Goes with the app and with the variable.</summary>
+public class SharedVariableApp
+{
+    public int SharedVariableId { get; set; }
+    public int AppId { get; set; }
+}
+// ---- [B6] end ----
+
 /// <summary>
 /// What a preview previews, kept with the preview's own app row (<see cref="AppDefinition.ParentAppId"/>): a branch, or a
 /// pull request and its head branch.
@@ -428,6 +476,13 @@ public class CustomDomain
     public bool Protected { get; set; }
     /// <summary>The Cloudflare Access application Gitberth made for it; only one Gitberth made is ever changed or removed.</summary>
     public string? AccessAppId { get; set; }
+    /// <summary>
+    /// Its other name redirects here (www.example.com to example.com, or example.com to www.example.com): Gitberth gives that
+    /// name a DNS record and a tunnel route to its edge, which answers 308 with the path and query kept.
+    /// </summary>
+    public bool RedirectTwin { get; set; }
+    /// <summary>Where Gitberth last sent the other name in the tunnel (its edge), like <see cref="Service"/> for the domain itself.</summary>
+    public string? TwinService { get; set; }
 }
 
 /// <summary>

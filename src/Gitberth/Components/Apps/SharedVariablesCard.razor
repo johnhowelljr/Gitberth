@@ -1,0 +1,172 @@
+@using Gitberth.SharedVariables
+@inject SharedVariableService Shared
+@inject ISnackbar Snackbar
+
+@* [B6] The Environment tab's Shared variables: those from Settings › Shared variables that reach the app (every app's, and
+   the ones it picked here), how each does (its own value of the name wins), the ones it could pick, and what isn't live
+   in it yet, with Apply. *@
+<SectionCard Title="Shared variables" Icon="@Icons.Material.Outlined.DataObject" Class="gb-mt" Id="sec-env-shared" Tip="app.env.shared">
+    <ChildContent>
+        <p class="gb-help" style="margin-bottom:14px">
+            @if (State.Preview)
+            {
+                @:A preview gets its parent's shared variables, by their scope, with each deploy.
+            }
+            else
+            {
+                @:From <a href="settings#shared-variables">Settings › Shared variables</a>. Every app gets some; this one picks the others here. Its own variable of the same name wins.
+            }
+        </p>
+        @if (State.Rows.Count == 0)
+        {
+            <p class="gb-help gb-t3" id="shared-none">No shared variable reaches @(View.Summary.Title) yet.</p>
+        }
+        else
+        {
+            <div class="gb-envtbl" role="table" aria-label="Shared variables">
+                @foreach (var r in State.Rows)
+                {
+                    var masked = r.Secret && !revealed.Contains(r.Variable.Id);
+                    <div class="gb-envrow @(r.Use == SharedUse.Used ? null : "gb-envrow--more")" role="row" @key="r.Variable.Id" data-shared="@r.Variable.Key">
+                        <span class="gb-envkey" role="cell">
+                            <span>@r.Variable.Key</span>
+                            @if (r.Secret)
+                            {
+                                <span class="gb-tag" data-tip="app.env.secret"><SvgIcon Icon="@Icons.Material.Filled.Lock" />Secret</span>
+                            }
+                            @if (r.Variable.BuildTime && State.Deployed)
+                            {
+                                <span class="gb-tag gb-tag--accent" data-tip="app.env.build-time">Build time</span>
+                            }
+                            @* One tag says where it goes: its scope, or why production doesn't get it. *@
+                            @switch (r.Use)
+                            {
+                                case SharedUse.OwnWins:
+                                    <span class="gb-tag gb-tag--warn" data-tip="app.env.shared.own-wins">Its own wins</span>
+                                    break;
+                                case SharedUse.DatabaseWins:
+                                    <span class="gb-tag gb-tag--warn" data-tip="app.env.shared.database-wins">Its database's wins</span>
+                                    break;
+                                case SharedUse.ScopedWins:
+                                    <span class="gb-tag gb-tag--outline" data-tip="app.env.shared.scoped-wins">For previews</span>
+                                    break;
+                                case SharedUse.PreviewsOnly:
+                                    <span class="gb-tag gb-tag--outline" data-tip="app.env.shared.previews-only">Previews only</span>
+                                    break;
+                                default:
+                                    @if (r.Variable.Scope != EnvScope.All)
+                                    {
+                                        <span class="gb-tag gb-tag--outline" data-tip="app.env.scope">@SharedText.Scope(r.Variable.Scope)</span>
+                                    }
+                                    break;
+                            }
+                            <span class="gb-default-tag" data-tip="@(r.Picked ? TipKey(Tip: "app.env.shared.picked") : TipKey(Tip: "app.env.shared.every-app"))">@(r.Picked ? "picked" : "every app")</span>
+                        </span>
+                        <span class="gb-envval" role="cell"><span class="@(masked ? "gb-mask" : null)">@(masked ? "••••••••••" : r.Value)</span></span>
+                        <span class="gb-envrow-actions" role="cell">
+                            @if (r.Secret)
+                            {
+                                <button type="button" class="gb-iconbtn" data-tip-text="@(masked ? "Show" : "Hide")" aria-label="@($"{(masked ? "Show" : "Hide")} {r.Variable.Key}")" @onclick="() => Reveal(r.Variable.Id)">
+                                    <SvgIcon Icon="@(masked ? Icons.Material.Outlined.Visibility : Icons.Material.Outlined.VisibilityOff)" />
+                                </button>
+                            }
+                            <CopyButton Value="@r.Value" Label="@($"the value of {r.Variable.Key}")" />
+                            @if (r.Picked && !State.Preview)
+                            {
+                                <button type="button" class="gb-iconbtn" data-tip="app.env.shared.unpick" aria-label="@($"Stop using {r.Variable.Key}")" disabled="@busy"
+                                        @onclick="() => PickAsync(r.Variable, false)"><SvgIcon Icon="@Icons.Material.Outlined.Close" /></button>
+                            }
+                        </span>
+                    </div>
+                }
+            </div>
+        }
+        @if (!State.Preview && State.Pickable.Count > 0)
+        {
+            <div class="gb-row gb-row--wrap" style="margin-top:14px;gap:8px">
+                <select class="gb-input gb-input--sm" style="width:auto;max-width:100%" aria-label="A shared variable to use" @bind="pick">
+                    <option value="0">Pick a shared variable…</option>
+                    @foreach (var v in State.Pickable)
+                    {
+                        <option value="@v.Id">@EnvScopes.Named(v.Key, v.Scope)</option>
+                    }
+                </select>
+                <Btn Icon="@Icons.Material.Outlined.Add" OnClick="() => PickAsync(null, true)" Disabled="@(busy || pick == 0)" Tip="app.env.shared.pick">Use it</Btn>
+            </div>
+        }
+        @if (State.CantTake is { } why)
+        {
+            <div class="gb-ro-note" style="margin-top:14px"><SvgIcon Icon="@Icons.Material.Outlined.Info" Size="sm" /><span>@why</span></div>
+        }
+        else if (State.FirstDeploy && State.Rows.Any(r => r.Use == SharedUse.Used))
+        {
+            <p class="gb-help" style="margin-top:12px">Its first deploy gets them.</p>
+        }
+        else if (State.Pending.Any)
+        {
+            <div class="gb-row gb-row--wrap gb-sv-live" style="margin-top:14px;justify-content:space-between;gap:8px 12px" id="shared-not-live">
+                <span class="gb-help" style="margin:0"><Tip Key="app.env.shared.not-live">Not live yet</Tip>: @(State.Pending.Text).</span>
+                <Btn Size="BtnSize.Sm" Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Sync" OnClick="ApplyAsync" Busy="applying" Disabled="busy" Tip="app.env.shared.apply">@ApplyText</Btn>
+            </div>
+        }
+    </ChildContent>
+</SectionCard>
+
+@code {
+    [Parameter, EditorRequired] public AppView View { get; set; } = default!;
+    [Parameter, EditorRequired] public SharedForApp State { get; set; } = SharedForApp.Empty;
+    /// <summary>Raised after a pick or an apply, so the tab reads them again.</summary>
+    [Parameter] public EventCallback Reload { get; set; }
+
+    private readonly HashSet<int> revealed = [];
+    private int pick;
+    private bool busy, applying;
+
+    private static string TipKey(string Tip) => Tip;
+
+    private string ApplyText => State.Deployed ? State.Pending.NeedsBuild ? "Build and deploy" : "Apply now" : "Apply";
+
+    private void Reveal(int id)
+    {
+        if (!revealed.Remove(id)) revealed.Add(id);
+    }
+
+    private async Task PickAsync(SharedVariable? variable, bool on)
+    {
+        var id = variable?.Id ?? pick;
+        if (id == 0) return;
+        busy = true;
+        try
+        {
+            await Shared.PickAsync(View.Summary.Key, id, on);
+            var name = variable?.Key ?? State.Pickable.FirstOrDefault(v => v.Id == id)?.Key ?? "it";
+            Snackbar.Add(on ? $"{View.Summary.Title} uses {name} now. It's live once it's applied." : $"{View.Summary.Title} doesn't use {name} any more. It's gone once that's applied.",
+                Severity.Success);
+            pick = 0;
+            await Reload.InvokeAsync();
+        }
+        catch (InvalidOperationException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task ApplyAsync()
+    {
+        applying = busy = true;
+        try
+        {
+            var done = await Shared.ApplyAsync(View.Summary.Key);
+            Snackbar.Add(done.Message, done.Ok ? Severity.Success : Severity.Error);
+            await Reload.InvokeAsync();
+        }
+        finally
+        {
+            applying = busy = false;
+        }
+    }
+}

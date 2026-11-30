@@ -117,9 +117,14 @@ public static class HostScanHelper
     /// others only run for a moment.
     /// </summary>
     public static string What(IReadOnlyDictionary<string, string> labels) =>
-        labels.TryGetValue(Label, out var kind) && kind == Railpack.RailpackRelease.BuildKitHelperKind
-            ? Railpack.RailpackText.BuildKitHelper
-            : "a Gitberth helper: it only runs for a moment.";
+        !labels.TryGetValue(Label, out var kind) ? "a Gitberth helper: it only runs for a moment."
+        : kind == Railpack.RailpackRelease.BuildKitHelperKind ? Railpack.RailpackText.BuildKitHelper
+        : kind == Domains.EdgeService.HelperKind ? EdgeHelper
+        : "a Gitberth helper: it only runs for a moment.";
+
+    /// <summary>What gitberth-edge is, after "This is" or "&lt;name&gt; is".</summary>
+    public const string EdgeHelper =
+        "Gitberth's edge: it applies vercel.json's routing and the www redirects on apps' domains. Gitberth makes it when a domain needs it and removes it when none does.";
 
     /// <summary>A name for one run of the helper, so one left behind can be removed by it.</summary>
     public static string NewName() => NewName("ports");

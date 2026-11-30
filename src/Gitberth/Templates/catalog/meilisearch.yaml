@@ -1,0 +1,36 @@
+id: meilisearch
+name: Meilisearch
+tagline: A fast search engine with typo tolerance, for your apps and websites.
+description: >-
+  Meilisearch indexes your documents and answers search-as-you-type queries in milliseconds, with typo tolerance,
+  filters, facets, synonyms and hybrid AI search. Apps and websites talk to it through its REST API and its official
+  libraries for most languages.
+category: Development
+website: https://www.meilisearch.com
+source: https://github.com/meilisearch/meilisearch
+license: MIT
+icon: meilisearch.svg
+icon_source: monogram
+memory: 512
+web:
+  service: meilisearch
+  port: 7700
+  health: /health
+secrets:
+  - name: MASTER_KEY
+    length: 32
+notes:
+  - Its API takes the master key in MASTER_KEY (its Environment tab shows it). Make keys with fewer rights for your apps through its /keys API.
+  - It runs in production mode, so it has no search preview page of its own.
+compose: |
+  services:
+    meilisearch:
+      image: getmeili/meilisearch:v1.58.0
+      environment:
+        MEILI_MASTER_KEY: ${MASTER_KEY}
+        MEILI_ENV: production
+        MEILI_NO_ANALYTICS: "true"
+      volumes:
+        - data:/meili_data
+  volumes:
+    data:

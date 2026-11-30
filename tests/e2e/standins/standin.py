@@ -30,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import certs  # noqa: E402
+from bb import Bitbucket, PlainGit, control_routes as bitbucket_control_routes  # noqa: E402
 from cf import Cloudflare, ingress_problem  # noqa: E402
 from common import ApiError, Failures, Recorder, Request, Response, injected_response, injected_status, log, log_exception, send  # noqa: E402
 from dh import DockerHub, control_routes as dockerhub_control_routes  # noqa: E402
@@ -88,20 +89,26 @@ GH = GitHub(REPOS, TEMPLATES, REC, GITBERTH_URL, edge=CF.edge)
 GL = GitLab(GITLAB_REPOS, TEMPLATES, REC, GITBERTH_URL, edge=CF.edge)
 # Docker Hub's search and tags API, and a registry: only what Gitberth's image search and tag picker call (dh.py).
 DH = DockerHub()
+# (builder A) Bitbucket Cloud (its API and git) and a plain Git server, git.e2e.test (bb.py).
+BB = Bitbucket(os.environ.get("STANDIN_BITBUCKET_REPOS", "/var/lib/standin/bitbucket"), TEMPLATES, REC, edge=CF.edge)
+PLAIN = PlainGit(os.environ.get("STANDIN_PLAIN_REPOS", "/var/lib/standin/plaingit"), TEMPLATES, REC)
 # Cloudflare's edge certificates, for visitors' HTTPS requests to any other host name (see handle_edge).
 EDGE_CERTS = certs.EdgeCerts(STATE, CF.zone_for)
 
 # The names the HTTPS side answers as an API or a service; any other host name is a visitor's, through Cloudflare's edge.
 API_HOSTS = {"github.com", "www.github.com", "api.github.com", "api.cloudflare.com", "codeload.github.com", "uploads.github.com",
-             "raw.githubusercontent.com", "objects.githubusercontent.com", "gbe2e-standin", *GitLab.HOSTS, *DockerHub.HOSTS}
+             "raw.githubusercontent.com", "objects.githubusercontent.com", "gbe2e-standin", *GitLab.HOSTS, *DockerHub.HOSTS,
+             *Bitbucket.HOSTS, *PlainGit.HOSTS}
 
 
 # ---- notifications: where Gitberth sends them ----
 
 # Discord's and Slack's webhooks, an ntfy server and any webhook: each POST is recorded (kind "notify") and answered as
-# the service does, or with what a scenario set (/__control/notify/answer).
-NOTIFY_HOSTS = {"discord.com": 204, "hooks.slack.com": 200, "ntfy.e2e.test": 200, "notify.e2e.test": 200}
-NOTIFY_ANSWERS = {}  # host -> [status, times left or None]
+# the service does, or with what a scenario set (/__control/notify/answer). [B6] Telegram's Bot API and Pushover's
+# messages API too, never the real ones: their answers have each service's shape.
+NOTIFY_HOSTS = {"discord.com": 204, "hooks.slack.com": 200, "ntfy.e2e.test": 200, "notify.e2e.test": 200,
+                "api.telegram.org": 200, "api.pushover.net": 200}
+NOTIFY_ANSWERS = {}  # host -> [status, times left or None, body or None]
 NOTIFY_LOCK = threading.Lock()
 
 
@@ -109,17 +116,26 @@ def notify_answer(req):
     with NOTIFY_LOCK:
         answer = NOTIFY_ANSWERS.get(req.host)
         if answer:
-            status, left = answer
+            status, left, body = answer
             if left is not None:
                 answer[1] = left - 1
                 if answer[1] <= 0:
                     NOTIFY_ANSWERS.pop(req.host, None)
-            return Response.json(status, {"message": "set by the scenario"})
+            return Response.json(status, body if body is not None else {"message": "set by the scenario"})
     status = NOTIFY_HOSTS[req.host]
     if req.method != "POST":
         return Response.json(405, {"message": "405: Method Not Allowed"})
     if status == 204:
         return Response(204)
+    if req.host == "api.telegram.org":
+        # sendMessage of a bot: /bot<token>/sendMessage, a JSON body with chat_id and text.
+        if not re.fullmatch(r"/bot\d+:[A-Za-z0-9_-]+/sendMessage", req.path):
+            return Response.json(404, {"ok": False, "error_code": 404, "description": "Not Found"})
+        return Response.json(200, {"ok": True, "result": {"message_id": REC.next_seq(), "chat": {"id": (req.json({}) or {}).get("chat_id")}}})
+    if req.host == "api.pushover.net":
+        if req.path != "/1/messages.json":
+            return Response.json(404, {"status": 0, "errors": ["not found"]})
+        return Response.json(200, {"status": 1, "request": secrets.token_hex(8)})
     return Response.text(200, "ok") if req.host == "hooks.slack.com" else Response.json(200, {"id": secrets.token_hex(6)})
 
 
@@ -276,6 +292,8 @@ def handle_api(req):
         else "cloudflare" if req.host == "api.cloudflare.com" else "notify" if req.host in NOTIFY_HOSTS \
         else GL.kind_of(req) if req.host in GitLab.HOSTS \
         else DH.kind_of(req) if req.host in DockerHub.HOSTS \
+        else BB.kind_of(req) if req.host in Bitbucket.HOSTS \
+        else "plaingit" if req.host in PlainGit.HOSTS \
         else "other" if req.host in API_HOSTS or not req.host else "edge"
     call = REC.start(req, kind)
     try:
@@ -287,6 +305,10 @@ def handle_api(req):
             GL.describe(req, call)
         elif kind in ("dockerhub", "registry"):
             DH.describe(req, call)
+        elif kind in ("bitbucket", "bitbucket-git"):
+            BB.describe(req, call)
+        elif kind == "plaingit":
+            PLAIN.describe(req, call)
         rule = FAILS.match(req)
         if rule:
             call["injected"] = rule["id"]
@@ -322,6 +344,12 @@ def handle_api(req):
                 # An answer the scenario set drops the connection, as a host that's going away does.
                 call["status"] = 0
                 return None
+        elif kind == "bitbucket-git":
+            resp = BB.git_http(req, call)
+        elif kind == "bitbucket":
+            resp = BB.api(req, call)
+        elif kind == "plaingit":
+            resp = PLAIN.git_http(req, call)
         elif kind == "edge":
             return handle_edge(req, call)
         else:
@@ -381,6 +409,8 @@ def c_reset(req):
     GL.reset()
     CF.reset()
     DH.reset()
+    BB.reset()
+    PLAIN.reset()
     FAILS.remove()
     REC.clear()
     MAIL.clear()
@@ -401,7 +431,8 @@ def c_cf_certificate(req):
 
 @route("POST", "/notify/answer")
 def c_notify_answer(req):
-    """How a notification host answers from now on: {host, status, times} (times: that many calls, else until reset); status null puts it back."""
+    """How a notification host answers from now on: {host, status, times, body} (times: that many calls, else until reset;
+    body: the JSON it answers with); status null puts it back."""
     b = body_of(req)
     host = b["host"]
     if host not in NOTIFY_HOSTS:
@@ -410,7 +441,7 @@ def c_notify_answer(req):
         if b.get("status") is None:
             NOTIFY_ANSWERS.pop(host, None)
         else:
-            NOTIFY_ANSWERS[host] = [int(b["status"]), b.get("times")]
+            NOTIFY_ANSWERS[host] = [int(b["status"]), b.get("times"), b.get("body")]
     return {"ok": True}
 
 
@@ -893,6 +924,8 @@ def c_cf_delete_app(req, id):
 # GitLab's: /__control/gitlab/... (gl.control_routes). Docker Hub's and the registry's: /__control/dockerhub/... (dh.py).
 CONTROL.extend(gitlab_control_routes(GL))
 CONTROL.extend(dockerhub_control_routes(DH))
+# Bitbucket's and the plain Git server's: /__control/bitbucket/... and /__control/plaingit/... (bb.py).
+CONTROL.extend(bitbucket_control_routes(BB, PLAIN))
 
 
 def handle_control(req):

@@ -1,0 +1,32 @@
+id: changedetection
+name: changedetection.io
+tagline: Watch websites for changes, and hear about it the moment they happen.
+description: >-
+  changedetection.io checks the pages you choose on a schedule and tells you when something changes: a price drops, a
+  product is back in stock, a page gets new text. Narrow it to part of a page with CSS or XPath, compare versions side
+  by side, and send alerts to more than 80 services.
+category: Monitoring
+website: https://changedetection.io
+source: https://github.com/dgtlmoon/changedetection.io
+license: Apache-2.0
+icon: changedetection.svg
+icon_source: monogram
+memory: 256
+open_until_setup: true
+web:
+  service: changedetection
+  port: 5000
+  health: /
+notes:
+  - It has no password until you set one in Settings › General, so set one first.
+  - It fetches pages with plain requests. A page that needs JavaScript needs a browser service added to its Compose file.
+compose: |
+  services:
+    changedetection:
+      image: dgtlmoon/changedetection.io:0.70.4
+      environment:
+        BASE_URL: ${APP_URL}
+      volumes:
+        - datastore:/datastore
+  volumes:
+    datastore:

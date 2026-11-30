@@ -1,0 +1,37 @@
+id: node-red
+name: Node-RED
+tagline: Wire together devices, APIs and online services in a visual flow editor.
+description: >-
+  Node-RED builds automations by wiring nodes together in the browser: MQTT, HTTP, webhooks, schedules, files and
+  thousands of community nodes for smart homes, devices and online services. A flow runs as soon as you deploy it.
+category: Automation
+website: https://nodered.org
+source: https://github.com/node-red/node-red
+license: Apache-2.0
+icon: node-red.svg
+icon_source: monogram
+memory: 256
+open_until_setup: true
+web:
+  service: node-red
+  port: 1880
+  health: /
+inputs:
+  - name: TZ
+    label: Time zone
+    help: Where its schedules run, like Europe/Berlin or America/New_York.
+    default: UTC
+    kind: text
+notes:
+  - Its editor has no sign-in until you turn on adminAuth in settings.js, in its data volume. Its Files tab edits the file, and node-red admin hash-pw in its terminal makes the password's hash.
+  - Your flows, their credentials and the nodes you install are kept in its data volume.
+compose: |
+  services:
+    node-red:
+      image: nodered/node-red:5.0.10
+      environment:
+        TZ: ${TZ}
+      volumes:
+        - data:/data
+  volumes:
+    data:

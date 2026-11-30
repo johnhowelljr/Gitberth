@@ -1,0 +1,59 @@
+id: listmonk
+name: listmonk
+tagline: Newsletters and mailing lists, with fast sending and campaign analytics.
+description: >-
+  listmonk keeps your mailing lists and sends newsletters and campaigns through the SMTP servers you give it, with
+  templates, subscriber segments, double opt-in forms and campaign analytics. It's one small program that keeps its
+  data in Postgres.
+category: Messaging
+website: https://listmonk.app
+source: https://github.com/knadh/listmonk
+license: AGPL-3.0
+icon: listmonk.svg
+icon_source: monogram
+memory: 128
+web:
+  service: listmonk
+  port: 9000
+  health: /
+inputs:
+  - name: ADMIN_USER
+    label: Admin's user name
+    help: The account listmonk makes on its first start.
+    default: admin
+    required: true
+    kind: text
+  - name: TZ
+    label: Time zone
+    help: Like Europe/Berlin or America/New_York.
+    default: UTC
+    kind: text
+secrets:
+  - name: ADMIN_PASSWORD
+    length: 20
+databases:
+  - kind: postgres
+    variable: DATABASE_URL
+notes:
+  - Sign in as ADMIN_USER with the password in ADMIN_PASSWORD. Both are on its Environment tab, where Show reveals the password.
+  - Before sending, set Root URL in Settings › General to the address it's reached at, and add your mail server in Settings › SMTP.
+compose: |
+  services:
+    listmonk:
+      image: listmonk/listmonk:v6.2.0
+      command: [sh, -c, "./listmonk --install --idempotent --yes --config '' && ./listmonk --upgrade --yes --config '' && ./listmonk --config ''"]
+      environment:
+        LISTMONK_app__address: 0.0.0.0:9000
+        LISTMONK_db__host: ${DATABASE_URL_HOST}
+        LISTMONK_db__port: ${DATABASE_URL_PORT}
+        LISTMONK_db__user: ${DATABASE_URL_USER}
+        LISTMONK_db__password: ${DATABASE_URL_PASSWORD}
+        LISTMONK_db__database: ${DATABASE_URL_NAME}
+        LISTMONK_db__ssl_mode: disable
+        LISTMONK_ADMIN_USER: ${ADMIN_USER}
+        LISTMONK_ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+        TZ: ${TZ}
+      volumes:
+        - uploads:/listmonk/uploads
+  volumes:
+    uploads:

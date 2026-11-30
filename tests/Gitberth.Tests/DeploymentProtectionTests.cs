@@ -39,9 +39,9 @@ public sealed class DeploymentProtectionTests : IDisposable
 
         Assert.True(plan.Changed);
         Assert.Equal(
-            """[{"hostname":"hooks.example.com","path":"^/hooks/(github|gitlab|deploy/[A-Za-z0-9_-]{20,100})$","service":"http://localhost:8080"},{"hostname":"hooks.example.com","service":"http_status:404"},{"hostname":"app.example.com","service":"http://localhost:3001"},{"service":"http_status:404"}]""",
+            """[{"hostname":"hooks.example.com","path":"^/hooks/(github|gitlab|bitbucket|gitea/[a-z0-9]{6,32}|deploy/[A-Za-z0-9_-]{20,100})$","service":"http://localhost:8080"},{"hostname":"hooks.example.com","service":"http_status:404"},{"hostname":"app.example.com","service":"http://localhost:3001"},{"service":"http_status:404"}]""",
             plan.Ingress.ToJsonString());
-        Assert.Contains(plan.Notes, n => n.Text == "Routed https://hooks.example.com/hooks/github, /hooks/gitlab and /hooks/deploy/… to Gitberth, for GitHub's and GitLab's webhooks and deploy hooks");
+        Assert.Contains(plan.Notes, n => n.Text == "Routed https://hooks.example.com/hooks/github, /hooks/gitlab, /hooks/gitea/…, /hooks/bitbucket and /hooks/deploy/… to Gitberth, for the Git hosts' webhooks and deploy hooks");
         // Never behind Access, and nothing to change the second time.
         Assert.DoesNotContain("originRequest", plan.Ingress.ToJsonString());
         Assert.False(TunnelRoutes.PlanWebhook(plan.Ingress, "hooks.example.com", "http://localhost:8080", []).Changed);
@@ -67,7 +67,7 @@ public sealed class DeploymentProtectionTests : IDisposable
         var plan = TunnelRoutes.PlanWebhook(Ingress("""[{"hostname":"hooks.example.com","service":"http://localhost:9000"},{"service":"http_status:404"}]"""),
             "hooks.example.com", "http://localhost:8080", []);
         Assert.Equal(
-            """[{"hostname":"hooks.example.com","path":"^/hooks/(github|gitlab|deploy/[A-Za-z0-9_-]{20,100})$","service":"http://localhost:8080"},{"hostname":"hooks.example.com","service":"http://localhost:9000"},{"service":"http_status:404"}]""",
+            """[{"hostname":"hooks.example.com","path":"^/hooks/(github|gitlab|bitbucket|gitea/[a-z0-9]{6,32}|deploy/[A-Za-z0-9_-]{20,100})$","service":"http://localhost:8080"},{"hostname":"hooks.example.com","service":"http://localhost:9000"},{"service":"http_status:404"}]""",
             plan.Ingress.ToJsonString());
         Assert.True(TunnelRoutes.UsedByOthers(plan.Ingress, "hooks.example.com"));
         Assert.False(TunnelRoutes.UsedByOthers(TunnelRoutes.PlanWebhook(Ingress("[]"), "hooks.example.com", "http://localhost:8080", []).Ingress, "hooks.example.com"));
@@ -147,9 +147,9 @@ public sealed class DeploymentProtectionTests : IDisposable
 
         Assert.True(plan.Changed);
         Assert.Equal(
-            """[{"hostname":"app.example.com","service":"http://localhost:3001"},{"hostname":"hooks.example.com","path":"^/hooks/(github|gitlab|deploy/[A-Za-z0-9_-]{20,100})$","service":"http://localhost:8080"},{"hostname":"hooks.example.com","service":"http_status:404"},{"hostname":"web.example.com","service":"http://localhost:3002"},{"service":"http_status:404"}]""",
+            """[{"hostname":"app.example.com","service":"http://localhost:3001"},{"hostname":"hooks.example.com","path":"^/hooks/(github|gitlab|bitbucket|gitea/[a-z0-9]{6,32}|deploy/[A-Za-z0-9_-]{20,100})$","service":"http://localhost:8080"},{"hostname":"hooks.example.com","service":"http_status:404"},{"hostname":"web.example.com","service":"http://localhost:3002"},{"service":"http_status:404"}]""",
             plan.Ingress.ToJsonString());
-        Assert.Equal(["https://hooks.example.com/hooks/deploy/… and /hooks/gitlab go to Gitberth now too, for deploy hooks and GitLab's webhooks"], plan.Notes.Select(n => n.Text));
+        Assert.Equal(["https://hooks.example.com/hooks/deploy/…, /hooks/gitlab, /hooks/gitea/… and /hooks/bitbucket go to Gitberth now too, for deploy hooks and the other Git hosts' webhooks"], plan.Notes.Select(n => n.Text));
         Assert.False(TunnelRoutes.UsedByOthers(current, "hooks.example.com"));
         Assert.False(TunnelRoutes.PlanWebhook(plan.Ingress, "hooks.example.com", "http://localhost:8080", []).Changed);
         // As Cloudflare may give it back, with an empty originRequest: still in place, and left as it is.
@@ -174,9 +174,9 @@ public sealed class DeploymentProtectionTests : IDisposable
 
         Assert.True(plan.Changed);
         Assert.Equal(
-            """[{"hostname":"app.example.com","service":"http://localhost:3001"},{"hostname":"hooks.example.com","path":"^/hooks/(github|gitlab|deploy/[A-Za-z0-9_-]{20,100})$","service":"http://localhost:8080"},{"hostname":"hooks.example.com","service":"http_status:404"},{"hostname":"web.example.com","service":"http://localhost:3002"},{"service":"http_status:404"}]""",
+            """[{"hostname":"app.example.com","service":"http://localhost:3001"},{"hostname":"hooks.example.com","path":"^/hooks/(github|gitlab|bitbucket|gitea/[a-z0-9]{6,32}|deploy/[A-Za-z0-9_-]{20,100})$","service":"http://localhost:8080"},{"hostname":"hooks.example.com","service":"http_status:404"},{"hostname":"web.example.com","service":"http://localhost:3002"},{"service":"http_status:404"}]""",
             plan.Ingress.ToJsonString());
-        Assert.Equal(["https://hooks.example.com/hooks/gitlab goes to Gitberth now too, for GitLab's webhooks"], plan.Notes.Select(n => n.Text));
+        Assert.Equal(["https://hooks.example.com/hooks/gitlab, /hooks/gitea/… and /hooks/bitbucket go to Gitberth now too, for the other Git hosts' webhooks"], plan.Notes.Select(n => n.Text));
         Assert.False(TunnelRoutes.PlanWebhook(plan.Ingress, "hooks.example.com", "http://localhost:8080", []).Changed);
         // Moved away, it goes with its host like any rule of the webhook's.
         var gone = TunnelRoutes.PlanWebhook(current, "gh.example.com", "http://localhost:8080", ["hooks.example.com"]);
@@ -197,7 +197,7 @@ public sealed class DeploymentProtectionTests : IDisposable
         var plan = TunnelRoutes.PlanWebhook(current, "hooks.example.com", "http://localhost:8090", []);
 
         Assert.Equal(
-            """[{"hostname":"hooks.example.com","path":"^/hooks/(github|gitlab|deploy/[A-Za-z0-9_-]{20,100})$","service":"http://localhost:8090"},{"hostname":"hooks.example.com","service":"http_status:404"},{"hostname":"app.example.com","service":"http://localhost:3001"},{"service":"http_status:404"}]""",
+            """[{"hostname":"hooks.example.com","path":"^/hooks/(github|gitlab|bitbucket|gitea/[a-z0-9]{6,32}|deploy/[A-Za-z0-9_-]{20,100})$","service":"http://localhost:8090"},{"hostname":"hooks.example.com","service":"http_status:404"},{"hostname":"app.example.com","service":"http://localhost:3001"},{"service":"http_status:404"}]""",
             plan.Ingress.ToJsonString());
         Assert.DoesNotContain("^/hooks/github$", plan.Ingress.ToJsonString());
     }
@@ -240,7 +240,7 @@ public sealed class DeploymentProtectionTests : IDisposable
 
         // Their rule stays theirs, and no 404 comes ahead of it.
         Assert.Equal(
-            """[{"hostname":"hooks.example.com","path":"^/hooks/(github|gitlab|deploy/[A-Za-z0-9_-]{20,100})$","service":"http://localhost:8080"},{"hostname":"hooks.example.com","service":"http://localhost:9000"},{"service":"http_status:404"}]""",
+            """[{"hostname":"hooks.example.com","path":"^/hooks/(github|gitlab|bitbucket|gitea/[a-z0-9]{6,32}|deploy/[A-Za-z0-9_-]{20,100})$","service":"http://localhost:8080"},{"hostname":"hooks.example.com","service":"http://localhost:9000"},{"service":"http_status:404"}]""",
             plan.Ingress.ToJsonString());
     }
 
@@ -1810,7 +1810,7 @@ public sealed class DeploymentProtectionTests : IDisposable
         Assert.Equal(("hooks.example.com", TunnelRoutes.WebhookPath), (now["hostname"]!.GetValue<string>(), now["path"]!.GetValue<string>()));
         Assert.Equal(count, _cloudflare.Ingress.Count);
         Assert.DoesNotContain(TunnelRoutes.OldWebhookPath, _cloudflare.Ingress.ToJsonString());
-        Assert.Contains(report.Notes, n => n.Text == "https://hooks.example.com/hooks/deploy/… and /hooks/gitlab go to Gitberth now too, for deploy hooks and GitLab's webhooks");
+        Assert.Contains(report.Notes, n => n.Text == "https://hooks.example.com/hooks/deploy/…, /hooks/gitlab, /hooks/gitea/… and /hooks/bitbucket go to Gitberth now too, for deploy hooks and the other Git hosts' webhooks");
         // The host is still the webhook's own, never someone else's.
         Assert.False(TunnelRoutes.UsedByOthers(_cloudflare.Ingress, "hooks.example.com"));
     }

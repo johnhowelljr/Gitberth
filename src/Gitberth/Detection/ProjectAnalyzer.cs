@@ -55,7 +55,26 @@ public sealed partial class ProjectAnalyzer
             // Nothing Gitberth knows: Railpack may know it (DetectionResult.Unrecognized).
             ?? Unknown("Unknown project type", "No Dockerfile, .NET project, package.json, other app or index.html was found. Customize the Dockerfile to build it anyway.", unrecognized: true);
         if (result.Kind == ProjectKind.Unknown) result.BuildContext = appDir;
+        if (result.Kind is ProjectKind.Static or ProjectKind.NodeSpa or ProjectKind.DotNetWasm) WithRouting(result, repoRoot, appDir);
         return (result, appRoot, files);
+    }
+
+    /// <summary>
+    /// A site Gitberth serves with nginx gets vercel.json's routing in that nginx config, so it applies on every address:
+    /// the LAN port and the domains alike. What can't be done is said in <see cref="DetectionResult.RoutingNotes"/>.
+    /// </summary>
+    private static void WithRouting(DetectionResult r, string repoRoot, string appDir)
+    {
+        var (json, file) = VercelRouting.ReadFor(repoRoot, appDir);
+        if (json is null || r.Dockerfile is null) return;
+        var rules = VercelRouting.Parse(json);
+        if (DockerfileTemplates.WithRouting(r.Dockerfile, rules) is not { } routed) return;
+        r.AppliesRouting = true;
+        r.RoutingNotes.AddRange(rules.Skipped);
+        if (!rules.Any) return;
+        r.Dockerfile = routed;
+        r.RoutingSummary = $"Routing from {file}: {rules.Summary}. It's in the site's nginx config, so it applies on the LAN port and on every domain.";
+        r.Evidence.Add($"{file}'s routing ({rules.Summary}) goes into the site's nginx config");
     }
 
     // Frameworks that render on a Node server, besides the server frameworks in ServerMarkers.

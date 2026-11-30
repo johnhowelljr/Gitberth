@@ -53,6 +53,7 @@ public sealed partial class DomainService
                     }
                     if (string.Equals(await WebhookHostAsync(ct), hostname, StringComparison.OrdinalIgnoreCase))
                         return ($"{hostname} is where GitHub's webhooks reach Gitberth. Pick a name of its own for the status page, like status.example.com.", SyncReport.Nothing);
+                    if (await RedirectingAsync(db, hostname, ct) is { } redirecting) return (redirecting, SyncReport.Nothing);
                     if (await StatusHostTakenAsync(hostname, ct) is { } used) return (used, SyncReport.Nothing);
                     // Freed by an earlier change and still on its way out: it's this one's again.
                     if (await db.DomainRemovals.FindAsync([hostname], ct) is { } pending) db.DomainRemovals.Remove(pending);

@@ -1,0 +1,26 @@
+/* Settings › Git hosts (Components/Shared/GitHostsSection.razor): the hosts' list (on the registries' rows), a host's
+   panel under its row, the form that adds one, and a public key shown whole. */
+
+.gb-gith-mark {
+    width: 26px; height: 26px; display: inline-grid; place-items: center; flex: none;
+    border-radius: 7px; background: var(--gb-surface-3); color: var(--gb-text-2);
+}
+.gb-gith-mark svg { width: 16px; height: 16px; }
+
+.gb-gith-panel {
+    padding: 14px 14px 16px 52px; border-top: 1px solid var(--gb-line-1); background: var(--gb-surface-1);
+}
+
+.gb-gith-add {
+    display: flex; flex-direction: column; gap: 14px;
+    padding: 14px; border: 1px solid var(--gb-line-2); border-radius: var(--gb-r-md); background: var(--gb-surface-2);
+}
+
+.gb-gith-key {
+    display: block; flex: 1 1 auto; min-width: 0; padding: 8px 10px; border-radius: 7px; background: var(--gb-surface-3);
+    font: 500 12px/1.5 var(--gb-mono); color: var(--gb-text-1); overflow-wrap: anywhere; user-select: all;
+}
+
+@media (max-width: 720px) {
+    .gb-gith-panel { padding-left: 14px; }
+}

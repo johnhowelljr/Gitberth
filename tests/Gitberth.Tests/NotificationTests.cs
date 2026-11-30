@@ -251,7 +251,8 @@ public sealed class NotificationTests : IDisposable
         // Chosen in 1.2 as a plain list: what it says, and the kinds added since (an app down, a certificate, an app brought
         // back, a token, Docker's disk) as their defaults say.
         Assert.True(NotificationSettings.ParseEvents("""["Crashed","Nonsense","Test"]""").SetEquals([NotifyEvent.Crashed, NotifyEvent.Down, NotifyEvent.CertificateExpiring,
-            NotifyEvent.BroughtBack, NotifyEvent.TokenExpiring, NotifyEvent.DiskLow, NotifyEvent.BackupFailed, NotifyEvent.UpdateAvailable, NotifyEvent.HighCpu, NotifyEvent.UnhealthyRestarted, NotifyEvent.JobFailed]));
+            NotifyEvent.BroughtBack, NotifyEvent.TokenExpiring, NotifyEvent.DiskLow, NotifyEvent.BackupFailed, NotifyEvent.UpdateAvailable, NotifyEvent.HighCpu, NotifyEvent.UnhealthyRestarted, NotifyEvent.JobFailed,
+            NotifyEvent.LogDrainFailed]));
         Assert.Empty(NotificationSettings.ParseMuted("[]"));
     }
 
@@ -262,7 +263,8 @@ public sealed class NotificationTests : IDisposable
         const string saved = """{"on":["CertificateExpiring","Crashed","DeployFailed","Unhealthy"],"known":["DeployFailed","DeploySucceeded","Crashed","Unhealthy","Down","CertificateExpiring"]}""";
         var on = NotificationSettings.ParseEvents(saved);
         Assert.True(on.SetEquals([NotifyEvent.DeployFailed, NotifyEvent.Crashed, NotifyEvent.Unhealthy, NotifyEvent.CertificateExpiring,
-            NotifyEvent.BroughtBack, NotifyEvent.TokenExpiring, NotifyEvent.DiskLow, NotifyEvent.BackupFailed, NotifyEvent.UpdateAvailable, NotifyEvent.HighCpu, NotifyEvent.UnhealthyRestarted, NotifyEvent.JobFailed]), string.Join(", ", on.Order()));
+            NotifyEvent.BroughtBack, NotifyEvent.TokenExpiring, NotifyEvent.DiskLow, NotifyEvent.BackupFailed, NotifyEvent.UpdateAvailable, NotifyEvent.HighCpu, NotifyEvent.UnhealthyRestarted, NotifyEvent.JobFailed,
+            NotifyEvent.LogDrainFailed]), string.Join(", ", on.Order()));
         // Saved again now, every kind is known: one turned off stays off.
         var written = NotificationSettings.WriteEvents(on.Remove(NotifyEvent.DiskLow));
         Assert.DoesNotContain(NotifyEvent.DiskLow, NotificationSettings.ParseEvents(written));
@@ -310,6 +312,7 @@ public sealed class NotificationTests : IDisposable
             [NotifyEvent.HighCpu] = "an app's CPU or memory stays high",
             [NotifyEvent.UnhealthyRestarted] = "Gitberth restarts an unhealthy app",
             [NotifyEvent.JobFailed] = "a scheduled command fails",
+            [NotifyEvent.LogDrainFailed] = "sending logs fails",
         };
         // Every switch Settings has is here: a new one needs its words.
         Assert.Equal(NotificationSettings.Choosable.Order(), words.Keys.Order());
@@ -335,6 +338,8 @@ public sealed class NotificationTests : IDisposable
     [InlineData(NotifyEvent.TokenRefused, "token.refused")]
     [InlineData(NotifyEvent.JobFailed, "job.failed")]
     [InlineData(NotifyEvent.JobOk, "job.ok")]
+    [InlineData(NotifyEvent.LogDrainFailed, "logs.destination-failed")]
+    [InlineData(NotifyEvent.LogDrainOk, "logs.destination-ok")]
     public void The_new_kinds_have_their_own_names_in_a_webhook(NotifyEvent kind, string name)
     {
         Assert.Equal(name, NotificationFormats.EventName(kind));
@@ -771,5 +776,114 @@ public sealed class NotificationTests : IDisposable
         await alerts.HealthAsync(E(90, "health_status: unhealthy"), default);
         await alerts.HealthAsync(E(100, "health_status: healthy"), default);
         Assert.Empty(Published());
+    }
+
+    // ---- [B6] Telegram, Gotify and Pushover ----
+
+    // Made-up keys only: a bot token's shape, and Pushover's 30 letters and digits.
+    private const string BotToken = "123456789:e2e-telegram-bot-token-0000";
+    private const string PushoverUser = "e2euserkey00000000000000000000";
+    private const string PushoverApp = "e2eapptoken0000000000000000000";
+
+    private static readonly Destination Telegram = new() { Id = "t1", Kind = DestinationKind.Telegram, Token = BotToken, ChatId = "-1001234567890" };
+    private static readonly Destination Gotify = new() { Id = "g1", Kind = DestinationKind.Gotify, Url = "http://gotify.lan:8080/", Token = "e2e-gotify-app-token" };
+    private static readonly Destination Pushover = new() { Id = "p1", Kind = DestinationKind.Pushover, UserKey = PushoverUser, Token = PushoverApp };
+
+    [Fact]
+    public void The_new_kinds_need_their_fields_and_never_show_a_secret()
+    {
+        Assert.Null(DestinationText.Problem(Telegram));
+        Assert.Null(DestinationText.Problem(Gotify));
+        Assert.Null(DestinationText.Problem(Pushover));
+        Assert.Null(DestinationText.Problem(Telegram with { ChatId = "@gitberth_ops" }));
+        Assert.StartsWith("Enter the bot's token", DestinationText.Problem(Telegram with { Token = null }));
+        Assert.StartsWith("That isn't a bot token", DestinationText.Problem(Telegram with { Token = "not a token" }));
+        Assert.StartsWith("The chat's ID is a number", DestinationText.Problem(Telegram with { ChatId = "my chat" }));
+        Assert.StartsWith("Enter your Gotify server's address", DestinationText.Problem(Gotify with { Url = "" }));
+        Assert.Equal("Leave the token out of the address: put it in the Application token field.", DestinationText.Problem(Gotify with { Url = "https://gotify.example.com/?token=x" }));
+        Assert.StartsWith("Enter the application's token", DestinationText.Problem(Gotify with { Token = " " }));
+        Assert.Equal("A Pushover user key is 30 letters and digits.", DestinationText.Problem(Pushover with { UserKey = "short" }));
+        Assert.Equal("A Pushover API token is 30 letters and digits.", DestinationText.Problem(Pushover with { Token = PushoverApp + "x" }));
+
+        Assert.Equal("chat -1001234567890", DestinationText.Target(Telegram));
+        Assert.Equal("http://gotify.lan:8080", DestinationText.Target(Gotify));
+        Assert.Equal("user e2••••", DestinationText.Target(Pushover));
+        // Kept as each kind needs: Telegram's and Pushover's addresses are their APIs'.
+        var clean = NotificationSettings.Clean(Telegram with { Url = "https://elsewhere.example.com", UserKey = "x" });
+        Assert.Equal(("", BotToken, "-1001234567890", (string?)null), (clean.Url, clean.Token, clean.ChatId, clean.UserKey));
+        Assert.Equal(PushoverUser, NotificationSettings.Clean(Pushover with { ChatId = "1" }).UserKey);
+        Assert.Null(NotificationSettings.Clean(Pushover with { ChatId = "1" }).ChatId);
+    }
+
+    [Fact]
+    public void Telegram_gets_html_that_cant_make_a_tag_with_the_link_and_no_preview()
+    {
+        var sent = NotificationFormats.Telegram(Sample() with { Title = "Deploy of <b>web</b> failed", Text = "a & b <script>" }, " -1001234567890 ");
+        var json = JsonDocument.Parse(sent.Body).RootElement;
+        Assert.Equal("-1001234567890", json.GetProperty("chat_id").GetString());
+        Assert.Equal("HTML", json.GetProperty("parse_mode").GetString());
+        Assert.True(json.GetProperty("link_preview_options").GetProperty("is_disabled").GetBoolean());
+        var text = json.GetProperty("text").GetString()!;
+        Assert.Equal("\U0001F6A8 <b>Deploy of &lt;b&gt;web&lt;/b&gt; failed</b>\na &amp; b &lt;script&gt;\n<a href=\"http://192.168.50.10:8080/apps/1/deployments/5\">Open in Gitberth</a>", text);
+    }
+
+    [Fact]
+    public void Gotify_and_pushover_get_a_priority_by_how_bad_it_is_and_the_link()
+    {
+        var gotify = NotificationFormats.Gotify(Sample(), " e2e-gotify-app-token ");
+        var json = JsonDocument.Parse(gotify.Body).RootElement;
+        Assert.Equal(("Deploy of web failed", 8), (json.GetProperty("title").GetString(), json.GetProperty("priority").GetInt32()));
+        Assert.EndsWith("\n\nhttp://192.168.50.10:8080/apps/1/deployments/5", json.GetProperty("message").GetString());
+        Assert.Equal("http://192.168.50.10:8080/apps/1/deployments/5", json.GetProperty("extras").GetProperty("client::notification").GetProperty("click").GetProperty("url").GetString());
+        Assert.Contains(gotify.Headers, h => h.Key == "X-Gotify-Key" && h.Value == "e2e-gotify-app-token");
+        Assert.Equal([8, 6, 4, 2], new[] { NoticeLevel.Critical, NoticeLevel.Warning, NoticeLevel.Info, NoticeLevel.Good }.Select(NotificationFormats.GotifyPriority));
+
+        var pushover = NotificationFormats.Pushover(Sample(), PushoverApp, PushoverUser);
+        Assert.Equal("application/x-www-form-urlencoded", pushover.ContentType);
+        var form = pushover.Body.Split('&').Select(p => p.Split('=', 2)).ToDictionary(p => p[0], p => Uri.UnescapeDataString(p[1]));
+        Assert.Equal((PushoverApp, PushoverUser, "Deploy of web failed", "1"), (form["token"], form["user"], form["title"], form["priority"]));
+        Assert.Equal(Sample().Text, form["message"]);
+        Assert.Equal(("http://192.168.50.10:8080/apps/1/deployments/5", "Open in Gitberth"), (form["url"], form["url_title"]));
+        Assert.Equal("1794463200", form["timestamp"]);
+        Assert.Equal([1, 0, 0, -1], new[] { NoticeLevel.Critical, NoticeLevel.Warning, NoticeLevel.Info, NoticeLevel.Good }.Select(NotificationFormats.PushoverPriority));
+    }
+
+    [Fact]
+    public async Task The_new_kinds_go_to_their_own_apis_and_a_refusal_says_why_without_a_token()
+    {
+        await _sender.SendAsync(Telegram, Sample(), default);
+        await _sender.SendAsync(Gotify, Sample(), default);
+        await _sender.SendAsync(Pushover, Sample(), default);
+        var calls = _endpoint.Calls;
+        Assert.Equal($"https://api.telegram.org/bot{BotToken}/sendMessage", calls[0].Request.RequestUri!.ToString());
+        Assert.Equal("http://gotify.lan:8080/message", calls[1].Request.RequestUri!.ToString());
+        Assert.Equal("e2e-gotify-app-token", calls[1].Request.Headers.GetValues("X-Gotify-Key").Single());
+        Assert.Equal("https://api.pushover.net/1/messages.json", calls[2].Request.RequestUri!.ToString());
+        Assert.Contains("user=" + PushoverUser, calls[2].Body);
+
+        static HttpResponseMessage Answer(int status, string json) => new((HttpStatusCode)status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+        _endpoint.Respond = (_, _) => Answer(400, """{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}""");
+        var chat = await Assert.ThrowsAsync<NotifyException>(() => _sender.SendAsync(Telegram, Sample(), default));
+        Assert.Equal("Telegram didn't take it (400): chat not found. Check the chat's ID, and that the bot is in the chat.", chat.Message);
+        _endpoint.Respond = (_, _) => Answer(401, """{"ok":false,"error_code":401,"description":"Unauthorized"}""");
+        var token = await Assert.ThrowsAsync<NotifyException>(() => _sender.SendAsync(Telegram, Sample(), default));
+        Assert.Equal("Telegram refused the bot's token (401): copy it again from @BotFather.", token.Message);
+        Assert.False(token.Transient);
+        _endpoint.Respond = (_, _) => Answer(403, $$"""{"ok":false,"error_code":403,"description":"Forbidden: bot {{BotToken}} was blocked by the user"}""");
+        var blocked = await Assert.ThrowsAsync<NotifyException>(() => _sender.SendAsync(Telegram, Sample(), default));
+        Assert.StartsWith("Telegram refused it (403): bot •••• was blocked by the user.", blocked.Message);
+        _endpoint.Respond = (_, _) => Answer(429, """{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 5"}""");
+        Assert.True((await Assert.ThrowsAsync<NotifyException>(() => _sender.SendAsync(Telegram, Sample(), default))).Transient);
+
+        _endpoint.Respond = (_, _) => Answer(401, """{"error":"Unauthorized","errorCode":401,"errorDescription":"you need to provide a valid access token"}""");
+        Assert.Equal("Gotify refused the application's token (401): copy it again from Gotify's Apps page.",
+            (await Assert.ThrowsAsync<NotifyException>(() => _sender.SendAsync(Gotify, Sample(), default))).Message);
+        _endpoint.Respond = (_, _) => Answer(400, $$"""{"user":"invalid","errors":["user identifier is invalid"],"status":0,"request":"5042853c"}""");
+        Assert.Equal("Pushover didn't take it (400): user identifier is invalid.", (await Assert.ThrowsAsync<NotifyException>(() => _sender.SendAsync(Pushover, Sample(), default))).Message);
+        _endpoint.Respond = (_, _) => Answer(429, """{"status":0,"errors":["application has exceeded its monthly limit"]}""");
+        var limit = await Assert.ThrowsAsync<NotifyException>(() => _sender.SendAsync(Pushover, Sample(), default));
+        Assert.Equal("Pushover says this application has sent all its messages for the month (429).", limit.Message);
+        Assert.False(limit.Transient);
+        Assert.All(_endpoint.Calls.Skip(3), c => Assert.DoesNotContain(BotToken, c.Request.Headers.ToString()));
     }
 }

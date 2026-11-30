@@ -2,7 +2,7 @@
 
 The **Settings** page holds the settings for Gitberth as a whole: GitHub, GitLab and registry access, notifications, image updates, domains, uptime checks and the status page, keeping apps running, the network, deploys, Docker's disk, apps' databases, saving and restoring backups, the admin password, tokens for AI agents and the API, the audit log, and what this installation runs on. Open it from **Settings** at the bottom of the sidebar, or from the account menu (**A**) at the top right. Each app has its own settings on its page instead; see [App settings](app-settings.md).
 
-The list on the left jumps to each section: **GitHub access**, **GitHub integration**, **GitLab**, **Notifications**, **Registries**, **Updates**, **Domains** (the **Domains (Cloudflare)** section), **Uptime and status page**, **Keep apps running**, **Network**, **Own LAN addresses**, **Deploys**, **Disk**, **Databases**, **Save and restore**, **Admin password**, **AI agents and API**, **Audit log** and **System**. Each section saves on its own, and every change is recorded in the [audit log](../guides/audit-log.md).
+The list on the left jumps to each section: **GitHub access**, **GitHub integration**, **GitLab**, **Git hosts**, **Notifications**, **Registries**, **Updates**, **Domains** (the **Domains (Cloudflare)** section), **Uptime and status page**, **Keep apps running**, **Network**, **Own LAN addresses**, **Deploys**, **Disk**, **Databases**, **Save and restore**, **Admin password**, **AI agents and API**, **Audit log** and **System**. Each section saves on its own, and every change is recorded in the [audit log](../guides/audit-log.md).
 
 ![The Settings page](../images/settings.webp)
 
@@ -35,7 +35,7 @@ Deploys reported on GitHub, and deploys that start the moment you push. See [Git
 |---|---|---|
 | **Commit statuses** | Each deploy that builds a commit marks it on GitHub: pending while it builds, then live (linking to the app) or failed (linking to the deploy log). A commit that was skipped gets success, saying why. One status per app, named **Gitberth: &lt;app&gt;**, and **Gitberth preview: &lt;app&gt;** for its previews. Needs **Commit statuses: Read and write**. | On |
 | **Comments on pull requests** | A preview of a pull request keeps one comment on it up to date: its state, address, commit and time. Needs **Pull requests: Read and write**. | On |
-| **Host name for GitHub's webhooks** | Instant deploys, shown while domains are on: a host name nothing else uses, like `hooks.example.com`. Only its addresses `/hooks/github`, `/hooks/gitlab` ([GitLab's project hooks](#gitlab)) and `/hooks/deploy/<token>` ([deploy hooks](../guides/deploy-hooks.md)) go to Gitberth through the tunnel, never behind Access; every other address answers 404. **Turn on** routes it and adds the DNS record; **Save** moves it to another name; **Turn off** asks first, then takes its route out. | None: Gitberth checks every 30 seconds, and deploy hooks work on your network only |
+| **Host name for GitHub's webhooks** | Instant deploys, shown while domains are on: a host name nothing else uses, like `hooks.example.com`. Only its addresses `/hooks/github`, `/hooks/gitlab` ([GitLab's project hooks](#gitlab)), `/hooks/gitea/<id>` and `/hooks/bitbucket` ([Git hosts](#git-hosts)) and `/hooks/deploy/<token>` ([deploy hooks](../guides/deploy-hooks.md)) go to Gitberth through the tunnel, never behind Access; every other address answers 404. **Turn on** routes it and adds the DNS record; **Save** moves it to another name; **Turn off** asks first, then takes its route out. | None: Gitberth checks every 30 seconds, and deploy hooks work on your network only |
 | **Payload URL**, **Content type**, **Secret**, **Events** | What GitHub's webhook needs, to add it by hand when the token can't (no **Webhooks: Read and write**). **Show** reveals the secret; the copy buttons copy. | |
 
 When GitHub refuses one of these on a repo, a banner says which permission is missing (for example **Commit statuses aren't set on you/website**) and Gitberth stops asking on that repo for an hour, or until a token is saved again; the banner goes with the hour, and comes back if GitHub refuses again. Other repos carry on. A token GitHub refuses outright stops it everywhere (**Commit statuses aren't set: GitHub refused the token**). A list under the webhook values says, per repo, **Webhook added**, **Webhook set up** or why not. With domains off, the section says instant deploys need them.
@@ -62,9 +62,32 @@ values under **Instant deploys**.
 
 Once saved, the section shows **Token saved**, whose it is, on which GitLab, when it expires (**renew it soon** in its last 3 weeks, **expired** after) and its scopes, and a banner naming each scope it lacks and what for. As for GitHub's, a banner says when the token expires within 3 weeks, a week or a day, when it has expired, and when GitLab refused it ([Tokens and sign-ins](../guides/troubleshooting.md#tokens-and-sign-ins)). When GitLab refuses something on a project, a banner says so (for example **Commit statuses aren't set on you/website**) and Gitberth stops asking on that project for an hour, or until a token is saved again; a token GitLab refuses outright stops it everywhere. A list under the hook's values says, per project, **Webhook added**, **Webhook set up** or why not.
 
+## Git hosts
+
+Every Git host besides GitHub and GitLab: Forgejo and Gitea instances, Bitbucket, and any other Git server. See
+[Git hosts](../guides/git-hosts.md).
+
+Each host is a row: its mark, its name (**Forgejo at git.example.com**, **Bitbucket**, or a server's host name), what it is
+and whose token it has, and its buttons. **Change** opens its panel under the row.
+
+| Field or button | What it does | Default |
+|---|---|---|
+| **Add a host** | Opens the form: pick **Forgejo or Gitea**, **Bitbucket** or **Another Git server**, fill in its fields, and save. | |
+| **Address** (Forgejo or Gitea) | The instance's address, with the path it's served under if any. | |
+| **Access token** (**Replace the token** once one is saved) | Read and write on repository, read on user. Kept encrypted, never shown again, and sent only to the address it was saved for: a new address needs it again. | None: public repositories only |
+| **User name or email**, **API token or app password** (Bitbucket) | Your Atlassian email with an API token, or your Bitbucket user name with an app password. | |
+| **Server**, **User name (https)**, **Password or token (https)** (another Git server) | The server's host name, and the sign-in for its https URLs. | None |
+| **Check and save** / **Save** | Asks a Forgejo or Gitea instance what it is and who the token is, and Bitbucket who the credentials are, then saves; a token they refuse isn't saved. | |
+| **Test** | Asks the host again who the token is. For another Git server: lists the branches of the repository in **Test with a repository**. | |
+| **Commit statuses**, **Comments on pull requests** (Forgejo, Gitea, Bitbucket) | What deploys tell the host, as for GitHub. | On |
+| **URL** (Forgejo, Gitea, Bitbucket) | The host's webhook URL, shown while there's a host name for webhooks (**GitHub integration › Instant deploys**). Gitberth adds the webhook to every repository it deploys there. | |
+| **Make an SSH key** / **Make a new key** (another Git server) | Makes the key pair Gitberth signs in with over ssh, and shows its public key to add as a deploy key. | None |
+| **Pinned host keys**, **Forget** (another Git server) | The server's host keys Gitberth pinned on first use, by fingerprint, one for each port it's reached on. Once one is pinned, any other key is refused, of whatever type. **Forget** asks first: the next connection pins the server's key again. | |
+| **Remove** | Asks first, then forgets the host and its secrets. Its apps stay, and clone without a sign-in. | |
+
 ## Notifications
 
-Failed deploys, crashes, failing health checks, apps that go down, tokens about to expire and a disk getting full, by email, Discord, Slack, ntfy or a webhook. See [Notifications](../guides/notifications.md).
+Failed deploys, crashes, failing health checks, apps that go down, tokens about to expire and a disk getting full, by email, Discord, Slack, ntfy, Telegram, Gotify, Pushover or a webhook. See [Notifications](../guides/notifications.md).
 
 ![Settings, Notifications with a Discord channel and an ntfy topic, each with its last delivery, then Add a destination and Tell me when](../images/settings-notifications.webp)
 
@@ -72,9 +95,9 @@ The events are switches under **Tell me when**. With no destination the section 
 
 | Field or button | What it does | Default |
 |---|---|---|
-| **Add a destination** | Opens a dialog for one place messages go (**Send to** picks the kind; **Name** is what the list calls it): **Email** (mail server, port, **STARTTLS** or **None**, user name and password, **From**, **To**), **Discord** or **Slack** (the channel's webhook URL), **ntfy** (the topic's URL, and an access token for a topic that needs one) or **Webhook** (a URL, and a bearer token if it wants one). **Add and send a test** saves it encrypted and sends a test. Up to 10. | None: nothing is sent |
+| **Add a destination** | Opens a dialog for one place messages go (**Send to** picks the kind; **Name** is what the list calls it): **Email** (mail server, port, **STARTTLS** or **None**, user name and password, **From**, **To**), **Discord** or **Slack** (the channel's webhook URL), **ntfy** (the topic's URL, and an access token for a topic that needs one), **Webhook** (a URL, and a bearer token if it wants one), **Telegram** (a bot's token and the chat's ID), **Gotify** (the server's address and an application token) or **Pushover** (a user key and an application's API token). **Add and send a test** saves it encrypted and sends a test. Up to 10. | None: nothing is sent |
 | **Send a test** | Sends a test to that destination now. | |
-| **Edit** | The same dialog. A secret field (a webhook URL, a token, the password) left empty keeps the saved one; saved secrets are never shown again. | |
+| **Edit** | The same dialog. A secret field (a webhook URL, a token, a key, the password) left empty keeps the saved one; saved secrets are never shown again. A saved token is kept only while the address stays the same. | |
 | **Remove** | Asks first, then forgets the destination and its secrets. | |
 | **A deploy fails** | A failed build, a new version that didn't pass its checks, a scheduled restart that didn't work. | On |
 | **A deploy succeeds** | Deploys that build a commit; not restarts, settings changes or starts. | Off |
@@ -89,6 +112,8 @@ The events are switches under **Tell me when**. With no destination the section 
 | **A new version is out** | A new version of Gitberth (see [Updates](#updates)), or a newer image of an app set to **Tell me**: once for each; and how an update of Gitberth itself ended. | On |
 | **An app's CPU or memory stays high** | Above the line of [Health alerts](#health-alerts) (or the app's own) for its minutes, and once it's back under. | On |
 | **Gitberth restarts an unhealthy app** | Each restart of an app Docker says is unhealthy, and once more if Gitberth stops trying after 3 in an hour (see [Keep apps running](#keep-apps-running)). | On |
+| **A scheduled command fails** | A run of an app's scheduled command ends with an error or runs too long, and once one passes again. | On |
+| **Sending logs fails** | A destination of [Logs](#logs) hasn't taken the lines for 10 minutes, and once it works again. | On |
 | **Previews too** | Deploys of previews as well. | Off |
 
 Each destination's row shows where it goes without its secret (`https://discord.com/…`), and how its last message went: **Sent 2 min ago** or **Failed 2 min ago** with the reason. An app's own **Notifications** switch (its Settings tab, **General**) leaves it out; the line under the switches counts the apps left out.
@@ -115,7 +140,7 @@ Each saved sign-in shows its registry, user name, when it was added, and **signe
 
 Gitberth's own new versions, how often images are checked for a newer version, and when apps may update on their own. See [Updating Gitberth](../guides/updating-gitberth.md) and [Image updates](../guides/updates.md).
 
-**Gitberth** comes first: the version this Gitberth runs (and its commit), the newest release and when it came out, **What's new in …** with the release's notes, and how the last update of Gitberth ended (**Updated to 1.10.0.**, or why it went back).
+**Gitberth** comes first: the version this Gitberth runs (and its commit), the newest release and when it came out, **What's new in …** with the release's notes, and how the last update of Gitberth ended (**Updated to 1.12.0.**, or why it went back).
 
 | Field or button | What it does | Default |
 |---|---|---|
@@ -197,6 +222,30 @@ stopped, in Gitberth or with `docker stop`, stays stopped. See
 
 Every change of the switches is recorded in the audit log.
 
+## Logs
+
+Every container's output (stdout and stderr), kept by app through its deploys, restarts and recreates, and searchable on
+its **Logs** tab under **History**. A copy can go to Grafana Loki, a syslog server or any URL. See
+[App logs](../guides/logs.md).
+
+| Field or button | What it does | Default |
+|---|---|---|
+| **Kept now** | What the logs take, from which time on, about how many lines, and how many containers Gitberth follows. | |
+| **Keep logs for** | Lines older than this go, oldest first, every 10 minutes. 1 to 365 days. | 14 days |
+| **At most** | The most room the logs may take, 0.1 to 1000 GB. Past it, the oldest lines go until they take about 85% of it; while Docker's disk is low, three quarters of it, and half when it's almost full. Checked every 10 minutes, and each time new lines come to 5% of it. | 2 GB |
+| **Save** | Saves both and trims the logs to them at once. | |
+| **Add a destination** | Opens a dialog for one place a copy goes: **Loki** (its push URL, and **None**, **User and password** or **Token** to sign in), **Syslog** (server, port, and **UDP**, **TCP** or **TLS**) or **HTTP** (a URL, and a bearer token if it wants one), for **Every app** or **Chosen apps**. **Add and send a test** saves it encrypted and sends a test line. Up to 10. | None |
+| **Test** | Sends a test line to that destination now. | |
+| **Edit** | The same dialog. A password or token left empty keeps the saved one while the URL stays the same; a new URL needs it again. Saved ones are never shown again. | |
+| **Remove** | Asks first, then stops sending there and forgets its secrets. The logs kept here stay. | |
+
+Each destination's row says where it goes (without its secrets) and which apps, and how it's doing: **Sent 12,345 lines,
+the last 2 s ago**, or **Failing for 3 min** with the reason and how many lines wait. While one fails, its newest 20,000
+lines (32 MB at most) wait and Gitberth tries again, at most a minute apart; after 10 minutes, **Sending logs fails** in
+[Notifications](#notifications) tells you. A backup takes the logs only when **App logs** is ticked (see
+[Save and restore](#save-and-restore)). Every change is recorded in the audit log, without addresses' secrets,
+passwords or tokens.
+
 ## Health alerts
 
 A notification, an entry in the app's Activity, and a banner on the dashboard when an app's CPU or memory stays high, and again once it's back under. See [Health alerts](../guides/health-and-monitoring.md#health-alerts).
@@ -255,6 +304,18 @@ How often Gitberth looks for new commits. Docker's build cache is under [Disk](#
 
 Click **Save** to save it. Gitberth checks right away with the new interval.
 
+## Shared variables
+
+Values many apps use, set once: for every app, or for the apps that pick them on their **Environment** tab. An app's own
+variable of the same name wins. See [Shared variables](../guides/environment-variables.md#shared-variables).
+
+| Field or button | What it does | Default |
+|---|---|---|
+| **Add a shared variable** | Opens a dialog: **Name**, **Value**, **Secret**, **Build time**, **Which deploys get it** (**All deploys**, **Production**, **Previews**) and **Used by** (**Every app** or **Apps that pick it**). One value per name and scope. Saved encrypted; nothing restarts. | **All deploys**, **Every app** |
+| The list | Each one's name with its tags (**Secret**, **Build time**, its scope, who uses it), its value (a secret one masked, with the eye to show it), copy, **Edit** and **Remove**. | |
+| **Not live in N apps yet** | Every app a change hasn't reached yet, with what changed and how **Apply** makes it live: a deploy without a build, a new build (a **Build time** value changed), or a recreate of the container. One that can't take them (a container Compose made, say) says why. | |
+| **Apply**, **Apply to all** | Makes the change live in one app, or in each listed one after the other. | |
+
 ## Disk
 
 Docker's disk: how full it is, what takes the room, and what Gitberth cleans up by itself so that it doesn't fill up. See
@@ -268,6 +329,7 @@ Docker's disk: how full it is, what takes the room, and what Gitberth cleans up 
 | **Build cache** | How much room Docker's build cache takes on the host, such as **1.2 GB on this host**, and how much of it no build used for the days below: what the next cleanup removes. The cache keeps each step of every app's builds, so a step whose files didn't change isn't run again and builds are quick. Once a Railpack build has run, a line under it says what [Railpack's builds](railpack.md#which-builder-runs-it) take in their own cache: **Railpack's builds (gitberth-buildkit): 1.2 GB**. | |
 | **Clear build cache** | Asks first, then deletes all of the build cache, Railpack's too: gitberth-buildkit and its volume go, and the next Railpack build makes them again. Nothing that runs changes, but the next build of each app runs every step again, so it takes longer. Afterwards Gitberth says how much it freed, like **Cleared the build cache: 3.4 GB freed, Railpack's own cache included. The next builds take longer, since every step runs again.** While a build or a cleanup runs, it's refused, and says which: clear it once that's done. To build one app without the cache instead, use **Deploy without the build cache**; see [Deploys and rollbacks](../guides/deploys-and-rollbacks.md#without-the-build-cache). | |
 | **Images** | What every image on the host takes, each layer counted once. Not shown on Docker engines older than 23 (API 1.42). | |
+| **App logs** | What the apps' kept logs take (`logs.db` in Gitberth's data folder), and a link to [Logs](#logs), which sets how much they may. While the disk is getting low they're trimmed harder. | |
 | **Clean up by itself** | Once a day Gitberth removes the build cache no build used for the days below, keeps the cache under a tenth of the disk (2 to 20 GB), removes the untagged images of its own old builds and the images of deleted apps it was asked to remove, and each app's images beyond the ones it keeps for **Roll back**. When the disk is getting low it also removes the build cache no build used for a day; when it's almost full, all the build cache no build is using. It never removes an image an app runs, names, rolls back to or a container uses, nor anything a build uses: it holds builds off while it runs, and a deploy that gets to its build waits for it. A cleanup Docker fails or refuses is tried again a few minutes later. Railpack's cache too: while gitberth-buildkit runs, the cleanup removes what no Railpack build used for the days below, and once no app uses Railpack, it removes gitberth-buildkit and its volume. Off, it only warns. | On |
 | **Keep unused build cache for** | How many days the build cache a build hasn't used is kept, 1 to 90. **Save** saves it. | 7 days |
 | **Last cleanup** | When the disk was last cleaned up and by whom, what it freed, and what was free after it, like **Today 04:12, by Gitberth: 2.1 GB freed (build cache 2.0 GB, 3 images). 41.2 GB free after.** | |
@@ -324,7 +386,7 @@ Under **Save a backup**:
 
 | Field or button | What it does | Default |
 |---|---|---|
-| The list | Everything that can be saved, each with its size on this host (**measuring…** while Docker measures a volume): **Gitberth's data** (always saved), each app with its volumes and databases under it, database servers (dumped while they serve), other containers such as cloudflared, and images only this host has. Unticking an app unticks what's under it; ticking a volume ticks its app. The line under it sums up what's chosen, like **6 items chosen: about 1.2 GB before compression.** | Everything ticked but caches and samples |
+| The list | Everything that can be saved, each with its size on this host (**measuring…** while Docker measures a volume): **Gitberth's data** (always saved, with **App logs** under it, left out unless ticked: see [Logs](#logs)), each app with its volumes and databases under it, database servers (dumped while they serve), other containers such as cloudflared, and images only this host has. Unticking an app unticks what's under it; ticking a volume ticks its app. The line under it sums up what's chosen, like **6 items chosen: about 1.2 GB before compression.** | Everything ticked but caches and samples |
 | **Stop everything while saving** | Stops every running container (Gitberth aside) for the whole save, then starts exactly those again: one moment for all of them, at the cost of downtime. The list is written down first, so a restart of Gitberth in the middle still starts them again. Off, databases are dumped while they serve, and a container is paused only while its own volume is copied. | Off |
 | **Passphrase** and **Passphrase again** | The passphrase the file is encrypted with, twice: at least 12 characters. Gitberth never keeps it: without it, the file can't be opened. | |
 | **Save backup** | The browser downloads `gitberth-backup-<date>.gbak` while Gitberth makes it. The line under it says what's being saved and how much is written, then **Saved 6 items: 1.1 GB, compressed and encrypted.**, or **The save failed: …** with why. | |
@@ -398,7 +460,7 @@ What this Gitberth installation is talking to. Nothing here can be changed.
 | **git** | The version of git Gitberth uses, or **Not found**. |
 | **Railpack** | The version of Railpack in this image, and the state of gitberth-buildkit, where its builds run: `0.43.0 · builds in gitberth-buildkit (running)`, `(stopped until a build needs it)` or `(made on the first Railpack build)`. **Not in this image** for an image built without it. See [Railpack builds](railpack.md#which-builder-runs-it). |
 | **Data folder** | Where Gitberth keeps its data inside its container, `/data` in the published image. |
-| **Version** | Gitberth's version, and the commit a published image was built from, like `1.10.0 (3f9c2ab)`. |
+| **Version** | Gitberth's version, and the commit a published image was built from, like `1.11.0 (3f9c2ab)`. |
 
 ## Related
 

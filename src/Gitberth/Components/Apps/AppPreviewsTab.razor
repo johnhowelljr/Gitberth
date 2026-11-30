@@ -19,7 +19,7 @@ else if (parent.PreviewMode == PreviewMode.Off && rows is { Count: 0 })
     <div class="gb-card">
         <EmptyState Icon="@Icons.Material.Outlined.Preview" Title="Previews are off">
             <ChildContent>
-                Turned on, every @(parent.FromGitLab ? "merge request" : "pull request") (and, if you like, every branch) of @parent.RepoFullName gets an app of its own, with its own address,
+                Turned on, @(parent.RepoHost == Gitberth.Git.GitHost.Plain ? "every branch" : $"every {Gitberth.Git.GitHostWords.PullWord(parent.RepoHost)} (and, if you like, every branch)") of @parent.RepoFullName gets an app of its own, with its own address,
                 built with @View.Summary.Title's settings. Promote one when it's ready, and production builds that commit.
             </ChildContent>
             <Actions><Btn Kind="BtnKind.Primary" Href="@($"{View.Summary.Href}/settings#sec-previews")" Icon="@Icons.Material.Outlined.Tune">Turn previews on</Btn></Actions>
@@ -30,7 +30,7 @@ else
 {
     @if (Previews.PullsProblem(parent.Owner, parent.Repo) is { } problem)
     {
-        <Banner Tone="warn" Title="@(parent.FromGitLab ? "Merge requests couldn't be read" : "Pull requests couldn't be read")">@problem</Banner>
+        <Banner Tone="warn" Title="@(parent.FromGitLab ? "Merge requests couldn't be read" : $"Pull requests couldn't be read from {Gitberth.Git.GitHostWords.NameOf(parent.Owner)}")">@problem</Banner>
     }
     <SectionCard Title="Previews" Icon="@Icons.Material.Outlined.Preview" Flush="true" Sub="@Summary(parent)" Tip="app.previews"
                  Class="@(Previews.PullsProblem(parent.Owner, parent.Repo) is null ? null : "gb-mt")">
@@ -46,9 +46,13 @@ else
             {
                 <div class="gb-card-body">
                     <EmptyState Small="true" Icon="@Icons.Material.Outlined.Preview" Title="No previews yet">
-                        @(parent.PreviewMode == PreviewMode.PullRequestsAndBranches
-                            ? $"Open a {(parent.FromGitLab ? "merge request" : "pull request")}, or push a new commit to a branch other than " + parent.Branch + ", and its preview shows up here within a minute."
-                            : $"Open a {(parent.FromGitLab ? "merge request" : "pull request")} and its preview shows up here within a minute.")
+                        @(parent.RepoHost == Gitberth.Git.GitHost.Plain
+                            ? parent.PreviewMode == PreviewMode.PullRequestsAndBranches
+                                ? "Push a new commit to a branch other than " + parent.Branch + ", and its preview shows up here within a minute."
+                                : "A plain Git server has no pull requests: turn on previews of branches in Settings › Previews."
+                            : parent.PreviewMode == PreviewMode.PullRequestsAndBranches
+                            ? $"Open a {Gitberth.Git.GitHostWords.PullWord(parent.RepoHost)}, or push a new commit to a branch other than " + parent.Branch + ", and its preview shows up here within a minute."
+                            : $"Open a {Gitberth.Git.GitHostWords.PullWord(parent.RepoHost)} and its preview shows up here within a minute.")
                     </EmptyState>
                 </div>
             }

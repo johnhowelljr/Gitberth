@@ -17,6 +17,7 @@ About 3 minutes: three swaps of Gitberth's container.
 """
 import json
 import os
+import re
 import secrets
 import shutil
 from datetime import datetime, timezone
@@ -202,9 +203,12 @@ def test_a_version_that_doesnt_start_is_undone(page, gitberth, engine, standins,
     check_now(section, f"Gitberth {BROKEN} is out")
     section.get_by_role("button", name=f"Update to {BROKEN}").click()
 
-    why = (f"The update to {BROKEN} failed and Gitberth went back to {GOOD}: It stopped right after it started (exit code 3): "
-           f"Gitberth {BROKEN} refuses to start: a broken build of the rig.")
-    until(lambda: text_of(page, "#gu-result").startswith(why), 240, "the card to say the update was undone",
+    # Its exit code when the updater saw it stopped; once its restart policy had started it again, how many times instead
+    # (Docker's exit code is then the new run's, 0, so it isn't said). Which one depends on timing.
+    start = f"The update to {BROKEN} failed and Gitberth went back to {GOOD}: It stopped right after it started"
+    said = f"Gitberth {BROKEN} refuses to start: a broken build of the rig."
+    shown = re.compile(re.escape(start) + r"( \(exit code 3\)|, and Docker has started it again \d+ times?): " + re.escape(said))
+    until(lambda: shown.match(text_of(page, "#gu-result")) is not None, 240, "the card to say the update was undone",
           seen=lambda: text_of(page, "#gitberth-update"))
     assert version(gitberth) == GOOD
     assert engine.image_of(SELF) == f"gitberth:{GOOD}"

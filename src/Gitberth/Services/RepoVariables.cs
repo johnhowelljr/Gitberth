@@ -122,6 +122,8 @@ public sealed partial class RepoVariables(GitHubApi github, SettingsService sett
 
     private async Task<RepoVariablesResult> ReadAsync(string owner, string repo, CancellationToken ct)
     {
+        // Forgejo, Gitea, Bitbucket and plain Git: Gitberth reads no variables from them (the app's own are its variables).
+        if (!RepoRef.HasRepoVariables(owner)) return new RepoVariablesResult([], null);
         if (RepoRef.Of(owner, repo) is GitLabRepoRef project) return await ReadGitLabAsync(project, ct);
         if (await settings.GetSecretAsync(SettingKeys.GitHubToken, ct) is not { } token)
             return new RepoVariablesResult([], "No GitHub token is saved, so the repo's GitHub variables can't be read. Add one in Settings.");
@@ -182,6 +184,8 @@ public sealed partial class RepoVariables(GitHubApi github, SettingsService sett
         string? scope = null)
     {
         var key = name.Trim();
+        if (!RepoRef.HasRepoVariables(owner))
+            throw new GiteaApiException($"{GitHostWords.NameOf(owner)} repositories have no variables Gitberth saves. Set the variable on the app's Environment tab instead.");
         if (RepoRef.Of(owner, repo) is GitLabRepoRef project)
         {
             var where = scope ?? AllScope;
@@ -222,6 +226,8 @@ public sealed partial class RepoVariables(GitHubApi github, SettingsService sett
     public async Task DeleteAsync(string owner, string repo, string name, CancellationToken ct = default, AppDefinition? app = null, string? previous = null,
         string? scope = null)
     {
+        if (!RepoRef.HasRepoVariables(owner))
+            throw new GiteaApiException($"{GitHostWords.NameOf(owner)} repositories have no variables Gitberth saves.");
         if (RepoRef.Of(owner, repo) is GitLabRepoRef project)
         {
             var where = scope ?? AllScope;

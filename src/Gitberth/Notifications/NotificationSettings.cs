@@ -25,6 +25,8 @@ public sealed class NotificationSettings(SettingsService settings, Audit.AuditLo
         NotifyEvent.BackupFailed, NotifyEvent.UpdateAvailable, NotifyEvent.HighCpu, NotifyEvent.UnhealthyRestarted,
         // [builder B, B2]
         NotifyEvent.JobFailed,
+        // [builder B, logs that last]
+        NotifyEvent.LogDrainFailed,
     ];
 
     /// <summary>
@@ -40,6 +42,8 @@ public sealed class NotificationSettings(SettingsService settings, Audit.AuditLo
         NotifyEvent.BackupFailed, NotifyEvent.UpdateAvailable, NotifyEvent.HighCpu, NotifyEvent.UnhealthyRestarted,
         // [builder B, B2]
         NotifyEvent.JobFailed,
+        // [builder B, logs that last]
+        NotifyEvent.LogDrainFailed,
     ];
 
     /// <summary>
@@ -79,6 +83,8 @@ public sealed class NotificationSettings(SettingsService settings, Audit.AuditLo
         NotifyEvent.HighMemory or NotifyEvent.ResourcesOk => _events.Contains(NotifyEvent.HighCpu),
         // [builder B, B2]
         NotifyEvent.JobOk => _events.Contains(NotifyEvent.JobFailed),
+        // [builder B, logs that last]
+        NotifyEvent.LogDrainOk => _events.Contains(NotifyEvent.LogDrainFailed),
         _ => _events.Contains(e),
     };
 
@@ -169,6 +175,8 @@ public sealed class NotificationSettings(SettingsService settings, Audit.AuditLo
         NotifyEvent.UnhealthyRestarted => "Gitberth restarts an unhealthy app",
         // [builder B, B2]
         NotifyEvent.JobFailed => "a scheduled command fails",
+        // [builder B, logs that last]
+        NotifyEvent.LogDrainFailed => "sending logs fails",
         _ => throw new ArgumentException($"{e} isn't chosen in Settings.", nameof(e)),
     };
 
@@ -233,8 +241,11 @@ public sealed class NotificationSettings(SettingsService settings, Audit.AuditLo
             }
             : new Destination
             {
-                Id = id, Kind = c.Kind, Name = c.Name.Trim(), Url = c.Url.Trim(),
-                Token = c.Kind is DestinationKind.Ntfy or DestinationKind.Webhook ? T(c.Token) : null,
+                // [B6] Telegram's and Pushover's addresses are their own APIs': only Gotify's server is typed in.
+                Id = id, Kind = c.Kind, Name = c.Name.Trim(), Url = c.Kind is DestinationKind.Telegram or DestinationKind.Pushover ? "" : c.Url.Trim(),
+                Token = c.Kind is DestinationKind.Ntfy or DestinationKind.Webhook or DestinationKind.Telegram or DestinationKind.Gotify or DestinationKind.Pushover ? T(c.Token) : null,
+                ChatId = c.Kind == DestinationKind.Telegram ? T(c.ChatId) : null,
+                UserKey = c.Kind == DestinationKind.Pushover ? T(c.UserKey) : null,
             };
     }
 

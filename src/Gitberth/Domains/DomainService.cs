@@ -17,13 +17,19 @@ public enum DomainFix { None, Sync, PointDnsHere, ServeAllPaths }
 /// <param name="Main">The app's main domain: the address Gitberth tells the app it has (see <see cref="DomainService.MainOf"/>).</param>
 /// <param name="Protected">Visitors sign in through Cloudflare Access before they reach the app (<see cref="CustomDomain.Protected"/>).</param>
 /// <param name="DownPage">The tunnel sends it to Gitberth's down page now; <paramref name="Summary"/> says why.</param>
+/// <param name="Twin">Its other name for the www redirect (www.example.com for example.com), when it's offered or on; null otherwise.</param>
+/// <param name="TwinOn">Its other name redirects here (<see cref="CustomDomain.RedirectTwin"/>).</param>
+/// <param name="TwinWorking">The other name's route and DNS record lead to Gitberth's edge.</param>
+/// <param name="TwinSummary">How the redirect is doing, when it's on.</param>
 public sealed record DomainState(string Hostname, bool Working, string Summary, DomainFix Fix, string? Warning = null, bool Main = false, bool Protected = false,
-    bool DownPage = false);
+    bool DownPage = false, string? Twin = null, bool TwinOn = false, bool TwinWorking = false, string? TwinSummary = null);
 
 /// <param name="Problem">Why none of the app's domains can be checked or routed right now.</param>
 /// <param name="Enabled">Whether domains are turned on in Settings. Off, nothing was checked.</param>
 /// <param name="ProtectionProblem">Why a domain can't be put behind Cloudflare Access now (Settings › Domains › Protection); null when it can, or wasn't checked.</param>
-public sealed record DomainsOverview(bool TokenSaved, TunnelInfo? Tunnel, string? Problem, IReadOnlyList<DomainState> Domains, bool Enabled = true, string? ProtectionProblem = null);
+/// <param name="EdgeRules">The app's image carries vercel.json's routing: it applies on these domains, through Gitberth's edge.</param>
+public sealed record DomainsOverview(bool TokenSaved, TunnelInfo? Tunnel, string? Problem, IReadOnlyList<DomainState> Domains, bool Enabled = true, string? ProtectionProblem = null,
+    bool EdgeRules = false);
 
 public sealed record SyncReport(IReadOnlyList<DomainNote> Notes)
 {
@@ -92,9 +98,10 @@ public sealed record DomainAdd(string? Error, SyncReport Report, bool NeedsHostB
 /// <param name="appSettings">Plans publishing the web port of an app that isn't deployed from a repo. Lazy: it depends on this class.</param>
 /// <param name="options">Gitberth's own container, which GitHub's webhook route goes to; without it Gitberth counts as running on the host.</param>
 /// <param name="down">Which apps' domains show the down page (<see cref="DownWatcher"/>, and a deploy's swap); without it only a held-back protected domain does.</param>
+/// <param name="edge">Gitberth's edge, for vercel.json's routing on apps' domains and www redirects; without it neither is routed.</param>
 public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactory, SettingsService settings, CloudflareApi cloudflare, TunnelLocator tunnels, DockerCli docker,
     ILogger<DomainService> logger, Lazy<HostPortMap>? hostPorts = null, Lazy<AppActions>? actions = null, Lazy<AppSettingsService>? appSettings = null,
-    GitberthOptions? options = null, DownStates? down = null, Audit.AuditLog? audit = null, Backup.RestoreGate? restoreGate = null)
+    GitberthOptions? options = null, DownStates? down = null, Audit.AuditLog? audit = null, Backup.RestoreGate? restoreGate = null, EdgeService? edge = null)
 {
     public const string TurnedOff = "Domains are turned off in Settings, so Gitberth leaves Cloudflare alone.";
 
@@ -512,6 +519,7 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
             return $"{hostname} is where GitHub's webhooks reach Gitberth (Settings › GitHub integration), so it can't be an app's domain.";
         if (await db.Settings.AsNoTracking().AnyAsync(s => s.Key == SettingKeys.StatusHost && s.Value == hostname, ct))
             return $"{hostname} is the status page's (Settings › Uptime and status page), so it can't be an app's domain.";
+        if (await RedirectingAsync(db, hostname, ct) is { } redirecting) return redirecting;
         if (await db.Domains.AsNoTracking().FirstOrDefaultAsync(d => d.Hostname == hostname, ct) is not { } owner) return null;
         var name = await db.Apps.AsNoTracking().Where(a => a.Id == owner.AppId).Select(a => a.Name).FirstOrDefaultAsync(ct);
         return owner.AppId == appId ? $"{hostname} is already one of this app's domains." : $"{hostname} already belongs to {name ?? "another app"}.";
@@ -598,6 +606,8 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
     {
         if (await db.DomainRemovals.FindAsync([domain.Hostname], ct) is { } existing) existing.Service = domain.Service ?? existing.Service;
         else db.DomainRemovals.Add(new DomainRemoval { Hostname = domain.Hostname, Service = domain.Service });
+        // Its www redirect's other name goes with it.
+        await AddTwinRemovalAsync(db, domain, ct);
         // Its Access application goes too, and is remembered until it's gone: the removal may be done long before.
         if (domain.AccessAppId is { } appId)
         {
@@ -670,7 +680,8 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
     // find Access working (_accessRecheck), which has it tried once more.
     private async Task<bool> PendingAsync(CancellationToken ct)
     {
-        if (_tunnelBehind) return true;
+        // Or Gitberth's edge couldn't be got running.
+        if (_tunnelBehind || _edgeBehind) return true;
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         if (await db.DomainRemovals.AnyAsync(ct)) return true;
         if (_accessSettled && !_accessRecheck) return false;
@@ -736,14 +747,22 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
             var removals = await db.DomainRemovals.ToListAsync(ct);
             var picked = await ServicesAsync(apps, tunnel, ct);
             var services = picked.ToDictionary(p => p.Key, p => p.Value.Service);
-            targets = services;
             containers = picked.ToDictionary(p => p.Key, p => p.Value.Container);
+            // Gitberth's edge, made ready before the tunnel sends anyone there: an app whose image carries vercel.json's
+            // routing has its domains go through it (so its rules apply), and each www redirect's other name goes there.
+            var edgePlan = await PlanEdgeAsync(apps, picked, tunnel, notes, ct);
+            // From now on, one waiting to remove the edge leaves it, however this sync ends.
+            _edgeWanted = edgePlan.Wanted;
+            string Effective(int appId, string service) => edgePlan.Service is { } through && edgePlan.Apps.Contains(appId) ? through : service;
+            targets = services.ToDictionary(s => s.Key, s => Effective(s.Key, s.Value));
 
             // GitHub's webhook host, which goes to Gitberth itself (paths /hooks/github and /hooks/deploy/<token> only), and where that is.
             var webhookHost = await WebhookHostAsync(ct);
             // The status page's host, which goes to Gitberth's public status page as a whole.
             var statusHost = await StatusHostAsync(ct);
             var known = apps.SelectMany(a => a.Domains).Select(d => d.Hostname).Concat(removals.Select(r => r.Hostname)).ToHashSet();
+            // A www redirect's other name is never taken over as a domain.
+            known.UnionWith(apps.SelectMany(a => a.Domains).Where(d => d.RedirectTwin).Select(d => TwinOf(d.Hostname)));
             if (webhookHost is not null) known.Add(webhookHost);
             if (statusHost is not null) known.Add(statusHost);
             // Never through a deploy's temporary container: whatever else the tunnel sends to its spare port isn't the app's.
@@ -823,15 +842,17 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
                             routes.Add(new DomainRoute(d.Hostname, app.Id, expected, d.Service, d.KeepPaths));
                     continue;
                 }
+                // Through the edge when the app's rules apply there.
+                var to = Effective(app.Id, service);
                 foreach (var d in rest)
                 {
                     if (!d.KeepPaths && !string.Equals(d.Hostname, widen, StringComparison.OrdinalIgnoreCase)
-                        && TunnelRoutes.Narrowed(ingress, d.Hostname, app, service, d.Service))
+                        && TunnelRoutes.Narrowed(ingress, d.Hostname, app, to, d.Service))
                     {
                         d.KeepPaths = true;
                         notes.Add(new DomainNote(d.Hostname, $"{d.Hostname} sends only some addresses to {app.Name} now, as it was changed in Cloudflare. Gitberth keeps it that way until you choose to serve every path."));
                     }
-                    routes.Add(new DomainRoute(d.Hostname, app.Id, service, d.Service, d.KeepPaths));
+                    routes.Add(new DomainRoute(d.Hostname, app.Id, to, d.Service, d.KeepPaths));
                 }
             }
 
@@ -876,7 +897,20 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
             }
             _held = held;
 
-            var plan = TunnelRoutes.Plan(ingress, apps, routes, drops);
+            // Each www redirect's other name goes to the edge, which answers it with a redirect to the domain. A name that's
+            // somehow a domain too (a restore, say) stays the domain's.
+            var domainNames = apps.SelectMany(a => a.Domains).Select(d => d.Hostname).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var twinRoutes = edgePlan.Service is { } edgeService
+                ? edgePlan.Twins.Where(d => !domainNames.Contains(TwinOf(d.Hostname)))
+                    .Select(d => new DomainRoute(TwinOf(d.Hostname), d.AppId, edgeService, d.TwinService)).ToList()
+                : [];
+            var plan = TunnelRoutes.Plan(ingress, apps, [.. routes, .. twinRoutes], drops);
+            var twinTargets = twinRoutes.ToDictionary(r => r.Hostname, r => TwinOf(r.Hostname), StringComparer.OrdinalIgnoreCase);
+            plan = plan with
+            {
+                Notes = plan.Notes.Select(n => n.Hostname is { } h && twinTargets.TryGetValue(h, out var target)
+                    ? n with { Text = $"{h} redirects to {target} now (308, through Gitberth's edge)" } : n).ToList(),
+            };
             var guarded = TunnelRoutes.ApplyAccess(plan.Ingress, access.Protect, access.StripAuds, apps);
             if (webhookHost is not null && ownService is null)
                 notes.Add(new DomainNote(webhookHost, $"GitHub's webhooks can't reach Gitberth through {webhookHost}: cloudflared ({tunnel.ContainerName}) can't reach Gitberth's own container.", Problem: true));
@@ -920,6 +954,11 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
                 var app = apps.First(a => a.Id == route.AppId);
                 app.Domains.First(d => d.Hostname == route.Hostname).Service = TunnelRoutes.ServiceOf(final, route.Hostname, route.Service, app) ?? route.Service;
             }
+            foreach (var route in twinRoutes)
+            {
+                var app = apps.First(a => a.Id == route.AppId);
+                app.Domains.First(d => TwinOf(d.Hostname) == route.Hostname).TwinService = TunnelRoutes.ServiceOf(final, route.Hostname, route.Service, app) ?? route.Service;
+            }
             // The tunnel doesn't send anyone through them any more: the Access applications that aren't wanted go. The ones
             // of domains that are gone are remembered until they do, with what this sync changed on the domains.
             var zones = new List<CloudflareZone>();
@@ -931,6 +970,7 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
 
             // Each domain's DNS on its own: one Cloudflare refuses doesn't stop the rest.
             var served = apps.Where(a => PortRules.WebOf(a.Ports) is not null).SelectMany(a => a.Domains).Select(d => d.Hostname).ToHashSet();
+            served.UnionWith(twinRoutes.Select(r => r.Hostname));
             if (webhookHost is not null && ownService is not null) served.Add(webhookHost);
             if (statusHost is not null && ownService is not null) served.Add(statusHost);
             foreach (var hostname in served.Order(StringComparer.Ordinal))
@@ -981,6 +1021,8 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
                 }
             }
             await db.SaveChangesAsync(ct);
+            // Nothing needs the edge any more: it goes once the tunnel sends nobody there.
+            await TidyEdgeAsync(edgePlan, final, version, ct);
             return new SyncReport(notes) { TunnelVersion = version, Targets = targets, Containers = containers, Exposed = exposed };
         }
         catch (CloudflareApiException ex)
@@ -1228,7 +1270,8 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
         if (app is null) return new DomainsOverview(false, null, "This app doesn't exist any more.", []);
         var domains = app.Domains.OrderBy(d => d.Id).ToList();
         var main = MainOf(domains);
-        List<DomainState> Unchecked(string why, DomainFix fix = DomainFix.None) => domains.Select(d => new DomainState(d.Hostname, false, why, fix, Main: d.Hostname == main, Protected: d.Protected)).ToList();
+        List<DomainState> Unchecked(string why, DomainFix fix = DomainFix.None) => domains.Select(d => new DomainState(d.Hostname, false, why, fix, Main: d.Hostname == main, Protected: d.Protected,
+            Twin: d.RedirectTwin ? TwinOf(d.Hostname) : null, TwinOn: d.RedirectTwin)).ToList();
 
         if (!await EnabledAsync(ct)) return new DomainsOverview(false, null, null, Unchecked("Not managed: domains are turned off."), Enabled: false);
         if (await settings.GetSecretAsync(SettingKeys.CloudflareToken, ct) is not { } token)
@@ -1258,12 +1301,29 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
             var (protection, transient) = await ProtectionProblemAsync(token, tunnel, ct);
             // The Access checks Gitberth put in the tunnel that are still there, by host.
             var checks = StillThere(await ChecksAsync(ct), ingress);
+            // An app whose image carries vercel.json's routing has its domains go through Gitberth's edge.
+            var (edgeRules, edgeService) = await EdgeOfAsync(picked.Container, tunnel, ct, redirects: domains.Any(d => d.RedirectTwin));
+            var newVersion = picked.Container != app.ContainerName;
             foreach (var domain in domains)
             {
-                var route = TunnelRoutes.RouteState(ingress, domain.Hostname, app, service, domain.Service, domain.KeepPaths, newVersion: picked.Container != app.ContainerName);
+                var route = TunnelRoutes.RouteState(ingress, domain.Hostname, app, edgeRules && edgeService is { } through ? through : service, domain.Service,
+                    domain.KeepPaths, newVersion);
+                if (edgeRules && edgeService is null)
+                    route = (false, "vercel.json's rules don't apply yet: Gitberth's edge doesn't run. Fix starts it.", DomainFix.Sync);
+                else if (edgeRules && route.Ok)
+                    route = (true, $"Port {web.ContainerPort}{(newVersion ? " on the new version" : "")}, through Gitberth's edge with vercel.json's rules", DomainFix.None);
                 var dns = await CheckDnsAsync(token, tunnel, domain.Hostname, zones, notes: null, ct);
                 var warning = dns.Zone is { } zone ? DomainNames.CertificateWarning(domain.Hostname, zone.Name) : null;
                 var isMain = domain.Hostname == main;
+                // The www redirect: offered on the zone's apex and its www name, and how it's doing when it's on.
+                var twin = domain.RedirectTwin || OffersTwin(domain.Hostname, dns.Zone?.Name) ? TwinOf(domain.Hostname) : null;
+                (bool Ok, string Summary)? twinState = null;
+                if (domain.RedirectTwin && twin is not null)
+                {
+                    var twinDns = await CheckDnsAsync(token, tunnel, twin, zones, notes: null, ct);
+                    twinState = TwinState(ingress, twin, domain.Hostname, edgeService, (twinDns.Ok, twinDns.Summary));
+                }
+                DomainState WithTwin(DomainState s) => s with { Twin = twin, TwinOn = domain.RedirectTwin, TwinWorking = twinState?.Ok == true, TwinSummary = twinState?.Summary };
                 // On the down page while the app runs: a deploy replacing its container, or held back on its protection.
                 if (TunnelRoutes.ShowsDownPage(ingress, domain.Hostname))
                 {
@@ -1271,7 +1331,7 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
                     var (why, fix) = DownSummary(app, domain, down?.For(app.Id), held, running: true, protection);
                     // Held back, Fix tries again whenever nothing is wrong with how protection is set up (as when it's out of the tunnel).
                     if (held) fix = protection is null || transient ? DomainFix.Sync : DomainFix.None;
-                    states.Add(new DomainState(domain.Hostname, false, dns.Ok ? why : dns.Summary, dns.Ok ? fix : dns.Fix, warning, isMain, domain.Protected, DownPage: dns.Ok));
+                    states.Add(WithTwin(new DomainState(domain.Hostname, false, dns.Ok ? why : dns.Summary, dns.Ok ? fix : dns.Fix, warning, isMain, domain.Protected, DownPage: dns.Ok)));
                     continue;
                 }
                 // A protected domain is only served behind Access: until then the tunnel has no route for it, on purpose. One
@@ -1285,11 +1345,11 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
                 // sign in there until the Access application Gitberth made for it is gone.
                 else if (!domain.Protected && route.Ok && (checks.ContainsKey(domain.Hostname) || domain.AccessAppId is not null))
                     route = (false, "Still behind Cloudflare Access, though it isn't protected any more. Fix takes it out.", DomainFix.Sync);
-                states.Add(route.Ok && dns.Ok ? new DomainState(domain.Hostname, true, route.Summary + (domain.Protected ? " · behind Cloudflare Access" : ""), DomainFix.None, warning, isMain, domain.Protected)
+                states.Add(WithTwin(route.Ok && dns.Ok ? new DomainState(domain.Hostname, true, route.Summary + (domain.Protected ? " · behind Cloudflare Access" : ""), DomainFix.None, warning, isMain, domain.Protected)
                     : !route.Ok ? new DomainState(domain.Hostname, false, route.Summary, route.Fix, warning, isMain, domain.Protected)
-                    : new DomainState(domain.Hostname, false, dns.Summary, dns.Fix, warning, isMain, domain.Protected));
+                    : new DomainState(domain.Hostname, false, dns.Summary, dns.Fix, warning, isMain, domain.Protected)));
             }
-            return new DomainsOverview(true, tunnel, null, states, ProtectionProblem: protection);
+            return new DomainsOverview(true, tunnel, null, states, ProtectionProblem: protection, EdgeRules: edgeRules);
         }
         catch (CloudflareApiException ex)
         {

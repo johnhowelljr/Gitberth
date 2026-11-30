@@ -23,8 +23,12 @@ else
     [Parameter] public string? Class { get; set; }
     /// <summary>A Git app from a GitLab project: GitLab's mark instead of GitHub's.</summary>
     [Parameter] public bool GitLab { get; set; }
+    /// <summary>A Git app's repo's Owner column: its host's mark (Forgejo, Gitea, Bitbucket, Git) when it's on another host than GitHub.</summary>
+    [Parameter] public string? Owner { get; set; }
 
-    private string Icon => GitLab && Source == AppSource.Git ? GitberthIcons.GitLab : IconOf(Source);
+    private string Icon => Source != AppSource.Git ? IconOf(Source)
+        : Owner is not null ? GitberthIcons.OfOwner(Owner)
+        : GitLab ? GitberthIcons.GitLab : IconOf(Source);
 
     public static string WordOf(AppSource source) => source switch
     {

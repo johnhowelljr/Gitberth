@@ -28,6 +28,9 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
     public DbSet<ScheduledCommand> ScheduledCommands => Set<ScheduledCommand>();
     public DbSet<CommandRun> CommandRuns => Set<CommandRun>();
     public DbSet<ConfigFile> ConfigFiles => Set<ConfigFile>();
+    // [B6] Settings › Shared variables, and the apps that picked them.
+    public DbSet<SharedVariable> SharedVariables => Set<SharedVariable>();
+    public DbSet<SharedVariableApp> SharedVariableApps => Set<SharedVariableApp>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -174,6 +177,22 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
             e.ToTable("ConfigFiles");
             e.HasIndex(f => new { f.AppId, f.Path }).IsUnique();
             e.HasOne<AppDefinition>().WithMany().HasForeignKey(f => f.AppId).OnDelete(DeleteBehavior.Cascade);
+        });
+        // [B6] Shared variables: one value per name and scope, as an app's own; a pick goes with its app and its variable. The
+        // table that has the key changes, not Apps.
+        b.Entity<SharedVariable>(e =>
+        {
+            e.ToTable("SharedVariables");
+            e.HasIndex(v => new { v.Key, v.Scope }).IsUnique();
+            e.Property(v => v.Scope).HasConversion<string>();
+            e.HasMany(v => v.Apps).WithOne().HasForeignKey(a => a.SharedVariableId).OnDelete(DeleteBehavior.Cascade);
+        });
+        b.Entity<SharedVariableApp>(e =>
+        {
+            e.ToTable("SharedVariableApps");
+            e.HasKey(a => new { a.SharedVariableId, a.AppId });
+            e.HasIndex(a => a.AppId);
+            e.HasOne<AppDefinition>().WithMany().HasForeignKey(a => a.AppId).OnDelete(DeleteBehavior.Cascade);
         });
 
         // SQLite hands DateTime back as Unspecified; everything is stored as UTC.

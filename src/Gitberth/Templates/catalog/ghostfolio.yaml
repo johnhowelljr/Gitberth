@@ -1,0 +1,50 @@
+id: ghostfolio
+name: Ghostfolio
+tagline: Follow your stocks, ETFs and crypto in one private wealth dashboard.
+description: >-
+  Ghostfolio follows your investments across brokers and accounts: buys and sells, dividends and fees, with your
+  performance, allocation and risks in one dashboard. It fetches market data for stocks, ETFs and cryptocurrencies,
+  and keeps its data in Postgres and Redis.
+category: Finance
+website: https://ghostfol.io
+source: https://github.com/ghostfolio/ghostfolio
+license: AGPL-3.0
+icon: ghostfolio.svg
+icon_source: monogram
+memory: 512
+open_until_setup: true
+web:
+  service: ghostfolio
+  port: 3333
+  health: /api/v1/health
+secrets:
+  - name: ACCESS_TOKEN_SALT
+    length: 32
+  - name: JWT_SECRET_KEY
+    length: 48
+databases:
+  - kind: postgres
+    variable: DATABASE_URL
+  - kind: redis
+    variable: REDIS_URL
+notes:
+  - Get Started on the first visit makes the admin's account and shows its security token once. Keep that token, since it's how you sign in.
+  - Its first start sets up the database, which takes a minute or two.
+compose: |
+  services:
+    ghostfolio:
+      image: ghostfolio/ghostfolio:3.101.0
+      environment:
+        DATABASE_URL: ${DATABASE_URL}?connect_timeout=300
+        REDIS_HOST: ${REDIS_URL_HOST}
+        REDIS_PORT: ${REDIS_URL_PORT}
+        REDIS_PASSWORD: ${REDIS_URL_PASSWORD}
+        ACCESS_TOKEN_SALT: ${ACCESS_TOKEN_SALT}
+        JWT_SECRET_KEY: ${JWT_SECRET_KEY}
+        ROOT_URL: ${APP_URL}
+      healthcheck:
+        test: ["CMD-SHELL", "curl -fs http://localhost:3333/api/v1/health || exit 1"]
+        interval: 10s
+        timeout: 5s
+        retries: 6
+        start_period: 5m

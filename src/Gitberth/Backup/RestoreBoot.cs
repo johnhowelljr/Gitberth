@@ -23,7 +23,8 @@ public static class RestoreBoot
         if (!File.Exists(paths.StagedReady)) return null;
         Directory.CreateDirectory(paths.Before);
 
-        foreach (var file in BackupPaths.DataFiles)
+        // [builder B, logs that last] The apps' logs too, when the backup had them.
+        foreach (var file in BackupPaths.AllDataFiles)
         {
             var staged = Path.Combine(paths.Staged, file);
             if (!File.Exists(staged)) continue;

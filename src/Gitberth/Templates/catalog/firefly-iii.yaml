@@ -1,0 +1,53 @@
+id: firefly-iii
+name: Firefly III
+tagline: A personal finance manager for your spending, budgets and savings.
+description: >-
+  Firefly III keeps track of your accounts, income and spending with double-entry bookkeeping: budgets, categories,
+  bills, savings goals, and rules that sort new transactions for you. Its reports show where your money goes. It keeps
+  its data in Postgres.
+category: Finance
+website: https://www.firefly-iii.org
+source: https://github.com/firefly-iii/firefly-iii
+license: AGPL-3.0
+icon: firefly-iii.svg
+icon_source: monogram
+memory: 256
+open_until_setup: true
+web:
+  service: firefly
+  port: 8080
+  health: /health
+inputs:
+  - name: TZ
+    label: Time zone
+    help: Like Europe/Berlin or America/New_York.
+    default: UTC
+    kind: text
+secrets:
+  - name: APP_KEY
+    length: 32
+databases:
+  - kind: postgres
+    variable: DATABASE_URL
+notes:
+  - The first visit registers the owner's account. After that, nobody else can register.
+  - Its first start sets up the database, which takes a minute or two.
+compose: |
+  services:
+    firefly:
+      image: fireflyiii/core:version-6.7.14
+      environment:
+        APP_KEY: ${APP_KEY}
+        APP_URL: ${APP_URL}
+        TRUSTED_PROXIES: "**"
+        TZ: ${TZ}
+        DB_CONNECTION: pgsql
+        DB_HOST: ${DATABASE_URL_HOST}
+        DB_PORT: ${DATABASE_URL_PORT}
+        DB_DATABASE: ${DATABASE_URL_NAME}
+        DB_USERNAME: ${DATABASE_URL_USER}
+        DB_PASSWORD: ${DATABASE_URL_PASSWORD}
+      volumes:
+        - upload:/var/www/html/storage/upload
+  volumes:
+    upload:
