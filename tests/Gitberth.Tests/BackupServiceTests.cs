@@ -56,7 +56,7 @@ public sealed class BackupServiceTests
     {
         using var rig = new AppsRig();
         // A preview of orb with its container and volume, gitberth-buildkit, and the container a deploy kept aside.
-        var preview = await rig.AddAsync(new AppDefinition { Name = "orb · PR #3", Slug = "orb-pr-3", Owner = "acme", Repo = "orb", ParentAppId = rig.ObsId });
+        var preview = await rig.AddAsync(new AppDefinition { Name = "orb · PR #3", Slug = "orb-pr-3", Owner = "acme", Repo = "orb", ParentAppId = rig.OrbId });
         rig.Engine.AddLike("gb-orb", "gb-orb-pr-3", new Dictionary<string, string> { ["gitberth.app"] = "orb-pr-3" });
         rig.Engine.AddLike("sample-index", "gitberth-buildkit", new Dictionary<string, string> { ["gitberth.helper"] = "buildkit" });
         rig.Engine.AddLike("gb-orb", "gb-orb-previous");
@@ -67,7 +67,7 @@ public sealed class BackupServiceTests
         var ids = items.Select(i => i.Id).ToList();
         Assert.Equal("gitberth", ids[0]);
         Assert.True(items[0].Required && items[0].Included && items[0].Kind == BackupItemKind.GitberthData);
-        Assert.Contains($"app:{rig.ObsId}", ids);
+        Assert.Contains($"app:{rig.OrbId}", ids);
         Assert.Contains($"app:{rig.KanbanId}", ids);
         foreach (var container in new[] { "cloudflare-tunnel", "postgres", "sample-index", "sample-bun-hono", "sample-bun-elysia" })
             Assert.Contains("container:" + container, ids);

@@ -45,7 +45,9 @@ public sealed record ProvidedVariable(string Key, string Value, string From, str
 }
 
 /// <summary>Where an app's variable of the same name was set before Gitberth set it from a database.</summary>
-public sealed record VariableReplaces(bool Environment, bool GitHub)
+/// <param name="GitHub">The repo's variables on its host have it (GitHub's, GitLab's, Forgejo's, Gitea's or Bitbucket's).</param>
+/// <param name="Host">That host's name, as the text says it.</param>
+public sealed record VariableReplaces(bool Environment, bool GitHub, string Host = "GitHub")
 {
     public static readonly VariableReplaces Nothing = new(false, false);
 
@@ -54,9 +56,9 @@ public sealed record VariableReplaces(bool Environment, bool GitHub)
     /// <summary>"It replaces the value set on the Environment tab and the repo's GitHub variable." or "".</summary>
     public string Text(string variable) => (Environment, GitHub) switch
     {
-        (true, true) => $"It replaces the {variable} set on the Environment tab and the repo's GitHub variable.",
+        (true, true) => $"It replaces the {variable} set on the Environment tab and the repo's {Host} variable.",
         (true, false) => $"It replaces the {variable} set on the Environment tab.",
-        (false, true) => $"It replaces the repo's GitHub variable {variable}.",
+        (false, true) => $"It replaces the repo's {Host} variable {variable}.",
         _ => "",
     };
 }
@@ -231,7 +233,7 @@ public sealed class DatabaseService(
             : await ContainerHasAsync(app, variable, ct);
         // An inline Compose app is deployed too, but from no repo: it has no GitHub variables.
         var github = app.FromRepo && (await GitHubNamesAsync(app, ct)).Contains(variable);
-        return new VariableReplaces(own, github);
+        return new VariableReplaces(own, github, Git.GitHostWords.NameOf(app.Owner));
     }
 
     // The repo's GitHub variables' names, read at most once a minute: the Databases section asks as it's typed in.
@@ -327,7 +329,7 @@ public sealed class DatabaseService(
                 [
                     new("Kind", null, KindText(row.Kind)), new(row.Kind == DatabaseKind.Redis ? "Container" : "Server", null, row.Server),
                     new(row.Kind == DatabaseKind.Redis ? "Name" : "Database", null, row.Name), new("Variable", null, variable),
-                    .. replaces.Any ? new[] { new Audit.AuditChange("Replaces", null, replaces.Environment && replaces.GitHub ? "the Environment tab's and GitHub's value" : replaces.Environment ? "the Environment tab's value" : "GitHub's value") } : [],
+                    .. replaces.Any ? new[] { new Audit.AuditChange("Replaces", null, replaces.Environment && replaces.GitHub ? $"the Environment tab's and {replaces.Host}'s value" : replaces.Environment ? "the Environment tab's value" : $"{replaces.Host}'s value") } : [],
                 ]);
 
             // The app takes it.

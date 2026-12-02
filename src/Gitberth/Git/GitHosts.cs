@@ -309,12 +309,34 @@ public sealed class GitHostStore(SettingsService settings)
     /// <summary>The host's webhook secret, when one was made; null before its first webhook.</summary>
     public Task<string?> ReadWebhookSecretAsync(string id, CancellationToken ct = default) => settings.GetSecretAsync(WebhookSecretKey(id), ct);
 
+    /// <summary>The webhooks Gitberth keeps on the host's repos, as the keeper records them (JSON; null when none).</summary>
+    public Task<string?> WebhookIdsAsync(string id, CancellationToken ct = default) => settings.GetAsync(WebhookIdsKey(id), ct);
+
+    /// <summary>
+    /// The secret of the webhook Gitberth keeps on one repo: its own, made from the host's secret (<paramref name="root"/>)
+    /// and the repo's full name as the host's deliveries name it (owner/name on Forgejo and Gitea, workspace/slug on
+    /// Bitbucket), in any case. Whoever reads one repo's webhook secret can't sign another repo's deliveries with it, and
+    /// nothing more is kept: the host's secret makes each one again.
+    /// </summary>
+    public static string RepoWebhookSecret(string root, string repoFullName) =>
+        Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(root), Encoding.UTF8.GetBytes("gitberth-webhook\n" + repoFullName.Trim().ToLowerInvariant())))
+            .ToLowerInvariant();
+
     /// <summary>Ensures a webhook secret for the host, made on first use; returns it.</summary>
     public async Task<string> WebhookSecretAsync(string id, CancellationToken ct = default)
     {
         if (await settings.GetSecretAsync(WebhookSecretKey(id), ct) is { } secret) return secret;
         await settings.SetSecretAsync(WebhookSecretKey(id), WebhookSignature.NewSecret(), ct);
         return await settings.GetSecretAsync(WebhookSecretKey(id), ct) ?? throw new InvalidOperationException("The webhook's secret couldn't be saved.");
+    }
+
+    /// <summary>A new webhook secret for the host (a plain Git server's new URL), in place of the one it had; returns it.</summary>
+    public async Task<string> NewWebhookSecretAsync(string id, CancellationToken ct = default)
+    {
+        await settings.SetSecretAsync(WebhookSecretKey(id), WebhookSignature.NewSecret(), ct);
+        var secret = await settings.GetSecretAsync(WebhookSecretKey(id), ct) ?? throw new InvalidOperationException("The webhook's secret couldn't be saved.");
+        Changed?.Invoke();
+        return secret;
     }
 
     private async Task WriteAsync(List<GitHostRecord> list, CancellationToken ct)

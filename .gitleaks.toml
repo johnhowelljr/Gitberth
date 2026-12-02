@@ -21,4 +21,5 @@ regexes = [
     '''s3cr3t-api-key''',                                               # a test's secret variable (the audit log never shows it)
     '''gbt_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcdef''',             # a test's API token: the alphabet in order
     '''^t\.TwoKeyMap=void$''',                                          # not a value: minified code in the vendored xterm.js (t.FourKeyMap=t.TwoKeyMap=void 0)
+    '''^E2E_FROM_BITBUCKET$''',                                         # not a value: a test's variable name (a Bitbucket repository variable's key)
 ]

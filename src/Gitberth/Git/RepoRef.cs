@@ -63,8 +63,11 @@ public abstract record RepoRef
         : owner.StartsWith(PlainPrefix, StringComparison.Ordinal) ? GitHost.Plain
         : GitHost.GitHub;
 
-    /// <summary>Whether the repo is on GitHub or GitLab, whose extras (repo variables, compare) Gitberth uses; the other hosts have none of them.</summary>
-    public static bool HasRepoVariables(string? owner) => HostOf(owner) is GitHost.GitHub or GitHost.GitLab;
+    /// <summary>
+    /// Whether the repo's host keeps variables with it that its apps get: GitHub's and Forgejo's or Gitea's Actions variables,
+    /// GitLab's CI/CD variables, Bitbucket's repository variables. A plain Git server has none.
+    /// </summary>
+    public static bool HasRepoVariables(string? owner) => HostOf(owner) is not GitHost.Plain;
 
     /// <summary>The repo an app's Owner and Repo columns name.</summary>
     public static RepoRef Of(string owner, string repo) => HostOf(owner) switch

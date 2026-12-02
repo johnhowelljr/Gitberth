@@ -96,8 +96,8 @@ settings.github-integration.hook-host:
   title: Host name for GitHub's webhooks
   text: >-
     A host name on your domain that nothing else uses. Only `/hooks/github`, `/hooks/gitlab`, `/hooks/gitea/...`,
-    `/hooks/bitbucket` and `/hooks/deploy/...` on it reach Gitberth, never behind Cloudflare Access; every other
-    address there answers 404. Every Git host's webhooks and deploy hooks share it.
+    `/hooks/bitbucket`, `/hooks/git/...` and `/hooks/deploy/...` on it reach Gitberth, never behind Cloudflare Access;
+    every other address there answers 404. Every Git host's webhooks and deploy hooks share it.
   example: hooks.example.com
   more: guides/github-integration#instant-deploys
 
@@ -343,7 +343,8 @@ settings.githosts.username:
 settings.githosts.password:
   title: Password or token (https)
   text: >-
-    The password, or a token, for the user name. It's kept encrypted, never shown again, and sent only to this server.
+    The password, or a token, for the user name. It's kept encrypted, never shown again, and sent only to this server:
+    change the server's name, and enter it again.
   more: guides/git-hosts#any-other-git-server
 
 settings.githosts.forget-password:
@@ -420,10 +421,40 @@ settings.githosts.webhooks:
 settings.githosts.hook-url:
   title: Webhook URL
   text: >-
-    Where the host's webhook sends pushes and pull requests. Each delivery is signed with a secret Gitberth keeps for
-    this host, and one without the right signature is refused.
+    Where the host's webhook sends pushes and pull requests. Each repository's webhook has a secret of its own, and a
+    delivery without that repository's signature is refused.
   example: https://hooks.example.com/hooks/bitbucket
   more: guides/git-hosts#instant-deploys
+
+settings.githosts.plain-hook:
+  title: Instant deploys
+  text: >-
+    A Git server has no webhooks of its own, so its repositories call Gitberth from a post-receive hook. Put the script
+    below in each one, and a push deploys its apps at once.
+  more: guides/git-hosts#a-git-servers-own-webhook
+
+settings.githosts.plain-hook-lan:
+  title: On your network
+  text: >-
+    The webhook's URL at Gitberth's own address, for a Git server on your network. Its last part is this server's key:
+    anyone with the URL can make Gitberth look for new commits.
+  example: http://192.168.50.10:8080/hooks/git/k3x9q2/…
+  more: guides/git-hosts#a-git-servers-own-webhook
+
+settings.githosts.plain-hook-internet:
+  title: From the internet
+  text: >-
+    The same URL on the host name for webhooks, through your Cloudflare tunnel, for a Git server outside your network.
+    The script tries it after the one on your network.
+  example: https://hooks.example.com/hooks/git/k3x9q2/…
+  more: guides/git-hosts#a-git-servers-own-webhook
+
+settings.githosts.plain-hook-new:
+  title: Make a new URL
+  text: >-
+    Asks first, then makes a new key for this server's webhook. The old URL stops working at once, so put the new script
+    in each repository's hook.
+  more: guides/git-hosts#a-git-servers-own-webhook
 
 settings.githosts.ssh-key:
   title: SSH key

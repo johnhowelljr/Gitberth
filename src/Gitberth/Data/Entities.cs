@@ -125,6 +125,12 @@ public partial class AppDefinition
     public int PreviewExpiryDays { get; set; } = 7;
     /// <summary>Also preview pull requests from forks: their code is anyone's, and it's built on this server. Off unless chosen.</summary>
     public bool PreviewForks { get; set; }
+    /// <summary>
+    /// Previews of pull requests from forks get the app's secret variables too: its own, the shared ones that reach it, and
+    /// the repo's secret ones. Off unless chosen, since a fork's code can read whatever its preview gets. An app that already
+    /// previewed forks when this came (1.12) has it on, so its previews keep what they had (migration GitHostLeftovers).
+    /// </summary>
+    public bool PreviewForkSecrets { get; set; }
     /// <summary>Put previews' domains behind Cloudflare Access, when it's set up. On unless turned off.</summary>
     public bool ProtectPreviews { get; set; } = true;
     /// <summary>
@@ -432,6 +438,11 @@ public class PreviewInfo
     public string? HeadSha { get; set; }
     /// <summary>A pull request from a fork: someone else's code (previewed only when the app allows forks).</summary>
     public bool FromFork { get; set; }
+    /// <summary>
+    /// A Bitbucket pull request from a fork: the fork (workspace/slug), which its deploys fetch <see cref="Ref"/> from, since
+    /// Bitbucket keeps a fork's commits in the fork only. Null for every other preview, whose commits its repo serves.
+    /// </summary>
+    public string? HeadRepo { get; set; }
     /// <summary>The comment on the pull request that Gitberth keeps up to date with the preview's address.</summary>
     public long? CommentId { get; set; }
     /// <summary>Its last new commit or update: it's removed after the parent's PreviewExpiryDays without one.</summary>

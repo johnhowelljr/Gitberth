@@ -384,14 +384,14 @@ public class HostPortMapTests
         using var engine = new Engine();
         using var api = new DockerApi("unix:///var/run/docker.sock", engine);
         // The host's sockets as the helper prints them: docker-proxy holds 3000 for orb while orb runs.
-        var obsRunning = true;
+        var orbRunning = true;
         var runs = 0;
         var cli = new DockerCli(options)
         {
             Runner = (args, _, _) =>
             {
                 var files = DockerFixtures.ProcFiles();
-                if (!obsRunning)
+                if (!orbRunning)
                     foreach (var table in new[] { "/proc/net/tcp", "/proc/net/tcp6" })
                         files[table] = string.Join('\n', files[table].Split('\n').Where(l => !l.Contains(":0BB8 ", StringComparison.Ordinal)));
                 if (args[0] == "run") runs++;
@@ -417,7 +417,7 @@ public class HostPortMapTests
         orb["State"] = "exited";
         orb["Status"] = "Exited (0) 1 second ago";
         orb["Ports"] = new JsonArray();
-        obsRunning = false;
+        orbRunning = false;
         await Task.Delay(5);
         events.Remember(new ContainerEvent(DateTime.UtcNow, (string)orb["Id"]!, "gb-orb", "die", ExitCode: 0), DateTime.UtcNow);
         await Task.Delay(5);

@@ -6,9 +6,9 @@ requests, where the host has them) get [previews](previews.md), and [deploy hook
 
 | Host | What Gitberth does there |
 |---|---|
-| **Forgejo** and **Gitea** (your own instances, as many as you like) | Clones with the instance's token, adds its webhook (a push deploys at once), sets commit statuses, previews pull requests and keeps a comment on each. |
-| **Bitbucket** (bitbucket.org) | The same, with an API token or an app password: build statuses on commits, previews of pull requests from the repository, a comment on each. |
-| **Any other Git server**, over https or ssh | Clones with the server's user name and password, or with an SSH key pair Gitberth makes; checks for new commits with `git ls-remote` every 30 seconds; previews branches. |
+| **Forgejo** and **Gitea** (your own instances, as many as you like) | Clones with the instance's token, adds its webhook (a push deploys at once), sets commit statuses, previews pull requests and keeps a comment on each, and gives apps the repository's Actions variables. |
+| **Bitbucket** (bitbucket.org) | The same, with an API token or an app password: build statuses on commits, previews of pull requests (from forks too, when the app allows them), a comment on each, and the repository variables. |
+| **Any other Git server**, over https or ssh | Clones with the server's user name and password, or with an SSH key pair Gitberth makes; a push deploys at once through a post-receive hook, and `git ls-remote` checks for new commits every 30 seconds; previews branches. |
 
 A public repository needs nothing: paste its URL and Gitberth clones it without a sign-in. Everything else is set in
 **Settings › Git hosts**, which keeps each token and password encrypted and never shows it again.
@@ -48,6 +48,11 @@ There's one Bitbucket: adding it again changes the one that's there.
    that server.
 2. For https: a **user name** and a **password or token**. Leave them empty for a server that needs none.
 3. For ssh: save, then **Make an SSH key** in its panel (see [SSH keys and host keys](#ssh-keys-and-host-keys)).
+4. For instant deploys: put the script from its panel in each repository (see
+   [A Git server's own webhook](#a-git-servers-own-webhook)).
+
+A saved password only goes to the server it was saved for. When you change a server's name, enter its password again,
+or forget it.
 
 ## SSH keys and host keys
 
@@ -94,36 +99,101 @@ When a host has a token, **Browse** next to **Check** lists the repositories it 
 
 | | Forgejo and Gitea | Bitbucket | Any other Git server |
 |---|---|---|---|
-| Deploy on push | Webhook, and `git ls-remote` every 30 seconds | Webhook, and `git ls-remote` | `git ls-remote` every 30 seconds |
-| Previews | Pull requests (from forks too, when the app allows them) and branches | Pull requests from the repository, and branches | Branches |
-| Commit statuses | Yes | Build statuses | No |
-| Comment on a pull request | Yes | Yes | No |
+| Deploy on push | Webhook, and `git ls-remote` every 30 seconds | Webhook, and `git ls-remote` | Its own webhook from a post-receive hook, and `git ls-remote` every 30 seconds |
+| Previews | Pull requests (from forks too, when the app allows them) and branches | Pull requests (from forks too, when the app allows them) and branches | Branches |
+| Commit statuses | Yes | Build statuses | No: it has no API |
+| Comment on a pull request | Yes | Yes | No: it has no API |
 | [Build filters](deploys-and-rollbacks.md#skip-commits-that-dont-need-a-deploy) | Yes, comparing the commits with git | Yes | Yes |
-| Repository variables | No: set them on the app's Environment tab | No | No |
+| [Repository variables](#variables-kept-with-the-repository) | Actions variables (secrets can't be read) | Repository variables (secured ones can't be read) | No: set them on the app's Environment tab |
 | Vercel's `VERCEL_GIT_PROVIDER` | `forgejo` or `gitea` | `bitbucket` | `git` |
+
+## Pull requests from forks
+
+A pull request from a fork gets a preview only while the app's **Also pull requests from forks** is on, and its code
+runs without the app's added capabilities, security options and GPUs, and without its secrets unless the app gives them
+(see [Forks and secrets](previews.md#forks-and-secrets)).
 
 On Forgejo and Gitea, anyone who can read a repository can open a pull request without a fork, by pushing for review
 (`git push origin HEAD:refs/for/main/my-topic`). Gitberth counts a pull request as the repository's own only when it
-comes from one of the repository's branches. Any other is previewed as a fork's is: only when the app allows forks, and
-then without the app's added capabilities, security options and GPUs.
+comes from one of the repository's branches. Any other is previewed as a fork's is.
 
-Bitbucket doesn't serve a fork's commits from the repository a pull request is for, so a pull request from a fork gets
-no preview there. Its previews fetch the pull request's branch, since Bitbucket keeps no ref of its own for it.
+Bitbucket keeps a fork's commits in the fork only, and no ref for a pull request. So a preview of a pull request from a
+fork reads its branch from the fork, with Bitbucket's sign-in, and its deploys fetch it from there:
+
+- The sign-in must be able to read the fork. A fork it can't read gets no preview, and Gitberth's log says why once.
+- Its commit is the fork's, so it gets no build status; its comment on the pull request is kept up to date as usual.
+- **Promote** isn't offered for it: production builds from its own repository only, so merge the pull request instead.
+- The **Fork** tag on the **Previews** tab names the fork.
+
+A preview of a pull request from the repository's own branch fetches that branch from the repository.
+
+## Variables kept with the repository
+
+An app from Forgejo, Gitea or Bitbucket gets the variables kept with its repository, as an app from GitHub gets the
+repo's [GitHub variables](environment-variables.md#variables-kept-in-github): every app from the repository, at build
+time and when it runs, with the app's own value of a name winning. The **Stored in Forgejo** (or **Gitea**, or
+**Bitbucket**) card on the app's **Environment** tab lists them. Add or change one with **Save to Forgejo**, and delete
+one with its bin; **Open in Forgejo** opens the repository's variables page.
+
+| | Forgejo and Gitea | Bitbucket |
+|---|---|---|
+| Where they're kept | **Settings › Actions › Variables** | **Repository settings › Pipelines › Repository variables** |
+| Names | Letters, digits and underscores, not starting with a digit, `GITEA_` or `GITHUB_`, and not `CI`. Kept in capitals. | Letters, digits and underscores, not starting with a digit or `BITBUCKET_`. |
+| The token needs | **read** on **repository** to read them and **write** to change them, and to be the repository owner's: Forgejo and Gitea let no one else read them. | The **pipelines** permissions: read to read them, and write with admin rights on the repository to change them. |
+| What no one can read | Actions **secrets**: the card lists their names. | **Secured** variables: the card lists them. |
+
+Neither host gives a secret's value out, to Gitberth or anyone, so no app gets one: each deploy's log names the ones it
+couldn't use. Keep each such secret on the app's **Environment** tab, marked **Secret**. **Save to Bitbucket** saves a
+plain variable; one that's secured there is left as it is, and Gitberth says so (delete it first).
+
+When the host can't be read, a deploy uses the copy Gitberth kept from its last read, as for GitHub, and its log says so.
+A plain Git server keeps no variables: set them on the app's **Environment** tab.
 
 ## Instant deploys
 
 Forgejo's, Gitea's and Bitbucket's webhooks use the host name for webhooks in **Settings › GitHub integration › Instant
 deploys** (which needs [domains](domains.md)), next to GitHub's and GitLab's: `https://hooks.example.com/hooks/gitea/<id>`
 for each Forgejo or Gitea instance (its panel shows the URL), and `https://hooks.example.com/hooks/bitbucket`. Gitberth
-adds its webhook to every repository it deploys there, with a secret of its own for each host, and lists each
-repository's webhook in the host's panel. As with GitLab, it only ever changes its own webhook, and removes a second copy
-of it should one appear.
+adds its webhook to every repository it deploys there, each with a secret of its own, and lists each repository's
+webhook in the host's panel. As with GitLab, it only ever changes its own webhook, and removes a second copy of it should
+one appear.
 
-Every delivery is signed with that secret (HMAC-SHA256 of the body). Gitberth checks the signature in fixed time before
-anything in it is read: a wrong or missing one gets `401`, and after 10 in 10 minutes from one address `429`; a
-delivery over 1 MB gets `413`. A push or a pull request on a repository Gitberth deploys gets `202` and makes Gitberth
+Every delivery is signed with its repository's secret (HMAC-SHA256 of the body), and Gitberth checks the signature in
+fixed time against the secret of the repository the delivery names. So whoever can read one repository's webhook can't
+sign deliveries for another. A wrong or missing signature gets `401`, and after 10 in 10 minutes from one address `429`;
+a delivery over 1 MB gets `413`. A push or a pull request on a repository Gitberth deploys gets `202` and makes Gitberth
 look at it at once (the deploy shows **Push on Forgejo**, or **Push on Bitbucket**); anything else gets `204`. Polling
 carries on as well, so nothing is missed if a delivery is.
+
+A webhook Gitberth added before each repository had a secret of its own (with one secret for the host) is moved over by
+itself: the next time Gitberth looks at its webhooks, it gives each one its repository's secret, and the audit log says
+so. Until then, the host's one secret still counts for that webhook alone.
+
+### A Git server's own webhook
+
+A plain Git server has no webhooks, but its repositories can tell Gitberth about a push themselves. Each Git server in
+**Settings › Git hosts** has a webhook URL of its own:
+
+1. Open the server's panel (**Change**) and find **Instant deploys**.
+2. Copy the **hooks/post-receive** script.
+3. On the server, save it as `hooks/post-receive` in each repository Gitberth deploys (for a bare repository,
+   `/srv/git/team/web.git/hooks/post-receive`), and make it executable (`chmod +x`). Where a repository has a
+   post-receive hook already, call the script from it.
+
+After each push, the script sends Gitberth the repository's folder on the server, in the background, so a push never
+waits for Gitberth or fails because of it. Gitberth looks at once at the apps' repositories on that server whose path
+the folder ends with (`/srv/git/team/web.git` is `git@git.example.com:team/web.git`), or at all of them when none
+matches. The deploy shows **Push on git.example.com**.
+
+- **On your network** is the URL at Gitberth's own address. With a host name for webhooks (**GitHub integration ›
+  Instant deploys**), **From the internet** is the same URL through your tunnel, and the script tries the one on your
+  network first.
+- The URL's last part is the server's key, checked in fixed time: a wrong one gets `401`, and after 10 in 10 minutes from
+  one address `429`. **Make a new URL** makes a new key, and the old URL stops working at once.
+- Polling carries on as well, so a push is never missed.
+
+A Git server has no API, so Gitberth can't set commit statuses or comment on it. Those need Forgejo, Gitea, Bitbucket,
+GitHub or GitLab.
 
 ## Commit statuses and comments
 
@@ -150,7 +220,8 @@ deploys at once, and a private one needs its host added in **Settings › Git ho
 ## AI agents and the API
 
 `create_app` takes any repository's URL. `list_git_hosts` lists the hosts in Settings (never a secret), and `get_app`
-says each app's `git.host` (`github`, `gitlab`, `forgejo`, `gitea`, `bitbucket` or `git`). See [the API](../reference/api.md).
+says each app's `git.host` (`github`, `gitlab`, `forgejo`, `gitea`, `bitbucket` or `git`). `set_preview_settings` turns
+previews of forks and their secrets on or off (`forks`, `fork_secrets`). See [the API](../reference/api.md).
 
 ## Related
 

@@ -55,13 +55,29 @@ public static class PreviewNames
     /// <summary>
     /// What a deploy of it fetches: refs/pull/&lt;n&gt;/head (GitHub's, and Forgejo's and Gitea's too; a GitLab merge request's
     /// refs/merge-requests/&lt;iid&gt;/head, which the target project keeps for one from a fork too), or refs/heads/&lt;branch&gt;.
-    /// Bitbucket keeps no ref for a pull request: its preview fetches its branch, which is in the repo (one from a fork
-    /// never gets a preview).
+    /// Bitbucket keeps no ref for a pull request: its preview fetches its branch, from the repo, or for one from a fork from
+    /// the fork (<see cref="HeadRepoOf"/>).
     /// </summary>
     public static string Ref(PreviewKind kind, string branch, int? pullRequest, Git.GitHost host = Git.GitHost.GitHub) =>
         kind != PreviewKind.PullRequest || host == Git.GitHost.Bitbucket ? $"refs/heads/{branch}"
         : host == Git.GitHost.GitLab ? $"refs/merge-requests/{pullRequest?.ToString(CultureInfo.InvariantCulture)}/head"
         : $"refs/pull/{pullRequest?.ToString(CultureInfo.InvariantCulture)}/head";
+
+    /// <summary>
+    /// The repo a preview's deploys fetch from when it isn't its parent's: a Bitbucket pull request's fork (its
+    /// <see cref="PreviewInfo.HeadRepo"/>, workspace/slug), which alone has its commits. Null for every other preview, and
+    /// for a fork's name that isn't a Bitbucket repository's.
+    /// </summary>
+    public static Git.RepoRef? HeadRepoOf(string parentOwner, PreviewInfo? preview) =>
+        preview?.HeadRepo is { Length: > 0 } fork && Git.RepoRef.HostOf(parentOwner) == Git.GitHost.Bitbucket ? BitbucketFork(fork) : null;
+
+    /// <summary>A Bitbucket fork by its full name (workspace/slug, as Bitbucket's API names it); null for anything else.</summary>
+    public static Git.BitbucketRepoRef? BitbucketFork(string? fullName) =>
+        fullName is { Length: > 0 } name && name.Count(c => c == '/') == 1 && !name.Any(c => char.IsWhiteSpace(c) || c is '?' or '#' or '%' or '\\' or ':' or '@')
+        && !name.Split('/').Any(part => part is "." or "..")
+        && Git.BitbucketRepoRef.TryParse($"{Git.BitbucketRepoRef.WebRoot}/{name}", out var repo, out _) && repo is { TreePath: null }
+            ? repo
+            : null;
 
     /// <summary>
     /// The preview's domain, from its parent's main one: the first label with -pr-&lt;n&gt; or -git-&lt;branch&gt; added, the rest

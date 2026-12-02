@@ -229,7 +229,10 @@ public sealed class GitHubReporter(
         // A repo the host refused rests on its own; other repos' deploys still report. (owner/repo, or group/sub/project.)
         var repo = RepoRef.FullNameOf(app.Owner, app.Repo);
 
-        if (statuses && report.CommitSha is { } sha && (target.StatusesOn ?? await OnAsync(target.StatusesKey, ct)) && !target.State.Paused(GitHubFeature.Statuses, repo, Now()))
+        // A Bitbucket fork's commit is the fork's alone: a status on it would go to a repo Gitberth's sign-in can't write to,
+        // so its preview reports on its pull request only.
+        if (statuses && report.CommitSha is { } sha && preview?.HeadRepo is null && (target.StatusesOn ?? await OnAsync(target.StatusesKey, ct))
+            && !target.State.Paused(GitHubFeature.Statuses, repo, Now()))
         {
             var context = GitHubReports.Context(parentName, app.IsPreview);
             var commitStatus = GitHubReports.Status(status, report.Error, context, address, logUrl, app.IsPreview, report.Skip);

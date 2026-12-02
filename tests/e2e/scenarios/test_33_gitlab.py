@@ -572,7 +572,7 @@ def test_instant_deploys_add_the_project_hook_and_a_push_deploys_at_once(world, 
             assert said == TURNED_ON.format(host), said
             # The tunnel takes /hooks/gitlab too, by the one path rule.
             assert cloudflare.rules_for(host) == webhook_rules(host), cloudflare.ingress()
-            assert (f"Routed https://{host}/hooks/github, /hooks/gitlab, /hooks/gitea/…, /hooks/bitbucket and /hooks/deploy/… to Gitberth, for the Git hosts' "
+            assert (f"Routed https://{host}/hooks/github, /hooks/gitlab, /hooks/gitea/…, /hooks/bitbucket, /hooks/git/… and /hooks/deploy/… to Gitberth, for the Git hosts' "
                     "webhooks and deploy hooks") in notes(settings), notes(settings)
 
             # ---- The keeper adds Gitberth's project hook, with the api token, and records it.

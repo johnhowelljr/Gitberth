@@ -183,6 +183,7 @@ public sealed class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettin
                 limit = p.PreviewLimit,
                 expiry_days = p.PreviewExpiryDays,
                 forks = p.PreviewForks,
+                fork_secrets = p.PreviewForkSecrets,
                 protect = p.ProtectPreviews,
                 databases = p.PreviewDatabases.ToString(),
                 count = id is int pid ? await previews.CountAsync(pid, ct) : 0,

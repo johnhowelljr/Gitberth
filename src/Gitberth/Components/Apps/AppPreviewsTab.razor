@@ -72,7 +72,7 @@ else
                                     }
                                     @if (p.FromFork)
                                     {
-                                        <span class="gb-tag gb-tag--warn" data-tip="app.previews.fork" data-tip-detail="Its code comes from someone else's copy of the repo">Fork</span>
+                                        <span class="gb-tag gb-tag--warn" data-tip="app.previews.fork" data-tip-detail="@(p.HeadRepo is { } fork ? $"Its code comes from {fork}, someone else's copy of the repo" : "Its code comes from someone else's copy of the repo")">Fork</span>
                                     }
                                 </div>
                                 <div class="gb-drow-sub">
@@ -133,7 +133,8 @@ else
                                     <ChildContent>
                                         <MudMenuItem Icon="@Icons.Material.Outlined.RocketLaunch" OnClick="() => RedeployAsync(p)" Disabled="@(busy || p.State == PreviewState.Building)" data-tip="app.previews.redeploy">Redeploy</MudMenuItem>
                                         <MudMenuItem Icon="@Icons.Material.Outlined.LayersClear" OnClick="() => RedeployAsync(p, noCache: true)" Disabled="@(busy || p.State == PreviewState.Building)" data-tip="app.menu.deploy-no-cache">Redeploy without the build cache</MudMenuItem>
-                                        <MudMenuItem Icon="@Icons.Material.Outlined.Upgrade" OnClick="() => PromoteAsync(p)" Disabled="@(busy || !p.CanPromote)" data-tip="app.previews.promote">Promote to production…</MudMenuItem>
+                                        <MudMenuItem Icon="@Icons.Material.Outlined.Upgrade" OnClick="() => PromoteAsync(p)" Disabled="@(busy || !p.CanPromote)" data-tip="app.previews.promote"
+                                                     data-tip-detail="@(p.HeadRepo is { } fork ? $"Its commit is in {fork}, and production builds from its own repo only: merge the pull request instead." : null)">Promote to production…</MudMenuItem>
                                         <MudDivider />
                                         <MudMenuItem Icon="@Icons.Material.Outlined.Delete" IconColor="Color.Error" OnClick="() => RemoveAsync(p)" Disabled="busy" data-tip="app.previews.remove">Remove…</MudMenuItem>
                                     </ChildContent>
@@ -148,7 +149,8 @@ else
             <p class="gb-help">
                 Each preview is an app of its own, built with @View.Summary.Title's settings and its variables for previews (see Environment). Host folders aren't mounted,
                 and host devices and privileged mode aren't passed in, so a preview never writes into production's files or takes its devices.
-                @(parent.PreviewForks ? "A pull request from a fork also runs without added capabilities, security options or GPUs. " : "")@(parent.ProtectPreviews ? "Their domains are behind Cloudflare Access when it's set up in Settings › Domains." : "")
+                @(parent.PreviewForks ? parent.PreviewForkSecrets ? "A pull request from a fork also runs without added capabilities, security options or GPUs. "
+                    : "A pull request from a fork also runs without added capabilities, security options or GPUs, and without the app's secrets. " : "")@(parent.ProtectPreviews ? "Their domains are behind Cloudflare Access when it's set up in Settings › Domains." : "")
             </p>
         </Foot>
     </SectionCard>

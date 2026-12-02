@@ -1106,10 +1106,19 @@ app.settings.previews.forks:
   text: >-
     Previews pull requests from other people's copies of the repository too, and on Forgejo or Gitea any pull request
     that isn't from one of the repository's branches. Their code is built and run on this server, without added
-    capabilities, security options or GPUs. It can read every variable a preview gets, secrets included: the app's own
-    and the shared variables that reach it. Turning it off removes their previews.
+    capabilities, security options or GPUs, and without the app's secrets unless the switch below gives them. Turning it
+    off removes their previews.
   default: "Off"
-  more: guides/previews#pull-requests-and-github
+  more: guides/previews#forks-and-secrets
+
+app.settings.previews.fork-secrets:
+  title: Forks' previews get secrets
+  text: >-
+    A fork's preview gets the app's secret variables too: its own, the shared ones that reach it, and the repository's.
+    Its code can read every one of them, so whoever opens a pull request from a fork can. Off, it gets the plain ones
+    only, and its deploy log names the secrets it wasn't given.
+  default: "Off; on for an app that previewed forks before this switch came"
+  more: guides/previews#forks-and-secrets
 
 app.settings.previews.protect:
   title: Protect previews' domains
@@ -1985,14 +1994,15 @@ app.env.vercel:
   title: Set by Gitberth, like on Vercel
   text: >-
     What Gitberth tells a Git app about where it runs and what was deployed, with Vercel's names, such as `VERCEL_URL`.
-    A variable of the same name on the tab, or in GitHub or GitLab, wins; **Settings › Source** turns them off.
+    A variable of the same name on the tab, or stored with the repository, wins; **Settings › Source** turns them off.
   more: guides/environment-variables#variables-gitberth-sets-like-vercel
 
 app.env.repo:
   title: Variables stored with the repository
   text: >-
-    The repository's Actions variables in GitHub, or the project's CI/CD variables in GitLab. Every app from it gets them
-    at build time and when it runs; a change here is made there at once, and the app gets it with its next deploy.
+    The repository's Actions variables in GitHub, Forgejo or Gitea, the project's CI/CD variables in GitLab, or the
+    repository variables in Bitbucket. Every app from it gets them at build time and when it runs; a change here is made
+    there at once, and the app gets it with its next deploy.
   more: guides/environment-variables#variables-kept-in-github
 
 app.env.repo.save:
@@ -2027,6 +2037,20 @@ app.env.gitlab.not-used:
     Its scope is none of `*`, `production` and `preview/*`, so Gitberth leaves it to GitLab's own pipelines.
   more: guides/gitlab-integration#cicd-variables
 
+app.env.bitbucket.secured:
+  title: Secured
+  text: >-
+    A secured variable in Bitbucket. Bitbucket never gives its value out, to Gitberth or anyone, so no app gets it. Keep
+    the secret on the app's Environment tab instead, marked Secret.
+  more: guides/git-hosts#variables-kept-with-the-repository
+
+app.env.gitea.secrets:
+  title: Actions secrets
+  text: >-
+    The repository's Actions secrets. Forgejo and Gitea never give a secret's value out, to Gitberth or anyone, so no app
+    gets them. Keep each one on the app's Environment tab instead, marked Secret.
+  more: guides/git-hosts#variables-kept-with-the-repository
+
 # ---- Previews ----
 
 app.previews:
@@ -2040,8 +2064,9 @@ app.previews.fork:
   title: Fork
   text: >-
     A pull request from someone else's copy of the repository, previewed because **Also pull requests from forks** is
-    on. Its code runs on this server without added capabilities, security options or GPUs.
-  more: guides/previews#pull-requests-and-github
+    on. Its code runs on this server without added capabilities, security options or GPUs, and without the app's secrets
+    unless the app gives forks' previews them.
+  more: guides/previews#forks-and-secrets
 
 app.previews.expiry:
   title: When it goes
@@ -2092,7 +2117,8 @@ app.previews.promote:
   title: Promote to production
   text: >-
     Builds this preview's commit again with production's variables and runs it as the app itself, on its address. The
-    app stays on that commit until its branch gets a new one or you deploy by hand; the preview keeps running.
+    app stays on that commit until its branch gets a new one or you deploy by hand; the preview keeps running. A
+    Bitbucket fork's commit is in the fork only, so merge its pull request instead.
   more: guides/previews#promote-to-production
 
 app.previews.remove:

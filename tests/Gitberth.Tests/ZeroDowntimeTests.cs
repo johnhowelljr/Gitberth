@@ -1488,6 +1488,71 @@ public sealed partial class ZeroDowntimeTests : IAsyncLifetime
         Assert.Equal(["gb-web", "gb-web-pr-7"], _docker.Containers.Select(c => c.Name).Order(StringComparer.Ordinal));
     }
 
+    // Review 2's third line: a fork's code reads whatever its preview gets, so it gets none of the app's secrets (its own,
+    // shared or the repo's) unless the app gives forks' previews them.
+    [Fact]
+    public async Task A_forks_preview_gets_no_secret_unless_the_app_gives_forks_previews_its_secrets()
+    {
+        const string image = "gitberth/web-pr-9:1";
+        int previewId;
+        await using (var db = _db.CreateDbContext())
+        {
+            var parent = await db.Apps.Include(a => a.EnvVars).SingleAsync(a => a.Id == _appId);
+            parent.PreviewMode = PreviewMode.PullRequests;
+            parent.PreviewForks = true;
+            parent.EnvVars.Add(new EnvVar { Key = "MODE", ProtectedValue = _protector.Protect("demo") });
+            // Secret by its look, and secret by its mark.
+            parent.EnvVars.Add(new EnvVar { Key = "API_TOKEN", ProtectedValue = _protector.Protect("tok-123") });
+            parent.EnvVars.Add(new EnvVar { Key = "SIGNING", ProtectedValue = _protector.Protect("xyz"), IsSecret = true });
+            parent.EnvVars.Add(new EnvVar { Key = "BANNER", ProtectedValue = _protector.Protect("preview"), Scope = EnvScope.Preview });
+            var preview = new AppDefinition { Name = "Web · PR #9", Slug = "web-pr-9", Owner = "acme", Repo = "web", ParentAppId = _appId, AutoDeploy = false, CurrentImage = image, CurrentCommit = "9999999" };
+            preview.Ports.Add(new PortMapping { HostPort = 3003, ContainerPort = 3000, IsWeb = true });
+            db.Apps.Add(preview);
+            await db.SaveChangesAsync();
+            db.Previews.Add(new PreviewInfo
+            {
+                AppId = preview.Id, ParentAppId = _appId, Kind = PreviewKind.PullRequest, Branch = "patch-2", PullRequest = 9, Ref = "refs/pull/9/head", HeadSha = "9999999", FromFork = true,
+            });
+            await db.SaveChangesAsync();
+            previewId = preview.Id;
+        }
+        _docker.Images[image] = "{}";
+
+        async Task<(List<string> Env, string Log)> DeployAsync()
+        {
+            int deploymentId;
+            await using (var db = _db.CreateDbContext())
+            {
+                var deployment = new Deployment { AppId = previewId, Trigger = DeployTrigger.ConfigChange, ImageTag = image, CommitSha = "9999999" };
+                db.Deployments.Add(deployment);
+                await db.SaveChangesAsync();
+                deploymentId = deployment.Id;
+            }
+            await _pipeline.RunAsync(new DeployRequest(previewId, deploymentId, Build: false, Image: image), CancellationToken.None);
+            await using (var db = _db.CreateDbContext())
+            {
+                var done = await db.Deployments.SingleAsync(d => d.Id == deploymentId);
+                Assert.True(done.Status == DeployStatus.Succeeded, done.Error);
+            }
+            return ([.. _docker.Containers.Single(c => c.Name == "gb-web-pr-9").Env], File.ReadAllText(DeployPaths.LogFile(_options, deploymentId)));
+        }
+
+        // Not given (how an app that didn't preview forks before starts): the fork's code gets the plain ones only, its log says which not.
+        var (env, log) = await DeployAsync();
+        Assert.Contains("MODE=demo", env);
+        Assert.Contains("BANNER=preview", env);
+        Assert.DoesNotContain(env, e => e.StartsWith("API_TOKEN=", StringComparison.Ordinal) || e.StartsWith("SIGNING=", StringComparison.Ordinal));
+        Assert.Contains("Not given these secrets, because the pull request comes from a fork: API_TOKEN, SIGNING. To give them, turn on Forks' previews get secrets in the app's Previews settings.", log);
+
+        // Given: they're there, as before this switch.
+        await using (var db = _db.CreateDbContext())
+            await db.Apps.Where(a => a.Id == _appId).ExecuteUpdateAsync(s => s.SetProperty(a => a.PreviewForkSecrets, true));
+        (env, log) = await DeployAsync();
+        Assert.Contains("API_TOKEN=tok-123", env);
+        Assert.Contains("SIGNING=xyz", env);
+        Assert.DoesNotContain("Not given", log);
+    }
+
     [Fact]
     public async Task A_preview_never_gets_productions_database_unless_it_has_a_value_for_previews()
     {

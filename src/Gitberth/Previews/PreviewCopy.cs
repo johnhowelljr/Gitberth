@@ -183,6 +183,18 @@ public static class PreviewCopy
         return lines;
     }
 
+    /// <summary>
+    /// Whether a preview's deploy leaves the app's secrets out: a pull request from a fork, while the app doesn't give forks'
+    /// previews its secrets (<see cref="AppDefinition.PreviewForkSecrets"/>). Its own secret values, the shared ones and the
+    /// repo's secret ones are left out then, by name.
+    /// </summary>
+    public static bool WithoutSecrets(AppDefinition? parent, PreviewInfo? preview) => preview is { FromFork: true } && parent is { PreviewForkSecrets: false };
+
+    /// <summary>What a fork's preview's deploy log says of the secrets it wasn't given; null when none was left out.</summary>
+    public static string? SecretsLeftOut(IReadOnlyCollection<string> names) => names.Count == 0 ? null
+        : $"Not given {(names.Count == 1 ? "this secret" : "these secrets")}, because the pull request comes from a fork: {string.Join(", ", names)}. "
+          + $"To give {(names.Count == 1 ? "it" : "them")}, turn on Forks' previews get secrets in the app's Previews settings.";
+
     // no-new-privileges, as Docker takes it (alone, or :true / =true): it only takes rights away, so a fork keeps it.
     private static bool NoNewPrivileges(string option) =>
         option.Trim().ToLowerInvariant() is "no-new-privileges" or "no-new-privileges:true" or "no-new-privileges=true";

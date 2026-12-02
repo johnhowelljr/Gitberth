@@ -7,10 +7,12 @@ namespace Gitberth.Previews;
 /// <summary>An open pull request, as GitHub lists it, or a GitLab merge request (its iid as the number).</summary>
 /// <param name="HeadRef">The branch it comes from (in the fork, for one from a fork).</param>
 /// <param name="FromFork">Its branch is in another repo (another project, on GitLab): someone else's code.</param>
-public sealed record PullRequestInfo(int Number, string Title, string HeadRef, string HeadSha, bool FromFork, string? Url = null);
+/// <param name="HeadRepo">A Bitbucket pull request from a fork: the fork (workspace/slug), which alone has its commits.</param>
+public sealed record PullRequestInfo(int Number, string Title, string HeadRef, string HeadSha, bool FromFork, string? Url = null, string? HeadRepo = null);
 
 /// <summary>Something that should get a preview: a branch, or a pull request.</summary>
-public sealed record PreviewTarget(PreviewKind Kind, string Branch, int? PullRequest, string? Title, string HeadSha, bool FromFork)
+/// <param name="HeadRepo">A Bitbucket pull request's fork, which its deploys fetch from.</param>
+public sealed record PreviewTarget(PreviewKind Kind, string Branch, int? PullRequest, string? Title, string HeadSha, bool FromFork, string? HeadRepo = null)
 {
     /// <summary>What its deploys fetch from a GitHub repo; <see cref="PreviewNames.Ref"/> gives a GitLab project's.</summary>
     public string Ref => PreviewNames.Ref(Kind, Branch, PullRequest);
@@ -26,9 +28,13 @@ public sealed record ExistingPreview(int AppId, PreviewKind Kind, string Branch,
     public string Label => PreviewNames.Label(Kind, Branch, PullRequest, Host);
 }
 
-/// <summary>A preview's newest commit (and its pull request's title) changed.</summary>
+/// <summary>A preview's newest commit (and its pull request's title) changed, or it's known to be a fork's now.</summary>
 /// <param name="NewCommit">The commit moved: the preview's expiry starts again.</param>
-public sealed record PreviewUpdate(int AppId, string HeadSha, string? Title, bool NewCommit);
+/// <param name="BecameFork">
+/// Its host says now that the pull request is someone else's code (one made before Gitberth knew a Forgejo or Gitea AGit
+/// pull request for one): it's a fork's from now on, and never goes back.
+/// </param>
+public sealed record PreviewUpdate(int AppId, string HeadSha, string? Title, bool NewCommit, bool BecameFork = false);
 
 /// <summary>A preview to remove, and why, as its parent's Activity says it.</summary>
 /// <param name="Remember">
@@ -98,9 +104,10 @@ public static class PreviewPlanner
         }
 
         var heads = pullHeads.GroupBy(p => p.Number).ToDictionary(g => g.Key, g => g.Last().Sha);
-        // The open pull requests, each at its newest head.
+        // The open pull requests, each at its newest head. One whose head couldn't be read (a Bitbucket fork Gitberth can't
+        // read) gets no preview, and one it has is left as it is.
         var open = pulls?.Select(p => heads.TryGetValue(p.Number, out var sha) ? p with { HeadSha = sha } : p).ToList();
-        var eligible = open?.Where(p => !p.FromFork || parent.Forks).ToList();
+        var eligible = open?.Where(p => (!p.FromFork || parent.Forks) && p.HeadSha.Length > 0).ToList();
         // A branch a pull request of this repo previews has no preview of its own.
         var previewedByPull = (eligible?.Where(p => !p.FromFork).Select(p => p.HeadRef)
                 ?? existing.Where(p => p.Kind == PreviewKind.PullRequest && !p.FromFork).Select(p => p.Branch))
@@ -124,12 +131,16 @@ public static class PreviewPlanner
             var pull = open.FirstOrDefault(o => o.Number == p.PullRequest);
             if (pull is null) Remove(p, ClosedReason);
             else if (pull.FromFork && !parent.Forks) Remove(p, ForksOffReason);
-            else if (pull.HeadSha != p.HeadSha || pull.Title != p.Title) update.Add(new PreviewUpdate(p.AppId, pull.HeadSha, pull.Title, pull.HeadSha != p.HeadSha));
+            // Its head couldn't be read this time: it stays as it is.
+            else if (pull.HeadSha.Length == 0) continue;
+            // A preview whose row says it's the repo's own while its host says it's a fork's now is put right: a fork's from now on.
+            else if (pull.HeadSha != p.HeadSha || pull.Title != p.Title || pull.FromFork && !p.FromFork)
+                update.Add(new PreviewUpdate(p.AppId, pull.HeadSha, pull.Title, pull.HeadSha != p.HeadSha, BecameFork: pull.FromFork && !p.FromFork));
         }
         foreach (var pull in eligible ?? [])
         {
             if (existing.Any(p => p.Kind == PreviewKind.PullRequest && p.PullRequest == pull.Number)) continue;
-            var target = new PreviewTarget(PreviewKind.PullRequest, pull.HeadRef, pull.Number, pull.Title, pull.HeadSha, pull.FromFork);
+            var target = new PreviewTarget(PreviewKind.PullRequest, pull.HeadRef, pull.Number, pull.Title, pull.HeadSha, pull.FromFork, pull.FromFork ? pull.HeadRepo : null);
             if (skips.TryGetValue(target.SkipKey, out var skipped) && skipped == pull.HeadSha) continue;
             create.Add(target);
         }

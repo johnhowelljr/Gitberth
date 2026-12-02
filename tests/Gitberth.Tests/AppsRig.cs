@@ -73,7 +73,7 @@ internal sealed class AppsRig : IDisposable
             kanban.Ports.Add(new PortMapping { ContainerPort = 3000, HostPort = 3001, IsWeb = true });
             db.Apps.AddRange(orb, kanban);
             db.SaveChanges();
-            (ObsId, KanbanId) = (orb.Id, kanban.Id);
+            (OrbId, KanbanId) = (orb.Id, kanban.Id);
         }
         Protector = new SecretProtector(new EphemeralDataProtectionProvider());
         Settings = new SettingsService(Db, Protector);
@@ -121,7 +121,7 @@ internal sealed class AppsRig : IDisposable
         Containers = containers = new ContainerService(Cli, Apps, Actions, Titles, Stats, Options, Db, ContainerLocks, changer: null, Network);
     }
 
-    public int ObsId { get; }
+    public int OrbId { get; }
     public int KanbanId { get; }
     /// <summary>The previews' gate AppActions holds while deleting an app's previews; a PreviewService here shares it.</summary>
     public Gitberth.Previews.PreviewGate PreviewGate { get; } = new();

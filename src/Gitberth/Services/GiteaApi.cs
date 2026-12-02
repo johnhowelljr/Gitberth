@@ -266,6 +266,98 @@ public sealed class GiteaApi(IHttpClientFactory httpFactory, GitHostStore hosts)
         await EnsureWriteAsync(response, conn, GitHubFeature.Webhooks, $"remove a second copy of its webhook from {repo.FullName}", ct);
     }
 
+    // ---- The repo's Actions variables, and its secrets' names ----
+
+    /// <summary>The most variables read from one repo (Forgejo and Gitea hold far fewer in practice).</summary>
+    internal const int MaxVariables = 200;
+
+    /// <summary>
+    /// The repo's Actions variables, with their values. Forgejo lists them without their values, so each one listed without
+    /// a value is read on its own: neither Forgejo nor Gitea keeps a variable without one. Only the repo's owner may read them.
+    /// </summary>
+    /// <exception cref="GiteaApiException">The instance couldn't be reached, or said no.</exception>
+    public async Task<List<RepoVariable>> ListVariablesAsync(Connection conn, GiteaRepoRef repo, CancellationToken ct = default)
+    {
+        var doing = $"read {repo.FullName}'s Actions variables";
+        var listed = new List<(string Name, string Data)>();
+        await foreach (var v in ListAsync(conn, $"repos/{Escape(repo)}/actions/variables", doing, ct, maxPages: MaxVariables / 50))
+            if (Str(v, "name") is { Length: > 0 } name) listed.Add((name, Str(v, "data") ?? ""));
+        var all = new List<RepoVariable>();
+        foreach (var (name, data) in listed)
+        {
+            var value = data;
+            if (value.Length == 0)
+            {
+                using var response = await SendAsync(conn, HttpMethod.Get, $"repos/{Escape(repo)}/actions/variables/{Uri.EscapeDataString(name)}", null, ct);
+                // Deleted since it was listed.
+                if (response.StatusCode == HttpStatusCode.NotFound) continue;
+                await EnsureReadAsync(response, conn, doing, ct);
+                value = ReadString(await response.Content.ReadAsStringAsync(ct), "data") ?? "";
+            }
+            all.Add(new RepoVariable(name, value));
+        }
+        return all;
+    }
+
+    /// <summary>The names of the repo's Actions secrets: no one can read their values, Gitberth included. Empty when the instance can't say.</summary>
+    public async Task<List<string>> ListSecretNamesAsync(Connection conn, GiteaRepoRef repo, CancellationToken ct = default)
+    {
+        var names = new List<string>();
+        try
+        {
+            await foreach (var s in ListAsync(conn, $"repos/{Escape(repo)}/actions/secrets", $"list {repo.FullName}'s Actions secrets", ct, maxPages: 2))
+                if (Str(s, "name") is { Length: > 0 } name) names.Add(name);
+        }
+        catch (GiteaApiException)
+        {
+            // An older instance, or a token that can't see them: nothing to say about them then.
+        }
+        return names;
+    }
+
+    /// <summary>
+    /// Saves an Actions variable: changes the one of that name, or makes it. Forgejo and Gitea keep the name in capitals, and
+    /// refuse an empty value.
+    /// </summary>
+    /// <exception cref="GiteaApiException">The instance refused it, or couldn't be reached.</exception>
+    public async Task SetVariableAsync(Connection conn, GiteaRepoRef repo, string name, string value, CancellationToken ct = default)
+    {
+        var doing = $"save the variable {name} to {repo.FullName}";
+        var path = $"repos/{Escape(repo)}/actions/variables/{Uri.EscapeDataString(name)}";
+        using (var changed = await SendAsync(conn, HttpMethod.Put, path, new Dictionary<string, object> { ["name"] = name, ["value"] = value }, ct))
+        {
+            if (changed.IsSuccessStatusCode) return;
+            if (changed.StatusCode != HttpStatusCode.NotFound) throw await VariableWriteAsync(changed, conn, doing, ct);
+        }
+        using var made = await SendAsync(conn, HttpMethod.Post, path, new Dictionary<string, object> { ["value"] = value }, ct);
+        if (!made.IsSuccessStatusCode) throw await VariableWriteAsync(made, conn, doing, ct);
+    }
+
+    /// <summary>Deletes an Actions variable; one that's gone already counts as deleted.</summary>
+    /// <exception cref="GiteaApiException">The instance refused it, or couldn't be reached.</exception>
+    public async Task DeleteVariableAsync(Connection conn, GiteaRepoRef repo, string name, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(conn, HttpMethod.Delete, $"repos/{Escape(repo)}/actions/variables/{Uri.EscapeDataString(name)}", null, ct);
+        if (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotFound) return;
+        throw await VariableWriteAsync(response, conn, $"delete the variable {name} from {repo.FullName}", ct);
+    }
+
+    private static async Task<GiteaApiException> VariableWriteAsync(HttpResponseMessage response, Connection conn, string doing, CancellationToken ct)
+    {
+        var status = response.StatusCode;
+        var said = await ErrorTextAsync(response, ct);
+        return new GiteaApiException(status switch
+        {
+            HttpStatusCode.Unauthorized => $"{conn.Name} says the token is invalid, or it was deleted. Update it in Settings › Git hosts.",
+            // Forgejo and Gitea let only a repo's owner (a user, or an organization's owners) at its variables.
+            HttpStatusCode.Forbidden when OwnerOnly(said) => OwnerOnlyText(conn, doing),
+            HttpStatusCode.Forbidden => $"The token for {conn.Name} isn't allowed to {doing}: it needs the write:repository scope.",
+            HttpStatusCode.UnprocessableEntity or HttpStatusCode.BadRequest => $"{conn.Name} didn't {doing}: {said}.",
+            HttpStatusCode.NotFound => $"{conn.Name} couldn't {doing}: the repository isn't there, or the token's user can't see it.",
+            _ => $"{conn.Name} didn't {doing}: {said} (HTTP {(int)status}).",
+        }, status);
+    }
+
     /// <summary>What a token needs for a feature, as the messages say it.</summary>
     public static string NeedFor(GitHubFeature feature) => feature switch
     {
@@ -330,13 +422,21 @@ public sealed class GiteaApi(IHttpClientFactory httpFactory, GitHostStore hosts)
         }
     }
 
+    /// <summary>A 403's words that say only the repo's owner may (Forgejo's and Gitea's "user should be the owner of the repo").</summary>
+    internal static bool OwnerOnly(string said) => said.Contains("owner", StringComparison.OrdinalIgnoreCase);
+
+    internal static string OwnerOnlyText(Connection conn, string doing) =>
+        $"{conn.Name} lets only the repository's owner {doing}, and the token's user isn't its owner. Save the owner's token in Settings › Git hosts.";
+
     private static async Task EnsureReadAsync(HttpResponseMessage response, Connection conn, string doing, CancellationToken ct)
     {
         if (response.IsSuccessStatusCode) return;
         var status = response.StatusCode;
+        var said = status == HttpStatusCode.Forbidden ? await ErrorTextAsync(response, ct) : "";
         var message = status switch
         {
             HttpStatusCode.Unauthorized => $"{conn.Name} says the token is invalid, or it was deleted. Update it in Settings › Git hosts.",
+            HttpStatusCode.Forbidden when OwnerOnly(said) => OwnerOnlyText(conn, doing),
             HttpStatusCode.Forbidden => $"The token isn't allowed to {doing} on {conn.Name}: it needs the read:repository scope.",
             HttpStatusCode.NotFound => conn.HasToken
                 ? $"{conn.Name} can't {doing}: the repository isn't there, or the token's user can't see it."

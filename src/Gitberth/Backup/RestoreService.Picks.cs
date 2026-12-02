@@ -1287,6 +1287,9 @@ public sealed partial class RestoreService
         row.PreviewLimit = app.PreviewLimit;
         row.PreviewExpiryDays = app.PreviewExpiryDays;
         row.PreviewForks = app.PreviewForks;
+        // A backup from before 1.12 gets it as the migration sets it (its database is migrated before it's read): on where
+        // forks were previewed.
+        row.PreviewForkSecrets = app.PreviewForkSecrets;
         row.ProtectPreviews = app.ProtectPreviews;
         row.WatchPaths = app.WatchPaths;
         row.IgnoredPaths = app.IgnoredPaths;

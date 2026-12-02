@@ -128,11 +128,12 @@ factor = 0.75
 # UDP and TCP and to an HTTP listener (both in the runner), and old lines trimmed on Save. Estimates: two nginx builds;
 # Loki's and busybox's images once per rig volume.
 "49" = { file = "test_49_logs.py", minutes = 5, test_minutes = 4 }
-# Any Git host (builder A, A1): a real Forgejo in the rig (codeberg.org's image, pulled once per rig volume), the
-# Bitbucket stand-in and a plain Git server (bb.py); three apps, a push to each, a Forgejo pull request's preview.
-# test_minutes measured on the first rig (2026-11-28, its 3 tests in 98 s, Forgejo's image already pulled); minutes is
-# the estimate for production timings (seven deploys' 15 s stay-up checks).
-"47" = { file = "test_47_git_hosts.py", minutes = 4, test_minutes = 1.7 }
+# Any Git host (builder A, A1; the leftovers, lo-G): a real Forgejo in the rig (codeberg.org's image, pulled once per rig
+# volume), the Bitbucket stand-in and a plain Git server (bb.py), and a Git server over ssh (sshd and git on the rig's
+# python:3.12-alpine, Alpine's packages fetched at its start); four apps, a push to each, the repos' variables, a Forgejo
+# pull request's preview, a Bitbucket fork's, the ssh server's own webhook and a changed host key. test_minutes is an
+# estimate until a run measures it (A1's 3 tests took 98 s); minutes adds production's stay-up checks.
+"47" = { file = "test_47_git_hosts.py", minutes = 8, test_minutes = 5 }
 # vercel.json's routing and www redirects (A5): a static site's rules over its LAN port, the test app's through
 # gitberth-edge on its domain (through the fake cloudflared, and a Host header straight to the edge), and the apex's www
 # redirect on and off, then the edge removed. test_minutes measured on the first rig (2026-11-29, its 9 tests in 43 s,
@@ -309,6 +310,7 @@ groups = ["00", "@wide"]
 refine = [
     { match = 'expires_on', groups = ["00", "37"] },   # a Cloudflare token's end date (standin.py's helpers)
     { match = '[Dd]ocker ?[Hh]ub|dockerhub|registry\.e2e', groups = ["@t00-dockerhub", "39"] },   # the Docker Hub stand-in's client
+    { match = 'fork_secrets|previews get secrets', groups = ["03", "47"] },   # [lo-G] set_previews' Forks' previews get secrets
 ]
 
 [[rule]]
@@ -562,6 +564,9 @@ refine = [
     { match = 'Report', groups = ["12", "13", "22"] },
     { match = 'Audit|RequestedBy', groups = ["24", "29"] },
     { match = 'Prune', groups = ["05", "20"] },
+    # [lo-G] a fork's preview without the app's secrets, a Bitbucket fork's code fetched from the fork, any host's variables.
+    { match = 'withheld|forkWithoutSecrets|SecretsLeftOut|WithoutSecrets|HeadRepoOf|From: Previews|fetch\.From', groups = ["03", "47"] },
+    { match = 'RepoVariables\.Words|varsHost', groups = ["09", "47"] },
     { match = 'CommitOfBranch|OwnBranchRef|FetchSource|CommitInfo', groups = ["11", "20", "29"] },
     { match = 'Network', groups = ["06", "24", "28"] },
     { match = 'SaveOutcome|SetStatus|Cancel', groups = ["12", "20"] },
@@ -641,23 +646,31 @@ groups = ["27"]
 [[rule]]
 globs = ["src/Gitberth/Previews/PreviewCopy.cs"]
 groups = ["03", "06", "09", "19"]
+refine = [
+    { match = 'WithoutSecrets|SecretsLeftOut|ForkSecrets', groups = ["03", "47"] },   # [lo-G] a fork's preview gets no secrets unless given
+]
 
 [[rule]]
 globs = ["src/Gitberth/Previews/PreviewNames.cs"]
 groups = ["01", "02", "05", "06", "16"]
 refine = [
     { match = '[Gg]it[Ll]ab|GitHost|merge-requests|MR !', groups = ["01", "02", "05", "06", "16", "@t33-mr", "@t33-fork"] },
+    { match = 'HeadRepo|BitbucketFork', groups = ["47"] },   # [lo-G] a Bitbucket fork's pull request, fetched from the fork
 ]
 
 [[rule]]
 globs = ["src/Gitberth/Components/Apps/PreviewSettingsSection.razor"]
 groups = ["01", "03", "04", "05", "16"]
+refine = [
+    { match = 'forkSecrets|ForkSecrets|fork-secrets|RepoVariables', groups = ["03", "47"] },   # [lo-G] Forks' previews get secrets
+]
 
 [[rule]]
 globs = ["src/Gitberth/Components/Apps/AppPreviewsTab.razor"]
 groups = ["01", "02", "04", "05", "11"]
 refine = [
     { match = '[Gg]it[Ll]ab|[Mm]erge request', groups = ["01", "02", "@t33-mr"] },
+    { match = 'HeadRepo|ForkSecrets', groups = ["47"] },   # [lo-G] the Fork tag names a Bitbucket fork; no promote for one
 ]
 
 [[rule]]
@@ -694,6 +707,8 @@ globs = ["src/Gitberth/Services/RepoVariables.cs", "src/Gitberth/Components/Shar
 groups = ["09", "24"]
 refine = [
     { match = '[Gg]it[Ll]ab|[Ss]cope|Masked|Protected|IsFile', groups = ["09", "24", "@t33-variables", "@t33-mr"] },
+    # [lo-G] Forgejo's and Gitea's Actions variables, Bitbucket's repository variables, what no one can read.
+    { match = 'Gitea|Bitbucket|Forgejo|Secured|SecretNames|Words|GitHostWords|Unreadable', groups = ["47"] },
 ]
 
 [[rule]]
@@ -701,6 +716,7 @@ globs = ["src/Gitberth/Services/GitHubApi.cs"]
 groups = ["09", "15", "20", "24"]
 refine = [
     { match = '[Gg]it[Ll]ab|HostApi|Scope|Masked|Protected|IsFile', groups = ["09", "15", "20", "24", "@t33-variables"] },
+    { match = 'Secured|Forgejo|Bitbucket', groups = ["47"] },   # [lo-G] a Bitbucket secured variable
 ]
 
 # --- Any Git host (scenario 47, builder A): Forgejo's and Gitea's API, Bitbucket's, Settings › Git hosts and their webhooks
@@ -816,6 +832,8 @@ refine = [
     { match = '[Gg]it[Ll]ab|RepoUrls', groups = ["29", "@t33-api"] },   # create_app from a GitLab project
     { match = 'update_app_settings|image =|\bimage\b', groups = ["29", "32", "39"] },   # update_app_settings' image (an app from an image)
     { match = 'shared_variable|[Ss]hared', groups = ["@none"] },   # [B6] list/set_shared_variable: unit-tested (AgentToolTests)
+    { match = 'fork_secrets|ForkSecrets', groups = ["@none"] },   # [lo-G] set_preview_settings' fork_secrets: unit-tested (AgentToolTests)
+    { match = 'Secured', groups = ["29"] },   # [lo-G] create_app's suggestions leave a Bitbucket secured variable to the app
 ]
 
 [[rule]]
@@ -877,6 +895,7 @@ refine = [
     { match = '[Rr]ailpack', groups = ["20", "38"] },   # Railpack's card, its plan and its switch
     # Any Git host's URL, its mark, its sign-in banner and Browse (builder A).
     { match = 'GitHost|Gitea|Bitbucket|Browse|SignInHint|Typed', groups = ["20", "47"] },
+    { match = 'Secured|RepoVariableNames|RepoVariables\.Words', groups = ["20", "47"] },   # [lo-G] the repo's variables on any host
 ]
 
 [[rule]]
@@ -1155,6 +1174,7 @@ groups = ["09", "10", "@t24-audit", "@t12-recreate"]
 refine = [
     { match = '[Dd]atabase', groups = ["27"] },
     { match = 'GitHub|RepoVariables', groups = ["09", "@t24-audit"] },
+    { match = 'GitHostWords', groups = ["09", "47"] },   # [lo-G] "or in Forgejo", any host's name
     { match = 'APP_URL|[Aa]ddress', groups = ["30"] },
     { match = '[Gg]it[Ll]ab', groups = ["@t33-variables"] },
     { match = '[Rr]ailpack|RAILPACK', groups = ["38"] },   # RAILPACK_ variables, always build-time
@@ -1378,6 +1398,8 @@ refine = [
     { match = '[Pp]ull', groups = ["02"] },
     { match = '[Gg]it[Ll]ab|GitHost|[Mm]erge request', groups = ["@t33-mr", "@t33-fork"] },   # merge requests' previews
     { match = 'Gitea|Bitbucket|GitHostWords|PlainGit', groups = ["02", "47"] },   # Forgejo's, Gitea's and Bitbucket's pull requests (builder A)
+    # [lo-G] a Bitbucket fork's pull request, a preview put right as a fork's, forks' previews and the app's secrets.
+    { match = 'HeadRepo|BecameFork|ForkSecrets|ApplyToForks|BitbucketPulls|_forkProblems', groups = ["03", "47"] },
 ]
 
 [[rule]]

@@ -18,19 +18,39 @@ public sealed record RepoVariablesResult(IReadOnlyList<RepoVariable> Variables, 
 
     /// <summary>What production gets: <see cref="Variables"/>, or for a GitLab preview's deploy the project's variables for production.</summary>
     public IReadOnlyList<RepoVariable> ForProduction => All is null ? Variables : RepoVariables.Scoped(All, preview: false).Used;
+
+    /// <summary>A Forgejo or Gitea repo's Actions secrets, by name: no one can read their values, Gitberth included, so no app gets them.</summary>
+    public IReadOnlyList<string> SecretNames { get; init; } = [];
 }
 
 /// <summary>
-/// The environment variables stored with each repo on its host: a GitHub repo's Actions variables, or a GitLab project's
-/// CI/CD variables. Every app from the repo gets them, at build time and when it runs; an app's own values set in Gitberth
-/// win. A GitLab variable applies by its environment scope: * to every deploy, production to the app's own, preview/* to
-/// its previews (one for a scope wins over the * one of the same name); a protected one only ever reaches production,
-/// a masked one is secret, and a file one isn't passed. Any other scope is left to GitLab's own pipelines.
+/// The environment variables stored with each repo on its host: a GitHub repo's Actions variables, a GitLab project's CI/CD
+/// variables, a Forgejo or Gitea repo's Actions variables, or a Bitbucket repo's repository variables. Every app from the
+/// repo gets them, at build time and when it runs; an app's own values set in Gitberth win. A GitLab variable applies by its
+/// environment scope: * to every deploy, production to the app's own, preview/* to its previews (one for a scope wins over
+/// the * one of the same name); a protected one only ever reaches production, a masked one is secret, and a file one isn't
+/// passed. Any other scope is left to GitLab's own pipelines. What no one can read isn't passed, and a deploy's log says
+/// so: a Forgejo or Gitea repo's Actions secrets, a Bitbucket repo's secured variables.
 /// </summary>
 /// <param name="audit">Where a variable saved to or deleted from GitHub through Gitberth is recorded, with who did it; none in older tests.</param>
 /// <param name="gitLab">GitLab's API, for a GitLab project's variables; without it (in older tests) they can't be read.</param>
-public sealed partial class RepoVariables(GitHubApi github, SettingsService settings, Audit.AuditLog? audit = null, GitLabApi? gitLab = null)
+/// <param name="gitea">Forgejo's and Gitea's API, for their repos' Actions variables; without it (in older tests) they can't be read.</param>
+/// <param name="bitbucket">Bitbucket's API, for its repos' repository variables; without it (in older tests) they can't be read.</param>
+public sealed partial class RepoVariables(GitHubApi github, SettingsService settings, Audit.AuditLog? audit = null, GitLabApi? gitLab = null,
+    GiteaApi? gitea = null, BitbucketApi? bitbucket = null)
 {
+    /// <summary>
+    /// Where a repo's variables are kept, as a deploy's log says it ("the repo's GitHub variables", "the project's GitLab
+    /// CI/CD variables", "the repo's Forgejo Actions variables", "the repo's Bitbucket repository variables"), and the host's name.
+    /// </summary>
+    public static (string Phrase, string Host) Words(string? owner) => RepoRef.HostOf(owner) switch
+    {
+        GitHost.GitLab => ("the project's GitLab CI/CD variables", "GitLab"),
+        GitHost.Gitea => ($"the repo's {GitHostWords.NameOf(owner)} Actions variables", GitHostWords.NameOf(owner)),
+        GitHost.Bitbucket => ("the repo's Bitbucket repository variables", "Bitbucket"),
+        _ => ("the repo's GitHub variables", "GitHub"),
+    };
+
     /// <summary>The environment scopes a GitLab variable is used under: every deploy, production, previews.</summary>
     public const string AllScope = "*";
     public const string ProductionScope = "production";
@@ -78,12 +98,31 @@ public sealed partial class RepoVariables(GitHubApi github, SettingsService sett
         catch (JsonException) { return null; }
     }
 
-    // A GitHub repo's variables are every deploy's. A GitLab project's are this deploy's environment's.
+    // A GitHub, Forgejo, Gitea or Bitbucket repo's variables are every deploy's. A GitLab project's are this deploy's
+    // environment's. What no one can read is said, never passed.
     private static RepoVariablesResult ForEnvironment(string owner, RepoVariablesResult read, bool preview)
     {
-        if (!RepoRef.IsGitLab(owner)) return read;
-        var (used, notes) = Scoped(read.Variables, preview);
-        return read with { Variables = used, Notes = notes, All = read.Variables };
+        if (RepoRef.IsGitLab(owner))
+        {
+            var (used, notes) = Scoped(read.Variables, preview);
+            return read with { Variables = used, Notes = notes, All = read.Variables };
+        }
+        return read with { Notes = [.. read.Notes, .. Unreadable(owner, read)] };
+    }
+
+    /// <summary>
+    /// What a deploy's log says of the repo's variables no app can get: a Bitbucket repo's secured ones, a Forgejo or Gitea
+    /// repo's Actions secrets. Neither host gives their values out, to Gitberth or anyone.
+    /// </summary>
+    internal static List<string> Unreadable(string owner, RepoVariablesResult read)
+    {
+        var notes = new List<string>();
+        var host = GitHostWords.NameOf(owner);
+        if (read.Variables.Where(v => v.Secured).Select(v => v.Name).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } secured)
+            notes.Add($"Not used from {host}: {string.Join(", ", secured)}, secured there. {host} never gives a secured value out, so set {(secured.Count == 1 ? "it" : "them")} on the app's Environment tab, marked Secret.");
+        if (read.SecretNames.Order(StringComparer.Ordinal).ToList() is { Count: > 0 } secrets)
+            notes.Add($"Not used from {host}: the Actions {(secrets.Count == 1 ? "secret" : "secrets")} {string.Join(", ", secrets)}. {host} never gives a secret's value out, so set {(secrets.Count == 1 ? "it" : "them")} on the app's Environment tab, marked Secret.");
+        return notes;
     }
 
     /// <summary>
@@ -122,9 +161,17 @@ public sealed partial class RepoVariables(GitHubApi github, SettingsService sett
 
     private async Task<RepoVariablesResult> ReadAsync(string owner, string repo, CancellationToken ct)
     {
-        // Forgejo, Gitea, Bitbucket and plain Git: Gitberth reads no variables from them (the app's own are its variables).
+        // A plain Git server has no variables (the app's own are its variables).
         if (!RepoRef.HasRepoVariables(owner)) return new RepoVariablesResult([], null);
-        if (RepoRef.Of(owner, repo) is GitLabRepoRef project) return await ReadGitLabAsync(project, ct);
+        switch (RepoRef.Of(owner, repo))
+        {
+            case GitLabRepoRef project:
+                return await ReadGitLabAsync(project, ct);
+            case GiteaRepoRef giteaRepo:
+                return await ReadGiteaAsync(giteaRepo, ct);
+            case BitbucketRepoRef bitbucketRepo:
+                return await ReadBitbucketAsync(bitbucketRepo, ct);
+        }
         if (await settings.GetSecretAsync(SettingKeys.GitHubToken, ct) is not { } token)
             return new RepoVariablesResult([], "No GitHub token is saved, so the repo's GitHub variables can't be read. Add one in Settings.");
         try
@@ -149,6 +196,42 @@ public sealed partial class RepoVariables(GitHubApi github, SettingsService sett
                 .Select(v => new RepoVariable(v.Key, v.Value, v.Scope, v.Masked, v.Protected, v.Type == "file")).ToList(), null);
         }
         catch (GitLabApiException ex)
+        {
+            return new RepoVariablesResult([], ex.Message);
+        }
+    }
+
+    // A Forgejo or Gitea repo's Actions variables, with its instance's token (only the repo's owner may read them), and its
+    // secrets' names, whose values no one can read.
+    private async Task<RepoVariablesResult> ReadGiteaAsync(GiteaRepoRef repo, CancellationToken ct)
+    {
+        if (gitea is null) return new RepoVariablesResult([], $"{repo.HostName} isn't set up in this Gitberth.");
+        var conn = await gitea.ConnectionAsync(repo, ct);
+        if (!conn.HasToken)
+            return new RepoVariablesResult([], $"No token is saved for {conn.Name}, so the repo's Actions variables can't be read. Add one in Settings › Git hosts.");
+        try
+        {
+            var variables = await gitea.ListVariablesAsync(conn, repo, ct);
+            return new RepoVariablesResult(variables, null) { SecretNames = await gitea.ListSecretNamesAsync(conn, repo, ct) };
+        }
+        catch (GiteaApiException ex)
+        {
+            return new RepoVariablesResult([], ex.Message);
+        }
+    }
+
+    // A Bitbucket repo's repository variables, with Bitbucket's sign-in; a secured one comes without its value.
+    private async Task<RepoVariablesResult> ReadBitbucketAsync(BitbucketRepoRef repo, CancellationToken ct)
+    {
+        if (bitbucket is null) return new RepoVariablesResult([], "Bitbucket isn't set up in this Gitberth.");
+        var conn = await bitbucket.ConnectionAsync(ct);
+        if (!conn.HasToken)
+            return new RepoVariablesResult([], "Bitbucket isn't signed in, so the repo's repository variables can't be read. Add Bitbucket in Settings › Git hosts.");
+        try
+        {
+            return new RepoVariablesResult(await bitbucket.ListVariablesAsync(conn, repo, ct), null);
+        }
+        catch (BitbucketApiException ex)
         {
             return new RepoVariablesResult([], ex.Message);
         }
@@ -204,6 +287,40 @@ public sealed partial class RepoVariables(GitHubApi github, SettingsService sett
             Record("app.env.gitlab.set", owner, repo, key, app, previous, value, error: null, where);
             return;
         }
+        if (RepoRef.Of(owner, repo) is GiteaRepoRef giteaRepo)
+        {
+            // Forgejo and Gitea keep a variable's name in capitals: saved as they'll list it.
+            key = key.ToUpperInvariant();
+            try
+            {
+                if (GiteaProblem(key) is { } problem) throw new GiteaApiException(problem);
+                if (value.Length == 0) throw new GiteaApiException($"{giteaRepo.HostName} doesn't keep a variable without a value. To remove one, delete it.");
+                await gitea!.SetVariableAsync(await GiteaConnectionAsync(giteaRepo, ct), giteaRepo, key, value, ct);
+            }
+            catch (GiteaApiException ex)
+            {
+                Record("app.env.gitea.set", owner, repo, key, app, previous, value, ex.Message);
+                throw;
+            }
+            Record("app.env.gitea.set", owner, repo, key, app, previous, value, error: null);
+            return;
+        }
+        if (RepoRef.Of(owner, repo) is BitbucketRepoRef bitbucketRepo)
+        {
+            try
+            {
+                if (BitbucketProblem(key) is { } problem) throw new BitbucketApiException(problem);
+                if (value.Length == 0) throw new BitbucketApiException("Gitberth doesn't keep a variable without a value. To remove one, delete it.");
+                await bitbucket!.SetVariableAsync(await BitbucketConnectionAsync(ct), bitbucketRepo, key, value, ct);
+            }
+            catch (BitbucketApiException ex)
+            {
+                Record("app.env.bitbucket.set", owner, repo, key, app, previous, value, ex.Message);
+                throw;
+            }
+            Record("app.env.bitbucket.set", owner, repo, key, app, previous, value, error: null);
+            return;
+        }
         try
         {
             if (Problem(name) is { } problem) throw new GitHubApiException(problem);
@@ -243,6 +360,34 @@ public sealed partial class RepoVariables(GitHubApi github, SettingsService sett
             Record("app.env.gitlab.removed", owner, repo, name, app, previous, null, error: null, where);
             return;
         }
+        if (RepoRef.Of(owner, repo) is GiteaRepoRef giteaRepo)
+        {
+            try
+            {
+                await gitea!.DeleteVariableAsync(await GiteaConnectionAsync(giteaRepo, ct), giteaRepo, name, ct);
+            }
+            catch (GiteaApiException ex)
+            {
+                Record("app.env.gitea.removed", owner, repo, name, app, previous, null, ex.Message);
+                throw;
+            }
+            Record("app.env.gitea.removed", owner, repo, name, app, previous, null, error: null);
+            return;
+        }
+        if (RepoRef.Of(owner, repo) is BitbucketRepoRef bitbucketRepo)
+        {
+            try
+            {
+                await bitbucket!.DeleteVariableAsync(await BitbucketConnectionAsync(ct), bitbucketRepo, name, ct);
+            }
+            catch (BitbucketApiException ex)
+            {
+                Record("app.env.bitbucket.removed", owner, repo, name, app, previous, null, ex.Message);
+                throw;
+            }
+            Record("app.env.bitbucket.removed", owner, repo, name, app, previous, null, error: null);
+            return;
+        }
         try
         {
             await github.DeleteVariableAsync(await TokenAsync(ct), owner, repo, name, ct);
@@ -265,8 +410,14 @@ public sealed partial class RepoVariables(GitHubApi github, SettingsService sett
         var gitLabProject = RepoRef.IsGitLab(owner);
         var where = RepoRef.FullNameOf(owner, repo);
         var noun = secret ? "secret variable" : "variable";
-        var store = gitLabProject ? $"{where}'s CI/CD variables in GitLab{(scope is null or AllScope ? "" : $" (scope {scope})")}" : $"{where}'s variables in GitHub";
-        // Who gets it: every app from a GitHub repo; a GitLab variable by its scope.
+        var store = RepoRef.HostOf(owner) switch
+        {
+            GitHost.GitLab => $"{where}'s CI/CD variables in GitLab{(scope is null or AllScope ? "" : $" (scope {scope})")}",
+            GitHost.Gitea => $"{where}'s Actions variables in {GitHostWords.NameOf(owner)}",
+            GitHost.Bitbucket => $"{where}'s repository variables in Bitbucket",
+            _ => $"{where}'s variables in GitHub",
+        };
+        // Who gets it: every app from a GitHub, Forgejo, Gitea or Bitbucket repo; a GitLab variable by its scope.
         var reach = !gitLabProject ? "every app from the repo gets it at its next deploy"
             : scope == PreviewScope ? "every preview of an app from the project gets it at its next deploy"
             : scope == ProductionScope ? "every app from the project gets it at its next deploy, and its previews don't"
@@ -320,8 +471,45 @@ public sealed partial class RepoVariables(GitHubApi github, SettingsService sett
         ? null
         : "Gitberth saves GitLab variables for every deploy (*), production, or previews (preview/*).";
 
+    /// <summary>
+    /// Forgejo's and Gitea's rules for an Actions variable's name (letters, digits and underscores, not starting with a digit,
+    /// GITEA_ or GITHUB_, and not CI), so a bad name fails here with a clear message. They keep it in capitals.
+    /// </summary>
+    public static string? GiteaProblem(string name)
+    {
+        name = name.Trim();
+        if (!GitHubName().IsMatch(name)) return "Use letters, digits and underscores, not starting with a digit.";
+        if (name.StartsWith("GITEA_", StringComparison.OrdinalIgnoreCase) || name.StartsWith("GITHUB_", StringComparison.OrdinalIgnoreCase))
+            return "Forgejo and Gitea keep names that start with GITEA_ or GITHUB_ for themselves.";
+        if (name.Equals("CI", StringComparison.OrdinalIgnoreCase)) return "Forgejo and Gitea keep the name CI for themselves.";
+        return null;
+    }
+
+    /// <summary>Bitbucket's rules for a repository variable's name (letters, digits and underscores, not starting with a digit or BITBUCKET_).</summary>
+    public static string? BitbucketProblem(string name)
+    {
+        name = name.Trim();
+        if (!GitHubName().IsMatch(name)) return "Use letters, digits and underscores, not starting with a digit.";
+        if (name.StartsWith("BITBUCKET_", StringComparison.OrdinalIgnoreCase)) return "Bitbucket keeps names that start with BITBUCKET_ for its own variables.";
+        return null;
+    }
+
     private async Task<string> TokenAsync(CancellationToken ct) =>
         await settings.GetSecretAsync(SettingKeys.GitHubToken, ct) ?? throw new GitHubApiException("No GitHub token is saved. Add one in Settings.");
+
+    private async Task<GiteaApi.Connection> GiteaConnectionAsync(GiteaRepoRef repo, CancellationToken ct)
+    {
+        if (gitea is null) throw new GiteaApiException($"{repo.HostName} isn't set up in this Gitberth.");
+        var conn = await gitea.ConnectionAsync(repo, ct);
+        return conn.HasToken ? conn : throw new GiteaApiException($"No token is saved for {conn.Name}. Add one in Settings › Git hosts.");
+    }
+
+    private async Task<BitbucketApi.Connection> BitbucketConnectionAsync(CancellationToken ct)
+    {
+        if (bitbucket is null) throw new BitbucketApiException("Bitbucket isn't set up in this Gitberth.");
+        var conn = await bitbucket.ConnectionAsync(ct);
+        return conn.HasToken ? conn : throw new BitbucketApiException("Bitbucket isn't signed in. Add it in Settings › Git hosts.");
+    }
 
     private async Task<GitLabConnection> GitLabConnectionAsync(CancellationToken ct)
     {

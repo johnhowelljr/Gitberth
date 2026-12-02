@@ -414,8 +414,13 @@
         await CheckAsync();
     }
 
-    // Where the repo's own variables are kept, as a hint says it.
-    private string VariablesWhere => repo is GitLabRepoRef ? "Set in the project's GitLab CI/CD variables" : "Set in the repo's GitHub variables";
+    // Where the repo's own variables are kept, as a hint says it: "Set in the repo's GitHub variables", "… Forgejo Actions
+    // variables", "… Bitbucket repository variables", "Set in the project's GitLab CI/CD variables".
+    private string VariablesWhere => "Set in " + RepoVariables.Words(repo?.AppOwner).Phrase;
+
+    // The names the repo's host keeps a value for that its apps get (a Bitbucket secured one reaches none of them).
+    private async Task<HashSet<string>> RepoVariableNamesAsync() =>
+        (await RepoVars.GetAsync(repo!.AppOwner, repo.AppRepo)).Variables.Where(v => !v.Secured).Select(v => v.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
     private RemoteInfo? remote;
     private string branch = "";
     private string? subdir;
@@ -861,7 +866,7 @@
         {
             // The web service's ports, and the variables the Compose file uses: empty ones take its defaults.
             await ComposePortsAsync();
-            var shared = (await RepoVars.GetAsync(repo!.AppOwner, repo.AppRepo)).Variables.Select(v => v.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var shared = await RepoVariableNamesAsync();
             foreach (var v in compose.Variables)
                 model.Env.Add(new EnvRow
                 {
@@ -873,8 +878,8 @@
             return;
         }
         await CardPortsAsync();
-        // A value set here wins over the repo's GitHub (or GitLab) variables, so an example value never shadows one the repo already has.
-        var inGitHub = (await RepoVars.GetAsync(repo!.AppOwner, repo.AppRepo)).Variables.Select(v => v.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A value set here wins over the repo's variables on its host, so an example value never shadows one the repo already has.
+        var inGitHub = await RepoVariableNamesAsync();
         foreach (var s in detection!.EnvSuggestions)
         {
             var shared = inGitHub.Contains(s.Key);

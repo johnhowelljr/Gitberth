@@ -315,9 +315,10 @@ class Gitberth:
         page.wait_for_url(re.compile(r"/apps/\d+/deployments/\d+$"))
         return int(self.path_of(page).rsplit("/", 1)[-1])
 
-    def set_previews(self, page, app, mode=None, limit=None, days=None, forks=None, protect=None):
+    def set_previews(self, page, app, mode=None, limit=None, days=None, forks=None, protect=None, fork_secrets=None):
         """The Settings tab's Previews section, saved. mode: "Off", "Pull requests" or "Pull requests and branches".
-        Turning previews off answers its confirmation. Returns the snackbar's text."""
+        fork_secrets: "Forks' previews get secrets", shown once forks are on. Turning previews off answers its
+        confirmation. Returns the snackbar's text."""
         self.open(page, f"/apps/{app.key}/settings")
         section = page.locator("#sec-previews")
         section.wait_for()
@@ -327,7 +328,8 @@ class Gitberth:
             section.locator("#set-preview-limit").fill(str(limit))
         if days is not None:
             section.locator("#set-preview-days").fill(str(days))
-        for title, wanted in (("Also pull requests from forks", forks), ("Protect previews' domains", protect)):
+        for title, wanted in (("Also pull requests from forks", forks), ("Forks' previews get secrets", fork_secrets),
+                              ("Protect previews' domains", protect)):
             if wanted is not None:
                 switch = section.get_by_role("switch", name=title)
                 if (switch.get_attribute("aria-checked") == "true") != wanted:

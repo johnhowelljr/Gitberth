@@ -19,10 +19,12 @@ namespace Gitberth.Previews;
 /// <param name="Forks">Also preview pull requests from forks.</param>
 /// <param name="Protect">Put previews' domains behind Cloudflare Access.</param>
 /// <param name="Databases">What each preview gets for its database: none of its own, an empty one, or a copy of production's.</param>
-public sealed record PreviewSettings(PreviewMode Mode, int Limit, int ExpiryDays, bool Forks, bool Protect, PreviewDatabaseMode Databases = PreviewDatabaseMode.Empty)
+/// <param name="ForkSecrets">Previews of pull requests from forks get the app's secret variables too (only with <paramref name="Forks"/>).</param>
+public sealed record PreviewSettings(PreviewMode Mode, int Limit, int ExpiryDays, bool Forks, bool Protect, PreviewDatabaseMode Databases = PreviewDatabaseMode.Empty,
+    bool ForkSecrets = false)
 {
     public static PreviewSettings Of(AppDefinition app) =>
-        new(app.PreviewMode, app.PreviewLimit, app.PreviewExpiryDays, app.PreviewForks, app.ProtectPreviews, app.PreviewDatabases);
+        new(app.PreviewMode, app.PreviewLimit, app.PreviewExpiryDays, app.PreviewForks, app.ProtectPreviews, app.PreviewDatabases, app.PreviewForkSecrets);
 
     /// <summary>Why they can't be saved, or null.</summary>
     public string? Problem =>
@@ -56,9 +58,10 @@ public sealed record PreviewSave(string? Problem, string? Warning = null);
 /// <param name="DeploymentId">Its newest deploy, for its log.</param>
 /// <param name="CanPromote">It runs a commit production can build.</param>
 /// <param name="Host">Its repo's host: a GitLab merge request's preview is "MR !12".</param>
+/// <param name="HeadRepo">A Bitbucket pull request's fork, which its commits come from (production can't build them).</param>
 public sealed record PreviewRow(int AppId, string Key, string Name, PreviewKind Kind, string Branch, int? PullRequest, string? Title, string Url,
     PreviewState State, string StateText, string? Commit, string? CommitMessage, string? Domain, string? LanUrl, DateTime LastActivityAt, DateTime ExpiresAt,
-    int? DeploymentId, bool CanPromote, bool FromFork, bool Running, GitHost Host = GitHost.GitHub)
+    int? DeploymentId, bool CanPromote, bool FromFork, bool Running, GitHost Host = GitHost.GitHub, string? HeadRepo = null)
 {
     public string Label => PreviewNames.Label(Kind, Branch, PullRequest, Host);
 }
@@ -115,7 +118,11 @@ public sealed class PreviewService(
     private readonly PreviewGate _gate = gate ?? new PreviewGate();
 
     /// <summary>A repo's open pull requests as GitHub last listed them, and the heads the repo listed then.</summary>
-    private sealed record PullCache(DateTime At, IReadOnlyList<PullRequestInfo>? Pulls, IReadOnlyDictionary<int, string> Heads, string? Error);
+    /// <param name="Forks">Pull requests from forks are in it with their heads (a Bitbucket fork's read from the fork), for an app that previews them.</param>
+    private sealed record PullCache(DateTime At, IReadOnlyList<PullRequestInfo>? Pulls, IReadOnlyDictionary<int, string> Heads, string? Error, bool Forks = true);
+
+    // A fork Gitberth couldn't read, by fork and why: said once in Gitberth's log, not at every look.
+    private readonly ConcurrentDictionary<string, string> _forkProblems = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly ConcurrentDictionary<string, PullCache> _pulls = new(StringComparer.OrdinalIgnoreCase);
 
@@ -144,10 +151,11 @@ public sealed class PreviewService(
         if (restoreGate?.Holding == true) return;
         var parents = watched.Where(a => a.ParentAppId is null && a.PreviewMode != PreviewMode.Off).ToList();
         if (parents.Count == 0) return;
-        var open = await PullsAsync(owner, repo, remote.PullHeads, poked, ct);
-        // Bitbucket shortens a pull request's commit, and has no refs of its own for one: its head is its branch's tip here.
+        var open = await PullsAsync(owner, repo, remote.PullHeads, poked, parents.Any(p => p.PreviewForks), ct);
+        // Bitbucket shortens a pull request's commit, and has no refs of its own for one: its head is its branch's tip here
+        // (a fork's was read from the fork).
         if (open is not null && RepoRef.HostOf(owner) == GitHost.Bitbucket)
-            open = [.. open.Select(p => remote.Branches.FirstOrDefault(b => b.Name == p.HeadRef) is { } branch ? p with { HeadSha = branch.Sha } : p)];
+            open = [.. open.Select(p => !p.FromFork && remote.Branches.FirstOrDefault(b => b.Name == p.HeadRef) is { } branch ? p with { HeadSha = branch.Sha } : p)];
         // A Forgejo or Gitea pull request is from this repo only when its head is one of the repo's branches: one pushed for
         // review (AGit) needs only read access, so it's previewed only as a fork's is, when the app allows forks.
         if (open is not null && RepoRef.HostOf(owner) == GitHost.Gitea)
@@ -203,38 +211,85 @@ public sealed class PreviewService(
     }
 
     // The open pull requests: asked for again when the repo lists a new or moved pull request head, when GitHub told about
-    // the repo, or every PullsEvery; null when GitHub hasn't answered yet.
-    private async Task<IReadOnlyList<PullRequestInfo>?> PullsAsync(string owner, string repo, IReadOnlyList<RemotePull> heads, bool poked, CancellationToken ct)
+    // the repo, when an app previews forks now and the list was made without their heads, or every PullsEvery; null when
+    // GitHub hasn't answered yet.
+    private async Task<IReadOnlyList<PullRequestInfo>?> PullsAsync(string owner, string repo, IReadOnlyList<RemotePull> heads, bool poked, bool forks, CancellationToken ct)
     {
         var key = $"{owner}/{repo}";
         var now = Now();
         var current = heads.GroupBy(h => h.Number).ToDictionary(g => g.Key, g => g.Last().Sha);
         _pulls.TryGetValue(key, out var cache);
         var changed = cache is null || cache.Heads.Count != current.Count || current.Any(h => !cache.Heads.TryGetValue(h.Key, out var sha) || sha != h.Value);
-        if (cache is not null && !poked && !changed && now - cache.At < PullsEvery) return cache.Pulls;
+        if (cache is not null && !poked && !changed && now - cache.At < PullsEvery && (cache.Forks || !forks)) return cache.Pulls;
         try
         {
             // A GitLab project's merge requests, through GitLab's API; a GitHub repo's pull requests through GitHub's; and so on.
-            // A plain Git server has none: its branches get previews. A Bitbucket pull request from a fork is never one Gitberth
-            // can build: Bitbucket doesn't serve a fork's commits from the repo.
+            // A plain Git server has none: its branches get previews. A Bitbucket pull request from a fork has its commits in the
+            // fork: its head is read from there.
             var list = RepoRef.Of(owner, repo) switch
             {
                 GitLabRepoRef project => gitLab is not null ? await gitLab.ListOpenMergeRequestsAsync(project, ct) : throw new GitLabApiException("GitLab isn't set up in this Gitberth."),
                 GiteaRepoRef giteaRepo => gitea is not null ? await gitea.ListOpenPullsAsync(giteaRepo, ct) : [],
-                BitbucketRepoRef bitbucketRepo => bitbucket is not null ? (await bitbucket.ListOpenPullsAsync(bitbucketRepo, ct)).Where(p => !p.FromFork).ToList() : [],
+                BitbucketRepoRef bitbucketRepo => bitbucket is not null ? await BitbucketPullsAsync(bitbucketRepo, forks, ct) : [],
                 PlainGitRepoRef => [],
                 _ => await pulls.ListOpenAsync(owner, repo, ct),
             };
-            _pulls[key] = new PullCache(now, list, current, null);
+            _pulls[key] = new PullCache(now, list, current, null, forks);
             return list;
         }
         catch (HostApiException ex)
         {
             if (cache?.Error != ex.Message) logger.LogWarning("Can't list the pull requests of {Repo}: {Error}", key, ex.Message);
             // Asked again in PullsEvery, or sooner when the repo's pull requests change again.
-            _pulls[key] = new PullCache(now, cache?.Pulls, current, ex.Message);
+            _pulls[key] = new PullCache(now, cache?.Pulls, current, ex.Message, cache?.Forks ?? true);
             return cache?.Pulls;
         }
+    }
+
+    /// <summary>
+    /// A Bitbucket repo's open pull requests. One of the repo's own branches takes its whole SHA from the repo's ls-remote
+    /// (<see cref="CheckRepoAsync"/>); one from a fork from the fork's, read with Bitbucket's sign-in, when an app here
+    /// previews forks (else it's left out, and no fork is asked). A fork Gitberth can't read, or whose branch is gone, gives
+    /// its pull request no head: it's still open, but gets no preview, and one it has stays as it is.
+    /// </summary>
+    private async Task<List<PullRequestInfo>> BitbucketPullsAsync(BitbucketRepoRef repo, bool forks, CancellationToken ct)
+    {
+        var list = await bitbucket!.ListOpenPullsAsync(repo, ct);
+        if (!forks) return list.Where(p => !p.FromFork).ToList();
+        var tips = new Dictionary<string, RemoteInfo?>(StringComparer.OrdinalIgnoreCase);
+        var all = new List<PullRequestInfo>();
+        foreach (var p in list)
+        {
+            if (!p.FromFork)
+            {
+                all.Add(p);
+                continue;
+            }
+            var sha = "";
+            if (PreviewNames.BitbucketFork(p.HeadRepo) is { } fork)
+            {
+                if (!tips.TryGetValue(fork.FullName, out var tip))
+                {
+                    try
+                    {
+                        tip = await git.LsRemoteAsync(fork, ct);
+                        _forkProblems.TryRemove(fork.FullName, out _);
+                    }
+                    catch (GitException ex)
+                    {
+                        tip = null;
+                        if (!_forkProblems.TryGetValue(fork.FullName, out var said) || said != ex.Message)
+                            logger.LogWarning("Can't read {Fork}, the fork pull request #{Number} of {Repo} comes from, so it gets no preview: {Error}",
+                                fork.FullName, p.Number, repo.FullName, ex.Message);
+                        _forkProblems[fork.FullName] = ex.Message;
+                    }
+                    tips[fork.FullName] = tip;
+                }
+                sha = tip?.Branches.FirstOrDefault(b => b.Name == p.HeadRef)?.Sha ?? "";
+            }
+            all.Add(p with { HeadSha = sha, HeadRepo = PreviewNames.BitbucketFork(p.HeadRepo)?.FullName });
+        }
+        return all;
     }
 
     private async Task CheckParentAsync(int parentId, RemoteInfo remote, IReadOnlyList<PullRequestInfo>? open, CancellationToken ct)
@@ -267,6 +322,7 @@ public sealed class PreviewService(
                 };
             await RemoveCoreAsync(removal.AppId, reason, ct);
         }
+        List<PreviewInfo> forked = [];
         if (plan.Update.Count > 0)
         {
             await using var db = await dbFactory.CreateDbContextAsync(ct);
@@ -278,9 +334,32 @@ public sealed class PreviewService(
                 row.HeadSha = u.HeadSha;
                 row.Title = u.Title;
                 if (u.NewCommit) row.LastActivityAt = now;
+                if (u.BecameFork && !row.FromFork)
+                {
+                    row.FromFork = true;
+                    forked.Add(row);
+                }
             }
             await db.SaveChangesAsync(ct);
         }
+        // A preview put right as a fork's (one made before Gitberth told a Forgejo or Gitea AGit pull request for one): what
+        // reaches the host, and the app's secrets unless it gives them, leave its container now, with a deploy without a
+        // build; one with a new commit gets them with that commit's deploy.
+        foreach (var info in forked)
+        {
+            var label = PreviewNames.Label(info.Kind, info.Branch, info.PullRequest, host);
+            logger.LogWarning("{Host} says the pull request of the preview of {App} for {Preview} is someone else's code: it's a fork's preview from now on",
+                GitHostWords.NameOf(parent.Owner), parent.Name, label);
+            await activity.AddAsync(parent.ContainerName, parent.Id, ActivityKind.Event,
+                $"Preview {label} is a fork's from now on: {GitHostWords.NameOf(parent.Owner)} says its code is someone else's.", ActivityTone.Warning, ct);
+            audit?.Record(new Audit.AuditEntry("preview.fork", $"Marked the preview of {parent.Name} for {label} as a fork's: {GitHostWords.NameOf(parent.Owner)} says its pull request is someone else's code, so it runs as one from now on.")
+            {
+                AppId = parent.Id, AppName = parent.Name, Container = parent.ContainerName,
+                Target = PreviewNames.Name(parent.Name, info.Kind, info.Branch, info.PullRequest, host),
+                Changes = [new("From a fork", "no", "yes")],
+            });
+        }
+        await ApplyToForksAsync(forked.Where(f => plan.Update.First(u => u.AppId == f.AppId) is { NewCommit: false }).Select(f => f.AppId).ToList(), ct);
         foreach (var target in plan.Create)
         {
             try
@@ -372,7 +451,7 @@ public sealed class PreviewService(
         {
             ParentAppId = parent.Id, Kind = target.Kind, Branch = target.Branch, PullRequest = target.PullRequest, Title = target.Title,
             Ref = PreviewNames.Ref(target.Kind, target.Branch, target.PullRequest, host),
-            HeadSha = target.HeadSha, FromFork = target.FromFork, LastActivityAt = now, CreatedAt = now,
+            HeadSha = target.HeadSha, FromFork = target.FromFork, HeadRepo = target.HeadRepo, LastActivityAt = now, CreatedAt = now,
         };
         var row = new AppDefinition
         {
@@ -533,6 +612,9 @@ public sealed class PreviewService(
                 ?? throw new InvalidOperationException("The app this previews doesn't exist any more.");
         }
         if (preview.CurrentCommit is not { } commit) throw new InvalidOperationException("The preview hasn't been deployed yet, so there's nothing to promote.");
+        // Production builds from its own repo, and Bitbucket keeps a fork's commits in the fork only.
+        if (info.HeadRepo is { } fork)
+            throw new InvalidOperationException($"This preview's commit is in {fork}, the fork the pull request comes from, and production builds from {parent.RepoFullName} only. Merge the pull request, and production deploys it.");
         var head = await (ProductionHead ?? BranchHeadAsync)(parent, ct);
         if (head is null)
             throw new InvalidOperationException($"Gitberth can't see the newest commit on {parent.Branch} right now, so production can't be kept on the preview's. Try again in a moment.");
@@ -579,7 +661,10 @@ public sealed class PreviewService(
     public async Task<PreviewSave> SaveSettingsAsync(int parentId, PreviewSettings wanted, CancellationToken ct = default)
     {
         if (wanted.Problem is { } problem) return new(problem);
+        // Forks off takes their secrets with them: turned on again later, forks' previews start without them.
+        if (!wanted.Forks) wanted = wanted with { ForkSecrets = false };
         string? warning = null;
+        List<int> resecret = [];
         await _gate.WaitAsync(ct);
         try
         {
@@ -592,8 +677,8 @@ public sealed class PreviewService(
                 if (app is null) return new("That app doesn't exist any more.");
                 if (!app.FromRepo || app.IsPreview) return new($"{app.Name} isn't deployed from a repo, so it has no previews.");
                 before = PreviewSettings.Of(app);
-                (app.PreviewMode, app.PreviewLimit, app.PreviewExpiryDays, app.PreviewForks, app.ProtectPreviews, app.PreviewDatabases) =
-                    (wanted.Mode, wanted.Limit, wanted.ExpiryDays, wanted.Forks, wanted.Protect, wanted.Databases);
+                (app.PreviewMode, app.PreviewLimit, app.PreviewExpiryDays, app.PreviewForks, app.ProtectPreviews, app.PreviewDatabases, app.PreviewForkSecrets) =
+                    (wanted.Mode, wanted.Limit, wanted.ExpiryDays, wanted.Forks, wanted.Protect, wanted.Databases, wanted.ForkSecrets);
                 app.UpdatedAt = DateTime.UtcNow;
                 await db.SaveChangesAsync(ct);
                 AuditSettings(app, before, wanted);
@@ -617,6 +702,8 @@ public sealed class PreviewService(
                 // Forks turned off: their previews go now, so none of their code is built or run again.
                 if (!wanted.Forks)
                     foreach (var id in forkIds) await RemoveCoreAsync(id, PreviewPlanner.ForksOffReason, ct);
+                // Their secrets given or taken away: each fork's preview that runs gets its variables again now, without a build.
+                else if (wanted.ForkSecrets != before.ForkSecrets) resecret = forkIds;
                 if (wanted.Protect != before.Protect && hostnames.Count > 0)
                 {
                     // The tunnel and Cloudflare Access follow the domains' new protection; what didn't is said, not dropped.
@@ -636,8 +723,26 @@ public sealed class PreviewService(
         {
             _gate.Release();
         }
+        await ApplyToForksAsync(resecret, ct);
         watch.CheckNow();
         return new(null, warning);
+    }
+
+    // A fork's preview whose variables changed (its app's secrets given or taken away, or it's known to be a fork's now)
+    // gets them at once: a deploy without a build when it runs; one that doesn't takes them with its next deploy.
+    private async Task ApplyToForksAsync(IReadOnlyList<int> previewIds, CancellationToken ct)
+    {
+        foreach (var id in previewIds)
+        {
+            try
+            {
+                await actions.ApplyIfRunningAsync(id, ct);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or DbUpdateException)
+            {
+                logger.LogWarning(ex, "Couldn't give preview {Preview} its variables again", id);
+            }
+        }
     }
 
     // A change of the preview settings in the audit log, field by field.
@@ -649,6 +754,7 @@ public sealed class PreviewService(
         if (before.Limit != after.Limit) changes.Add(new("At most", Audit.AuditText.N(before.Limit), Audit.AuditText.N(after.Limit)));
         if (before.ExpiryDays != after.ExpiryDays) changes.Add(new("Removed after", Days(before.ExpiryDays), Days(after.ExpiryDays)));
         if (before.Forks != after.Forks) changes.Add(new("Pull requests from forks", Audit.AuditText.OnOff(before.Forks), Audit.AuditText.OnOff(after.Forks)));
+        if (before.ForkSecrets != after.ForkSecrets) changes.Add(new("Forks' previews get secrets", Audit.AuditText.OnOff(before.ForkSecrets), Audit.AuditText.OnOff(after.ForkSecrets)));
         if (before.Protect != after.Protect) changes.Add(new("Protect their domains", Audit.AuditText.OnOff(before.Protect), Audit.AuditText.OnOff(after.Protect)));
         if (before.Databases != after.Databases) changes.Add(new("Their databases", DatabaseWords(before.Databases), DatabaseWords(after.Databases)));
         if (changes.Count == 0) return;
@@ -723,7 +829,8 @@ public sealed class PreviewService(
                 return new PreviewRow(row.Id, row.ContainerName, row.Name, info.Kind, info.Branch, info.PullRequest, info.Title, UrlOf(parent, info, instance),
                     state, text, row.CurrentCommit is { Length: >= 7 } sha ? sha[..7] : info.HeadSha is { Length: >= 7 } head ? head[..7] : null, commitMessage,
                     domain, web?.HostPort is int port ? $"http://{Host(lanHost)}:{port.ToString(CultureInfo.InvariantCulture)}" : null,
-                    info.LastActivityAt, info.LastActivityAt.AddDays(parent.PreviewExpiryDays), deploy?.Id, row.CurrentCommit is not null, info.FromFork, isRunning, host);
+                    info.LastActivityAt, info.LastActivityAt.AddDays(parent.PreviewExpiryDays), deploy?.Id, row.CurrentCommit is not null && info.HeadRepo is null,
+                    info.FromFork, isRunning, host, info.HeadRepo);
             })
             .OrderByDescending(r => r.LastActivityAt).ToList();
     }

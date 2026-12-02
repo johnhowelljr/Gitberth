@@ -4,33 +4,49 @@
 @inject IDialogService Dialogs
 
 @*
-    The repo's GitHub Actions variables, or a GitLab project's CI/CD variables: where its environment is stored, shared by
-    every app from the repo. A GitLab variable has an environment scope: every deploy (*), production, or previews (preview/*).
+    The variables kept with the repo on its host, shared by every app from it: a GitHub repo's Actions variables, a GitLab
+    project's CI/CD variables (with an environment scope: every deploy (*), production, or previews (preview/*)), a Forgejo or
+    Gitea repo's Actions variables, a Bitbucket repo's repository variables. What its host never gives out (a Bitbucket
+    secured variable, a Forgejo or Gitea secret) is listed as such: no app gets it. A plain Git server keeps none.
 *@
-@* (builder A) Forgejo, Gitea, Bitbucket and plain Git keep no variables Gitberth reads: nothing to show for them. *@
 @if (Gitberth.Git.RepoRef.HasRepoVariables(Owner))
 {
 <MudPaper Outlined="true" Class="gb-card mb-4">
     <div class="gb-card-head">
-        <span class="gb-card-title"><MudIcon Icon="@(OnGitLab ? GitberthIcons.GitLab : Icons.Custom.Brands.GitHub)" Size="Size.Small" />Stored in @HostName<Tip Key="app.env.repo" /></span>
+        <span class="gb-card-title"><MudIcon Icon="@GitberthIcons.OfOwner(Owner)" Size="Size.Small" />Stored in @HostName<Tip Key="app.env.repo" /></span>
         <a class="gb-card-hint" href="@SettingsUrl" target="_blank" rel="noopener">Open in @HostName</a>
     </div>
     <div class="gb-card-body">
-        @if (OnGitLab)
+        @switch (Host)
         {
-            <p class="gb-intro">
-                The project's CI/CD variables in GitLab, under Settings › CI/CD › Variables. Every app from @FullName gets the ones for every
-                environment (<code>*</code>) and for <code>production</code>, at build time and when it runs; its previews get <code>*</code> and
-                <code>preview/*</code>. One for a scope wins over the <code>*</code> one of the same name. A masked one is secret here too, a protected
-                one reaches production only, and one for any other scope is left to GitLab's own pipelines.
-            </p>
-        }
-        else
-        {
-            <p class="gb-intro">
-                The repo's variables in GitHub, under Settings › Secrets and variables › Actions › Variables. Every app from
-                @Owner/@Repo gets them, at build time and when it runs. They aren't hidden: anyone who can see the repo can read them.
-            </p>
+            case Gitberth.Git.GitHost.GitLab:
+                <p class="gb-intro">
+                    The project's CI/CD variables in GitLab, under Settings › CI/CD › Variables. Every app from @FullName gets the ones for every
+                    environment (<code>*</code>) and for <code>production</code>, at build time and when it runs; its previews get <code>*</code> and
+                    <code>preview/*</code>. One for a scope wins over the <code>*</code> one of the same name. A masked one is secret here too, a protected
+                    one reaches production only, and one for any other scope is left to GitLab's own pipelines.
+                </p>
+                break;
+            case Gitberth.Git.GitHost.Gitea:
+                <p class="gb-intro">
+                    The repo's Actions variables in @HostName, under Settings › Actions › Variables. Every app from @FullName gets them, at build time
+                    and when it runs. @HostName keeps their names in capitals, and lets only the repo's owner read them. Its Actions secrets can't be
+                    read, by Gitberth or anyone: keep a secret on the app here, marked Secret.
+                </p>
+                break;
+            case Gitberth.Git.GitHost.Bitbucket:
+                <p class="gb-intro">
+                    The repo's repository variables in Bitbucket, under Repository settings › Pipelines › Repository variables. Every app from
+                    @FullName gets them, at build time and when it runs. A secured one can't be read, by Gitberth or anyone, so no app gets it:
+                    keep a secret on the app here, marked Secret.
+                </p>
+                break;
+            default:
+                <p class="gb-intro">
+                    The repo's variables in GitHub, under Settings › Secrets and variables › Actions › Variables. Every app from
+                    @Owner/@Repo gets them, at build time and when it runs. They aren't hidden: anyone who can see the repo can read them.
+                </p>
+                break;
         }
         @if (result is null)
         {
@@ -71,15 +87,29 @@
                                         <span class="gb-tag gb-tag--warn" data-tip="app.env.gitlab.not-used">not used</span>
                                     }
                                 }
+                                @if (v.Secured)
+                                {
+                                    <span class="gb-tag gb-tag--warn" data-tip="app.env.bitbucket.secured">secured</span>
+                                }
                             </span>
-                            <span class="gb-repo-var-value">@(shown ? v.Value : "••••••••••")</span>
+                            @if (v.Secured)
+                            {
+                                <span class="gb-repo-var-value gb-t3">Can't be read, so no app gets it</span>
+                            }
+                            else
+                            {
+                                <span class="gb-repo-var-value">@(shown ? v.Value : "••••••••••")</span>
+                            }
                             <span class="gb-repo-var-actions">
-                                @if (secret)
+                                @if (secret && !v.Secured)
                                 {
                                     <MudIconButton Icon="@(shown ? Icons.Material.Outlined.VisibilityOff : Icons.Material.Outlined.Visibility)" Size="Size.Small"
                                                    OnClick="() => ToggleReveal(id)" aria-label="@($"{(shown ? "Hide" : "Show")} {what}")" data-tip-text="@(shown ? "Hide" : "Show")" />
                                 }
-                                <MudIconButton Icon="@Icons.Material.Outlined.Edit" Size="Size.Small" OnClick="() => Edit(v)" aria-label="@($"Edit {what}")" Disabled="@busy" data-tip-text="Edit" />
+                                @if (!v.Secured)
+                                {
+                                    <MudIconButton Icon="@Icons.Material.Outlined.Edit" Size="Size.Small" OnClick="() => Edit(v)" aria-label="@($"Edit {what}")" Disabled="@busy" data-tip-text="Edit" />
+                                }
                                 <MudIconButton Icon="@Icons.Material.Outlined.Delete" Size="Size.Small" OnClick="() => DeleteAsync(v)" aria-label="@($"Delete {what}")" Disabled="@busy" data-tip-text="Delete" />
                             </span>
                         </div>
@@ -89,6 +119,13 @@
             else if (result.Error is null)
             {
                 <div class="gb-placeholder mb-4">No variables in @HostName yet.</div>
+            }
+            @if (result.SecretNames.Count > 0)
+            {
+                <p class="gb-help mb-3">
+                    <Tip Key="app.env.gitea.secrets">Actions secrets in @HostName, which no app gets</Tip>:
+                    <span class="gb-mono">@string.Join(", ", result.SecretNames.Order(StringComparer.Ordinal))</span>. Set them on the app above, marked Secret.
+                </p>
             }
             <div class="gb-repo-var-form">
                 <MudTextField T="string" @bind-Value="name" Immediate="true" Label="Name" Placeholder="DATABASE_URL" Variant="Variant.Outlined" Margin="Margin.Dense" Class="gb-mono-input" />
@@ -108,6 +145,10 @@
                     Save to @HostName
                 </MudButton>
             </div>
+            @if (Host == Gitberth.Git.GitHost.Gitea && !string.IsNullOrWhiteSpace(name) && name.Trim() != name.Trim().ToUpperInvariant())
+            {
+                <p class="gb-help" style="margin-top:6px">Saved as <span class="gb-mono">@name.Trim().ToUpperInvariant()</span>: @HostName keeps names in capitals.</p>
+            }
         }
     </div>
 </MudPaper>
@@ -127,13 +168,26 @@
     // Gitberth's GitLab's address, for the link to the project's CI/CD settings.
     private string instance = Gitberth.Git.GitLabRepoRef.DefaultInstance;
 
-    private bool OnGitLab => Gitberth.Git.RepoRef.IsGitLab(Owner);
-    private string HostName => OnGitLab ? "GitLab" : "GitHub";
+    private Gitberth.Git.GitHost Host => Gitberth.Git.RepoRef.HostOf(Owner);
+    private bool OnGitLab => Host == Gitberth.Git.GitHost.GitLab;
+    private string HostName => Gitberth.Git.GitHostWords.NameOf(Owner);
     private string FullName => Gitberth.Git.RepoRef.FullNameOf(Owner, Repo);
 
-    private string SettingsUrl => Gitberth.Git.RepoRef.Of(Owner, Repo) is Gitberth.Git.GitLabRepoRef project
-        ? $"{project.WebUrl(instance)}/-/settings/ci_cd#js-cicd-variables-settings"
-        : $"https://github.com/{Owner}/{Repo}/settings/variables/actions";
+    private string SettingsUrl => Gitberth.Git.RepoRef.Of(Owner, Repo) switch
+    {
+        Gitberth.Git.GitLabRepoRef project => $"{project.WebUrl(instance)}/-/settings/ci_cd#js-cicd-variables-settings",
+        Gitberth.Git.GiteaRepoRef gitea => $"{gitea.WebUrl}/settings/actions/variables",
+        Gitberth.Git.BitbucketRepoRef bitbucket => $"{bitbucket.WebUrl}/admin/pipelines/repository-variables",
+        _ => $"https://github.com/{Owner}/{Repo}/settings/variables/actions",
+    };
+
+    // The store's own words for a deletion's question.
+    private string StoreWords => Host switch
+    {
+        Gitberth.Git.GitHost.Gitea => $"{FullName}'s Actions variables in {HostName}",
+        Gitberth.Git.GitHost.Bitbucket => $"{FullName}'s repository variables in Bitbucket",
+        _ => $"{Owner}/{Repo}'s variables in GitHub",
+    };
 
     // A variable as the list knows it: a GitLab one's name and scope (one name can have a value per scope).
     private static string Id(RepoVariable v) => $"{v.Name}|{v.Scope}";
@@ -181,15 +235,19 @@
         busy = true;
         try
         {
-            // What it was, when the repo had it (GitHub's names don't mind case; a GitLab one is by name and scope), for the
-            // audit log's before and after.
-            var previous = OnGitLab
-                ? result?.Variables.FirstOrDefault(v => v.Name == name.Trim() && (v.Scope ?? RepoVariables.AllScope) == scope)?.Value
-                : result?.Variables.FirstOrDefault(v => string.Equals(v.Name, name.Trim(), StringComparison.OrdinalIgnoreCase))?.Value;
+            // What it was, when the repo had it (GitHub's, Forgejo's and Gitea's names don't mind case; Bitbucket's do; a
+            // GitLab one is by name and scope), for the audit log's before and after.
+            var saved = Host == Gitberth.Git.GitHost.Gitea ? name.Trim().ToUpperInvariant() : name.Trim();
+            var previous = Host switch
+            {
+                Gitberth.Git.GitHost.GitLab => result?.Variables.FirstOrDefault(v => v.Name == saved && (v.Scope ?? RepoVariables.AllScope) == scope)?.Value,
+                Gitberth.Git.GitHost.Bitbucket => result?.Variables.FirstOrDefault(v => v.Name == saved && !v.Secured)?.Value,
+                _ => result?.Variables.FirstOrDefault(v => string.Equals(v.Name, saved, StringComparison.OrdinalIgnoreCase))?.Value,
+            };
             await Variables.SetAsync(Owner, Repo, name, value, app: App, previous: previous, scope: OnGitLab ? scope : null);
             Snackbar.Add(OnGitLab
-                ? $"Saved {name.Trim()} to GitLab ({ScopeWords(scope)}). Deploy the app to use it."
-                : $"Saved {name.Trim()} to GitHub. Deploy the app to use it.", Severity.Success);
+                ? $"Saved {saved} to GitLab ({ScopeWords(scope)}). Deploy the app to use it."
+                : $"Saved {saved} to {HostName}. Deploy the app to use it.", Severity.Success);
             (name, value) = ("", "");
             await LoadAsync();
         }
@@ -209,13 +267,13 @@
             $"Delete {v.Name}?",
             OnGitLab
                 ? $"It's removed from {FullName}'s CI/CD variables in GitLab ({ScopeWords(v.Scope)}), for every app from the project."
-                : $"It's removed from {Owner}/{Repo}'s variables in GitHub, for every app from the repo.",
+                : $"It's removed from {StoreWords}, for every app from the repo.",
             yesText: "Delete", cancelText: "Cancel");
         if (confirmed != true) return;
         busy = true;
         try
         {
-            await Variables.DeleteAsync(Owner, Repo, v.Name, app: App, previous: v.Value, scope: OnGitLab ? v.Scope ?? RepoVariables.AllScope : null);
+            await Variables.DeleteAsync(Owner, Repo, v.Name, app: App, previous: v.Secured ? null : v.Value, scope: OnGitLab ? v.Scope ?? RepoVariables.AllScope : null);
             Snackbar.Add($"Deleted {v.Name} from {HostName}.", Severity.Success);
             await LoadAsync();
         }

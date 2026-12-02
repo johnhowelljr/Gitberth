@@ -71,7 +71,7 @@ public sealed class AgentGuardTests : IDisposable
     [Fact]
     public async Task A_commit_is_queued_as_a_commit_of_the_apps_own_branch()
     {
-        var orb = _agents.Rig.ObsId;
+        var orb = _agents.Rig.OrbId;
         var (status, body) = await CallAsync("deploy_app", new { app = "orb", commit = "ABCDEF1234567890" }, Operator);
 
         Assert.True(status == 200, body);
@@ -93,7 +93,7 @@ public sealed class AgentGuardTests : IDisposable
     [InlineData("1d2948c --upload-pack=touch")]
     public async Task Anything_but_a_commits_sha_is_refused_with_400_and_nothing_is_queued(string commit)
     {
-        var orb = _agents.Rig.ObsId;
+        var orb = _agents.Rig.OrbId;
         var before = await DeploymentsAsync(orb);
 
         var (status, body) = await CallAsync("deploy_app", new { app = "orb", commit }, Operator);
@@ -107,7 +107,7 @@ public sealed class AgentGuardTests : IDisposable
     [Fact]
     public async Task A_ref_is_refused_so_no_pull_request_or_other_branch_reaches_production()
     {
-        var orb = _agents.Rig.ObsId;
+        var orb = _agents.Rig.OrbId;
         var before = await DeploymentsAsync(orb);
         // What the review found queued for production by an Operate token: a pull request's head with any commit, and a bare
         // branch name the fetch refused only after it was queued.
@@ -149,7 +149,7 @@ public sealed class AgentGuardTests : IDisposable
     [Fact]
     public async Task An_operate_token_turns_previews_on_and_nothing_else_about_them_changes()
     {
-        var orb = _agents.Rig.ObsId;
+        var orb = _agents.Rig.OrbId;
         await SetPreviewsAsync(orb, PreviewMode.Off);
         var tool = ToolCatalog.Find("set_previews")!;
         Assert.Equal(["app", "mode", "confirm"], AgentDocs.Arguments(tool.InputSchema).Select(a => a.Name));
@@ -173,7 +173,7 @@ public sealed class AgentGuardTests : IDisposable
     [Fact]
     public async Task Turning_previews_off_while_the_app_has_some_needs_its_name_in_confirm_and_leaves_them_until_then()
     {
-        var orb = _agents.Rig.ObsId;
+        var orb = _agents.Rig.OrbId;
         await SetPreviewsAsync(orb, PreviewMode.PullRequests);
         var preview = await AddPreviewAsync(orb);
 
@@ -192,7 +192,7 @@ public sealed class AgentGuardTests : IDisposable
     [Fact]
     public async Task Previews_turned_off_with_none_there_or_another_mode_need_no_confirm()
     {
-        var orb = _agents.Rig.ObsId;
+        var orb = _agents.Rig.OrbId;
         await SetPreviewsAsync(orb, PreviewMode.PullRequests);
         var (status, body) = await CallAsync("set_previews", new { app = "orb", mode = "pull_requests_and_branches" }, Operator);
         Assert.True(status == 200, body);
@@ -204,7 +204,7 @@ public sealed class AgentGuardTests : IDisposable
     [Fact]
     public async Task An_admin_token_changes_the_preview_settings_and_is_told_what_forks_and_a_copy_of_production_mean()
     {
-        var orb = _agents.Rig.ObsId;
+        var orb = _agents.Rig.OrbId;
         await SetPreviewsAsync(orb, PreviewMode.PullRequests);
         var tool = ToolCatalog.Find("set_preview_settings")!;
         // The Previews section's banners, in the description and in the answer.
@@ -228,6 +228,38 @@ public sealed class AgentGuardTests : IDisposable
             Assert.True(status == 400, body);
         }
         Assert.Equal((5, 7), ((await RowAsync(orb)).PreviewLimit, (await RowAsync(orb)).PreviewExpiryDays));
+    }
+
+    [Fact]
+    public async Task Forks_previews_get_the_apps_secrets_only_when_given_and_turning_forks_off_takes_them_away()
+    {
+        var orb = _agents.Rig.OrbId;
+        await SetPreviewsAsync(orb, PreviewMode.PullRequests);
+        var tool = ToolCatalog.Find("set_preview_settings")!;
+        Assert.Contains(AppAdminTools.ForkSecretsWarning, tool.Description);
+
+        // Without forks on, their secrets can't be given: refused, nothing saved.
+        var (status, body) = await CallAsync("set_preview_settings", new { app = "orb", fork_secrets = true }, Admin);
+        Assert.True(status == 400, body);
+        Assert.Contains("fork_secrets needs forks on", body);
+        Assert.False((await RowAsync(orb)).PreviewForkSecrets);
+
+        // Both in one call: on, and said.
+        (status, body) = await CallAsync("set_preview_settings", new { app = "orb", forks = true, fork_secrets = true }, Admin);
+        Assert.True(status == 200, body);
+        Assert.Equal((true, true), ((await RowAsync(orb)).PreviewForks, (await RowAsync(orb)).PreviewForkSecrets));
+        var answer = JsonNode.Parse(body)!;
+        Assert.True(answer["fork_secrets"]!.GetValue<bool>());
+        Assert.Contains(AppAdminTools.ForkSecretsWarning, answer["warnings"]!.AsArray().Select(w => w!.GetValue<string>()));
+
+        // Forks off takes their secrets with them: turned on again, forks' previews start without.
+        (status, body) = await CallAsync("set_preview_settings", new { app = "orb", forks = false }, Admin);
+        Assert.True(status == 200, body);
+        Assert.Equal((false, false), ((await RowAsync(orb)).PreviewForks, (await RowAsync(orb)).PreviewForkSecrets));
+        (status, body) = await CallAsync("set_preview_settings", new { app = "orb", forks = true }, Admin);
+        Assert.True(status == 200, body);
+        Assert.Equal((true, false), ((await RowAsync(orb)).PreviewForks, (await RowAsync(orb)).PreviewForkSecrets));
+        Assert.False(JsonNode.Parse(body)!["fork_secrets"]!.GetValue<bool>());
     }
 
     // ---- grep and logs ----
@@ -311,7 +343,7 @@ public sealed class AgentGuardTests : IDisposable
     [Fact]
     public async Task Get_deployment_greps_the_last_5000_lines_and_bounds_the_lines_it_returns()
     {
-        var orb = _agents.Rig.ObsId;
+        var orb = _agents.Rig.OrbId;
         int id;
         await using (var db = _agents.Rig.Db.CreateDbContext())
         {
@@ -380,7 +412,7 @@ public sealed class AgentGuardTests : IDisposable
     [Fact]
     public async Task Set_env_vars_never_returns_a_value_that_was_secret_when_it_unmarks_changes_or_removes_one()
     {
-        var orb = _agents.Rig.ObsId;
+        var orb = _agents.Rig.OrbId;
         const string other = "0ther-s3cr3t-11aa", gone = "g0ne-s3cr3t-22bb";
         await using (var db = _agents.Rig.Db.CreateDbContext())
         {
@@ -446,7 +478,7 @@ public sealed class AgentGuardTests : IDisposable
         int id;
         await using (var db = _agents.Rig.Db.CreateDbContext())
         {
-            var dep = new Deployment { AppId = _agents.Rig.ObsId, Status = DeployStatus.Building };
+            var dep = new Deployment { AppId = _agents.Rig.OrbId, Status = DeployStatus.Building };
             db.Deployments.Add(dep);
             await db.SaveChangesAsync();
             id = dep.Id;

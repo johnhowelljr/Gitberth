@@ -38,7 +38,8 @@ flowchart TD
 |---|---|---|
 | **At most running** | How many previews run at once, 1 to 20. More wait, and start when one is removed. | 3 |
 | **Remove after (days without a new commit)** | A preview with no new commit for this long is removed, 1 to 365. A closed or merged pull request, or a deleted branch, takes its preview at once. | 7 |
-| **Also pull requests from forks** | Previews pull requests whose code is in someone else's copy of the repo. On Forgejo and Gitea, also any pull request that isn't from one of the repo's branches (see [Git hosts](git-hosts.md#what-works-on-each-host)). | Off |
+| **Also pull requests from forks** | Previews pull requests whose code is in someone else's copy of the repo. On Forgejo and Gitea, also any pull request that isn't from one of the repo's branches (see [Git hosts](git-hosts.md#pull-requests-from-forks)). | Off |
+| **Forks' previews get secrets** | Shown while forks are on: a fork's preview gets the app's secret variables too. See [Forks and secrets](#forks-and-secrets). | Off (on for an app that previewed forks before this switch came) |
 | **Protect previews' domains** | Visitors sign in through Cloudflare Access before they see a preview. | On |
 | **Each preview's database** | **None of its own**, **An empty one** or **A copy of production's**. See [Production's database](#productions-database). | **An empty one** |
 
@@ -47,14 +48,31 @@ flowchart TD
 Gitberth looks at the repo again as soon as you save. A preview shows up within a minute of a new pull request or commit,
 or at once when GitHub or GitLab tells Gitberth about it (see [Instant deploys](github-integration.md#instant-deploys)).
 
-> **Note**
-> **Also pull requests from forks** builds and runs anyone's code on this server: whoever opens a pull request decides
-> what its preview runs. That code can read every variable a preview gets, secrets included: the app's own for previews,
-> and the [shared variables](environment-variables.md#shared-variables) that reach the app for previews (one every app
-> uses too). Leave it off unless you trust everyone who can open one. Turning it off removes the previews of forks' pull
-> requests at once, and none of their code is built or run again.
-
 Previews follow the app's repository only while the app deploys by itself: **Deploy on push** on, and the app running.
+
+### Forks and secrets
+
+**Also pull requests from forks** builds and runs anyone's code on this server: whoever opens a pull request decides what
+its preview runs. Leave it off unless you trust everyone who can open one. Turning it off removes the previews of forks'
+pull requests at once, and none of their code is built or run again.
+
+That code can also read every variable its preview gets. So a fork's preview gets none of the app's secrets, unless
+**Forks' previews get secrets** is on:
+
+- **Left out**: the app's own secret variables (marked **Secret**, or secret by their name or value), the secret
+  [shared variables](environment-variables.md#shared-variables) that reach the app, and the repo's secret ones (a GitLab
+  variable masked there, or one that looks secret). A left-out name isn't given at all, so no other value of it stands in.
+- **Given**: the plain variables, Vercel's, and a database of the preview's own that Gitberth makes for it (it's the
+  preview's, not production's).
+- The deploy log names each secret it left out.
+
+Turning the switch on or off gives the forks' previews that run their variables again at once, without a build. An app
+that already previewed forks before this switch came has it on, so its previews keep what they had; every other app
+starts with it off. Turning forks off turns it off too.
+
+> **Note**
+> With **Forks' previews get secrets** on, whoever can open a pull request from a fork can read the app's secrets, the
+> shared ones that reach it, and the repo's. Turn it on only for a repository whose pull requests you trust.
 
 ### Pull requests and GitHub
 
@@ -103,8 +121,11 @@ A preview is an app of its own, made from its parent's settings:
   preview, and neither is privileged mode, which gives a container every device of the host: production never loses
   one. The preview's deploy log says what it leaves out.
 - **Less for a fork.** A preview of a pull request from a fork also runs without added capabilities, security options
-  (except `no-new-privileges`, which only takes rights away) and GPUs, so its code can't reach the host. The deploy log
-  says what it left out.
+  (except `no-new-privileges`, which only takes rights away) and GPUs, so its code can't reach the host, and without the
+  app's secrets unless the app gives them (see [Forks and secrets](#forks-and-secrets)). The deploy log says what it
+  left out. A preview that turns out to be a fork's (a Forgejo or Gitea pull request pushed for review, from before
+  Gitberth counted those as forks') is put right at the next look: it's a fork's from then on, and its container gets its
+  settings again without a build.
 - **No fixed addresses.** Its parent's own LAN address, a fixed address on a network, and the names production answers
   to on its networks stay production's.
 - **No scheduled jobs.** The `crons` in `vercel.json` run only in production, as on Vercel (see
@@ -140,7 +161,7 @@ requests · 1 of 3 running**), and **Settings** opens the app's **Settings › P
 there are none, the tab says **Previews are off**, with **Turn previews on**. For each preview:
 
 - the pull request (its number and title, linking to GitHub), the merge request (**MR !12**, linking to GitLab) or the
-  branch, tagged **Fork** when its code comes from someone else's copy of the repo;
+  branch, tagged **Fork** when its code comes from someone else's copy of the repo (its tip names a Bitbucket fork);
 - its state: **Building** (as **Queued…**, **Fetching the code…**, **Building…** or **Starting…**), **Ready**,
   **Failed**, **Waiting** or **Stopped**;
 - its commit, its last commit and when it's removed without a new one, its domain and LAN address, and **Its page**;
@@ -182,8 +203,9 @@ Each of a Git app's variables on its **Environment** tab is for one environment,
 | **Previews** | Only its previews. |
 
 One name can have a value in each: `API_URL` for all deploys, and another `API_URL` for previews. A **Production** or
-**Previews** value wins over an **All deploys** one of the same name. The repo's variables in GitHub go to every deploy;
-a GitLab project's go by their environment scope (see [CI/CD variables](gitlab-integration.md#cicd-variables)).
+**Previews** value wins over an **All deploys** one of the same name. The repo's variables in GitHub, Forgejo, Gitea or
+Bitbucket go to every deploy; a GitLab project's go by their environment scope (see
+[CI/CD variables](gitlab-integration.md#cicd-variables)).
 
 Changing a variable for previews never marks production as needing a new build or restart; previews take it with their
 next deploy.
@@ -249,6 +271,8 @@ When a preview is ready, open the app's **Previews** tab, click **⋯** on it, t
 - If the promoted build fails, or never runs (Gitberth restarts first, you stop the app, or another deploy takes its
   place), production keeps what it ran, and follows its branch again, unless you promoted another preview since: that
   promote holds production off its branch in its place.
+- A preview of a Bitbucket pull request from a fork can't be promoted: Bitbucket keeps its commit in the fork only, and
+  production builds from its own repository. Merge the pull request instead.
 
 ## Related
 

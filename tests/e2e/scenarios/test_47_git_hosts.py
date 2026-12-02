@@ -10,24 +10,38 @@ stand-in's git.e2e.test (smart HTTP, a user and password).
 - A push deploys each again: the plain Git server's through the watcher's git ls-remote; Forgejo's and Bitbucket's at once,
   through the webhook Gitberth added there (signed with a secret of its own for each host, through Cloudflare and the
   tunnel's /hooks/gitea/<id> and /hooks/bitbucket routes), with the watcher looking only once a minute.
+- The variables kept with the repo: a Forgejo repo's Actions variable reaches its app (and one saved from the
+  Environment tab's Stored in Forgejo card reaches it at the next deploy), a Bitbucket repo's repository variable too;
+  Forgejo's Actions secret and Bitbucket's secured variable can't be read, so no app gets them, and the deploy log says so.
 - A Forgejo pull request gets a preview built from refs/pull/<n>/head, Gitberth's one comment on it says Ready, and its
   commit has Gitberth's statuses. One pushed for review (AGit: refs/for/main/<topic>, no fork and no branch) is someone
   else's code: it gets no preview while forks are off (security review 1).
+- A Bitbucket pull request from a fork gets a preview once the app allows forks: its branch is read from the fork, with
+  Bitbucket's sign-in, and built from there; it gets the app's plain variables but not its secret one (forks' previews get
+  no secrets unless the app gives them), Gitberth's comment, and no build status on the fork's commit.
+- A plain Git server over ssh (sshd and git in the rig): Gitberth's SSH key added there, an app cloned over ssh (the
+  server's host key pinned), the server's own webhook installed as its post-receive hook from Settings › Git hosts, so a
+  push deploys at once (Push on <server>); then a new host key is refused, and once it's forgotten the next deploy pins
+  the new one.
 
-Left to the unit tests (GitHostTests): every URL form, the SSH key pair and the pinned host key, refusals' words, the
-webhook endpoints' 401/429/204, Bitbucket's build statuses and webhook UUIDs.
+Left to the unit tests (GitHostTests, GitHostLeftoversTests): every URL form, the SSH key pair, refusals' words, the
+webhook endpoints' 401/429/204 and each repo's own webhook secret, Bitbucket's build statuses and webhook UUIDs.
 """
 import base64
 import contextlib
+import io
 import json
 import os
+import re
 import secrets
+import tarfile
 import urllib.error
 import urllib.request
 
 import pytest
 
 from e2e.engine import RIG_NETWORK, STANDIN, docker
+from e2e.github_reports import set_variables, wait_deployment
 from e2e.wait import stays, until
 from test_02_pull_request_previews import own_apps, unique
 from test_12_commit_statuses import domains_turned_on
@@ -42,6 +56,20 @@ ADMIN = "e2e-admin"
 TEMPLATE = "/e2e/apps/testapp"
 MARKER = "<!-- gitberth:preview -->"
 SLOW_POLL = 60
+# A plain Git server over ssh: Alpine's sshd and git on the rig's own Python image (kept between runs), the user git with
+# git-shell, repositories under /home/git. Its address on the rig's network is its name.
+SSH_SERVER = "gbe2e-sshgit"
+SSH_SETUP = r"""set -e
+apk add --no-cache -q openssh-server git
+ssh-keygen -A >/dev/null
+adduser -D -h /home/git -s /usr/bin/git-shell git
+echo "git:$(head -c 18 /dev/urandom | base64)" | chpasswd >/dev/null 2>&1
+mkdir -p /home/git/.ssh /home/git/team
+touch /home/git/.ssh/authorized_keys
+chmod 700 /home/git/.ssh && chmod 600 /home/git/.ssh/authorized_keys
+chown -R git:git /home/git
+printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\nAllowUsers git\n' >> /etc/ssh/sshd_config
+exec /usr/sbin/sshd -D -e"""
 
 
 def flat(text):
@@ -139,6 +167,60 @@ def forgejo_running(hook_host):
         yield Forgejo(token)
     finally:
         docker("rm", "-fv", FORGEJO, check=False)
+
+
+# ---- a plain Git server over ssh in the rig ----
+
+@contextlib.contextmanager
+def ssh_git_server(engine):
+    """sshd and git in a container of their own on the rig's network, as a Git server on a LAN is. Removed afterwards."""
+    docker("rm", "-fv", SSH_SERVER, check=False)
+    docker("run", "-d", "--name", SSH_SERVER, "--network", RIG_NETWORK, "--label", "gbe2e.part=sshgit", "python:3.12-alpine", "sh", "-c", SSH_SETUP,
+           timeout=300)
+    try:
+        until(lambda: "Server listening" in engine.logs(SSH_SERVER), 120, "the ssh server to listen", seen=lambda: engine.logs(SSH_SERVER, tail=20))
+        yield
+    finally:
+        docker("rm", "-fv", SSH_SERVER, check=False)
+
+
+def on_ssh_server(script, stdin="", user=None):
+    """A shell script in the ssh server's container (as the user git with user="git"); returns what it printed."""
+    run = ["su", "-s", "/bin/sh", user, "-c", script] if user else ["sh", "-c", script]
+    return docker("exec", "-i", SSH_SERVER, *run, input=stdin, timeout=120)
+
+
+def tar_b64(files):
+    """The files as a tar archive (folders first), in base64, for a script on the server to unpack from its stdin."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        folders = sorted({"/".join(rel.split("/")[:i]) for rel in files for i in range(1, rel.count("/") + 1)})
+        for folder in folders:
+            info = tarfile.TarInfo(folder)
+            info.type, info.mode = tarfile.DIRTYPE, 0o755
+            tar.addfile(info)
+        for rel, content in files.items():
+            data = content if isinstance(content, bytes) else content.encode()
+            info = tarfile.TarInfo(rel)
+            info.size, info.mode = len(data), 0o644
+            tar.addfile(info, io.BytesIO(data))
+    return base64.b64encode(out.getvalue()).decode()
+
+
+def ssh_repo(path, files):
+    """A bare repo at /home/git/<path>.git with one commit of the files, made by the user git."""
+    on_ssh_server(f'set -e; d=$(mktemp -d); base64 -d | tar -xf - -C "$d"; cd "$d"; git init -q -b main; git add -A; '
+                  f'git -c user.name=e2e -c user.email=e2e@example.com commit -q -m "The app"; git init -q --bare -b main /home/git/{path}.git; '
+                  f'git push -q /home/git/{path}.git HEAD:refs/heads/main; cd /; rm -rf "$d"', stdin=tar_b64(files), user="git")
+
+
+def ssh_push(path, files, message):
+    """A push to the repo on the server, by the user git, as someone's push lands there: its post-receive hook runs.
+    Returns the new commit."""
+    out = on_ssh_server(f'set -e; d=$(mktemp -d); git clone -q /home/git/{path}.git "$d/w"; base64 -d | tar -xf - -C "$d/w"; cd "$d/w"; git add -A; '
+                        f'git -c user.name=e2e -c user.email=e2e@example.com commit -q -m "{message}"; git push -q origin HEAD:main; '
+                        f'git rev-parse HEAD; cd /; rm -rf "$d"', stdin=tar_b64(files), user="git")
+    return out.strip().splitlines()[-1]
 
 
 # ---- Settings › Git hosts ----
@@ -258,21 +340,54 @@ def test_an_app_on_each_host_deploys_and_a_push_deploys_it_again(world, page, ne
     # ---- Forgejo: a private repo, cloned with the instance's token.
     fj_name = unique("fj")
     fj_url = w.forgejo.create_repo(fj_name, {**files, "marker.txt": "forgejo v1"})
+    # The repo's Actions variable and secret, as someone set them in Forgejo: the app gets the variable, never the secret.
+    w.forgejo.api("POST", f"repos/{ADMIN}/{fj_name}/actions/variables/E2E_FROM_FORGEJO", {"value": "from forgejo"})
+    w.forgejo.api("PUT", f"repos/{ADMIN}/{fj_name}/actions/secrets/E2E_FORGEJO_SECRET", {"data": "made-up-secret"})
     fj = w.made.track(gitberth.create_git_app(w.page, fj_url))
     first = gitberth.wait_deploy(fj.id, timeout=420)
     row = gitberth.db.app(fj.slug)
     assert (row["Owner"], row["Repo"]) == (f"gitea:{FORGEJO_URL}/{ADMIN}", fj_name), row
     assert first["CommitSha"] == w.forgejo.branch_sha(fj_name)
+    log = gitberth.deploy_log(first["Id"])
+    assert "Using 1 variable from the repo's Forgejo settings" in log, log
+    assert ("Not used from Forgejo: the Actions secret E2E_FORGEJO_SECRET. Forgejo never gives a secret's value out, so set it on the app's "
+            "Environment tab, marked Secret.") in log, log
+    env = gitberth.engine.env(fj.container)
+    assert env.get("E2E_FROM_FORGEJO") == "from forgejo" and "E2E_FORGEJO_SECRET" not in env, sorted(env)
 
-    # ---- Bitbucket: a private repo of the account's workspace.
+    # ---- The Environment tab's Stored in Forgejo card: the variable, the secret by name, and a new one saved to Forgejo
+    # (in capitals, as Forgejo keeps names), which the app gets with its next deploy (the push below).
+    gitberth.open(page, f"/apps/{fj.key}/environment")
+    stored = page.locator(".gb-card", has_text="Stored in Forgejo")
+    stored.wait_for()
+    until(lambda: stored.locator(".gb-repo-var").count() >= 1, 30, "the repo's variables listed", seen=stored.inner_text)
+    assert [flat(t) for t in stored.locator(".gb-repo-var-name").all_inner_texts()] == ["E2E_FROM_FORGEJO"], stored.inner_text()
+    assert "Actions secrets in Forgejo, which no app gets: E2E_FORGEJO_SECRET." in flat(stored.inner_text()), stored.inner_text()
+    stored.get_by_label("Name", exact=True).fill("e2e_saved")
+    stored.get_by_label("Value", exact=True).fill("saved from gitberth")
+    until(lambda: "Saved as E2E_SAVED: Forgejo keeps names in capitals." in flat(stored.inner_text()), 15, "the capitals' hint", seen=stored.inner_text)
+    stored.get_by_role("button", name="Save to Forgejo").click()
+    said = flat(gitberth.snackbar(page, "^Saved E2E_SAVED"))
+    assert said == "Saved E2E_SAVED to Forgejo. Deploy the app to use it.", said
+    assert w.forgejo.api("GET", f"repos/{ADMIN}/{fj_name}/actions/variables/E2E_SAVED")["data"] == "saved from gitberth"
+
+    # ---- Bitbucket: a private repo of the account's workspace, with a repository variable and a secured one.
     bb_name = unique("bb")
     standins.api("POST", "/bitbucket/repos", {"full_name": f"{w.bb_user}/{bb_name}", "members": [w.bb_user], "template": "testapp", "private": True,
                                               "files": {"marker.txt": "bitbucket v1"}})
+    standins.api("POST", f"/bitbucket/repos/{w.bb_user}/{bb_name}/variables", {"key": "E2E_FROM_BITBUCKET", "value": "from bitbucket"})
+    standins.api("POST", f"/bitbucket/repos/{w.bb_user}/{bb_name}/variables", {"key": "E2E_BB_SECURED", "value": "made-up-secured", "secured": True})
     bb = w.made.track(gitberth.create_git_app(w.page, f"https://bitbucket.org/{w.bb_user}/{bb_name}"))
-    gitberth.wait_deploy(bb.id, timeout=420)
+    bb_first = gitberth.wait_deploy(bb.id, timeout=420)
     assert (gitberth.db.app(bb.slug)["Owner"], gitberth.db.app(bb.slug)["Repo"]) == (f"bitbucket:{w.bb_user}", bb_name)
     pulled = standins.calls(since=0, kind="bitbucket-git", repo=f"{w.bb_user}/{bb_name}")
     assert pulled and all(c.get("git_user") == w.bb_user for c in pulled if c["status"] == 200), [(c["path"], c["status"]) for c in pulled]
+    log = gitberth.deploy_log(bb_first["Id"])
+    assert "Using 1 variable from the repo's Bitbucket settings" in log, log
+    assert ("Not used from Bitbucket: E2E_BB_SECURED, secured there. Bitbucket never gives a secured value out, so set it on the app's "
+            "Environment tab, marked Secret.") in log, log
+    env = gitberth.engine.env(bb.container)
+    assert env.get("E2E_FROM_BITBUCKET") == "from bitbucket" and "E2E_BB_SECURED" not in env, sorted(env)
 
     # ---- A plain Git server, with a user and password; a push is found by git ls-remote.
     plain_path = f"team/{unique('pg')}"
@@ -305,6 +420,9 @@ def test_an_app_on_each_host_deploys_and_a_push_deploys_it_again(world, page, ne
             sha = w.forgejo.change(fj_name, {"pushed.txt": "a push"}, "Pushed for an instant deploy")
             d = wait_deploy_of(gitberth, fj.id, sha, before, timeout=120)
             assert d["Trigger"] == "Webhook", d
+            # (Its delivery was signed with the repo's own webhook secret.) The variable saved from the Environment tab is
+            # the app's now too.
+            assert gitberth.engine.env(fj.container).get("E2E_SAVED") == "saved from gitberth"
 
             before = gitberth.db.last_deployment_id(bb.id)
             out = standins.api("POST", f"/bitbucket/repos/{w.bb_user}/{bb_name}/commits", {"files": {"pushed.txt": "a push"}, "message": "Pushed"})
@@ -321,7 +439,7 @@ def test_an_app_on_each_host_deploys_and_a_push_deploys_it_again(world, page, ne
     meta = page.locator(".gb-hero-meta")
     meta.wait_for()
     assert "Push on Bitbucket" in [flat(t) for t in meta.locator(".gb-tag").all_inner_texts()], meta.inner_text()
-    world.fj, world.fj_name = fj, fj_name
+    world.fj, world.fj_name, world.bb_app, world.bb_name = fj, fj_name, bb, bb_name
 
 
 def test_a_forgejo_pull_request_gets_a_preview_with_its_comment_and_statuses(world, page, gitberth):
@@ -351,3 +469,130 @@ def test_a_forgejo_pull_request_gets_a_preview_with_its_comment_and_statuses(wor
                      60, "Gitberth's success status on the pull request's commit", seen=lambda: w.forgejo.api("GET", f"repos/{ADMIN}/{name}/commits/{head}/statuses"))
     assert any(s["context"] == f"Gitberth preview: {fj.name}" for s in statuses), statuses
     assert not gitberth.errors(page), gitberth.errors(page)
+
+
+def test_a_bitbucket_pull_request_from_a_fork_is_previewed_from_the_fork_without_the_apps_secrets(world, page, gitberth, standins):
+    w = world
+    bb, name = w.bb_app, w.bb_name
+    # The app's own variables: a plain one, and one that's secret by its name.
+    applied = set_variables(gitberth, page, bb, [{"name": "E2E_PLAIN", "value": "plain value"}, {"name": "E2E_API_TOKEN", "value": "made-up-token"}])
+    wait_deployment(gitberth, applied)
+    said = gitberth.set_previews(page, bb, mode="Pull requests", forks=True)
+    assert said.startswith("Saved"), said
+    # Someone's fork, which Gitberth's Bitbucket sign-in can read, and a pull request from a branch of the fork: Bitbucket
+    # keeps that branch and its commits in the fork only.
+    fork_ws = f"e2e-fork-{secrets.token_hex(2)}"
+    fork = f"{fork_ws}/{name}"
+    standins.api("POST", "/bitbucket/repos", {"full_name": fork, "members": [fork_ws, w.bb_user], "template": "testapp", "private": True,
+                                              "files": {"marker.txt": "from the fork"}})
+    head = standins.api("POST", f"/bitbucket/repos/{fork}/commits", {"branch": "patch-1", "files": {"fork.txt": "a fork's change"}, "message": "A fork's change"})["sha"]
+    pull = standins.api("POST", f"/bitbucket/repos/{w.bb_user}/{name}/pulls", {"branch": "patch-1", "title": "From a fork", "source": fork})
+    assert pull["source"]["repository"]["full_name"] == fork, pull
+    preview = gitberth.wait_preview(bb.id, pr=pull["id"], timeout=180)
+    assert preview["FromFork"] == 1, preview
+    built = wait_deploy_of(gitberth, preview["Id"], head, 0, timeout=300)
+    log = gitberth.deploy_log(built["Id"])
+    assert f"Fetching {fork} (refs/heads/patch-1), the fork the pull request comes from" in log, log
+    assert ("Not given this secret, because the pull request comes from a fork: E2E_API_TOKEN. To give it, turn on Forks' previews get "
+            "secrets in the app's Previews settings.") in log, log
+    # Its code is the fork's, read with Gitberth's sign-in; it gets the plain variables, the app's and the repo's, and no secret.
+    fetched = [c for c in standins.calls(since=0, kind="bitbucket-git", repo=fork.lower()) if c["status"] == 200]
+    assert fetched and all(c.get("git_user") == w.bb_user for c in fetched), [(c["path"], c["status"], c.get("git_user")) for c in fetched]
+    env = gitberth.engine.env(f"gb-{preview['Slug']}")
+    assert (env.get("E2E_PLAIN"), env.get("E2E_FROM_BITBUCKET")) == ("plain value", "from bitbucket"), sorted(env)
+    assert "E2E_API_TOKEN" not in env and "E2E_BB_SECURED" not in env, sorted(env)
+    # Gitberth's comment on the pull request says Ready; the fork's commit gets no build status (it's the fork's).
+    def comment():
+        mine = [c for c in standins.api("GET", f"/bitbucket/repos/{w.bb_user}/{name}")["comments"] if c["pr"] == pull["id"]]
+        return mine if len(mine) == 1 and "Ready" in mine[0]["content"]["raw"] else None
+    until(comment, 120, "Gitberth's comment on the fork's pull request to say Ready",
+          seen=lambda: standins.api("GET", f"/bitbucket/repos/{w.bb_user}/{name}")["comments"])
+    assert not [s for s in standins.api("GET", f"/bitbucket/repos/{w.bb_user}/{name}")["statuses"] if s["commit"] == head]
+    # The Previews tab names the fork, and offers no promote: production builds from its own repo only.
+    gitberth.open(page, f"/apps/{bb.key}/previews")
+    fork_tag = page.locator(".gb-tag", has_text="Fork").first
+    fork_tag.wait_for()
+    assert fork_tag.get_attribute("data-tip-detail") == f"Its code comes from {fork}, someone else's copy of the repo"
+    assert not gitberth.errors(page), gitberth.errors(page)
+
+
+def test_a_git_server_over_ssh_deploys_at_once_through_its_own_webhook_and_refuses_a_changed_host_key(world, page, gitberth):
+    w = world
+    with ssh_git_server(gitberth.engine):
+        # ---- Settings › Git hosts: the server by its name, and Gitberth's SSH key, added to the server's git user.
+        said = add_host(gitberth, page, "Another Git server", {"#gh-server": SSH_SERVER}, button="Save")
+        assert said == "Saved.", said
+        section = page.locator(SECTION)
+        section.get_by_role("button", name="Make an SSH key").click()
+        gitberth.snackbar(page, "^SSH key made")
+        public = flat(section.locator("#gh-public-key").inner_text())
+        assert public.startswith("ecdsa-sha2-nistp256 "), public
+        on_ssh_server("cat >> /home/git/.ssh/authorized_keys", stdin=public + "\n")
+        host_id = next(h["id"] for h in json.loads(gitberth.db.setting("githosts.list")) if h["address"] == SSH_SERVER)
+
+        def pinned_keys():
+            return next(h for h in json.loads(gitberth.db.setting("githosts.list")) if h["id"] == host_id)["hostKeys"]
+        # Its own webhook: the URL on the network (Gitberth's own address) and the post-receive hook that calls it, which
+        # goes into the repository on the server as it is.
+        script = section.locator("#gh-plain-hook-script pre").inner_text()
+        assert re.search(rf"for url in 'http://[^']+/hooks/git/{host_id}/[A-Za-z0-9_-]{{43}}'( 'https://[^']+')?; do", script), script
+        name = unique("ssh")
+        ssh_repo(f"team/{name}", {**template_files(), "marker.txt": "ssh v1"})
+        on_ssh_server(f"cat > /home/git/team/{name}.git/hooks/post-receive && chmod +x /home/git/team/{name}.git/hooks/post-receive", stdin=script,
+                      user="git")
+
+        # ---- An app cloned over ssh: the first connection pins the server's host key.
+        app = w.made.track(gitberth.create_git_app(w.page, f"git@{SSH_SERVER}:team/{name}.git"))
+        gitberth.wait_deploy(app.id, timeout=420)
+        assert gitberth.db.app(app.slug)["Owner"] == f"git:git@{SSH_SERVER}:team/{name}.git"
+        pinned = pinned_keys()
+        assert pinned and all(line.startswith(f"{SSH_SERVER} ") for line in pinned), pinned
+
+        # ---- A push on the server: its hook calls Gitberth, which deploys at once. The watcher looks once a minute from
+        # its next look on (an ssh connection the server logs), so a deploy before the look after that came from the hook.
+        def looks():
+            return gitberth.engine.logs(SSH_SERVER).count("Accepted publickey for git")
+        gitberth.save_watch_interval(w.page, SLOW_POLL)
+        try:
+            seen = looks()
+            until(lambda: looks() > seen, 60, "the watcher's next look at the ssh server")
+            for _ in range(5):
+                now = looks()
+                try:
+                    stays(lambda: looks() == now, 3, "the watcher to stay away for a minute")
+                    break
+                except AssertionError:
+                    continue
+            before = gitberth.db.last_deployment_id(app.id)
+            sha = ssh_push(f"team/{name}", {"marker.txt": "ssh v2"}, "Pushed over ssh")
+            d = wait_deploy_of(gitberth, app.id, sha, before, timeout=120)
+            assert d["Trigger"] == "Webhook", d
+        finally:
+            gitberth.save_watch_interval(w.page, 10)
+        gitberth.open(page, f"/apps/{app.id}/deployments/{d['Id']}")
+        meta = page.locator(".gb-hero-meta")
+        meta.wait_for()
+        assert f"Push on {SSH_SERVER}" in [flat(t) for t in meta.locator(".gb-tag").all_inner_texts()], meta.inner_text()
+
+        # ---- The server's host key changes: Gitberth refuses to connect, and says what to do.
+        listening = gitberth.engine.logs(SSH_SERVER).count("Server listening on 0.0.0.0")
+        on_ssh_server("rm -f /etc/ssh/ssh_host_* && ssh-keygen -A >/dev/null && kill -HUP 1")
+        until(lambda: gitberth.engine.logs(SSH_SERVER).count("Server listening on 0.0.0.0") > listening, 30, "sshd to take its new host keys")
+        refused = wait_deployment(gitberth, gitberth.deploy(page, app), ends=("Failed",))
+        assert f"{SSH_SERVER}'s SSH host key isn't the one Gitberth pinned the first time, so Gitberth didn't connect." in (refused["Error"] or ""), refused["Error"]
+
+        # ---- Forgotten in Settings › Git hosts: the next connection pins the new key, and the deploy works. (Once one is
+        # forgotten, the watcher may pin the new key first: only the keys pinned before are forgotten here.)
+        section = open_hosts(gitberth, page)
+        section.locator(f".gb-regrow[data-host='{host_id}']").get_by_role("button", name="Change").click()
+        forget = section.get_by_role("button", name=f"Forget the host key of {SSH_SERVER}")
+        forget.first.wait_for()
+        for left in range(len(pinned) - 1, -1, -1):
+            forget.first.click()
+            gitberth.confirm(page, "Forget")
+            gitberth.snackbar(page, "^Forgotten")
+            until(lambda: len(set(pinned_keys()) & set(pinned)) <= left, 15, "the pinned key to be forgotten", seen=pinned_keys)
+        wait_deployment(gitberth, gitberth.deploy(page, app))
+        again = pinned_keys()
+        assert again and not set(again) & set(pinned), (pinned, again)
+        assert not gitberth.errors(page), gitberth.errors(page)

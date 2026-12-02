@@ -20,6 +20,7 @@ namespace Gitberth.Logs;
 /// minutes (every 2 while Docker's disk is low, and harder then), and as soon as the lines written since the last trim come
 /// to <see cref="TrimAfterShare"/> of its size, so a flood never takes much more room than Settings allows.
 /// </summary>
+/// <param name="options">Which container is Gitberth's own, whose lines a destination for every app leaves out; without it (in tests) none is.</param>
 public sealed class LogCollector(
     DockerApi docker,
     LogStore store,
@@ -27,7 +28,8 @@ public sealed class LogCollector(
     LogShipper shipper,
     ILogger<LogCollector> logger,
     ContainerEventWatcher? events = null,
-    ImageService? images = null) : BackgroundService
+    ImageService? images = null,
+    GitberthOptions? options = null) : BackgroundService
 {
     /// <summary>The most lines a second kept of one container; the rest are counted and skipped.</summary>
     public const int LinesPerSecond = 1000;
@@ -182,6 +184,16 @@ public sealed class LogCollector(
         }
     }
 
+    /// <summary>
+    /// A container's source (<see cref="LogSources.For"/>), marked as Gitberth's own when it's <paramref name="own"/>
+    /// (<see cref="GitberthOptions.OwnContainer"/>: its ID, short ID or name), so a destination for every app leaves its lines out.
+    /// </summary>
+    internal static LogSource SourceOf(string id, string name, IReadOnlyDictionary<string, string> labels, string? own)
+    {
+        var source = LogSources.For(name, labels);
+        return own is { Length: > 0 } self && (id.StartsWith(self, StringComparison.Ordinal) || name == self) ? source with { Own = true } : source;
+    }
+
     /// <summary>One look at the containers: a follower for each running one that has none, and the skipped lines' markers due.</summary>
     internal async Task LookAsync(CancellationToken ct)
     {
@@ -192,7 +204,7 @@ public sealed class LogCollector(
             if (HostScanHelper.IsHelper(c.Labels) || c.State is not ("running" or "paused")) continue;
             if (_followers.ContainsKey(c.Id)) continue;
             if (_unreadable.TryGetValue(c.Id, out var retry) && retry > now) continue;
-            var follower = new Follower(c.Id, c.Name, LogSources.For(c.Name, c.Labels), ct);
+            var follower = new Follower(c.Id, c.Name, SourceOf(c.Id, c.Name, c.Labels, options?.OwnContainer), ct);
             if (_followers.TryAdd(c.Id, follower)) _ = Task.Run(() => FollowAsync(follower), CancellationToken.None);
         }
         foreach (var f in _followers.Values) Skipped(f, now, force: false);

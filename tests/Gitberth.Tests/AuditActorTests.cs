@@ -114,8 +114,8 @@ public sealed class AuditActorTests
         int hooked, polled;
         await using (var db = rig.Db.CreateDbContext())
         {
-            var a = new Deployment { AppId = rig.ObsId, Trigger = DeployTrigger.Hook, HookName = "cms", RequestedBy = "DeployHook|Hook|203.0.113.7|cms" };
-            var b = new Deployment { AppId = rig.ObsId, Trigger = DeployTrigger.Poll };
+            var a = new Deployment { AppId = rig.OrbId, Trigger = DeployTrigger.Hook, HookName = "cms", RequestedBy = "DeployHook|Hook|203.0.113.7|cms" };
+            var b = new Deployment { AppId = rig.OrbId, Trigger = DeployTrigger.Poll };
             db.Deployments.AddRange(a, b);
             await db.SaveChangesAsync();
             (hooked, polled) = (a.Id, b.Id);
@@ -123,9 +123,9 @@ public sealed class AuditActorTests
 
         // The person's page is the first to queue: the worker starts inside their scope.
         using (AuditScope.Begin(Admin))
-            queue.Enqueue(new DeployRequest(rig.ObsId, hooked, Build: true));
+            queue.Enqueue(new DeployRequest(rig.OrbId, hooked, Build: true));
         await Eventually.UntilAsync(() => seen.ContainsKey(hooked), "the queue's worker to run the hook's deploy");
-        queue.Enqueue(new DeployRequest(rig.ObsId, polled, Build: true));
+        queue.Enqueue(new DeployRequest(rig.OrbId, polled, Build: true));
         await Eventually.UntilAsync(() => seen.ContainsKey(polled), "the queue's worker to run the polled deploy");
 
         Assert.Equal(new AuditActor(AuditActorKind.DeployHook, "cms", AuditVia.Hook, "203.0.113.7"), seen[hooked]);
@@ -143,13 +143,13 @@ public sealed class AuditActorTests
 
         int deployment;
         using (AuditScope.Begin(Admin))
-            deployment = await actions.DeployAsync(rig.ObsId, DeployTrigger.Manual, noCache: true);
+            deployment = await actions.DeployAsync(rig.OrbId, DeployTrigger.Manual, noCache: true);
 
         await using (var db = rig.Db.CreateDbContext())
             Assert.Equal("User|UI|10.1.1.5|admin", (await db.Deployments.SingleAsync(d => d.Id == deployment)).RequestedBy);
         var queued = Assert.Single(log.Entries, e => e.Action == "app.deploy.queued");
         Assert.Equal(Admin, queued.Actor);
-        Assert.Equal((rig.ObsId, "orb", "gb-orb"), (queued.AppId!.Value, queued.AppName!, queued.Container!));
+        Assert.Equal((rig.OrbId, "orb", "gb-orb"), (queued.AppId!.Value, queued.AppName!, queued.Container!));
         Assert.Equal(AuditCorrelation.ForDeployment(deployment), queued.Correlation);
         Assert.Equal(deployment, queued.DeploymentId);
         Assert.Equal("Queued a deploy of orb without the build cache.", queued.Summary);
@@ -170,7 +170,7 @@ public sealed class AuditActorTests
         int deployment, preview;
         await using (var db = rig.Db.CreateDbContext())
         {
-            var app = new AppDefinition { Name = "orb · PR #4", Slug = "orb-pr-4", Owner = "acme", Repo = "orb", ParentAppId = rig.ObsId };
+            var app = new AppDefinition { Name = "orb · PR #4", Slug = "orb-pr-4", Owner = "acme", Repo = "orb", ParentAppId = rig.OrbId };
             db.Apps.Add(app);
             await db.SaveChangesAsync();
             var dep = new Deployment { AppId = app.Id, Trigger = DeployTrigger.Created, CommitSha = "4f1e2d3c4b5a69788796", RequestedBy = "User|UI|10.1.1.5|admin" };
@@ -209,9 +209,9 @@ public sealed class AuditActorTests
         }
 
         // Stopped by admin: each queued deploy ends, as the one who asked for it, and the stop is admin's.
-        var (hooked, polled) = await QueueTwoAsync(rig.ObsId);
+        var (hooked, polled) = await QueueTwoAsync(rig.OrbId);
         using (AuditScope.Begin(Admin))
-            await actions.StopAsync(rig.ObsId);
+            await actions.StopAsync(rig.OrbId);
         var cancelled = log.Entries.Where(e => e.Action == "app.deploy.cancelled").ToDictionary(e => e.DeploymentId!.Value);
         Assert.Equal([hooked, polled], cancelled.Keys.Order());
         Assert.Equal(new AuditActor(AuditActorKind.DeployHook, "cms", AuditVia.Hook, "203.0.113.7"), cancelled[hooked].Actor);
