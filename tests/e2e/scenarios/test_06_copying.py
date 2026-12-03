@@ -56,7 +56,8 @@ PRIVILEGED_LEFT_OUT = "Runs without privileged mode, because it would give the p
 FORK_LEFT_OUT = "Runs without added capabilities (NET_ADMIN), because the pull request comes from a fork and its code mustn't reach the host."
 TAB_FOOT = ("Host folders aren't mounted, and host devices and privileged mode aren't passed in, so a preview never writes into "
             "production's files or takes its devices.")
-FORKS_FOOT = "A pull request from a fork also runs without added capabilities, security options or GPUs."
+# Forks' previews get none of the app's secrets unless the app gives them (set_previews leaves that off).
+FORKS_FOOT = "A pull request from a fork also runs without added capabilities, security options or GPUs, and without the app's secrets."
 
 
 def caps(names):

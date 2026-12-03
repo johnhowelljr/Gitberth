@@ -244,10 +244,15 @@ public sealed class RepoWatcher(
         }
     }
 
-    /// <summary>Who a look a host's webhook asked for is told against: GitHub, GitLab, or a Git host by its name, through its webhook, from where the delivery came.</summary>
+    /// <summary>
+    /// Who a look a host's webhook asked for is told against: GitHub, GitLab, or a Git host by its name (a plain Git server
+    /// by its host name: "Push on git.example.com"), through its webhook, from where the delivery came.
+    /// </summary>
     internal static Audit.AuditActor WebhookActor(GitHost host, string? sender, string? owner = null) => host switch
     {
         GitHost.GitLab => new Audit.AuditActor(Audit.AuditActorKind.GitLab, "GitLab", Audit.AuditVia.Webhook, sender),
+        GitHost.Plain when owner is not null && RepoRef.Of(owner, "") is PlainGitRepoRef { Server.Length: > 0 } plain =>
+            new Audit.AuditActor(Audit.AuditActorKind.GitHost, plain.Server, Audit.AuditVia.Webhook, sender),
         GitHost.Gitea or GitHost.Bitbucket or GitHost.Plain => new Audit.AuditActor(Audit.AuditActorKind.GitHost, GitHostWords.NameOf(owner), Audit.AuditVia.Webhook, sender),
         _ => new Audit.AuditActor(Audit.AuditActorKind.GitHub, "GitHub", Audit.AuditVia.Webhook, sender),
     };

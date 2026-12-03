@@ -280,7 +280,7 @@ public sealed class DiskCleanupTests : IAsyncLifetime
         Assert.Equal("Waiting for another build to finish…", _d.Apps.Pipeline.WaitLine);
 
         // The daily run waits for a deploy that's queued: it may build any moment.
-        await _d.Apps.AddAsync(new Deployment { AppId = _d.Apps.ObsId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Queued });
+        await _d.Apps.AddAsync(new Deployment { AppId = _d.Apps.OrbId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Queued });
         Assert.Null((await _d.Cleanup.LookAsync(T.AddMinutes(16))).Tier);
         Assert.Empty(_d.Cache.Posts);
     }
@@ -333,7 +333,7 @@ public sealed class DiskCleanupTests : IAsyncLifetime
         // orb is deleted with its images, but a container someone made from one still uses it.
         _d.Apps.Engine.Tags.AddRange(["gitberth/orb:1d2948c", "gitberth/orb:0ld0001"]);
         _d.Apps.Engine.Failing["image rm gitberth/orb:1d2948c"] = "Error response from daemon: conflict: unable to remove repository reference \"gitberth/orb:1d2948c\" (must force) - container 3f2a is using its referenced image";
-        await _d.Apps.Actions.DeleteAsync(_d.Apps.ObsId, removeImages: true, removeVolumes: false);
+        await _d.Apps.Actions.DeleteAsync(_d.Apps.OrbId, removeImages: true, removeVolumes: false);
         var entry = Assert.Single(await _d.LeftoversAsync());
         Assert.Equal(("gitberth/orb", false, "orb"), (entry.Repo, entry.Prefix, entry.Slug));
 
@@ -410,10 +410,10 @@ public sealed class DiskCleanupTests : IAsyncLifetime
     public async Task Each_apps_images_beyond_its_keep_set_go_but_never_while_it_deploys_or_its_lock_is_held()
     {
         foreach (var tag in new[] { "gitberth/orb:aaaaaaa", "gitberth/orb:bbbbbbb", "gitberth/orb:ccccccc" })
-            await _d.Apps.AddAsync(new Deployment { AppId = _d.Apps.ObsId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Succeeded, ImageTag = tag });
+            await _d.Apps.AddAsync(new Deployment { AppId = _d.Apps.OrbId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Succeeded, ImageTag = tag });
         _d.Apps.Engine.Tags.AddRange(["gitberth/orb:1d2948c", "gitberth/orb:aaaaaaa", "gitberth/orb:bbbbbbb", "gitberth/orb:ccccccc", "gitberth/orb:0ld0001"]);
 
-        using (await _d.Apps.AppLocks.AcquireAsync(_d.Apps.ObsId))
+        using (await _d.Apps.AppLocks.AcquireAsync(_d.Apps.OrbId))
             await _d.Cleanup.CleanNowAsync();
         Assert.Contains("gitberth/orb:0ld0001", _d.Apps.Engine.Tags);
 
@@ -447,7 +447,7 @@ public sealed class DiskCleanupTests : IAsyncLifetime
         // An earlier orb's deletion left an entry; this orb is deleted with Also delete its images unticked.
         await DiskLeftovers.RecordAsync(_d.Apps.Db, "gitberth/orb", prefix: false, T.AddDays(-3));
 
-        await _d.Apps.Actions.DeleteAsync(_d.Apps.ObsId, removeImages: false, removeVolumes: false);
+        await _d.Apps.Actions.DeleteAsync(_d.Apps.OrbId, removeImages: false, removeVolumes: false);
 
         Assert.Empty(await _d.LeftoversAsync());
         // A later deletion with its images moves the entry's time on: what was made before it goes.
@@ -511,14 +511,14 @@ public sealed class DiskCleanupTests : IAsyncLifetime
     public async Task An_app_deleted_while_a_run_goes_keeps_the_images_its_owner_kept()
     {
         foreach (var tag in new[] { "gitberth/orb:aaaaaaa", "gitberth/orb:bbbbbbb", "gitberth/orb:ccccccc" })
-            await _d.Apps.AddAsync(new Deployment { AppId = _d.Apps.ObsId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Succeeded, ImageTag = tag });
+            await _d.Apps.AddAsync(new Deployment { AppId = _d.Apps.OrbId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Succeeded, ImageTag = tag });
         _d.Apps.Engine.Tags.AddRange(["gitberth/orb:1d2948c", "gitberth/orb:aaaaaaa", "gitberth/orb:bbbbbbb", "gitberth/orb:ccccccc", "gitberth/orb:0ld0001"]);
         // While the run removes an old build's image, after it read the apps, orb is deleted with its images kept.
         _d.Images.Add(Id('c'), [], app: "kanban");
         var deleted = 0;
         _d.Images.BeforeRemove = async _ =>
         {
-            if (Interlocked.Exchange(ref deleted, 1) == 0) await _d.Apps.Actions.DeleteAsync(_d.Apps.ObsId, removeImages: false, removeVolumes: false);
+            if (Interlocked.Exchange(ref deleted, 1) == 0) await _d.Apps.Actions.DeleteAsync(_d.Apps.OrbId, removeImages: false, removeVolumes: false);
         };
 
         await _d.Cleanup.CleanNowAsync();
@@ -577,7 +577,7 @@ public sealed class DiskCleanupTests : IAsyncLifetime
     public async Task The_keep_sets_say_only_what_they_removed()
     {
         foreach (var tag in new[] { "gitberth/orb:aaaaaaa", "gitberth/orb:bbbbbbb", "gitberth/orb:ccccccc" })
-            await _d.Apps.AddAsync(new Deployment { AppId = _d.Apps.ObsId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Succeeded, ImageTag = tag });
+            await _d.Apps.AddAsync(new Deployment { AppId = _d.Apps.OrbId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Succeeded, ImageTag = tag });
         _d.Apps.Engine.Tags.AddRange(["gitberth/orb:1d2948c", "gitberth/orb:aaaaaaa", "gitberth/orb:bbbbbbb", "gitberth/orb:ccccccc", "gitberth/orb:0ld0001"]);
         // Someone removes another image by hand while the run goes: not the cleanup's to claim.
         _d.Images.Add(Id('n'), ["gitberth/notes:1a2b3c4"], app: "notes");
@@ -829,7 +829,7 @@ public sealed class DiskCleanupTests : IAsyncLifetime
         // Stopped, while an app builds with Railpack: it stays for that app's next build.
         running = false;
         await using (var db = _d.Apps.Db.CreateDbContext())
-            await db.Apps.Where(a => a.Id == _d.Apps.ObsId).ExecuteUpdateAsync(s => s.SetProperty(a => a.DetectedKind, "Railpack"));
+            await db.Apps.Where(a => a.Id == _d.Apps.OrbId).ExecuteUpdateAsync(s => s.SetProperty(a => a.DetectedKind, "Railpack"));
         commands.Clear();
         await _d.Cleanup.CleanNowAsync();
         Assert.Empty(Removals());
@@ -837,7 +837,7 @@ public sealed class DiskCleanupTests : IAsyncLifetime
 
         // No app builds with it any more: it goes, with its volume.
         await using (var db = _d.Apps.Db.CreateDbContext())
-            await db.Apps.Where(a => a.Id == _d.Apps.ObsId).ExecuteUpdateAsync(s => s.SetProperty(a => a.DetectedKind, "Static"));
+            await db.Apps.Where(a => a.Id == _d.Apps.OrbId).ExecuteUpdateAsync(s => s.SetProperty(a => a.DetectedKind, "Static"));
         commands.Clear();
         await _d.Cleanup.CleanNowAsync();
         Assert.Equal(["rm -f gitberth-buildkit", "volume rm gitberth-buildkit"], Removals());

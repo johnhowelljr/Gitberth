@@ -121,9 +121,13 @@ public sealed class GitHostSettings(GitHostStore store, GiteaApi gitea, Bitbucke
             return new GitHostSave(false, $"{other.Address} is in the list already.");
         var user = string.IsNullOrWhiteSpace(username) ? null : username.Trim();
         var secret = string.IsNullOrWhiteSpace(password) ? null : password;
+        var moved = before is not null && !string.Equals(before.Address, name, StringComparison.OrdinalIgnoreCase);
+        // A saved password only ever goes to the server it was saved for, so a mistyped new name never gets it.
+        if (moved && secret is null && !forgetPassword && before is { HasSecret: true })
+            return new GitHostSave(false, "The server changed, so enter the password again, or forget it: Gitberth never sends the saved one to another server.");
         var host = (before ?? new GitHostRecord { Id = GitHostStore.NewId(), Kind = GitHostKind.Plain, AddedAt = DateTimeOffset.UtcNow }) with { Address = name, Username = user };
         // Another server name: the keys pinned for the old one aren't this one's.
-        if (before is not null && !string.Equals(before.Address, name, StringComparison.OrdinalIgnoreCase)) host = host with { HostKeys = [] };
+        if (moved) host = host with { HostKeys = [] };
         var saved = await store.SaveAsync(host, secret, forgetSecret: forgetPassword, ct: ct);
         Record("settings.githosts.saved", before is null ? $"Added the Git server {name}." : $"Changed the Git server {name}'s sign-in.", name,
             changes: [.. before?.Username != user ? new[] { new Audit.AuditChange("User name", before?.Username, user) } : [],
@@ -207,6 +211,24 @@ public sealed class GitHostSettings(GitHostStore store, GiteaApi gitea, Bitbucke
         Record("settings.githosts.saved", again ? $"Made a new SSH key for {host.Address}: the old one stops working." : $"Made an SSH key for {host.Address}.", host.Address,
             changes: [new Audit.AuditChange("SSH key", again ? SshKeys.Fingerprint(host.SshPublicKey!) : null, saved?.SshPublicKey is { } key ? SshKeys.Fingerprint(key) : null)]);
         return new GitHostSave(true, again ? "A new SSH key is made. Add its public key where the old one was." : "SSH key made. Add its public key to your repositories as a deploy key.", saved);
+    }
+
+    /// <summary>
+    /// A plain Git server's webhook key (<see cref="PlainGitHooks.Key"/>), for its URL in Settings › Git hosts: made from the
+    /// host's secret, which is made the first time it's asked for. Null for a host that isn't a plain Git server's.
+    /// </summary>
+    public async Task<string?> PlainHookKeyAsync(string id, CancellationToken ct = default) =>
+        await store.GetAsync(id, ct) is { Kind: GitHostKind.Plain } ? PlainGitHooks.Key(await store.WebhookSecretAsync(id, ct)) : null;
+
+    /// <summary>A new webhook URL for a plain Git server: the old one stops working at once, so each repo's hook needs the new one.</summary>
+    public async Task<GitHostSave> NewPlainHookAsync(string id, CancellationToken ct = default)
+    {
+        var host = await store.GetAsync(id, ct);
+        if (host is not { Kind: GitHostKind.Plain }) return new GitHostSave(false, "Only a Git server has a webhook URL of its own.");
+        await store.NewWebhookSecretAsync(id, ct);
+        Record("settings.githosts.saved", $"Made a new webhook URL for the Git server {host.Address}: the old one stops working.", host.Address,
+            changes: [new Audit.AuditChange("Webhook URL", "(saved)", "(new)")]);
+        return new GitHostSave(true, "A new URL is made. Put it in the hooks on the server: the old one stops working now.", host);
     }
 
     /// <summary>Forgets a pinned host key (one line, or all of them): the next connection pins the server's key again.</summary>

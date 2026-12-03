@@ -2,6 +2,6 @@
     "require": {
         "php": "^8.2",
         "slim/psr7": "^1.8",
-        "slim/slim": "^4.15"
+        "slim/slim": "^4.15.2"
     }
 }

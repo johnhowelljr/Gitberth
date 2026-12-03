@@ -140,12 +140,12 @@ public sealed class GitHostRefTests
     }
 
     [Fact]
-    public void Only_github_and_gitlab_have_repo_variables()
+    public void Every_host_with_an_api_has_repo_variables_and_a_plain_git_server_none()
     {
         Assert.True(RepoRef.HasRepoVariables("acme"));
         Assert.True(RepoRef.HasRepoVariables("gitlab:acme"));
-        Assert.False(RepoRef.HasRepoVariables("gitea:https://git.example.com/acme"));
-        Assert.False(RepoRef.HasRepoVariables("bitbucket:acme"));
+        Assert.True(RepoRef.HasRepoVariables("gitea:https://git.example.com/acme"));
+        Assert.True(RepoRef.HasRepoVariables("bitbucket:acme"));
         Assert.False(RepoRef.HasRepoVariables("git:https://x.example.com/web.git"));
     }
 }
@@ -449,7 +449,9 @@ public sealed class GitHostWebhookTests : IDisposable
     public async Task A_signed_push_on_a_deployed_repo_pokes_the_watcher_and_a_bad_signature_is_refused()
     {
         var host = await _store.SaveAsync(new GitHostRecord { Id = "abcdef1234", Kind = GitHostKind.Gitea, Address = "https://git.example.com" }, "tok-9f8e7d6c5b4a");
-        var secret = await _store.WebhookSecretAsync(host.Id);
+        // Each repo's webhook has a secret of its own, made from the host's root for them.
+        var root = await _store.RepoWebhookRootAsync(host.Id);
+        var secret = GitHostStore.RepoWebhookSecret(root, "acme/web");
         await using (var db = _db.CreateDbContext())
         {
             db.Apps.Add(new AppDefinition { Name = "web", Slug = "web", Source = AppSource.Git, Owner = "gitea:https://git.example.com/acme", Repo = "web", Branch = "main" });
@@ -462,7 +464,7 @@ public sealed class GitHostWebhookTests : IDisposable
         Assert.Equal(202, await _endpoint.HandleAsync(host.Id, "push", "sha256=" + Hex(secret, body), body, "10.1.1.9"));
         // Another repo, another event: nothing to do.
         var other = Encoding.UTF8.GetBytes("""{"repository":{"full_name":"acme/other"}}""");
-        Assert.Equal(204, await _endpoint.HandleAsync(host.Id, "push", Hex(secret, other), other, "10.1.1.9"));
+        Assert.Equal(204, await _endpoint.HandleAsync(host.Id, "push", Hex(GitHostStore.RepoWebhookSecret(root, "acme/other"), other), other, "10.1.1.9"));
         Assert.Equal(204, await _endpoint.HandleAsync(host.Id, "issues", Hex(secret, body), body, "10.1.1.9"));
         // Wrong, missing, another host's secret, an unknown host: 401, then 429 for that sender past the throttle's limit.
         Assert.Equal(401, await _endpoint.HandleAsync(host.Id, "push", Hex("not-the-secret", body), body, "10.1.1.8"));
@@ -482,7 +484,7 @@ public sealed class GitHostWebhookTests : IDisposable
         // No webhook made yet: no delivery is Gitberth's.
         var body = Encoding.UTF8.GetBytes("""{"repository":{"full_name":"acme/site"}}""");
         Assert.Equal(401, await _endpoint.HandleAsync(null, "repo:push", Hex("anything", body), body, "10.1.1.9"));
-        var secret = await _store.WebhookSecretAsync(host.Id);
+        var secret = GitHostStore.RepoWebhookSecret(await _store.RepoWebhookRootAsync(host.Id), "acme/site");
         await using (var db = _db.CreateDbContext())
         {
             db.Apps.Add(new AppDefinition { Name = "site", Slug = "site", Source = AppSource.Git, Owner = "bitbucket:acme", Repo = "site", Branch = "main" });
@@ -643,6 +645,6 @@ public sealed class GitHostRouteTests
         Assert.True(plan.Changed);
         Assert.Equal(TunnelRoutes.WebhookPath, plan.Ingress[0]!["path"]!.GetValue<string>());
         Assert.Equal(3, plan.Ingress.Count);
-        Assert.Contains(plan.Notes, n => n.Text.Contains("/hooks/gitea/… and /hooks/bitbucket go to Gitberth now too", StringComparison.Ordinal));
+        Assert.Contains(plan.Notes, n => n.Text.Contains("/hooks/gitea/…, /hooks/bitbucket and /hooks/git/… go to Gitberth now too", StringComparison.Ordinal));
     }
 }

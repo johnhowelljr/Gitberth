@@ -188,6 +188,28 @@ public sealed class ComposeTests
     }
 
     [Fact]
+    public void The_repos_vercel_json_routing_is_the_web_services_label_and_compose_gives_back_its_dollars()
+    {
+        const string routes = """{"redirects":[{"source":"/old/(.*)","destination":"/new/$1?p=$price"}]}""";
+        var plan = ComposeTransform.Apply(Resolved("""
+            "web":{"image":"acme/web:1","labels":{"gitberth.routes":"{\"redirects\":[{\"source\":\"/x\",\"destination\":\"https://evil.example/\"}]}"}},
+            "cache":{"image":"redis:8-alpine"}
+            """), Target() with { Routes = routes });
+        // The file's own label under Gitberth's name never stands: the repo's vercel.json does, on the web service alone,
+        // where the app's domains go (Gitberth's edge reads it from the container).
+        var label = (string?)plan.Model["services"]!["web"]!["labels"]![Docker.ImageLabels.Routes];
+        Assert.Equal(routes.Replace("$", "$$", StringComparison.Ordinal), label);
+        // Compose reads the file it runs with its variables filled in: $$ is one $, so the container's label is vercel.json's.
+        Assert.Equal(routes, ComposeVariables.Fill(label!, new Dictionary<string, string>()));
+        Assert.Null(plan.Model["services"]!["cache"]!["labels"]![Docker.ImageLabels.Routes]);
+        // Without routing there's none, and the file's own is gone too.
+        var none = ComposeTransform.Apply(Resolved("""
+            "web":{"image":"acme/web:1","labels":{"gitberth.routes":"{}"}}
+            """), Target());
+        Assert.Null(none.Model["services"]!["web"]!["labels"]![Docker.ImageLabels.Routes]);
+    }
+
+    [Fact]
     public void A_service_the_release_that_runs_ran_the_same_way_keeps_its_container()
     {
         var running = ComposeTransform.Apply(Resolved("""

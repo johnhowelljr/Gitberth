@@ -203,6 +203,9 @@ namespace Gitberth.Data.Migrations
                     b.Property<int>("PreviewExpiryDays")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("PreviewForkSecrets")
+                        .HasColumnType("INTEGER");
+
                     b.Property<bool>("PreviewForks")
                         .HasColumnType("INTEGER");
 
@@ -892,6 +895,9 @@ namespace Gitberth.Data.Migrations
 
                     b.Property<bool>("FromFork")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("HeadRepo")
+                        .HasColumnType("TEXT");
 
                     b.Property<string>("HeadSha")
                         .HasColumnType("TEXT");

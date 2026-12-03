@@ -15,7 +15,11 @@ public readonly record struct RawLine(LogStreamKind Stream, DateTime Time, strin
 /// app's own database) for a container Gitberth made, else "ctr:&lt;container name&gt;".
 /// </summary>
 /// <param name="App">What a destination calls the app: its slug, or the container's name.</param>
-public sealed record LogSource(string Key, string App, string Container);
+/// <param name="Own">
+/// Gitberth's own container: its lines are kept like any other's, but a destination for every app leaves them out; one
+/// that chose Gitberth's container gets them.
+/// </param>
+public sealed record LogSource(string Key, string App, string Container, bool Own = false);
 
 /// <summary>A line on its way to the store and to the destinations.</summary>
 public sealed record PendingLine(LogSource Source, string ContainerId, DateTime Time, LogStreamKind Stream, string Text)

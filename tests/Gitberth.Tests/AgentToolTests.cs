@@ -58,6 +58,8 @@ public sealed class AgentToolTests : IDisposable
         ["list_git_hosts"] = ApiAccess.Read,
         // [B6] Settings › Shared variables: Admin, for listing too.
         ["list_shared_variables"] = ApiAccess.Admin, ["set_shared_variable"] = ApiAccess.Admin,
+        // [lo-E] A domain's www redirect, as the switch under it on the Domains card: Admin, like the other domain changes.
+        ["set_domain_redirect"] = ApiAccess.Admin,
     };
 
     private const string Secret = "s3cr3t-route-7f4e9a";
@@ -186,7 +188,7 @@ public sealed class AgentToolTests : IDisposable
     [Fact]
     public async Task No_read_tool_ever_returns_a_secrets_value()
     {
-        var orb = _agents.Rig.ObsId;
+        var orb = _agents.Rig.OrbId;
         await using (var db = _agents.Rig.Db.CreateDbContext())
         {
             db.EnvVars.Add(new EnvVar { AppId = orb, Key = "PAYMENT_ROUTE", ProtectedValue = _agents.Rig.Protector.Protect(Secret), IsSecret = true });
@@ -236,7 +238,7 @@ public sealed class AgentToolTests : IDisposable
         Assert.Null(token["value"]);
         var api = vars.Single(v => v!["name"]!.GetValue<string>() == "API_URL")!;
         Assert.Equal(Plain, api["value"]!.GetValue<string>());
-        Assert.Equal([_agents.Rig.ObsId], api["app_ids"]!.AsArray().Select(n => n!.GetValue<int>()));
+        Assert.Equal([_agents.Rig.OrbId], api["app_ids"]!.AsArray().Select(n => n!.GetValue<int>()));
 
         // get_app says which reach the app and how, never a value.
         var app = JsonNode.Parse((await CallAsync("get_app", new { app = "orb" }, Admin)).Body)!["shared_variables"]!;
@@ -314,7 +316,7 @@ public sealed class AgentToolTests : IDisposable
         Assert.True(status == 400, body);
         Assert.Contains("pass confirm: \"orb\"", JsonNode.Parse(body)!["error"]!.GetValue<string>());
         await using var db = _agents.Rig.Db.CreateDbContext();
-        Assert.Equal(DesiredState.Running, (await db.Apps.AsNoTracking().SingleAsync(a => a.Id == _agents.Rig.ObsId)).DesiredState);
+        Assert.Equal(DesiredState.Running, (await db.Apps.AsNoTracking().SingleAsync(a => a.Id == _agents.Rig.OrbId)).DesiredState);
         Assert.Empty(_agents.Rig.Engine.Writes);
     }
 
@@ -323,7 +325,7 @@ public sealed class AgentToolTests : IDisposable
     {
         await using (var db = _agents.Rig.Db.CreateDbContext())
         {
-            db.Domains.Add(new CustomDomain { AppId = _agents.Rig.ObsId, Hostname = "orb.example.com" });
+            db.Domains.Add(new CustomDomain { AppId = _agents.Rig.OrbId, Hostname = "orb.example.com" });
             await db.SaveChangesAsync();
         }
         var (status, body) = await CallAsync("remove_domain", new { app = "orb", hostname = "orb.example.com", confirm = "orb" }, Admin);
@@ -331,6 +333,33 @@ public sealed class AgentToolTests : IDisposable
         Assert.Contains("orb.example.com", body);
         await using var check = _agents.Rig.Db.CreateDbContext();
         Assert.True(await check.Domains.AnyAsync(d => d.Hostname == "orb.example.com"));
+    }
+
+    [Fact]
+    public async Task A_domains_www_redirect_is_admins_like_the_other_domain_changes_and_says_why_it_cant()
+    {
+        await using (var db = _agents.Rig.Db.CreateDbContext())
+        {
+            db.Domains.Add(new CustomDomain { AppId = _agents.Rig.KanbanId, Hostname = "kanban.example.com" });
+            await db.SaveChangesAsync();
+        }
+        var tool = ToolCatalog.Find("set_domain_redirect")!;
+        Assert.False(tool.Destructive);
+        Assert.False(tool.ReadOnly);
+        Assert.True(tool.Annotations.IdempotentHint);
+        Assert.Equal(["app", "hostname", "on"], AgentDocs.Arguments(tool.InputSchema).Select(a => a.Name));
+        Assert.NotNull(AgentEndpoints.Refusal(Operator, tool, audit: null));
+        Assert.Null(AgentEndpoints.Refusal(Admin, tool, audit: null));
+        // Only the app's own domains, as for the other domain tools.
+        var (missing, where) = await CallAsync("set_domain_redirect", new { app = "kanban", hostname = "shop.example.com", on = true }, Admin);
+        Assert.Equal(404, missing);
+        Assert.Contains("list_domains", where);
+        // Domains off: nothing changes, and it says so in the UI's words.
+        var (off, why) = await CallAsync("set_domain_redirect", new { app = "kanban", hostname = "kanban.example.com", on = true }, Admin);
+        Assert.Equal(409, off);
+        Assert.Contains("Domains are off", why);
+        await using var check = _agents.Rig.Db.CreateDbContext();
+        Assert.False((await check.Domains.SingleAsync(d => d.Hostname == "kanban.example.com")).RedirectTwin);
     }
 
     [Fact]
@@ -479,7 +508,7 @@ public sealed class AgentToolTests : IDisposable
     public async Task An_agent_sets_a_git_apps_build_and_get_app_says_it_with_what_was_detected()
     {
         await using (var db = _agents.Rig.Db.CreateDbContext())
-            await db.Apps.Where(a => a.Id == _agents.Rig.ObsId).ExecuteUpdateAsync(s => s
+            await db.Apps.Where(a => a.Id == _agents.Rig.OrbId).ExecuteUpdateAsync(s => s
                 .SetProperty(a => a.DetectedKind, "Railpack").SetProperty(a => a.DetectedSummary, "Shell script with Railpack"));
 
         var (status, body) = await CallAsync("update_app_settings", new { app = "orb", build = "railpack", next_deploy = true }, Admin);
@@ -487,7 +516,7 @@ public sealed class AgentToolTests : IDisposable
         Assert.True(status == 200, body);
         await using (var db = _agents.Rig.Db.CreateDbContext())
         {
-            var orb = await db.Apps.AsNoTracking().SingleAsync(a => a.Id == _agents.Rig.ObsId);
+            var orb = await db.Apps.AsNoTracking().SingleAsync(a => a.Id == _agents.Rig.OrbId);
             // A new builder is a new image: it waits for the next deploy.
             Assert.Equal((DockerfileMode.Railpack, true), (orb.DockerfileMode, orb.RebuildPending));
         }
@@ -514,7 +543,7 @@ public sealed class AgentToolTests : IDisposable
             Assert.Equal((400, Railpack.RailpackText.SecretSetting("RAILPACK_START_CMD")), (refused, JsonNode.Parse(why)!["error"]!.GetValue<string>()));
         }
         await using (var db = _agents.Rig.Db.CreateDbContext())
-            Assert.False(await db.EnvVars.AnyAsync(v => v.AppId == _agents.Rig.ObsId && v.Key == "RAILPACK_START_CMD"));
+            Assert.False(await db.EnvVars.AnyAsync(v => v.AppId == _agents.Rig.OrbId && v.Key == "RAILPACK_START_CMD"));
 
         // The secret in a variable of its own, named in the command: saved, the command as a plain value.
         var (status, body) = await CallAsync("set_env_vars", new
@@ -526,7 +555,7 @@ public sealed class AgentToolTests : IDisposable
         Assert.True(status == 200, body);
         await using (var db = _agents.Rig.Db.CreateDbContext())
         {
-            var saved = await db.EnvVars.AsNoTracking().Where(v => v.AppId == _agents.Rig.ObsId).ToDictionaryAsync(v => v.Key);
+            var saved = await db.EnvVars.AsNoTracking().Where(v => v.AppId == _agents.Rig.OrbId).ToDictionaryAsync(v => v.Key);
             Assert.Equal((false, true, true), (saved["RAILPACK_START_CMD"].IsSecret, saved["RAILPACK_START_CMD"].BuildTime, saved["API_KEY"].IsSecret));
         }
     }

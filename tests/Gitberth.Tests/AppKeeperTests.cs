@@ -48,11 +48,11 @@ public sealed class AppKeeperTests : IAsyncLifetime
 
         await _k.PassAsync(T.AddSeconds(10));
         Assert.Equal(0, _k.Starts("gb-orb"));
-        Assert.Equal(KeepState.Soon, _k.Keeper.StatusOf(Rig.ObsId).State);
+        Assert.Equal(KeepState.Soon, _k.Keeper.StatusOf(Rig.OrbId).State);
 
         await _k.PassAsync(T.AddSeconds(31));
         Assert.Equal(1, _k.Starts("gb-orb"));
-        var tried = Assert.Single(await _k.ActivityAsync(Rig.ObsId));
+        var tried = Assert.Single(await _k.ActivityAsync(Rig.OrbId));
         Assert.Equal((ActivityKind.BroughtBack, ActivityTone.Warning), (tried.Kind, tried.Tone));
         Assert.Equal("Gitberth started it again: it crashed (exit code 3), and its restart policy (no) doesn't start it again. Try 1 of 4.", tried.Text);
         var entry = Assert.Single(_k.Audit.Entries, e => e.Action == "app.recovered");
@@ -68,7 +68,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
         await _k.PassAsync(T.AddMinutes(5));
         Assert.Empty(_k.Notices());
         Assert.Equal(1, _k.Starts("gb-orb"));
-        Assert.Equal(KeepState.None, _k.Keeper.StatusOf(Rig.ObsId).State);
+        Assert.Equal(KeepState.None, _k.Keeper.StatusOf(Rig.OrbId).State);
     }
 
     [Fact]
@@ -81,7 +81,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
         await _k.PassAsync(T.AddSeconds(71));
         // 1 minute after the first try, not before.
         Assert.Equal(1, _k.Starts("gb-orb"));
-        Assert.Equal(KeepState.Soon, _k.Keeper.StatusOf(Rig.ObsId).State);
+        Assert.Equal(KeepState.Soon, _k.Keeper.StatusOf(Rig.OrbId).State);
         await _k.PassAsync(T.AddSeconds(92));
         Rig.Engine.SetExited("gb-orb", 3, T.AddSeconds(100));
         await _k.PassAsync(T.AddSeconds(92 + 299));
@@ -100,7 +100,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
         var notice = Assert.Single(_k.Notices());
         Assert.Equal((NotifyEvent.GaveUp, NoticeLevel.Critical, "Gitberth stopped bringing orb back"), (notice.Event, notice.Level, notice.Title));
         Assert.StartsWith("It stopped 4 times in 21 minutes; the last time it crashed (exit code 3).", notice.Text, StringComparison.Ordinal);
-        var activity = await _k.ActivityAsync(Rig.ObsId);
+        var activity = await _k.ActivityAsync(Rig.OrbId);
         Assert.Equal(4, activity.Count(a => a.Kind == ActivityKind.BroughtBack));
         Assert.Equal(ActivityTone.Danger, Assert.Single(activity, a => a.Kind == ActivityKind.GaveUp).Tone);
         var stopped = Assert.Single(_k.Audit.Entries, e => e.Action == "app.recovery.stopped");
@@ -110,7 +110,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
         Assert.Equal((AttentionLevel.Critical, "orb keeps stopping", (string?)null), (item.Level, item.Pill, item.Dismiss));
         Assert.Contains("orb (gb-orb): Gitberth stopped bringing it back.", Assert.Single(_k.Board.Problems), StringComparison.Ordinal);
         Assert.Equal("gb-orb", Assert.Single(_k.Keeper.GaveUp).Key);
-        Assert.Equal(KeepState.GaveUp, _k.Keeper.StatusOf(Rig.ObsId).State);
+        Assert.Equal(KeepState.GaveUp, _k.Keeper.StatusOf(Rig.OrbId).State);
 
         // Quiet until 6 hours have passed: then one try, told only if it comes back.
         await _k.PassAsync(gaveUpAt.AddHours(2));
@@ -118,7 +118,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
         await _k.PassAsync(gaveUpAt.AddHours(6).AddSeconds(1));
         Assert.Equal(5, _k.Starts("gb-orb"));
         Assert.Empty(_k.Notices());
-        Assert.Equal(KeepState.GaveUp, _k.Keeper.StatusOf(Rig.ObsId).State);
+        Assert.Equal(KeepState.GaveUp, _k.Keeper.StatusOf(Rig.OrbId).State);
         await _k.PassAsync(gaveUpAt.AddHours(6).AddMinutes(11));
         var back = Assert.Single(_k.Notices());
         Assert.Equal((NotifyEvent.BroughtBack, NoticeLevel.Good, "orb is running again"), (back.Event, back.Level, back.Title));
@@ -138,11 +138,11 @@ public sealed class AppKeeperTests : IAsyncLifetime
 
         Assert.Empty(_k.Board.Items);
         Assert.Empty(_k.Keeper.GaveUp);
-        Assert.Equal(KeepState.None, _k.Keeper.StatusOf(Rig.ObsId).State);
+        Assert.Equal(KeepState.None, _k.Keeper.StatusOf(Rig.OrbId).State);
         Rig.Engine.SetExited("gb-orb", 3, started.AddMinutes(2));
         await _k.PassAsync(started.AddMinutes(2).AddSeconds(31));
         Assert.Equal(5, _k.Starts("gb-orb"));
-        Assert.EndsWith("Try 1 of 4.", (await _k.ActivityAsync(Rig.ObsId)).Last(a => a.Kind == ActivityKind.BroughtBack).Text, StringComparison.Ordinal);
+        Assert.EndsWith("Try 1 of 4.", (await _k.ActivityAsync(Rig.OrbId)).Last(a => a.Kind == ActivityKind.BroughtBack).Text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -151,12 +151,12 @@ public sealed class AppKeeperTests : IAsyncLifetime
         await GiveUpOnOrbAsync();
         var gaveUpAt = T.AddSeconds(1331);
         // A docs-only push the build filters skip, and a deploy cancelled before it ran.
-        await Rig.AddAsync(new Deployment { AppId = Rig.ObsId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Skipped, StartedAt = gaveUpAt.AddMinutes(1), FinishedAt = gaveUpAt.AddMinutes(2) });
-        await Rig.AddAsync(new Deployment { AppId = Rig.ObsId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Cancelled, FinishedAt = gaveUpAt.AddMinutes(3) });
+        await Rig.AddAsync(new Deployment { AppId = Rig.OrbId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Skipped, StartedAt = gaveUpAt.AddMinutes(1), FinishedAt = gaveUpAt.AddMinutes(2) });
+        await Rig.AddAsync(new Deployment { AppId = Rig.OrbId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Cancelled, FinishedAt = gaveUpAt.AddMinutes(3) });
 
         await _k.PassAsync(gaveUpAt.AddMinutes(4));
 
-        Assert.Equal(KeepState.GaveUp, _k.Keeper.StatusOf(Rig.ObsId).State);
+        Assert.Equal(KeepState.GaveUp, _k.Keeper.StatusOf(Rig.OrbId).State);
         Assert.Single(_k.Board.Items);
         Assert.Equal(4, _k.Starts("gb-orb"));
     }
@@ -172,14 +172,14 @@ public sealed class AppKeeperTests : IAsyncLifetime
         Assert.Equal(5, _k.Starts("gb-orb"));
         Rig.Engine.SetExited("gb-orb", 3, quiet.AddMinutes(1));
         await _k.PassAsync(quiet.AddMinutes(2));
-        Assert.Equal(KeepState.GaveUp, _k.Keeper.StatusOf(Rig.ObsId).State);
+        Assert.Equal(KeepState.GaveUp, _k.Keeper.StatusOf(Rig.OrbId).State);
 
         // Its owner fixes it and starts it, 5 minutes after the quiet try.
         Rig.Engine.SetRunning("gb-orb", quiet.AddMinutes(5));
         await _k.PassAsync(quiet.AddMinutes(6));
 
         Assert.Empty(_k.Board.Items);
-        Assert.Equal(KeepState.None, _k.Keeper.StatusOf(Rig.ObsId).State);
+        Assert.Equal(KeepState.None, _k.Keeper.StatusOf(Rig.OrbId).State);
         // Nor is it told as the check's own try having worked.
         await _k.PassAsync(quiet.AddMinutes(20));
         Assert.DoesNotContain(_k.Notices(), n => n.Event == NotifyEvent.BroughtBack);
@@ -195,11 +195,11 @@ public sealed class AppKeeperTests : IAsyncLifetime
         var again = _k.New();
         await again.PassAsync(T.AddSeconds(1331).AddMinutes(5));
 
-        Assert.Equal(KeepState.GaveUp, again.StatusOf(Rig.ObsId).State);
+        Assert.Equal(KeepState.GaveUp, again.StatusOf(Rig.OrbId).State);
         Assert.Equal("gb-orb", Assert.Single(again.GaveUp).Key);
         Assert.Empty(_k.Notices());
         Assert.Equal(4, _k.Starts("gb-orb"));
-        Assert.Single(await _k.ActivityAsync(Rig.ObsId), a => a.Kind == ActivityKind.GaveUp);
+        Assert.Single(await _k.ActivityAsync(Rig.OrbId), a => a.Kind == ActivityKind.GaveUp);
     }
 
     [Fact]
@@ -213,7 +213,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
 
         await _k.PassAsync(T.AddSeconds(60));
         Assert.Equal((1, 1), (_k.Starts("gb-orb"), _k.Starts("gb-kanban")));
-        Assert.Equal("Gitberth started it again: it stopped when Docker or the host restarted. Try 1 of 4.", Assert.Single(await _k.ActivityAsync(Rig.ObsId)).Text);
+        Assert.Equal("Gitberth started it again: it stopped when Docker or the host restarted. Try 1 of 4.", Assert.Single(await _k.ActivityAsync(Rig.OrbId)).Text);
         await _k.PassAsync(T.AddSeconds(90));
 
         var notice = Assert.Single(_k.Notices());
@@ -229,16 +229,16 @@ public sealed class AppKeeperTests : IAsyncLifetime
         Rig.Engine.Remove("gb-orb");
 
         await _k.PassAsync(T);
-        Assert.Empty(await _k.DeploymentsAsync(Rig.ObsId));
+        Assert.Empty(await _k.DeploymentsAsync(Rig.OrbId));
         await _k.PassAsync(T.AddSeconds(31));
-        var dep = Assert.Single(await _k.DeploymentsAsync(Rig.ObsId));
+        var dep = Assert.Single(await _k.DeploymentsAsync(Rig.OrbId));
         Assert.Equal((DeployTrigger.Recover, DeployStatus.Queued, "gitberth/orb:1d2948c"), (dep.Trigger, dep.Status, dep.ImageTag));
         Assert.Equal($"Gitberth made its container again from gitberth/orb:1d2948c (deploy #{dep.Id}): its container was gone. Try 1 of 4.",
-            Assert.Single(await _k.ActivityAsync(Rig.ObsId)).Text);
+            Assert.Single(await _k.ActivityAsync(Rig.OrbId)).Text);
         // The deploy has the app now: nothing more is queued for it.
         await _k.PassAsync(T.AddSeconds(62));
         await _k.PassAsync(T.AddMinutes(10));
-        Assert.Single(await _k.DeploymentsAsync(Rig.ObsId));
+        Assert.Single(await _k.DeploymentsAsync(Rig.OrbId));
         // Its deploy is Gitberth's, through the keep-running check.
         Assert.Equal(AuditVia.KeepRunning, AuditActors.ForDeploy(dep.RequestedBy, dep.Trigger).Via);
     }
@@ -391,9 +391,9 @@ public sealed class AppKeeperTests : IAsyncLifetime
         await _k.PassAsync(T.AddSeconds(62));
 
         Assert.Equal(0, _k.Starts("gb-orb"));
-        var note = Assert.Single(await _k.ActivityAsync(Rig.ObsId));
+        var note = Assert.Single(await _k.ActivityAsync(Rig.OrbId));
         Assert.Equal("It was stopped (exit code 1), not by a crash, so Gitberth leaves it stopped. Start it to bring it back.", note.Text);
-        Assert.Equal(KeepState.Left, _k.Keeper.StatusOf(Rig.ObsId).State);
+        Assert.Equal(KeepState.Left, _k.Keeper.StatusOf(Rig.OrbId).State);
         Assert.Empty(_k.Notices());
     }
 
@@ -406,7 +406,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
         Rig.Events.Heard(new ContainerEvent(T, id, "gb-orb", "die", ExitCode: 1), T);
         Rig.Engine.SetExited("gb-orb", 1, T, policy: "no");
         await _k.PassAsync(T.AddSeconds(31));
-        Assert.Equal(KeepState.Left, _k.Keeper.StatusOf(Rig.ObsId).State);
+        Assert.Equal(KeepState.Left, _k.Keeper.StatusOf(Rig.OrbId).State);
 
         // Gitberth restarts 8 hours later: the events it keeps (7 hours) no longer say it was a stop, and its exit code alone
         // reads as a crash. What the check read then stands.
@@ -415,9 +415,9 @@ public sealed class AppKeeperTests : IAsyncLifetime
         await again.PassAsync(T.AddHours(8).AddSeconds(31));
 
         Assert.Equal(0, _k.Starts("gb-orb"));
-        Assert.Equal(KeepState.Left, again.StatusOf(Rig.ObsId).State);
+        Assert.Equal(KeepState.Left, again.StatusOf(Rig.OrbId).State);
         // Said once, before the restart.
-        Assert.Single(await _k.ActivityAsync(Rig.ObsId));
+        Assert.Single(await _k.ActivityAsync(Rig.OrbId));
     }
 
     [Fact]
@@ -426,7 +426,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
         // The check hears every event from its first look on.
         await _k.PassAsync(T.AddMinutes(-10));
         // A watcher's deploy built from 5 minutes before the stop until 5 minutes after it, and failed.
-        await Rig.AddAsync(new Deployment { AppId = Rig.ObsId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Failed, StartedAt = T.AddMinutes(-5), FinishedAt = T.AddMinutes(5) });
+        await Rig.AddAsync(new Deployment { AppId = Rig.OrbId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Failed, StartedAt = T.AddMinutes(-5), FinishedAt = T.AddMinutes(5) });
         // Meanwhile its owner ran docker stop, which Gitberth wasn't making.
         var id = (string)Rig.Engine.Inspect("gb-orb")["Id"]!;
         _k.Clock = T;
@@ -437,7 +437,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
         await _k.PassAsync(T.AddMinutes(5).AddSeconds(31));
 
         Assert.Equal(0, _k.Starts("gb-orb"));
-        var status = _k.Keeper.StatusOf(Rig.ObsId);
+        var status = _k.Keeper.StatusOf(Rig.OrbId);
         Assert.Equal((KeepState.Left, KeepCause.Stopped), (status.State, status.Reason?.Cause));
     }
 
@@ -445,7 +445,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
     public async Task A_deploys_own_stop_of_the_old_container_is_still_brought_back_when_the_deploy_fails()
     {
         await _k.PassAsync(T.AddMinutes(-10));
-        await Rig.AddAsync(new Deployment { AppId = Rig.ObsId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Failed, StartedAt = T.AddMinutes(-5), FinishedAt = T.AddMinutes(1) });
+        await Rig.AddAsync(new Deployment { AppId = Rig.OrbId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Failed, StartedAt = T.AddMinutes(-5), FinishedAt = T.AddMinutes(1) });
         var id = (string)Rig.Engine.Inspect("gb-orb")["Id"]!;
         // The swap's docker stop, which Gitberth registered as its own while it ran.
         _k.Clock = T.AddSeconds(-2);
@@ -460,7 +460,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
         await _k.PassAsync(T.AddMinutes(1).AddSeconds(31));
 
         Assert.Equal(1, _k.Starts("gb-orb"));
-        Assert.Equal("Gitberth started it again: a deploy stopped it and couldn't start it again. Try 1 of 4.", Assert.Single(await _k.ActivityAsync(Rig.ObsId)).Text);
+        Assert.Equal("Gitberth started it again: a deploy stopped it and couldn't start it again. Try 1 of 4.", Assert.Single(await _k.ActivityAsync(Rig.OrbId)).Text);
     }
 
     [Fact]
@@ -502,14 +502,14 @@ public sealed class AppKeeperTests : IAsyncLifetime
         await _k.PassAsync(T.AddMinutes(1));
 
         Assert.Equal(0, _k.Starts("gb-orb"));
-        Assert.Equal(KeepState.Left, _k.Keeper.StatusOf(Rig.ObsId).State);
+        Assert.Equal(KeepState.Left, _k.Keeper.StatusOf(Rig.OrbId).State);
     }
 
     [Fact]
     public async Task An_app_stopped_in_gitberth_is_never_touched()
     {
         await using (var db = Rig.Db.CreateDbContext())
-            await db.Apps.Where(a => a.Id == Rig.ObsId).ExecuteUpdateAsync(s => s.SetProperty(a => a.DesiredState, DesiredState.Stopped));
+            await db.Apps.Where(a => a.Id == Rig.OrbId).ExecuteUpdateAsync(s => s.SetProperty(a => a.DesiredState, DesiredState.Stopped));
         Rig.Engine.SetExited("gb-orb", 3, T, policy: "no");
         Rig.Engine.Remove("gb-kanban");
         await using (var db = Rig.Db.CreateDbContext())
@@ -520,8 +520,8 @@ public sealed class AppKeeperTests : IAsyncLifetime
 
         Assert.Equal(0, _k.Starts("gb-orb"));
         Assert.Empty(await _k.DeploymentsAsync(Rig.KanbanId));
-        Assert.Empty(await _k.ActivityAsync(Rig.ObsId));
-        Assert.Equal(KeepState.None, _k.Keeper.StatusOf(Rig.ObsId).State);
+        Assert.Empty(await _k.ActivityAsync(Rig.OrbId));
+        Assert.Equal(KeepState.None, _k.Keeper.StatusOf(Rig.OrbId).State);
     }
 
     [Fact]
@@ -534,7 +534,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
 
         Assert.Equal(0, _k.Starts("gb-orb"));
         Assert.False(_k.Keeper.On);
-        Assert.Equal(KeepState.Off, _k.Keeper.StatusOf(Rig.ObsId).State);
+        Assert.Equal(KeepState.Off, _k.Keeper.StatusOf(Rig.OrbId).State);
         var entry = Assert.Single(_k.Audit.Entries, e => e.Action == "settings.keep.changed");
         Assert.Equal("Gitberth no longer brings apps back by themselves.", entry.Summary);
 
@@ -548,14 +548,14 @@ public sealed class AppKeeperTests : IAsyncLifetime
     [Fact]
     public async Task A_deploy_a_change_or_a_held_lock_has_the_app_and_waiting_for_it_isnt_a_try()
     {
-        await Rig.AddAsync(new Deployment { AppId = Rig.ObsId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Queued });
+        await Rig.AddAsync(new Deployment { AppId = Rig.OrbId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Queued });
         await Rig.AddAsync(new ContainerChangeEntry { ContainerName = "gb-kanban", Summary = "ports", OldId = "x", OldName = "gb-kanban", TempName = "gb-kanban-new", Outcome = ChangeOutcome.NeedsDecision });
         Rig.Engine.SetExited("gb-orb", 3, T, policy: "no");
         Rig.Engine.SetExited("gb-kanban", 3, T, policy: "no");
 
         await _k.PassAsync(T.AddMinutes(1));
         Assert.Equal((0, 0), (_k.Starts("gb-orb"), _k.Starts("gb-kanban")));
-        Assert.Empty(await _k.ActivityAsync(Rig.ObsId));
+        Assert.Empty(await _k.ActivityAsync(Rig.OrbId));
         Assert.Empty(await _k.ActivityAsync(Rig.KanbanId));
 
         // The deploy is over and the change settled, but a stop of orb's holds its lock.
@@ -564,14 +564,14 @@ public sealed class AppKeeperTests : IAsyncLifetime
             await db.Deployments.ExecuteUpdateAsync(s => s.SetProperty(d => d.Status, DeployStatus.Cancelled).SetProperty(d => d.FinishedAt, T));
             await db.ContainerChanges.ExecuteUpdateAsync(s => s.SetProperty(c => c.Outcome, ChangeOutcome.Done));
         }
-        using (await Rig.AppLocks.AcquireAsync(Rig.ObsId))
+        using (await Rig.AppLocks.AcquireAsync(Rig.OrbId))
             await _k.PassAsync(T.AddMinutes(2));
         Assert.Equal((0, 1), (_k.Starts("gb-orb"), _k.Starts("gb-kanban")));
-        Assert.Empty(await _k.ActivityAsync(Rig.ObsId));
+        Assert.Empty(await _k.ActivityAsync(Rig.OrbId));
 
         await _k.PassAsync(T.AddMinutes(3));
         Assert.Equal(1, _k.Starts("gb-orb"));
-        Assert.EndsWith("Try 1 of 4.", Assert.Single(await _k.ActivityAsync(Rig.ObsId)).Text, StringComparison.Ordinal);
+        Assert.EndsWith("Try 1 of 4.", Assert.Single(await _k.ActivityAsync(Rig.OrbId)).Text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -585,7 +585,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
         await _k.PassAsync(T);
         await _k.PassAsync(T.AddMinutes(1));
         await _k.PassAsync(T.AddMinutes(2));
-        Assert.Empty(await _k.DeploymentsAsync(Rig.ObsId));
+        Assert.Empty(await _k.DeploymentsAsync(Rig.OrbId));
         Assert.Equal(0, _k.Starts("gb-kanban"));
 
         // It answers, but not about kanban: that pass stops there. orb's first look counts; a second is still needed.
@@ -593,10 +593,10 @@ public sealed class AppKeeperTests : IAsyncLifetime
         _k.Engine.InspectFails = true;
         await _k.PassAsync(T.AddMinutes(3));
         Assert.Equal(0, _k.Starts("gb-kanban"));
-        Assert.Empty(await _k.DeploymentsAsync(Rig.ObsId));
+        Assert.Empty(await _k.DeploymentsAsync(Rig.OrbId));
         _k.Engine.InspectFails = false;
         await _k.PassAsync(T.AddMinutes(3).AddSeconds(31));
-        Assert.Single(await _k.DeploymentsAsync(Rig.ObsId));
+        Assert.Single(await _k.DeploymentsAsync(Rig.OrbId));
         Assert.Equal(1, _k.Starts("gb-kanban"));
     }
 
@@ -609,14 +609,14 @@ public sealed class AppKeeperTests : IAsyncLifetime
         await _k.PassAsync(T);
         await _k.PassAsync(T.AddSeconds(31));
         // No build of it in its image's place, and no try counted.
-        Assert.Empty(await _k.DeploymentsAsync(Rig.ObsId));
-        Assert.Empty(await _k.ActivityAsync(Rig.ObsId));
+        Assert.Empty(await _k.DeploymentsAsync(Rig.OrbId));
+        Assert.Empty(await _k.ActivityAsync(Rig.OrbId));
 
         _k.Engine.ImageInspectFails = false;
         Rig.Engine.Failing.Remove("image inspect");
         await _k.PassAsync(T.AddSeconds(62));
-        Assert.Equal("gitberth/orb:1d2948c", Assert.Single(await _k.DeploymentsAsync(Rig.ObsId)).ImageTag);
-        Assert.EndsWith("Try 1 of 4.", Assert.Single(await _k.ActivityAsync(Rig.ObsId)).Text, StringComparison.Ordinal);
+        Assert.Equal("gitberth/orb:1d2948c", Assert.Single(await _k.DeploymentsAsync(Rig.OrbId)).ImageTag);
+        Assert.EndsWith("Try 1 of 4.", Assert.Single(await _k.ActivityAsync(Rig.OrbId)).Text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -671,14 +671,14 @@ public sealed class AppKeeperTests : IAsyncLifetime
         {
             if (!line.StartsWith("container inspect", StringComparison.Ordinal) || Interlocked.Exchange(ref stopped, 1) == 1) return;
             await using var db = Rig.Db.CreateDbContext();
-            await db.Apps.Where(a => a.Id == Rig.ObsId).ExecuteUpdateAsync(s => s.SetProperty(a => a.DesiredState, DesiredState.Stopped));
+            await db.Apps.Where(a => a.Id == Rig.OrbId).ExecuteUpdateAsync(s => s.SetProperty(a => a.DesiredState, DesiredState.Stopped));
         };
 
         await _k.PassAsync(T.AddSeconds(31));
 
         Assert.Equal(1, stopped);
-        Assert.Equal(DesiredState.Stopped, (await Rig.RowAsync(a => a.Id == Rig.ObsId))!.DesiredState);
-        Assert.Empty(await _k.DeploymentsAsync(Rig.ObsId));
+        Assert.Equal(DesiredState.Stopped, (await Rig.RowAsync(a => a.Id == Rig.OrbId))!.DesiredState);
+        Assert.Empty(await _k.DeploymentsAsync(Rig.OrbId));
     }
 
     [Fact]
@@ -744,7 +744,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
         answer.SetResult();
         await pass;
         Assert.Equal(deployed, Assert.Single(await _k.DeploymentsAsync(Rig.KanbanId)).Id);
-        Assert.Single(await _k.DeploymentsAsync(Rig.ObsId));
+        Assert.Single(await _k.DeploymentsAsync(Rig.OrbId));
     }
 
     // ---- Told ----
@@ -793,12 +793,12 @@ public sealed class AppKeeperTests : IAsyncLifetime
         var reporter = new GitHubReporter(Rig.Db, Rig.Settings, new GitHubWrites(github), new GitHubIntegrationState(), Rig.Options, NullLogger<GitHubReporter>.Instance);
         await Rig.Settings.SetSecretAsync(SettingKeys.GitHubToken, "ghp_test");
 
-        await reporter.StartedAsync(new DeployReport(Rig.ObsId, 7, DeployTrigger.Recover, "1d2948cc693a", DeployStatus.Building, null), CancellationToken.None);
-        await reporter.FinishedAsync(new DeployReport(Rig.ObsId, 7, DeployTrigger.Recover, "1d2948cc693a", DeployStatus.Failed, "npm ci exited with 1"), CancellationToken.None);
+        await reporter.StartedAsync(new DeployReport(Rig.OrbId, 7, DeployTrigger.Recover, "1d2948cc693a", DeployStatus.Building, null), CancellationToken.None);
+        await reporter.FinishedAsync(new DeployReport(Rig.OrbId, 7, DeployTrigger.Recover, "1d2948cc693a", DeployStatus.Failed, "npm ci exited with 1"), CancellationToken.None);
         Assert.Empty(github.Calls);
 
         // A deploy someone pushed still does.
-        await reporter.StartedAsync(new DeployReport(Rig.ObsId, 8, DeployTrigger.Webhook, "1d2948cc693a", DeployStatus.Building, null), CancellationToken.None);
+        await reporter.StartedAsync(new DeployReport(Rig.OrbId, 8, DeployTrigger.Webhook, "1d2948cc693a", DeployStatus.Building, null), CancellationToken.None);
         Assert.Equal("POST /repos/acme/orb/statuses/1d2948cc693a", Assert.Single(github.Calls));
     }
 
@@ -816,7 +816,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
             Rig.Engine.SetExited("gb-orb", 3, T.AddSeconds(exit));
             await _k.PassAsync(T.AddSeconds(pass));
         }
-        Assert.Equal(KeepState.GaveUp, _k.Keeper.StatusOf(Rig.ObsId).State);
+        Assert.Equal(KeepState.GaveUp, _k.Keeper.StatusOf(Rig.OrbId).State);
     }
 
     // A deploy as the pipeline ends it.

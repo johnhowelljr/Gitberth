@@ -115,7 +115,7 @@
                 else
                 {
                     <div class="gb-setrow">
-                        <Field Label="Host name for GitHub's webhooks" For="hook-host" Tip="settings.github-integration.hook-host" Help="Only its addresses /hooks/github, /hooks/gitlab, /hooks/gitea/… and /hooks/bitbucket (the other Git hosts' webhooks) and /hooks/deploy/… (deploy hooks) go to Gitberth, never behind Access; every other address on it answers 404. Use a name nothing else uses.">
+                        <Field Label="Host name for GitHub's webhooks" For="hook-host" Tip="settings.github-integration.hook-host" Help="Only its addresses /hooks/github, /hooks/gitlab, /hooks/gitea/…, /hooks/bitbucket and /hooks/git/… (the other Git hosts' webhooks) and /hooks/deploy/… (deploy hooks) go to Gitberth, never behind Access; every other address on it answers 404. Use a name nothing else uses.">
                             <input id="hook-host" class="gb-input gb-input--mono" placeholder="hooks.example.com" value="@hookHostInput" @oninput="e => hookHostInput = e.Value?.ToString()" autocomplete="off" spellcheck="false" />
                         </Field>
                         <div class="gb-row gb-row--wrap" style="padding-bottom:22px">

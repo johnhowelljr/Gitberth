@@ -237,6 +237,18 @@ public sealed partial class DeployPipeline(
         // build-time, a release command, a Compose app's file), secret as they're marked or look.
         var sharedTaken = sharedVariables is null ? SharedVariables.SharedForDeploy.None
             : await sharedVariables.ForDeployAsync((parent ?? app).Id, preview: parent is not null, env.Select(x => x.Var.Key).ToHashSet(StringComparer.Ordinal), CancellationToken.None);
+        // A preview of a pull request from a fork gets none of the app's secrets unless the app gives them (its Previews
+        // settings): the fork's code reads whatever its preview gets. A secret's name isn't given at all, so no other source
+        // (a shared or the repo's value of the same name) stands in for it. The repo's own secret ones go once they're read.
+        var withheld = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var forkWithoutSecrets = Previews.PreviewCopy.WithoutSecrets(parent, preview);
+        if (forkWithoutSecrets)
+        {
+            withheld.UnionWith(env.Where(x => Secret(x.Var, x.Value)).Select(x => x.Var.Key));
+            withheld.UnionWith(sharedTaken.Values.Where(s => Secret(SharedVariables.SharedStore.AsEnvVar(s), s.Value)).Select(s => s.Key));
+            env = env.Where(x => !withheld.Contains(x.Var.Key)).ToList();
+            sharedTaken = sharedTaken with { Values = sharedTaken.Values.Where(s => !withheld.Contains(s.Key)).ToList() };
+        }
         env.AddRange(sharedTaken.Values.Select(s => (Var: SharedVariables.SharedStore.AsEnvVar(s), Value: s.Value)));
         var sharedKeys = sharedTaken.Values.Select(s => s.Key).ToHashSet(StringComparer.Ordinal);
         // The app's own values that look secret (a secret-sounding name, a URL with a password) are secret whatever their mark:
@@ -263,15 +275,26 @@ public sealed partial class DeployPipeline(
             // variables take their place, for production or for previews by their environment scope.
             // An inline Compose app has no repo, so no GitHub variables either.
             var repo = app.FromRepo ? await repoVariables.ForDeployAsync(app.Owner, app.Repo, CancellationToken.None, preview: parent is not null) : new RepoVariablesResult([], null);
-            // Where they're kept, as the log says it: "the repo's GitHub variables", or a GitLab project's CI/CD variables.
-            var (vars, varsHost) = RepoRef.IsGitLab(app.Owner) ? ("the project's GitLab CI/CD variables", "GitLab") : ("the repo's GitHub variables", "GitHub");
+            // Where they're kept, as the log says it: "the repo's GitHub variables", a GitLab project's CI/CD variables, a
+            // Forgejo or Gitea repo's Actions variables, a Bitbucket repo's repository variables.
+            var (vars, varsHost) = RepoVariables.Words(app.Owner);
             if (app.FromRepo) await ForgetVariablesIfDeletedAsync(db, app);
             var usable = repo.Variables.Where(v => v.Value.Length > 0 && EnvRules.IsValidKey(v.Name)).ToList();
+            // Marked secret in Gitberth, even when the value itself comes from the repo's host.
+            var secretKeys = (parent ?? app).EnvVars.Where(v => v.IsSecret).Select(v => v.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             // Set by Gitberth from the app's databases (Settings › Databases): its own connection strings, or a preview's own,
             // made for it now before anything is built. They win over the Environment tab's values and GitHub's, and are
             // secret wherever they go, the build included.
-            // A preview's copy of production's database is made from what production gets: for a GitLab project, its variables for production.
+            // A preview's copy of production's database is made from what production gets: for a GitLab project, its variables
+            // for production; Gitberth reads that, the preview never gets it.
             var forProduction = repo.All is null ? usable : repo.ForProduction.Where(v => v.Value.Length > 0 && EnvRules.IsValidKey(v.Name)).ToList();
+            // The repo's secret ones (masked there, or secret by their look or their mark here), for a fork's preview that
+            // gets no secrets, and any of the same name as a secret already left out.
+            if (forkWithoutSecrets)
+            {
+                withheld.UnionWith(usable.Where(v => withheld.Contains(v.Name) || v.Masked || LooksSecret(v.Name, v.Value, secretKeys)).Select(v => v.Name));
+                usable = usable.Where(v => !withheld.Contains(v.Name)).ToList();
+            }
             var provided = databases is null ? [] : await DatabaseValuesAsync(app, parent, forProduction, log, ct);
             var providedKeys = provided.Select(p => p.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             databasesStamp = databases is null || parent is not null ? null : await databases.StampAsync(app.Id, CancellationToken.None);
@@ -294,14 +317,15 @@ public sealed partial class DeployPipeline(
             if (sharedTaken.LeftToOwn.Count > 0)
                 log.Line($"The app's own value wins over the shared one: {string.Join(", ", sharedTaken.LeftToOwn)}.");
             var ownKeys = own.Select(e => e.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            // Marked secret in Gitberth, even when the value itself comes from GitHub.
-            var secretKeys = (parent ?? app).EnvVars.Where(v => v.IsSecret).Select(v => v.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (parent is not null && preview is not null)
             {
                 log.Step($"A preview of {parent.Name} ({Previews.PreviewNames.Label(preview.Kind, preview.Branch, preview.PullRequest, RepoRef.HostOf(parent.Owner))}): its settings are {parent.Name}'s, and so are its variables for previews");
                 var leftOut = Previews.PreviewCopy.LeftOut(parent.Volumes);
                 if (leftOut.Count > 0)
                     log.Line($"Not mounted, because a preview never writes into production's folders: {string.Join(", ", leftOut.Select(v => $"{v.Source} at {v.Target}"))}.");
+                // A fork's code never gets the app's secrets, unless the app gives them. A database of the preview's own, which
+                // Gitberth made for it, still reaches it under that name: it's the preview's, not production's.
+                if (Previews.PreviewCopy.SecretsLeftOut(withheld.Where(k => !providedKeys.Contains(k)).ToList()) is { } notGiven) log.Line(notGiven);
                 // The host's devices, and for a fork what reaches the host, stay production's.
                 foreach (var line in Previews.PreviewCopy.ExtrasLeftOut(Apps.GitExtras.Parse(parent.RuntimeExtras), preview.FromFork)) log.Line(line);
                 foreach (var (tmpfs, volume) in Previews.PreviewCopy.TmpfsUnderVolumes(Apps.GitExtras.Parse(parent.RuntimeExtras), app.Volumes))
@@ -311,10 +335,10 @@ public sealed partial class DeployPipeline(
             // build can run migrations. A database of its own that Gitberth made for it takes production's place.
             // [B6] A shared variable for every deploy that names a database reaches the preview with production's value too.
             if (parent is not null && preview is not null
-                && Previews.PreviewDatabases.Find(parent.EnvVars.Select(v => (v.Key, protector.TryUnprotect(v.ProtectedValue), v.Scope))
+                && Previews.PreviewDatabases.Find(parent.EnvVars.Where(v => !withheld.Contains(v.Key)).Select(v => (v.Key, protector.TryUnprotect(v.ProtectedValue), v.Scope))
                         .Concat(sharedTaken.Values.Select(s => (s.Key, s.Value, s.Scope))),
                     usable.Select(v => (v.Name, v.Value)), providedKeys) is { Count: > 0 } toPreview)
-                throw new DeployException(Previews.PreviewDatabases.Refusal(toPreview, parent.Name));
+                throw new DeployException(Previews.PreviewDatabases.Refusal(toPreview, parent.Name, vars));
             var overridden = usable.Where(v => ownKeys.Contains(v.Name)).Select(v => v.Name).ToList();
             var listener = usable.Where(v => !ownKeys.Contains(v.Name) && ListenerKeys.Contains(v.Name)).Select(v => v.Name).ToList();
             var fromGitHub = usable
@@ -329,9 +353,9 @@ public sealed partial class DeployPipeline(
                     : $"warning: {vars} weren't used. " + repo.Error);
             foreach (var note in repo.Notes) log.Line(note);
             if (fromGitHub.Count > 0)
-                log.Step(varsHost == "GitHub"
-                    ? $"Using {fromGitHub.Count} variable{(fromGitHub.Count == 1 ? "" : "s")} from the repo's GitHub settings"
-                    : $"Using {fromGitHub.Count} variable{(fromGitHub.Count == 1 ? "" : "s")} from the project's GitLab CI/CD variables ({(parent is null ? "scopes * and production" : "scopes * and preview/*")})");
+                log.Step(RepoRef.IsGitLab(app.Owner)
+                    ? $"Using {fromGitHub.Count} variable{(fromGitHub.Count == 1 ? "" : "s")} from the project's GitLab CI/CD variables ({(parent is null ? "scopes * and production" : "scopes * and preview/*")})"
+                    : $"Using {fromGitHub.Count} variable{(fromGitHub.Count == 1 ? "" : "s")} from the repo's {varsHost} settings");
             if (overridden.Count > 0) log.Line($"Set in Gitberth for this app, so the {varsHost} value isn't used: {string.Join(", ", overridden)}");
             if (listener.Count > 0) log.Line($"Not used from {varsHost}, because Gitberth sets where the app listens: {string.Join(", ", listener)}. Set it on the app in Gitberth to override.");
             var runtimeEnv = fromGitHub.Concat(own).ToList();
@@ -355,7 +379,7 @@ public sealed partial class DeployPipeline(
             var fetch = app.FromUpload ? new BuildSource(null, request.Commit, Promoted: false)
                 : request.GitRef is { } gitRef && gitRef == OwnBranchRef(app) ? new BuildSource(null, request.Commit, Promoted: false)
                 : request.GitRef is not null ? new BuildSource(request.GitRef, request.Commit, Promoted: true)
-                : preview is not null ? new BuildSource(preview.Ref, null, Promoted: false)
+                : preview is not null ? new BuildSource(preview.Ref, null, Promoted: false, From: Previews.PreviewNames.HeadRepoOf(app.Owner, preview))
                 : new BuildSource(null, null, Promoted: false);
 
             Prepared prepared;
@@ -910,7 +934,11 @@ public sealed partial class DeployPipeline(
     /// branch asked for by name, which is built only when it's on the branch or production ran it before. Null: the tip.
     /// </param>
     /// <param name="Promoted">Production builds a preview's commit.</param>
-    private sealed record BuildSource(string? Ref, string? Commit, bool Promoted)
+    /// <param name="From">
+    /// Where <paramref name="Ref"/> is fetched from when it isn't the app's repo: a Bitbucket pull request's fork, which
+    /// alone has its commits. Null: the app's repo.
+    /// </param>
+    private sealed record BuildSource(string? Ref, string? Commit, bool Promoted, RepoRef? From = null)
     {
         /// <summary>The branch's newest commit is what's built: what the watcher knows about the branch follows it.</summary>
         public bool FollowsBranch => !Promoted && Commit is null;
@@ -990,6 +1018,7 @@ public sealed partial class DeployPipeline(
         log.Step(fetch switch
         {
             { Promoted: true, Commit: { Length: >= 7 } sha } => $"Fetching {sha[..7]} of {app.RepoFullName} from {fetch.Ref}, the preview promoted to production",
+            { Ref: { } named, From: { } fork } => $"Fetching {fork.FullName} ({named}), the fork the pull request comes from",
             { Ref: { } named } => $"Fetching {app.RepoFullName} ({named})",
             { Commit: { Length: >= 7 } asked } => $"Fetching {asked[..Math.Min(asked.Length, 12)]} of {app.RepoFullName} ({app.Branch})",
             _ => $"Cloning {app.RepoFullName} ({app.Branch})",
@@ -998,7 +1027,7 @@ public sealed partial class DeployPipeline(
         try
         {
             var repo = RepoRef.Of(app.Owner, app.Repo);
-            commit = fetch.Ref is { } gitRef ? await git.FetchAsync(repo, gitRef, fetch.Commit, srcDir, log.Line, ct)
+            commit = fetch.Ref is { } gitRef ? await git.FetchAsync(fetch.From ?? repo, gitRef, fetch.Commit, srcDir, log.Line, ct)
                 : fetch.Commit is { } asked ? await git.FetchAsync(repo, OwnBranchRef(app), await CommitOfBranchAsync(db, app, dep, asked, workDir, log, ct), srcDir, log.Line, ct)
                 : await git.CloneAsync(repo, app.Branch, srcDir, log.Line, ct);
         }
@@ -1018,7 +1047,7 @@ public sealed partial class DeployPipeline(
         await db.SaveChangesAsync(CancellationToken.None);
         log.Step($"Commit {commit.Sha[..7]} by {commit.Author}: {commit.Subject}");
         // Before GitHub hears of a build: a skipped commit never gets a pending status, only the success its skip reports.
-        if (BuildFilters.CanSkip(dep.Trigger) && await SkipVerdictAsync(app, commit, srcDir, log, ct) is { } skip) throw new DeploySkippedException(skip);
+        if (BuildFilters.CanSkip(dep.Trigger) && await SkipVerdictAsync(app, commit, srcDir, log, ct, fetch.From) is { } skip) throw new DeploySkippedException(skip);
         await ReportAsync(started: true, dep);
         return (commit, srcDir);
     }
@@ -1196,7 +1225,8 @@ public sealed partial class DeployPipeline(
     /// image to keep running, it's built, and the log says why. Without filters only the message is read, and nothing
     /// more is fetched.
     /// </summary>
-    private async Task<SkipVerdict?> SkipVerdictAsync(AppDefinition app, CommitInfo commit, string srcDir, DeployLog log, CancellationToken ct)
+    /// <param name="from">A Bitbucket fork's preview's fork, which has the commit that runs; null: the app's repo.</param>
+    private async Task<SkipVerdict?> SkipVerdictAsync(AppDefinition app, CommitInfo commit, string srcDir, DeployLog log, CancellationToken ct, RepoRef? from = null)
     {
         var asked = BuildFilters.ForMessage(commit.FullMessage);
         var filtered = BuildFilters.Any(app.WatchPaths, app.IgnoredPaths);
@@ -1222,7 +1252,7 @@ public sealed partial class DeployPipeline(
             return null;
         }
         IReadOnlyList<string> changed;
-        var repo = RepoRef.Of(app.Owner, app.Repo);
+        var repo = from ?? RepoRef.Of(app.Owner, app.Repo);
         if (repo is GitLabRepoRef project && gitLab is not null)
         {
             // A GitLab project: its compare says which files changed, without fetching the running commit.

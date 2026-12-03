@@ -21,14 +21,14 @@ If you lose the password, see [Forgot the admin password](../guides/troubleshoot
 
 Gitberth encrypts these at rest in its database, with ASP.NET Core Data Protection:
 
-- the GitHub and GitLab tokens, the Cloudflare API token, and the webhook secrets;
+- the GitHub and GitLab tokens, the Forgejo, Gitea and Bitbucket tokens, Git servers' passwords and SSH keys, the Cloudflare API token, and the webhook secrets;
 - registry passwords and tokens;
 - notification destinations: webhook URLs, tokens and keys (a Telegram bot's, a Gotify application's, Pushover's) and the
   mail password;
 - every environment variable value set in Gitberth, secret or not, the [shared variables](../guides/environment-variables.md#shared-variables)
   included, and what Gitberth last put into each app's container from them;
-- the copy it keeps of each repo's GitHub variables (or GitLab CI/CD variables), used when they can't be read during a
-  deploy;
+- the copy it keeps of each repo's variables on its host (GitHub's, GitLab's CI/CD variables, Forgejo's, Gitea's or
+  Bitbucket's), used when they can't be read during a deploy;
 - deploy hooks' tokens, the passwords of apps' [databases](../guides/databases.md), and the Compose file of a Compose app
   Gitberth keeps;
 - the saved settings of apps from images, which Gitberth uses to create a missing container again.
@@ -47,7 +47,9 @@ The keys are in `/data/keys`, in the same volume as the database. Anyone with a 
 - **To Docker**, a registry sign-in is passed with each pull or check that needs it. It's never logged.
 - **To a registry**, when **New app** reads an image that isn't on the host yet, Gitberth sends the registry's saved sign-in itself, over HTTPS only.
 
-A repo's GitHub Actions variables aren't secret: anyone who can see the repo can read them. Use **Secret** variables in Gitberth for passwords and keys (see [Environment variables](../guides/environment-variables.md)).
+A repo's GitHub Actions variables aren't secret: anyone who can see the repo can read them. Forgejo's, Gitea's and Bitbucket's repository variables aren't either. Their secrets (Forgejo's and Gitea's Actions secrets, Bitbucket's secured variables) can't be read by Gitberth, so no app gets them. Use **Secret** variables in Gitberth for passwords and keys (see [Environment variables](../guides/environment-variables.md)).
+
+A preview of a pull request from a fork runs someone else's code, which can read every variable it gets. So it gets none of the app's secrets unless the app's **Forks' previews get secrets** is on (see [Forks and secrets](../guides/previews.md#forks-and-secrets)), and no copy of production's database either: its own database starts empty.
 
 ## The Docker socket
 
@@ -63,6 +65,9 @@ Gitberth mounts the host's Docker socket, `/var/run/docker.sock`, and runs as ro
 
 - `github.com` with git, and `api.github.com`, for repos, the token and repo variables, statuses, comments and webhooks.
 - The GitLab in **Settings › GitLab** (gitlab.com unless you changed it), with git and its API, for the same.
+- The Forgejo and Gitea instances in **Settings › Git hosts**, and `bitbucket.org` and `api.bitbucket.org`, with git and their
+  APIs, for the same (and, with git, a Bitbucket fork whose pull request gets a preview). Any other Git server your apps
+  use, with git only.
 - Image registries, through the Docker engine, for pulls and update checks, and directly, when **New app** reads an image's ports, volumes and health check before it's pulled.
 - Docker Hub, anonymously, for **New app**'s image search and the tag picker: `hub.docker.com` (the search, and a public image's tags) and `index.docker.io` (its basic search, when the full one doesn't answer). No sign-in is ever sent there.
 - A registry's own tag list, for the tag picker (**New app**, and **Choose tag…** on an app's **Settings** tab): anonymously, or with the sign-in saved for that registry, sent only to that registry and to the sign-in service its answer names, over HTTPS. Tag lists, searches and their answers are kept in memory for a few minutes, never on disk.
@@ -85,9 +90,13 @@ Gitberth's own page is an app like any other, so you can give it a domain on its
 
 Gitberth keeps a route's settings when it rewrites the route, Cloudflare Access included. With [protection](../guides/domains.md#protect-a-domain) set up, you can instead turn on **Protected** next to the domain and let Gitberth make the Access application.
 
-## Webhooks from GitHub and GitLab
+## One edge for every app's rules
 
-With [instant deploys](../guides/github-integration.md#instant-deploys) on, two addresses are open to the internet without a sign-in: `https://<the host name you chose>/hooks/github` and `/hooks/gitlab`, and nothing else on that host name but deploy hooks' (below). GitHub's only accepts deliveries signed with the secret Gitberth made (HMAC-SHA256, compared in fixed time); GitLab's only those that carry its own secret token (compared in fixed time). Both refuse bodies over 1 MB, answer a sender that keeps getting it wrong with `429` for 10 minutes, and never deploy anything by themselves: they only make Gitberth check the repo now, as it would anyway within 30 seconds.
+The apps whose `vercel.json` has routing rules share one nginx, Gitberth's edge, and so do the www redirects. One app's rules can't change what another app's visitors get. nginx makes a variable of every named group in a regular expression, so Gitberth gives each group a name only that rule uses, and skips a pattern whose groups it can't rename. Each match may take at most 100,000 steps, so no single pattern can hold up the edge. See [Routing rules from vercel.json](../guides/deploy-from-github.md#routing-rules-from-verceljson).
+
+## Webhooks from Git hosts
+
+With [instant deploys](../guides/github-integration.md#instant-deploys) on, these addresses are open to the internet without a sign-in: `https://<the host name you chose>/hooks/github`, `/hooks/gitlab`, `/hooks/gitea/<id>`, `/hooks/bitbucket` and `/hooks/git/<id>/<key>`, and nothing else on that host name but deploy hooks' (below). GitHub's only accepts deliveries signed with the secret Gitberth made; Forgejo's, Gitea's and Bitbucket's only those signed with the secret of the repository they name, which Gitberth made for that repository's webhook alone, from a key no webhook ever carried (HMAC-SHA256, compared in fixed time); GitLab's only those that carry its own secret token; a [Git server's](../guides/git-hosts.md#a-git-servers-own-webhook) only a URL that carries its key (both compared in fixed time). Each refuses bodies over 1 MB (a Git server's over 16 KB), answers a sender that keeps getting it wrong with `429` for 10 minutes, and never deploys anything by itself: it only makes Gitberth check the repo now, as it would anyway within 30 seconds.
 
 ## The status page and the down page
 

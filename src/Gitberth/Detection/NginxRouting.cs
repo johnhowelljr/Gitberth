@@ -14,7 +14,7 @@ public sealed record EdgeSite(string Host, string? RedirectTo, string? Upstream 
 /// redirect never changes, so the chain gives the same answer however often nginx runs it), and every group is named after
 /// a variable of its own (no regex location, no $1), so a later match can't change an earlier one's. The order is Vercel's:
 /// cleanUrls and trailingSlash redirects, then header values, then redirects (the first match answers), then the files (or,
-/// at the edge, the app), then rewrites (the first match).
+/// at the edge, the app), then what applies once they have nothing at the address (the first match), then error pages.
 /// </summary>
 public static class NginxRouting
 {
@@ -34,6 +34,12 @@ public static class NginxRouting
     /// </summary>
     private const string PathStart = "^/(?![/\\\\\\\\])";
 
+    /// <summary>
+    /// The codes nginx returns to itself to answer with a rule's own status (error_page code =status), from 599 down: the
+    /// edge's 404 page, then one for each status rewrites answer with. A visitor never gets one.
+    /// </summary>
+    private const int InnerCode = 599;
+
     /// <summary>A static or single-page site's whole default.conf, with its routing.</summary>
     /// <param name="spaFallback">Addresses that are neither files nor rewritten get index.html (client-side routing), as without routing.</param>
     public static string StaticConfig(RoutingRules rules, bool spaFallback)
@@ -45,8 +51,7 @@ public static class NginxRouting
         body.Append(i).Append("root ").Append(Root).Append(";\n");
         body.Append(i).Append("index index.html;\n");
         Common(body, i);
-        w.Rules(body, i, rules, site: 0, edge: false);
-        var rewrites = rules.Rewrites.Count > 0;
+        var site = w.Rules(body, i, rules, site: 0, edge: false);
         var fallback = spaFallback ? "rewrite ^ /index.html last;" : "return 404;";
         if (rules.TrailingSlash == true)
         {
@@ -61,23 +66,79 @@ public static class NginxRouting
         tries.Add("$uri/index.html");
         tries.Add("$uri/");
         if (rules.TrailingSlash == true) tries.Add("${gb_trim}.html");
-        tries.Add(rewrites ? "@gb_rw" : spaFallback ? "/index.html" : "=404");
-        body.Append(i).Append("location / {\n").Append(i).Append(i).Append("try_files ").Append(string.Join(' ', tries)).Append(";\n").Append(i).Append("}\n");
-        if (rewrites)
+        tries.Add(site.AfterFiles ? "@gb_rw" : spaFallback ? "/index.html" : "=404");
+        var tryFiles = "try_files " + string.Join(' ', tries) + ";";
+
+        // An error page, and a rule's own status: the answer goes on to the location that serves it.
+        foreach (var status in site.ErrorStatuses) body.Append(i).Append("error_page ").Append(status).Append(" @gb_e").Append(status).Append(";\n");
+        foreach (var (status, code) in site.Inner) body.Append(i).Append("error_page ").Append(code).Append(" =").Append(status).Append(" @gb_go;\n");
+
+        if (site.ContentTypes.Count == 0)
         {
-            // Rewrites come after the files, as on Vercel. A rewritten address that's no file gets the fallback, once.
+            body.Append(i).Append("location / {\n").Append(i).Append(i).Append(tryFiles).Append('\n').Append(i).Append("}\n");
+        }
+        else
+        {
+            // A rule's Content-Type: the file is served from a location whose only type is it (nginx sets a file's type
+            // itself, from its extension). The address picks the location, through a file that's never there.
+            body.Append(i).Append("location / {\n").Append(i).Append(i).Append("try_files /.gitberth-ct-none @gb_f$gb_ct;\n").Append(i).Append("}\n");
+            body.Append(i).Append("location @gb_f {\n").Append(i).Append(i).Append(tryFiles).Append('\n').Append(i).Append("}\n");
+            for (var n = 0; n < site.ContentTypes.Count; n++)
+            {
+                body.Append(i).Append("location @gb_f").Append(n + 1).Append(" {\n");
+                body.Append(i).Append(i).Append("types { }\n");
+                body.Append(i).Append(i).Append("default_type ").Append(Quoted(site.ContentTypes[n])).Append(";\n");
+                body.Append(i).Append(i).Append(tryFiles).Append('\n');
+                body.Append(i).Append("}\n");
+            }
+        }
+        if (site.AfterFiles)
+        {
+            // What applies once the files have nothing at the address, as on Vercel; a rewritten address that's no file gets
+            // the fallback, once.
             body.Append(i).Append("location @gb_rw {\n");
             body.Append(i).Append(i).Append("if ($gb_done) { ").Append(fallback).Append(" }\n");
             body.Append(i).Append(i).Append("set $gb_done \"1\";\n");
             for (var n = 0; n < rules.Rewrites.Count; n++)
             {
                 var r = rules.Rewrites[n];
-                body.Append(i).Append(i).Append("if ($gb_rw = \"").Append(n + 1).Append("\") { rewrite ^ ")
-                    .Append(r.External ? "/.gitberth-proxy" : w.Value(r.Destination)).Append(" last; }\n");
+                body.Append(i).Append(i).Append("if ($gb_rw = \"").Append(n + 1).Append("\") { ").Append(r switch
+                {
+                    { StatusOnly: true } => $"return {r.Status};",
+                    { Redirect: true } => $"return {r.Status} {w.WithArgs(r.Destination)};",
+                    { Status: int status } => $"return {site.CodeFor(status)};",
+                    { External: true } => "rewrite ^ /.gitberth-proxy last;",
+                    _ => $"rewrite ^ {w.Value(r.Destination)} last;",
+                }).Append(" }\n");
             }
             body.Append(i).Append(i).Append(fallback).Append('\n');
             body.Append(i).Append("}\n");
+            if (site.Inner.Count > 0)
+            {
+                // A rewrite with its own status: its error_page gave the answer the status, and here it's rewritten.
+                body.Append(i).Append("location @gb_go {\n");
+                for (var n = 0; n < rules.Rewrites.Count; n++)
+                {
+                    if (rules.Rewrites[n] is not { Status: not null, Redirect: false, StatusOnly: false } r) continue;
+                    body.Append(i).Append(i).Append("if ($gb_rw = \"").Append(n + 1).Append("\") { ")
+                        .Append(r.External ? "rewrite ^ /.gitberth-proxy last;" : $"rewrite ^ {w.Value(r.Destination)} last;").Append(" }\n");
+                }
+                body.Append(i).Append(i).Append("return 404;\n");
+                body.Append(i).Append("}\n");
+            }
             if (rules.Rewrites.Any(r => r.External)) ProxyLocation(body, i);
+        }
+        foreach (var status in site.ErrorStatuses)
+        {
+            body.Append(i).Append("location @gb_e").Append(status).Append(" {\n");
+            for (var n = 0; n < rules.ErrorPages.Count; n++)
+            {
+                if (!rules.ErrorPages[n].Statuses.Contains(status)) continue;
+                body.Append(i).Append(i).Append("if ($gb_e").Append(status).Append(" = \"").Append(n + 1).Append("\") { rewrite ^ ")
+                    .Append(w.Value(rules.ErrorPages[n].Destination)).Append(" last; }\n");
+            }
+            body.Append(i).Append(i).Append("return ").Append(status).Append(";\n");
+            body.Append(i).Append("}\n");
         }
         return w.Http() + "server {\n" + body + "}\n";
     }
@@ -119,34 +180,8 @@ public static class NginxRouting
             servers.Append(i).Append("proxy_redirect off;\n");
             servers.Append(i).Append("set $gb_up ").Append(w.Literal(site.Upstream ?? "http://127.0.0.1:9")).Append(";\n");
             var rules = site.Rules ?? RoutingRules.None;
-            w.Rules(servers, i, rules, s, edge: true);
-            var rewrites = rules.Rewrites.Count > 0;
-            // A rewrite applies only when the app has nothing at the address (it answers 404), as Vercel checks the app's own
-            // files first: the request goes to the app as it is, and on a 404 to the rewrite's destination.
-            if (rewrites) servers.Append(i).Append("if ($gb_rw != \"\") { rewrite ^ /.gitberth-try last; }\n");
-            // An upload goes on to the app as it comes, as it does without the edge: the app can turn a big one away early,
-            // and the edge never keeps it on disk. (A rewrite's try keeps nginx's buffer: on a 404 the body goes on to the
-            // rewrite's destination.)
-            servers.Append(i).Append("location / {\n").Append(i).Append(i).Append("proxy_request_buffering off;\n")
-                .Append(i).Append(i).Append("proxy_pass $gb_up;\n").Append(i).Append("}\n");
-            if (rewrites)
-            {
-                servers.Append(i).Append("location = /.gitberth-try {\n");
-                servers.Append(i).Append(i).Append("internal;\n");
-                servers.Append(i).Append(i).Append("proxy_pass $gb_up$request_uri;\n");
-                servers.Append(i).Append(i).Append("proxy_intercept_errors on;\n");
-                servers.Append(i).Append(i).Append("error_page 404 = @gb_rw;\n");
-                servers.Append(i).Append("}\n");
-                servers.Append(i).Append("location @gb_rw {\n");
-                servers.Append(i).Append(i).Append("if ($gb_px != \"\") { rewrite ^ /.gitberth-proxy last; }\n");
-                servers.Append(i).Append(i).Append("rewrite ^ /.gitberth-to last;\n");
-                servers.Append(i).Append("}\n");
-                servers.Append(i).Append("location = /.gitberth-to {\n");
-                servers.Append(i).Append(i).Append("internal;\n");
-                servers.Append(i).Append(i).Append("proxy_pass $gb_up$gb_to;\n");
-                servers.Append(i).Append("}\n");
-                if (rules.Rewrites.Any(r => r.External)) ProxyLocation(servers, i);
-            }
+            var plan = w.Rules(servers, i, rules, s, edge: true);
+            Edge(servers, i, w, rules, plan);
             servers.Append("}\n");
         }
         var longest = seen.Count == 0 ? 0 : seen.Max(h => h.Length);
@@ -160,7 +195,137 @@ public static class NginxRouting
         return http.ToString() + servers;
     }
 
-    // What every server with rules has: redirects stay relative (the visitor's https://), and the chains' variables may be empty.
+    /// <summary>
+    /// An app's site at the edge: every request goes to the app, as it is. One that something applies to once the app has
+    /// nothing at its address (a rewrite, cleanUrls' page.html, an error page) goes to the app first through
+    /// /.gitberth-try, which hands the app's 404 (and, where an error page applies, its other errors) on to @gb_miss, as
+    /// Vercel checks the app's own files first: with nothing applying there, the app's own answer comes through untouched.
+    /// </summary>
+    private static void Edge(StringBuilder sb, string i, Writer w, RoutingRules rules, SitePlan plan)
+    {
+        var pages = plan.ErrorStatuses.Count > 0;
+        var others = plan.ErrorStatuses.Where(x => x != 404).ToList();
+        var clean = rules.CleanUrls;
+        if (plan.Tries)
+        {
+            // One error_page hands an answer on to the next (the app's 404, then a rule's own status or an error page).
+            sb.Append(i).Append("recursive_error_pages on;\n");
+            // What the request needs: the app's 404 intercepted ("-i" also its other errors, where a page applies to them).
+            sb.Append(i).Append("set $gb_try \"").Append(plan.TryVariables).Append("\";\n");
+            if (pages)
+            {
+                sb.Append(i).Append("set $gb_pages \"").Append(string.Concat(plan.ErrorStatuses.Select(x => $"${{gb_e{x}}}"))).Append("\";\n");
+                sb.Append(i).Append("set $gb_ei \"\";\n");
+                sb.Append(i).Append("if ($gb_pages != \"\") { set $gb_ei \"-i\"; }\n");
+            }
+            if (clean && (plan.AfterFiles || pages))
+            {
+                // cleanUrls' page.html: when anything follows it, its 404 is intercepted too.
+                sb.Append(i).Append("set $gb_after \"").Append(plan.AfterFiles ? "${gb_rw}" : "").Append(pages ? "${gb_pages}" : "").Append("\";\n");
+                sb.Append(i).Append("set $gb_ci \"\";\n");
+                sb.Append(i).Append("if ($gb_after != \"\") { set $gb_ci \"-i\"; }\n");
+            }
+            sb.Append(i).Append("if ($gb_try != \"\") { rewrite ^ /.gitberth-try").Append(pages ? "$gb_ei" : "").Append(" last; }\n");
+        }
+        // An upload goes on to the app as it comes, as it does without the edge: the app can turn a big one away early,
+        // and the edge never keeps it on disk. (A try keeps nginx's buffer: on a 404 the body goes on to what applies.)
+        sb.Append(i).Append("location / {\n").Append(i).Append(i).Append("proxy_request_buffering off;\n")
+            .Append(i).Append(i).Append("proxy_pass $gb_up;\n").Append(i).Append("}\n");
+        if (!plan.Tries) return;
+
+        void Intercepting(string location, string pass, bool errorPages)
+        {
+            sb.Append(i).Append("location = ").Append(location).Append(" {\n");
+            sb.Append(i).Append(i).Append("internal;\n");
+            sb.Append(i).Append(i).Append("proxy_pass ").Append(pass).Append(";\n");
+            sb.Append(i).Append(i).Append("proxy_intercept_errors on;\n");
+            sb.Append(i).Append(i).Append("error_page 404 = @gb_miss;\n");
+            if (errorPages) foreach (var x in others) sb.Append(i).Append(i).Append("error_page ").Append(x).Append(" @gb_e").Append(x).Append(";\n");
+            sb.Append(i).Append("}\n");
+        }
+
+        Intercepting("/.gitberth-try", "$gb_up$request_uri", errorPages: false);
+        if (pages) Intercepting("/.gitberth-try-i", "$gb_up$request_uri", errorPages: true);
+
+        sb.Append(i).Append("location @gb_miss {\n");
+        if (clean)
+            sb.Append(i).Append(i).Append("if ($gb_cl != \"\") { set $gb_cp $gb_cl; set $gb_cl \"\"; rewrite ^ /.gitberth-clean")
+                .Append(plan.AfterFiles || pages ? "$gb_ci" : "").Append(" last; }\n");
+        for (var n = 0; n < rules.Rewrites.Count; n++)
+        {
+            var r = rules.Rewrites[n];
+            sb.Append(i).Append(i).Append("if ($gb_rw = \"").Append(n + 1).Append("\") { ").Append(r switch
+            {
+                { StatusOnly: true } => $"return {r.Status};",
+                { Redirect: true } => $"return {r.Status} {w.WithArgs(r.Destination)};",
+                { Status: int status } => $"set $gb_rw \"\"; return {plan.CodeFor(status)};",
+                { External: true } => "set $gb_rw \"\"; rewrite ^ /.gitberth-proxy last;",
+                _ => $"set $gb_rw \"\"; rewrite ^ /.gitberth-to{(pages ? "$gb_ei" : "")} last;",
+            }).Append(" }\n");
+        }
+        if (plan.ErrorStatuses.Contains(404)) sb.Append(i).Append(i).Append("if ($gb_e404 != \"\") { return ").Append(plan.PageCode).Append("; }\n");
+        sb.Append(i).Append(i).Append("return 404;\n");
+        foreach (var (status, code) in plan.Inner) sb.Append(i).Append(i).Append("error_page ").Append(code).Append(" =").Append(status).Append(" @gb_go;\n");
+        if (plan.ErrorStatuses.Contains(404)) sb.Append(i).Append(i).Append("error_page ").Append(plan.PageCode).Append(" =404 @gb_e404;\n");
+        sb.Append(i).Append("}\n");
+
+        if (plan.Inner.Count > 0)
+        {
+            // A rewrite with its own status: its error_page gave the answer the status; the destination gives the rest.
+            sb.Append(i).Append("location @gb_go {\n");
+            if (rules.Rewrites.Any(r => r.External)) sb.Append(i).Append(i).Append("if ($gb_px != \"\") { rewrite ^ /.gitberth-proxy last; }\n");
+            sb.Append(i).Append(i).Append("proxy_pass $gb_up$gb_to;\n");
+            sb.Append(i).Append("}\n");
+        }
+        if (clean)
+        {
+            // cleanUrls: /about is the app's about.html.
+            sb.Append(i).Append("location = /.gitberth-clean {\n").Append(i).Append(i).Append("internal;\n")
+                .Append(i).Append(i).Append("proxy_pass $gb_up$gb_cp$is_args$args;\n").Append(i).Append("}\n");
+            if (plan.AfterFiles || pages) Intercepting("/.gitberth-clean-i", "$gb_up$gb_cp$is_args$args", errorPages: true);
+        }
+        if (rules.Rewrites.Any(r => !r.External && !r.Redirect && !r.StatusOnly && r.Status is null))
+        {
+            sb.Append(i).Append("location = /.gitberth-to {\n").Append(i).Append(i).Append("internal;\n")
+                .Append(i).Append(i).Append("proxy_pass $gb_up$gb_to;\n").Append(i).Append("}\n");
+            if (pages) Intercepting("/.gitberth-to-i", "$gb_up$gb_to", errorPages: true);
+        }
+        if (rules.Rewrites.Any(r => r.External)) ProxyLocation(sb, i);
+        foreach (var status in plan.ErrorStatuses)
+        {
+            // The page for this error, a path of the app's, with the error's status.
+            sb.Append(i).Append("location @gb_e").Append(status).Append(" {\n");
+            sb.Append(i).Append(i).Append("set $gb_eto \"\";\n");
+            for (var n = 0; n < rules.ErrorPages.Count; n++)
+            {
+                if (!rules.ErrorPages[n].Statuses.Contains(status)) continue;
+                sb.Append(i).Append(i).Append("if ($gb_e").Append(status).Append(" = \"").Append(n + 1).Append("\") { set $gb_eto ")
+                    .Append(w.WithArgs(rules.ErrorPages[n].Destination)).Append("; }\n");
+            }
+            sb.Append(i).Append(i).Append("if ($gb_eto = \"\") { return ").Append(status).Append("; }\n");
+            sb.Append(i).Append(i).Append("proxy_pass $gb_up$gb_eto;\n");
+            sb.Append(i).Append("}\n");
+        }
+    }
+
+    /// <summary>Text in quotes for a directive that takes no variables (default_type): only \ and " are escaped.</summary>
+    private static string Quoted(string text) => "\"" + text.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+
+    /// <summary>The lowest of the codes nginx returns to itself: a rule can't answer with one of them.</summary>
+    public const int FirstInnerCode = InnerCode - VercelRouting.MaxStatuses;
+
+    /// <summary>
+    /// What one of a rule's regexes may take in one request, set at its start for nginx's PCRE2 (whose own limit is 10,000,000
+    /// steps): 100,000 steps and 10 MB. Gitberth's own patterns need at most about 30,000 steps and 300 KB on the longest
+    /// address or header nginx takes (8 KB), measured with nginx 1.30 and PCRE2 10.49. A pattern that would backtrack on and
+    /// on stops at the limit within about 4 ms (280 ms at PCRE2's own), and nginx answers that request with a 500 at once,
+    /// so no single pattern can tie up the edge every app's domains go through. nginx has no limit for a request's patterns
+    /// all together: each that stays under the limit costs up to about 3 ms.
+    /// </summary>
+    internal const string RegexLimits = "(*LIMIT_HEAP=10000)(*LIMIT_MATCH=100000)";
+
+    // What every server with rules has: redirects stay relative (the visitor's https://), and the chains' variables may be
+    // empty.
     private static void Common(StringBuilder sb, string i)
     {
         sb.Append(i).Append(Marker).Append('\n');
@@ -184,6 +349,23 @@ public static class NginxRouting
     /// <summary>Headers an app sends more than once: Gitberth's are added to the app's, not put in their place.</summary>
     private static readonly HashSet<string> Additive = new(StringComparer.OrdinalIgnoreCase) { "Set-Cookie", "Link", "Vary" };
 
+    /// <summary>What a site's locations need to know of its rules, from the server-level chains.</summary>
+    /// <param name="AfterFiles">Something applies once the files (the app) have nothing at the address.</param>
+    /// <param name="ErrorStatuses">The statuses with error pages.</param>
+    /// <param name="Inner">The statuses rewrites answer with, each with the code nginx returns to itself for it.</param>
+    /// <param name="ContentTypes">A static site's Content-Type values ($gb_ct is the number of the one that applies).</param>
+    /// <param name="TryVariables">At the edge: what's set when the app's answer is to be intercepted.</param>
+    private sealed record SitePlan(bool AfterFiles, IReadOnlyList<int> ErrorStatuses, IReadOnlyList<(int Status, int Code)> Inner, IReadOnlyList<string> ContentTypes,
+        string TryVariables)
+    {
+        public bool Tries => TryVariables.Length > 0;
+
+        /// <summary>The code the edge's @gb_miss returns to itself for its 404 page.</summary>
+        public int PageCode => InnerCode;
+
+        public int CodeFor(int status) => Inner.First(x => x.Status == status).Code;
+    }
+
     /// <summary>The http-level pieces a configuration needs (maps), and its quoting: literal text, regexes and values.</summary>
     private sealed class Writer
     {
@@ -201,8 +383,11 @@ public static class NginxRouting
             return sb.ToString();
         }
 
-        /// <summary>The server-level chains of one site: the normalizing redirects, the header values, the redirects and the rewrites' choice.</summary>
-        public void Rules(StringBuilder sb, string i, RoutingRules rules, int site, bool edge)
+        /// <summary>
+        /// The server-level chains of one site: the normalizing redirects, the header values, the redirects, the choice of
+        /// what applies once the files (the app) have nothing at the address, the error pages, and cleanUrls' page.html.
+        /// </summary>
+        public SitePlan Rules(StringBuilder sb, string i, RoutingRules rules, int site, bool edge)
         {
             // The request's own path, as it came: raw, without the query.
             sb.Append(i).Append("set $gb_p $request_uri;\n");
@@ -224,23 +409,47 @@ public static class NginxRouting
                 sb.Append(i).Append("if ($gb_p ~ \"").Append(PathStart).Append("(?<gb_ts3>.*)/$\") { return 308 \"/${gb_ts3}${is_args}${args}\"; }\n");
             }
 
-            // Every header any rule sets has a variable; the last rule that matches and sets it wins, as on Vercel.
-            var keys = rules.Headers.SelectMany(h => h.Headers).Select(h => h.Key).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            // Every header any rule sets has a variable (and one for hits, one for errors, when the older routes' phases
+            // set it there); the last rule that matches and sets it wins, as on Vercel. A static site's Content-Type is the
+            // number of its value: the file is served from that value's location.
+            var contentTypes = new List<string>();
+            bool Typed(string key) => !edge && VercelRouting.IsContentType(key);
+            var keys = rules.Headers.SelectMany(h => h.Headers).Select(h => h.Key).Where(k => !Typed(k)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             // gb_hd (not gb_h, which a header rule's groups start with: gb_h1_1).
             string Var(string key) => $"gb_hd{site}_{keys.FindIndex(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase)) + 1}";
-            foreach (var key in keys) sb.Append(i).Append("set $").Append(Var(key)).Append(" \"\";\n");
+            static string Suffix(HeaderWhen when) => when switch { HeaderWhen.Hit => "_h", HeaderWhen.Error => "_e", _ => "" };
+            bool Phased(string key, HeaderWhen when) =>
+                rules.Headers.Any(r => r.When == when && r.Headers.Any(h => string.Equals(h.Key, key, StringComparison.OrdinalIgnoreCase)));
+            foreach (var key in keys)
+            {
+                sb.Append(i).Append("set $").Append(Var(key)).Append(" \"\";\n");
+                foreach (var when in new[] { HeaderWhen.Hit, HeaderWhen.Error })
+                    if (Phased(key, when)) sb.Append(i).Append("set $").Append(Var(key)).Append(Suffix(when)).Append(" \"\";\n");
+            }
+            if (rules.Headers.Any(r => r.Headers.Any(h => Typed(h.Key)))) sb.Append(i).Append("set $gb_ct \"\";\n");
             foreach (var rule in rules.Headers)
             {
                 var expected = Match(sb, i, rule.Match);
                 sb.Append(i).Append("if ($gb_m = \"").Append(expected).Append("\") {");
-                foreach (var h in rule.Headers) sb.Append(" set $").Append(Var(h.Key)).Append(' ').Append(Value(h.Value)).Append(';');
+                foreach (var h in rule.Headers)
+                {
+                    if (Typed(h.Key))
+                    {
+                        var text = string.Concat(h.Value.Select(p => p.Text));
+                        if (!contentTypes.Contains(text, StringComparer.Ordinal)) contentTypes.Add(text);
+                        sb.Append(" set $gb_ct \"").Append(contentTypes.IndexOf(text) + 1).Append("\";");
+                        continue;
+                    }
+                    sb.Append(" set $").Append(Var(h.Key)).Append(Suffix(rule.When)).Append(' ').Append(Value(h.Value)).Append(';');
+                }
                 sb.Append(" }\n");
             }
 
             foreach (var rule in rules.Redirects)
             {
                 var expected = Match(sb, i, rule.Match);
-                sb.Append(i).Append("if ($gb_m = \"").Append(expected).Append("\") { return ").Append(rule.Status).Append(' ').Append(WithArgs(rule.Destination)).Append("; }\n");
+                sb.Append(i).Append("if ($gb_m = \"").Append(expected).Append("\") { return ").Append(rule.Status)
+                    .Append(rule.StatusOnly ? "" : " " + WithArgs(rule.Destination)).Append("; }\n");
             }
 
             if (rules.Rewrites.Count > 0)
@@ -252,34 +461,83 @@ public static class NginxRouting
                 {
                     var rule = rules.Rewrites[n];
                     var expected = Match(sb, i, rule.Match);
-                    // Only the first rewrite that matches.
+                    // Only the first that matches.
                     sb.Append(i).Append("set $gb_m \"${gb_m}${gb_rw}\";\n");
                     sb.Append(i).Append("if ($gb_m = \"").Append(expected).Append("\") { set $gb_rw \"").Append(n + 1).Append("\";");
                     if (rule.External) sb.Append(" set $gb_px ").Append(WithArgs(rule.Destination)).Append(';');
-                    else if (edge) sb.Append(" set $gb_to ").Append(WithArgs(rule.Destination)).Append(';');
+                    else if (edge && !rule.Redirect && !rule.StatusOnly) sb.Append(" set $gb_to ").Append(WithArgs(rule.Destination)).Append(';');
                     sb.Append(" }\n");
                 }
             }
 
+            // An error page per status: the first page for it whose address matches.
+            var errorStatuses = rules.ErrorPages.SelectMany(e => e.Statuses).Distinct().Order().ToList();
+            foreach (var status in errorStatuses)
+            {
+                sb.Append(i).Append("set $gb_e").Append(status).Append(" \"\";\n");
+                for (var n = 0; n < rules.ErrorPages.Count; n++)
+                {
+                    if (!rules.ErrorPages[n].Statuses.Contains(status)) continue;
+                    var expected = Match(sb, i, rules.ErrorPages[n].Match);
+                    sb.Append(i).Append("set $gb_m \"${gb_m}${gb_e").Append(status).Append("}\";\n");
+                    sb.Append(i).Append("if ($gb_m = \"").Append(expected).Append("\") { set $gb_e").Append(status).Append(" \"").Append(n + 1).Append("\"; }\n");
+                }
+            }
+
+            // cleanUrls at the edge: an address without an extension may be the app's page.html, tried on the app's 404. A
+            // page answers GET and HEAD only, so anything else (an upload, say) goes straight to the app, streamed as it comes.
+            if (edge && rules.CleanUrls)
+            {
+                sb.Append(i).Append("set $gb_cl \"\";\n");
+                sb.Append(i).Append("if ($gb_p ~ \"").Append(PathStart).Append("(?<gb_cl1>(?:[^/]+/)*[^/.]+)").Append(rules.TrailingSlash == true ? "/" : "")
+                    .Append("$\") { set $gb_cl \"/${gb_cl1}.html\"; }\n");
+                sb.Append(i).Append("if ($request_method !~ \"^(?:GET|HEAD)$\") { set $gb_cl \"\"; }\n");
+            }
+
             foreach (var key in keys)
             {
-                if (!edge)
+                var hit = Phased(key, HeaderWhen.Hit);
+                var error = Phased(key, HeaderWhen.Error);
+                var shown = Var(key);
+                if (hit || error)
                 {
-                    sb.Append(i).Append("add_header ").Append(key).Append(" $").Append(Var(key)).Append(" always;\n");
+                    // Hits and errors are told apart by the answer's status, once nginx sends it.
+                    var chosen = Var(key).Replace("gb_hd", "gb_hx", StringComparison.Ordinal);
+                    var hitValue = hit ? Fallback(chosen + "h", Var(key) + "_h", Var(key)) : Var(key);
+                    var errorValue = error ? Fallback(chosen + "e", Var(key) + "_e", Var(key)) : Var(key);
+                    _maps.Append("map $status $").Append(chosen).Append(" {\n    volatile;\n    ~^[45] $").Append(errorValue).Append(";\n    default $")
+                        .Append(hitValue).Append(";\n}\n");
+                    shown = chosen;
+                }
+                if (!edge || Additive.Contains(key))
+                {
+                    // In a static site, and for a header an app sends more than once, Gitberth's is added.
+                    sb.Append(i).Append("add_header ").Append(key).Append(" $").Append(shown).Append(" always;\n");
                     continue;
                 }
                 // At the edge, a rule's header takes the place of the app's own, which comes through when no rule sets it.
-                if (Additive.Contains(key))
-                {
-                    sb.Append(i).Append("add_header ").Append(key).Append(" $").Append(Var(key)).Append(" always;\n");
-                    continue;
-                }
-                var shown = Var(key).Replace("gb_hd", "gb_hv", StringComparison.Ordinal);
-                _maps.Append("map $").Append(Var(key)).Append(" $").Append(shown).Append(" {\n    \"\" $upstream_http_")
-                    .Append(key.ToLowerInvariant().Replace('-', '_')).Append(";\n    default $").Append(Var(key)).Append(";\n}\n");
+                var replaced = Var(key).Replace("gb_hd", "gb_hv", StringComparison.Ordinal);
+                _maps.Append("map $").Append(shown).Append(" $").Append(replaced).Append(" {\n").Append(hit || error ? "    volatile;\n" : "")
+                    .Append("    \"\" $upstream_http_").Append(key.ToLowerInvariant().Replace('-', '_')).Append(";\n    default $").Append(shown).Append(";\n}\n");
                 sb.Append(i).Append("proxy_hide_header ").Append(key).Append(";\n");
-                sb.Append(i).Append("add_header ").Append(key).Append(" $").Append(shown).Append(" always;\n");
+                sb.Append(i).Append("add_header ").Append(key).Append(" $").Append(replaced).Append(" always;\n");
             }
+
+            // The codes nginx returns to itself: the edge's 404 page first, then each status a rewrite answers with.
+            var statuses = rules.Rewrites.Where(r => r is { Status: not null, Redirect: false, StatusOnly: false }).Select(r => r.Status!.Value).Distinct().ToList();
+            var first = edge && errorStatuses.Contains(404) ? InnerCode - 1 : InnerCode;
+            var inner = statuses.Select((status, n) => (status, first - n)).ToList();
+            var tries = !edge ? "" : (rules.Rewrites.Count > 0 ? "${gb_rw}" : "") + (rules.CleanUrls ? "${gb_cl}" : "")
+                + string.Concat(errorStatuses.Select(x => $"${{gb_e{x}}}"));
+            return new SitePlan(rules.Rewrites.Count > 0, errorStatuses, inner, contentTypes, tries);
+        }
+
+        // A value that's another's when it's empty: map from to fallback.
+        private string Fallback(string name, string from, string fallback)
+        {
+            _maps.Append("map $").Append(from).Append(" $").Append(name).Append(" {\n    volatile;\n    \"\" $").Append(fallback).Append(";\n    default $")
+                .Append(from).Append(";\n}\n");
+            return name;
         }
 
         /// <summary>
@@ -302,36 +560,48 @@ public static class NginxRouting
             return expected.ToString();
         }
 
-        // $gb_v is "=" and the value when it's there, and empty when it isn't; then the item's test adds its mark.
+        // $gb_v is the item's value and $gb_x "1" when it's there; the item's test adds its mark when it's there and its
+        // value matches. (A regex's own ^ is the value's start.)
         private void Condition(StringBuilder sb, string i, RouteCondition c, string mark)
         {
+            if (c.Field == RouteField.Method)
+            {
+                sb.Append(i).Append("if ($request_method ~ ").Append(Regex("^(?:" + c.Regex + ")$")).Append(") { set $gb_m \"${gb_m}").Append(mark).Append("\"; }\n");
+                return;
+            }
+            sb.Append(i).Append("set $gb_v \"\";\n");
+            sb.Append(i).Append("set $gb_x \"\";\n");
             switch (c.Field)
             {
                 case RouteField.Host:
-                    sb.Append(i).Append("set $gb_v \"=$host\";\n");
+                    sb.Append(i).Append("set $gb_v $host;\n");
+                    sb.Append(i).Append("set $gb_x \"1\";\n");
                     break;
                 case RouteField.Header:
                     var header = "$http_" + c.Key!.Replace('-', '_');
-                    sb.Append(i).Append("set $gb_v \"\";\n");
-                    sb.Append(i).Append("if (").Append(header).Append(" != \"\") { set $gb_v \"=").Append(header).Append("\"; }\n");
+                    sb.Append(i).Append("if (").Append(header).Append(" != \"\") { set $gb_v ").Append(header).Append("; set $gb_x \"1\"; }\n");
                     break;
                 case RouteField.Query:
-                    sb.Append(i).Append("set $gb_v \"\";\n");
                     sb.Append(i).Append("if ($args ~ ").Append(Regex($"(?:^|&){VercelRouting.EscapeString(c.Key!)}(?:=(?<{c.Capture}>[^&]*))?(?:&|$)"))
-                        .Append(") { set $gb_v \"=${").Append(c.Capture).Append("}\"; }\n");
+                        .Append(") { set $gb_v $").Append(c.Capture).Append("; set $gb_x \"1\"; }\n");
                     break;
                 case RouteField.Cookie:
-                    sb.Append(i).Append("set $gb_v \"\";\n");
                     sb.Append(i).Append("if ($http_cookie ~ ").Append(Regex($"(?:^|;\\s*){VercelRouting.EscapeString(c.Key!)}=(?<{c.Capture}>[^;]*)"))
-                        .Append(") { set $gb_v \"=${").Append(c.Capture).Append("}\"; }\n");
+                        .Append(") { set $gb_v $").Append(c.Capture).Append("; set $gb_x \"1\"; }\n");
                     break;
             }
-            var test = c.Regex is null ? "$gb_v != \"\"" : "$gb_v ~ " + Regex("^=(?:" + c.Regex + ")$");
-            sb.Append(i).Append("if (").Append(test).Append(") { set $gb_m \"${gb_m}").Append(mark).Append("\"; }\n");
+            if (c.Regex is null)
+            {
+                sb.Append(i).Append("if ($gb_x) { set $gb_m \"${gb_m}").Append(mark).Append("\"; }\n");
+                return;
+            }
+            sb.Append(i).Append("set $gb_t \"\";\n");
+            sb.Append(i).Append("if ($gb_v ~ ").Append(Regex("^(?:" + c.Regex + ")$")).Append(") { set $gb_t $gb_x; }\n");
+            sb.Append(i).Append("if ($gb_t) { set $gb_m \"${gb_m}").Append(mark).Append("\"; }\n");
         }
 
         /// <summary>A destination with the request's query kept: after the destination's own, before its fragment.</summary>
-        private string WithArgs(IReadOnlyList<RoutePart> parts)
+        public string WithArgs(IReadOnlyList<RoutePart> parts)
         {
             var before = new List<RoutePart>();
             var after = new List<RoutePart>();
@@ -387,8 +657,8 @@ public static class NginxRouting
             return sb.ToString();
         }
 
-        /// <summary>A regex in quotes, for nginx's parser to give back exactly.</summary>
-        private static string Regex(string regex) => "\"" + regex.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        /// <summary>A rule's regex in quotes, for nginx's parser to give back exactly, with PCRE2's limits first (<see cref="RegexLimits"/>).</summary>
+        private static string Regex(string regex) => "\"" + (RegexLimits + regex).Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
         // A source in a comment line: one line, printable.
         private static string Comment(string source)

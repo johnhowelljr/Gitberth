@@ -105,7 +105,8 @@ public sealed class BitbucketApi(IHttpClientFactory httpFactory, GitHostStore ho
 
     /// <summary>
     /// The repo's open pull requests, for its apps' previews. Bitbucket gives a commit's hash shortened here: the planner
-    /// takes the branch's whole SHA from git (a pull request from the same repo), and one from a fork is a fork's.
+    /// takes the branch's whole SHA from git, from the repo for one of its own branches, from the fork for one from a fork
+    /// (whose <see cref="PullRequestInfo.HeadRepo"/> names it: Bitbucket keeps a fork's commits in the fork only).
     /// </summary>
     /// <exception cref="BitbucketApiException">Bitbucket couldn't be reached, or said no.</exception>
     public async Task<List<PullRequestInfo>> ListOpenPullsAsync(BitbucketRepoRef repo, CancellationToken ct = default)
@@ -121,7 +122,7 @@ public sealed class BitbucketApi(IHttpClientFactory httpFactory, GitHostStore ho
             var branch = source is { } s2 && Obj(s2, "branch") is { } b ? Str(b, "name") ?? "" : "";
             var hash = source is { } s3 && Obj(s3, "commit") is { } c ? Str(c, "hash") ?? "" : "";
             var fromFork = sourceRepo is null || targetRepo is null || !string.Equals(sourceRepo, targetRepo, StringComparison.OrdinalIgnoreCase);
-            all.Add(new PullRequestInfo((int)id, Str(p, "title") ?? "", branch, hash, fromFork, Href(p, "html")));
+            all.Add(new PullRequestInfo((int)id, Str(p, "title") ?? "", branch, hash, fromFork, Href(p, "html"), fromFork ? sourceRepo : null));
         }
         return all;
     }
@@ -273,6 +274,71 @@ public sealed class BitbucketApi(IHttpClientFactory httpFactory, GitHostStore ho
         await EnsureWriteAsync(response, conn, GitHubFeature.Webhooks, $"remove a second copy of its webhook from {repo.FullName}", ct);
     }
 
+    // ---- The repo's repository variables (Pipelines) ----
+
+    /// <summary>A repository variable as Bitbucket lists it: a secured one comes without its value.</summary>
+    internal sealed record PipelineVariable(string Uuid, string Key, string? Value, bool Secured);
+
+    private async Task<List<PipelineVariable>> PipelineVariablesAsync(Connection conn, BitbucketRepoRef repo, string doing, CancellationToken ct)
+    {
+        var all = new List<PipelineVariable>();
+        await foreach (var v in ListAsync(conn, $"repositories/{Escape(repo)}/pipelines_config/variables", doing, ct, maxPages: 4))
+            if (Str(v, "uuid") is { Length: > 0 } uuid && Str(v, "key") is { Length: > 0 } key)
+                all.Add(new PipelineVariable(uuid, key, Str(v, "value"), Bool(v, "secured")));
+        return all;
+    }
+
+    /// <summary>
+    /// The repo's repository variables (Repository settings › Pipelines › Repository variables). A secured one comes without
+    /// its value: Bitbucket never gives it out, to Gitberth or anyone, so it's marked <see cref="RepoVariable.Secured"/>.
+    /// </summary>
+    /// <exception cref="BitbucketApiException">Bitbucket couldn't be reached, or said no.</exception>
+    public async Task<List<RepoVariable>> ListVariablesAsync(Connection conn, BitbucketRepoRef repo, CancellationToken ct = default) =>
+        (await PipelineVariablesAsync(conn, repo, $"read {repo.FullName}'s repository variables", ct))
+            .Select(v => v.Secured ? new RepoVariable(v.Key, "", Secured: true) : new RepoVariable(v.Key, v.Value ?? "")).ToList();
+
+    /// <summary>
+    /// Saves a repository variable, plain (a secured one couldn't be read back): changes the one with that key, or makes it.
+    /// One that's secured in Bitbucket is left as it is, and said.
+    /// </summary>
+    /// <exception cref="BitbucketApiException">Bitbucket refused it, or couldn't be reached.</exception>
+    public async Task SetVariableAsync(Connection conn, BitbucketRepoRef repo, string key, string value, CancellationToken ct = default)
+    {
+        var doing = $"save the variable {key} to {repo.FullName}";
+        var there = (await PipelineVariablesAsync(conn, repo, doing, ct)).FirstOrDefault(v => v.Key == key);
+        if (there is { Secured: true })
+            throw new BitbucketApiException($"{key} is secured in Bitbucket, so no app can get it from there. Delete it first to keep a plain one, or set {key} on the app's Environment tab, marked Secret.");
+        var body = new Dictionary<string, object> { ["key"] = key, ["value"] = value, ["secured"] = false };
+        using var response = there is null
+            ? await SendAsync(conn, HttpMethod.Post, $"repositories/{Escape(repo)}/pipelines_config/variables", body, ct)
+            : await SendAsync(conn, HttpMethod.Put, $"repositories/{Escape(repo)}/pipelines_config/variables/{Uri.EscapeDataString(there.Uuid)}", body, ct);
+        if (!response.IsSuccessStatusCode) throw await VariableWriteAsync(response, doing, ct);
+    }
+
+    /// <summary>Deletes a repository variable (secured or not); one that's gone already counts as deleted.</summary>
+    /// <exception cref="BitbucketApiException">Bitbucket refused it, or couldn't be reached.</exception>
+    public async Task DeleteVariableAsync(Connection conn, BitbucketRepoRef repo, string key, CancellationToken ct = default)
+    {
+        var doing = $"delete the variable {key} from {repo.FullName}";
+        if ((await PipelineVariablesAsync(conn, repo, doing, ct)).FirstOrDefault(v => v.Key == key) is not { } there) return;
+        using var response = await SendAsync(conn, HttpMethod.Delete, $"repositories/{Escape(repo)}/pipelines_config/variables/{Uri.EscapeDataString(there.Uuid)}", null, ct);
+        if (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotFound) return;
+        throw await VariableWriteAsync(response, doing, ct);
+    }
+
+    private static async Task<BitbucketApiException> VariableWriteAsync(HttpResponseMessage response, string doing, CancellationToken ct)
+    {
+        var status = response.StatusCode;
+        return new BitbucketApiException(status switch
+        {
+            HttpStatusCode.Unauthorized => "Bitbucket refused the user name and token. Update them in Settings › Git hosts.",
+            HttpStatusCode.Forbidden => $"The Bitbucket token isn't allowed to {doing}: it needs the pipelines permission to edit variables, and admin rights on the repository.",
+            HttpStatusCode.NotFound => $"Bitbucket couldn't {doing}: the repository isn't there, or the token can't see it.",
+            HttpStatusCode.TooManyRequests => $"Bitbucket's rate limit is used up for the moment, so Gitberth couldn't {doing}. Try again in a minute.",
+            _ => $"Bitbucket didn't {doing}: {await ErrorTextAsync(response, ct)} (HTTP {(int)status}).",
+        }, status);
+    }
+
     public static string NeedFor(GitHubFeature feature) => feature switch
     {
         GitHubFeature.Webhooks => "the webhooks permission (read and write), and admin rights on the repository",
@@ -314,10 +380,12 @@ public sealed class BitbucketApi(IHttpClientFactory httpFactory, GitHostStore ho
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct, int maxPages = MaxPages)
     {
         var next = path + (path.Contains('?', StringComparison.Ordinal) ? '&' : '?') + "pagelen=50";
+        // Repository variables are Pipelines': a token needs that permission for them.
+        var need = path.Contains("/pipelines_config/", StringComparison.Ordinal) ? "the pipelines read permission" : "the repositories and pull requests read permissions";
         for (var page = 0; page < maxPages && next is not null; page++)
         {
             using var response = await SendAsync(conn, HttpMethod.Get, next, null, ct);
-            await EnsureReadAsync(response, conn, doing, ct);
+            await EnsureReadAsync(response, conn, doing, ct, need);
             JsonDocument doc;
             try
             {
@@ -337,14 +405,15 @@ public sealed class BitbucketApi(IHttpClientFactory httpFactory, GitHostStore ho
         }
     }
 
-    private static async Task EnsureReadAsync(HttpResponseMessage response, Connection conn, string doing, CancellationToken ct)
+    private static async Task EnsureReadAsync(HttpResponseMessage response, Connection conn, string doing, CancellationToken ct,
+        string need = "the repositories and pull requests read permissions")
     {
         if (response.IsSuccessStatusCode) return;
         var status = response.StatusCode;
         var message = status switch
         {
             HttpStatusCode.Unauthorized => "Bitbucket refused the user name and token. Update them in Settings › Git hosts.",
-            HttpStatusCode.Forbidden => $"The Bitbucket token isn't allowed to {doing}: it needs the repositories and pull requests read permissions.",
+            HttpStatusCode.Forbidden => $"The Bitbucket token isn't allowed to {doing}: it needs {need}.",
             HttpStatusCode.NotFound => conn.HasToken
                 ? $"Bitbucket can't {doing}: the repository isn't there, or the token can't see it."
                 : $"Bitbucket can't {doing} without a sign-in. If the repository is private, add Bitbucket in Settings › Git hosts.",

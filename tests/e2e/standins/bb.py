@@ -12,6 +12,10 @@ Bitbucket:
 - A push or a pull request through the control API sends Bitbucket's delivery (repo:push, pullrequest:created) to each
   webhook that asked for it, signed X-Hub-Signature: sha256=<hex> with its secret, through Cloudflare's edge as GitHub's
   deliveries go.
+- A pull request from a fork (another repo here, named as its source) has its branch and commits in the fork only, as on
+  Bitbucket: the repo the pull request is for has no ref of it.
+- A repo's repository variables (Pipelines: /pipelines_config/variables, list, add, change and delete by UUID), for its
+  members only; a secured one is listed without its value, as Bitbucket never gives it out.
 
 The plain Git server answers git's smart HTTP at https://git.e2e.test/<path>.git, Basic auth with the user and password
 a scenario set (none: anyone). Every call is recorded: kinds bitbucket, bitbucket-git and plaingit."""
@@ -297,6 +301,8 @@ class Bitbucket:
             s = dict(b, commit=sm["sha"], user=user, at=iso())
             r["statuses"].append(s)
             return Response.json(201, s)
+        if sub.startswith("/pipelines_config/variables"):
+            return self.variables(req, r, sub, user)
         if sub == "/hooks" and req.method == "GET":
             return self.page([self.hook_json(h) for h in r["hooks"].values()])
         if sub == "/hooks" and req.method == "POST":
@@ -323,6 +329,46 @@ class Bitbucket:
                 del r["hooks"][key]
                 return Response(204)
         raise ApiError(404, "Resource not found")
+
+    KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+    def variables(self, req, r, sub, user):
+        """The repo's repository variables, as Pipelines keeps them: its members' only."""
+        if user is None or user not in r["members"]:
+            raise ApiError(403 if user else 401, "You don't have access to this repository's variables")
+        if sub == "/pipelines_config/variables" and req.method == "GET":
+            return self.page([self.variable_json(v) for v in r["variables"].values()])
+        if sub == "/pipelines_config/variables" and req.method == "POST":
+            b = req.json({}) or {}
+            key = b.get("key") or ""
+            if not self.KEY.match(key) or key.upper().startswith("BITBUCKET_"):
+                raise ApiError(400, f"Invalid variable key: {key}")
+            if any(v["key"] == key for v in r["variables"].values()):
+                raise ApiError(409, f"A variable with the key {key} exists already")
+            v = {"uuid": "{" + str(uuid.uuid4()) + "}", "key": key, "value": str(b.get("value") or ""), "secured": bool(b.get("secured"))}
+            r["variables"][v["uuid"]] = v
+            return Response.json(201, self.variable_json(v))
+        vm = re.match(r"^/pipelines_config/variables/(?P<uuid>[^/]+)$", sub)
+        if vm:
+            v = r["variables"].get(urllib.parse.unquote(vm["uuid"]))
+            if v is None:
+                raise ApiError(404, "Variable not found")
+            if req.method == "PUT":
+                b = req.json({}) or {}
+                v["value"] = str(b.get("value", v["value"]))
+                v["secured"] = bool(b.get("secured", v["secured"]))
+                return Response.json(200, self.variable_json(v))
+            if req.method == "DELETE":
+                del r["variables"][v["uuid"]]
+                return Response(204)
+        raise ApiError(404, "Resource not found")
+
+    @staticmethod
+    def variable_json(v):
+        out = {"type": "pipeline_variable", "uuid": v["uuid"], "key": v["key"], "secured": v["secured"]}
+        if not v["secured"]:
+            out["value"] = v["value"]
+        return out
 
     def repo_json(self, r):
         return {"type": "repository", "full_name": r["full_name"], "name": r["slug"], "slug": r["slug"], "is_private": r["private"],
@@ -371,7 +417,7 @@ class Bitbucket:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             git("init", "--bare", "-q", "-b", branch, path)
             r = {"full_name": full_name, "slug": slug, "path": path, "private": bool(private), "default_branch": branch, "members": set(members),
-                 "hooks": {}, "prs": {}, "comments": {}, "statuses": []}
+                 "hooks": {}, "prs": {}, "comments": {}, "statuses": [], "variables": {}}
             self.repos[key] = r
             content = template_files(self.templates, template) if template else {}
             content.update(files or {})
@@ -389,19 +435,26 @@ class Bitbucket:
                 "push": {"changes": [{"new": {"type": "branch", "name": branch, "target": {"hash": sha}},
                                       "old": {"type": "branch", "name": branch, "target": {"hash": before}} if before else None}]},
                 "repository": self.repo_json(r), "actor": {"username": user}})
-            # A pull request from this branch moves on with it.
-            for p in r["prs"].values():
-                if p["branch"] == branch and p["state"] == "OPEN":
-                    p["sha"] = sha
-                    jobs += self._emit(r, "pullrequest:updated", {"pullrequest": self.pr_json(r, p), "repository": self.repo_json(r), "actor": {"username": user}})
+            # A pull request from this branch moves on with it: this repo's own, and any repo's from this one as a fork.
+            for target in self.repos.values():
+                for p in target["prs"].values():
+                    source = (p.get("source_repo") or target["full_name"]).lower()
+                    if source == r["full_name"].lower() and p["branch"] == branch and p["state"] == "OPEN":
+                        p["sha"] = sha
+                        jobs += self._emit(target, "pullrequest:updated",
+                                           {"pullrequest": self.pr_json(target, p), "repository": self.repo_json(target), "actor": {"username": user}})
             return {"sha": sha, "before": before, "branch": branch}, jobs
 
-    def open_pull(self, r, branch, title, user="e2e-bot"):
+    def open_pull(self, r, branch, title, user="e2e-bot", source=None):
+        """A pull request into r's default branch from its branch, or (source: a fork's full name) from the fork's branch."""
         with self.lock:
-            sha = self.branch_sha(r, branch)
+            fork = self.repo(source) if source else None
+            sha = self.branch_sha(fork or r, branch)
             if sha is None:
-                raise ApiError(400, f"No branch {branch}")
+                raise ApiError(400, f"No branch {branch}" + (f" in {source}" if source else ""))
             p = {"id": len(r["prs"]) + 1, "title": title, "branch": branch, "sha": sha, "state": "OPEN"}
+            if fork is not None:
+                p["source_repo"] = fork["full_name"]
             r["prs"][p["id"]] = p
             jobs = self._emit(r, "pullrequest:created", {"pullrequest": self.pr_json(r, p), "repository": self.repo_json(r), "actor": {"username": user}})
             return self.pr_json(r, p), jobs
@@ -446,7 +499,8 @@ class Bitbucket:
                 "hooks": [dict(self.hook_json(h), secret=h.get("secret"), made_by=h.get("made_by")) for h in r["hooks"].values()],
                 "prs": [self.pr_json(r, p) for p in r["prs"].values()],
                 "comments": [dict(self.comment_json(r, c), pr=c["pr"], edits=c["edits"]) for c in r["comments"].values()],
-                "statuses": list(r["statuses"])}
+                "statuses": list(r["statuses"]),
+                "variables": [dict(v) for v in r["variables"].values()]}
 
 
 class PlainGit:
@@ -569,10 +623,20 @@ def control_routes(bb, plain):
 
     @route("POST", "/bitbucket/repos/(?P<ws>[^/]+)/(?P<slug>[^/]+)/pulls")
     def c_pull(req, ws, slug):
-        """{branch, title}"""
+        """{branch, title, source}: source is a fork's full name, for a pull request from the fork's branch."""
         b = body(req)
-        out, jobs = bb.open_pull(bb.repo(f"{ws}/{slug}"), b["branch"], b.get("title") or b["branch"])
+        out, jobs = bb.open_pull(bb.repo(f"{ws}/{slug}"), b["branch"], b.get("title") or b["branch"], source=b.get("source"))
         return dict(out, deliveries=wait(jobs, req))
+
+    @route("POST", "/bitbucket/repos/(?P<ws>[^/]+)/(?P<slug>[^/]+)/variables")
+    def c_variable(req, ws, slug):
+        """{key, value, secured}: a repository variable, as someone set it in Bitbucket."""
+        b = body(req)
+        with bb.lock:
+            r = bb.repo(f"{ws}/{slug}")
+            v = {"uuid": "{" + str(uuid.uuid4()) + "}", "key": b["key"], "value": str(b.get("value") or ""), "secured": bool(b.get("secured"))}
+            r["variables"][v["uuid"]] = v
+            return bb.variable_json(v)
 
     @route("POST", "/bitbucket/repos/(?P<ws>[^/]+)/(?P<slug>[^/]+)/deliveries")
     def c_send(req, ws, slug):

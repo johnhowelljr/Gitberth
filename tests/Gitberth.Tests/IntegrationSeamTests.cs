@@ -158,7 +158,7 @@ public sealed class IntegrationSeamTests : IDisposable
     public async Task A_git_apps_limit_is_saved_to_its_row_then_applied_live_with_nothing_pending()
     {
         var view = await _service.LoadAsync("gb-orb") ?? throw new InvalidOperationException("gb-orb");
-        Assert.Equal((AppSource.Git, _rig.ObsId), (view.App.Source, view.App.AppId));
+        Assert.Equal((AppSource.Git, _rig.OrbId), (view.App.Source, view.App.AppId));
         var wanted = view.Container with { Resources = view.Container.Resources with { MemoryBytes = 512L * 1024 * 1024 } };
         var edit = new SettingsEdit(view.ContainerId, view.Container, wanted, view.Options, view.Options, view.Git, view.Git);
 
@@ -169,7 +169,7 @@ public sealed class IntegrationSeamTests : IDisposable
 
         Assert.True(outcome.Ok, outcome.Message);
         Assert.Null(outcome.DeploymentId);
-        var row = await _rig.RowAsync(a => a.Id == _rig.ObsId) ?? throw new InvalidOperationException("orb");
+        var row = await _rig.RowAsync(a => a.Id == _rig.OrbId) ?? throw new InvalidOperationException("orb");
         Assert.Equal(((int?)512, false, false), (row.MemoryLimitMb, row.ConfigChangePending, row.RebuildPending));
         var update = Assert.Single(_updates.Made);
         Assert.Equal(512L * 1024 * 1024, update.Body["Memory"]!.GetValue<long>());

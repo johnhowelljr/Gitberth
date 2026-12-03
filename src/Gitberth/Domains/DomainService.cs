@@ -28,8 +28,9 @@ public sealed record DomainState(string Hostname, bool Working, string Summary, 
 /// <param name="Enabled">Whether domains are turned on in Settings. Off, nothing was checked.</param>
 /// <param name="ProtectionProblem">Why a domain can't be put behind Cloudflare Access now (Settings › Domains › Protection); null when it can, or wasn't checked.</param>
 /// <param name="EdgeRules">The app's image carries vercel.json's routing: it applies on these domains, through Gitberth's edge.</param>
+/// <param name="EdgeRefused">nginx refused those rules at the last sync, in its own words: the domains go straight to the app, without them.</param>
 public sealed record DomainsOverview(bool TokenSaved, TunnelInfo? Tunnel, string? Problem, IReadOnlyList<DomainState> Domains, bool Enabled = true, string? ProtectionProblem = null,
-    bool EdgeRules = false);
+    bool EdgeRules = false, string? EdgeRefused = null);
 
 public sealed record SyncReport(IReadOnlyList<DomainNote> Notes)
 {
@@ -1301,17 +1302,22 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
             var (protection, transient) = await ProtectionProblemAsync(token, tunnel, ct);
             // The Access checks Gitberth put in the tunnel that are still there, by host.
             var checks = StillThere(await ChecksAsync(ct), ingress);
-            // An app whose image carries vercel.json's routing has its domains go through Gitberth's edge.
+            // An app whose image carries vercel.json's routing has its domains go through Gitberth's edge, unless nginx
+            // refused its rules at the last sync: then they go straight to the app, without them.
             var (edgeRules, edgeService) = await EdgeOfAsync(picked.Container, tunnel, ct, redirects: domains.Any(d => d.RedirectTwin));
+            var refused = edgeRules ? EdgeRefused(app.Id) : null;
+            var viaEdge = edgeRules && refused is null;
             var newVersion = picked.Container != app.ContainerName;
             foreach (var domain in domains)
             {
-                var route = TunnelRoutes.RouteState(ingress, domain.Hostname, app, edgeRules && edgeService is { } through ? through : service, domain.Service,
+                var route = TunnelRoutes.RouteState(ingress, domain.Hostname, app, viaEdge && edgeService is { } through ? through : service, domain.Service,
                     domain.KeepPaths, newVersion);
-                if (edgeRules && edgeService is null)
+                if (viaEdge && edgeService is null)
                     route = (false, "vercel.json's rules don't apply yet: Gitberth's edge doesn't run. Fix starts it.", DomainFix.Sync);
-                else if (edgeRules && route.Ok)
+                else if (viaEdge && route.Ok)
                     route = (true, $"Port {web.ContainerPort}{(newVersion ? " on the new version" : "")}, through Gitberth's edge with vercel.json's rules", DomainFix.None);
+                else if (refused is not null && route.Ok)
+                    route = (true, $"Port {web.ContainerPort}{(newVersion ? " on the new version" : "")}, straight to the app: nginx refused its vercel.json rules", DomainFix.None);
                 var dns = await CheckDnsAsync(token, tunnel, domain.Hostname, zones, notes: null, ct);
                 var warning = dns.Zone is { } zone ? DomainNames.CertificateWarning(domain.Hostname, zone.Name) : null;
                 var isMain = domain.Hostname == main;
@@ -1349,7 +1355,7 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
                     : !route.Ok ? new DomainState(domain.Hostname, false, route.Summary, route.Fix, warning, isMain, domain.Protected)
                     : new DomainState(domain.Hostname, false, dns.Summary, dns.Fix, warning, isMain, domain.Protected)));
             }
-            return new DomainsOverview(true, tunnel, null, states, ProtectionProblem: protection, EdgeRules: edgeRules);
+            return new DomainsOverview(true, tunnel, null, states, ProtectionProblem: protection, EdgeRules: edgeRules, EdgeRefused: refused);
         }
         catch (CloudflareApiException ex)
         {

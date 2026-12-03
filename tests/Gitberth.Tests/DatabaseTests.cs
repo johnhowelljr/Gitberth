@@ -597,6 +597,68 @@ public sealed class DatabaseServiceTests : IDisposable
         return await db.Settings.AsNoTracking().Where(s => s.Key.StartsWith("databases.copying.")).Select(s => s.Key).ToListAsync();
     }
 
+    // A preview of a pull request from a fork, as the watcher makes it.
+    private async Task<int> ForkPreviewAsync(int number)
+    {
+        var id = await AddAppAsync(new AppDefinition { Name = $"Shop · PR #{number}", Slug = $"shop-pr-{number}", ParentAppId = _shopId, Owner = "acme", Repo = "shop" });
+        await using var db = _db.CreateDbContext();
+        db.Previews.Add(new PreviewInfo
+        {
+            AppId = id, ParentAppId = _shopId, Kind = PreviewKind.PullRequest, Branch = "patch-1", PullRequest = number, Ref = $"refs/pull/{number}/head", FromFork = true,
+        });
+        await db.SaveChangesAsync();
+        return id;
+    }
+
+    private async Task ForkSecretsAsync(bool on)
+    {
+        await using var db = _db.CreateDbContext();
+        await db.Apps.Where(a => a.Id == _shopId).ExecuteUpdateAsync(s => s.SetProperty(a => a.PreviewForks, true).SetProperty(a => a.PreviewForkSecrets, on));
+    }
+
+    [Fact]
+    public async Task A_forks_preview_without_the_apps_secrets_never_gets_a_copy_of_productions_data()
+    {
+        await _service.AddAsync("gb-shop", new DatabaseRequest(DatabaseKind.Postgres, "DATABASE_URL"));
+        await CopyOfProductionAsync();
+        await ForkSecretsAsync(false);
+        var forkId = await ForkPreviewAsync(21);
+        var none = new Dictionary<string, string>();
+        var log = new Log();
+
+        // A copy of production's, but the pull request comes from a fork and the app gives forks' previews no secrets: empty.
+        var first = Assert.Single(await _service.ForPreviewAsync(await AppAsync(forkId), await AppAsync(_shopId), none, new HashSet<string>(), log));
+        Assert.DoesNotContain(_host.Execs, e => e.Command[0] == "sh");
+        Assert.Contains("Not a copy of production's shop: the pull request comes from a fork, and its preview gets none of the app's secrets (its Previews settings). "
+            + "The preview's database starts empty.", log.Lines);
+        Assert.Contains(Assert.Single(_audit.Entries, e => e.Action == "preview.database.created").Changes!, c => c.To == "empty: a fork's preview gets none of production's");
+        // Its next deploy keeps that one: it was made empty.
+        Assert.Equal(first, Assert.Single(await _service.ForPreviewAsync(await AppAsync(forkId), await AppAsync(_shopId), none, new HashSet<string>(), new Log())));
+
+        // Given secrets, a fork's preview gets the copy, as the app's own previews do.
+        await ForkSecretsAsync(true);
+        var givenId = await ForkPreviewAsync(22);
+        await _service.ForPreviewAsync(await AppAsync(givenId), await AppAsync(_shopId), none, new HashSet<string>(), new Log());
+        Assert.Single(_host.Execs, e => e.Command[0] == "sh");
+        var copied = (await RowsAsync()).Single(r => r.AppId == givenId);
+
+        // Taken away again: at its next deploy the copy is dropped and made again, empty. The one made empty stays.
+        await ForkSecretsAsync(false);
+        log = new Log();
+        Assert.Single(await _service.ForPreviewAsync(await AppAsync(givenId), await AppAsync(_shopId), none, new HashSet<string>(), log));
+        Assert.Contains("shop_pr_22 may hold production's data, and a preview of a pull request from a fork gets none of it: it's made again, empty.", log.Lines);
+        Assert.Contains(_host.Execs, e => e.Stdin?.Contains("DROP DATABASE IF EXISTS \"shop_pr_22\"", StringComparison.Ordinal) == true);
+        Assert.NotEqual(copied.Id, (await RowsAsync()).Single(r => r.AppId == givenId).Id);
+        Assert.Single(_host.Execs, e => e.Command[0] == "sh");
+        Assert.Contains(_audit.Entries, e => e.Action == "preview.database.removed" && e.Target == "Shop · PR #22");
+        Assert.Equal(first, Assert.Single(await _service.ForPreviewAsync(await AppAsync(forkId), await AppAsync(_shopId), none, new HashSet<string>(), new Log())));
+        // The marks go with the previews.
+        await _service.DeleteWithAppAsync(forkId, deleteData: false);
+        await _service.DeleteWithAppAsync(givenId, deleteData: false);
+        await using var db = _db.CreateDbContext();
+        Assert.False(await db.Settings.AnyAsync(s => s.Key.StartsWith("databases.empty.")));
+    }
+
     [Fact]
     public async Task A_deploy_cancelled_while_it_copies_production_leaves_no_database_role_or_row_behind()
     {

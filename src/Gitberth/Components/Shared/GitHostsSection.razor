@@ -12,13 +12,15 @@
 @inject IDbContextFactory<Gitberth.Data.GitberthDb> DbFactory
 @inject IDialogService Dialogs
 @inject ISnackbar Snackbar
+@inject NavigationManager Nav
+@inject SettingsService Settings
 @implements IDisposable
 
 @*
     Settings › Git hosts (builder A): the Git hosts besides GitHub and GitLab. Forgejo and Gitea instances (address and token),
     Bitbucket (user name and API token or app password), and plain Git servers by host name (a user name and password for
-    https, and an SSH key pair Gitberth makes, with the server's host key pinned on first use). Each has Test; secrets are
-    kept encrypted and never shown again.
+    https, and an SSH key pair Gitberth makes, with the server's host key pinned on first use; a webhook URL of its own, with
+    the post-receive hook that calls it). Each has Test; secrets are kept encrypted and never shown again.
 *@
 <section class="gb-card gb-sec" id="git-hosts" aria-labelledby="git-hosts-t">
     <div class="gb-sec-head">
@@ -120,6 +122,15 @@
     // The form's fields: a Forgejo or Gitea address and token, Bitbucket's user name and secret, a plain server's host name,
     // user name and password, and the repository a plain server is tested with.
     private string? address, token, username, secret, server, testRepo;
+    // The open plain server's webhook key, and whose it is.
+    private string? plainKey, plainKeyFor;
+    // Gitberth's own address, as deploy hooks' URLs on your network use it (the page's own when it isn't known yet), and
+    // whether domains are on, without which the host name for webhooks takes nothing.
+    private string lanRoot = "";
+    private bool domainsOn;
+
+    // The host name a plain server's hook reaches Gitberth on from the internet; null without one.
+    private string? PublicHost => domainsOn ? hookHost : null;
 
     private static readonly (GitHostKind Kind, string Title, string Sub)[] Kinds =
     [
@@ -158,6 +169,8 @@
     {
         hosts = await Store.ListAsync();
         hookHost = await Domains.WebhookHostAsync();
+        domainsOn = await Domains.EnabledAsync();
+        lanRoot = await Settings.GetAsync(SettingKeys.UiAddress) is { Length: > 0 } saved && Uri.TryCreate(saved, UriKind.Absolute, out _) ? saved : Nav.BaseUri;
     }
 
     // What the row says under the host's name: what it is, whose token, or why it's not working.
@@ -210,7 +223,7 @@
                 <input id="gh-user" class="gb-input gb-input--mono" value="@username" @oninput="e => username = e.Value?.ToString()" autocomplete="off" spellcheck="false" disabled="@busy" />
             </Field>
             <Field Label="@(h is { HasSecret: true } ? "Replace the password" : "Password or token (https)")" For="gh-password" Tip="settings.githosts.password"
-                   Help="Kept encrypted, and never shown again once it's saved.">
+                   Help="@(h is { HasSecret: true } ? "Kept encrypted. Enter it again when you change the server." : "Kept encrypted, and never shown again once it's saved.")">
                 <input id="gh-password" type="password" class="gb-input gb-input--mono" value="@secret" @oninput="e => secret = e.Value?.ToString()" autocomplete="new-password" disabled="@busy" />
             </Field>
         </div>,
@@ -246,6 +259,7 @@
                 </div>
                 <p class="gb-help" style="margin-top:6px">Lists the repository's branches with the credentials above. Over ssh, the first connection pins the server's host key.</p>
             </div>
+            @PlainHook(h)
         }
         else
         {
@@ -297,6 +311,45 @@
         }
     </div>;
 
+    // A plain Git server's webhook: its own URL on your network (Gitberth's own address, as deploy hooks use it), and through
+    // the tunnel when the webhooks have a host name; and the post-receive hook that calls them in that order after each push.
+    private RenderFragment PlainHook(GitHostRecord h) => @<div>
+        <div class="gb-h3" style="margin-bottom:4px">Instant deploys<Tip Key="settings.githosts.plain-hook" /></div>
+        @if (plainKey is not { } key || plainKeyFor != h.Id)
+        {
+            <div class="gb-skel" style="height:36px"></div>
+        }
+        else
+        {
+            var lan = PlainGitHooks.Url(lanRoot, h.Id, key);
+            var internet = PublicHost is { } host ? PlainGitHooks.Url($"https://{host}", h.Id, key) : null;
+            <dl class="gb-kv">
+                <dt><Tip Key="settings.githosts.plain-hook-lan">On your network</Tip></dt>
+                <dd><CopyText Text="@lan" Label="the webhook's URL on your network" /></dd>
+                @if (internet is not null)
+                {
+                    <dt><Tip Key="settings.githosts.plain-hook-internet">From the internet</Tip></dt>
+                    <dd><CopyText Text="@internet" Label="the webhook's URL from the internet" /></dd>
+                }
+            </dl>
+            <div id="gh-plain-hook-script" style="margin-top:10px">
+                <CodeBlock Title="hooks/post-receive" Icon="@Icons.Material.Outlined.Terminal" Code="@(internet is null ? PlainGitHooks.Script(lan) : PlainGitHooks.Script(lan, internet))" />
+            </div>
+            <p class="gb-help" style="margin-top:6px">
+                Put it in each repository on @h.Address as <code>hooks/post-receive</code>, and make it executable. After each push it sends the repository's
+                folder, and Gitberth deploys its apps at once. @(internet is null ? "" : "It tries the URL on your network first. ")Without it, Gitberth checks for
+                new commits every @Watch.IntervalSeconds seconds. A Git server has no API, so deploys can't mark its commits or comment there.
+            </p>
+            @if (internet is null)
+            {
+                <p class="gb-help" style="margin-top:0">
+                    To call it from outside your network, give the webhooks a host name in <a href="settings#github-integration">GitHub integration › Instant deploys</a>.
+                </p>
+            }
+            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Autorenew" OnClick="() => NewPlainHookAsync(h)" Disabled="busy" Tip="settings.githosts.plain-hook-new">Make a new URL</Btn>
+        }
+    </div>;
+
     private RenderFragment Hooks(GitHostRecord h) => @<div>
         <div class="gb-h3" style="margin-bottom:4px">Instant deploys<Tip Key="settings.githosts.webhooks" /></div>
         @if (hookHost is null)
@@ -315,7 +368,7 @@
             </dl>
             <p class="gb-help">
                 @(h.HasSecret
-                    ? $"Gitberth adds this webhook to every repository on {h.Title} it deploys, with a secret of its own it checks on every delivery. The token needs to be allowed to manage webhooks."
+                    ? $"Gitberth adds this webhook to every repository on {h.Title} it deploys, each with a secret of its own that it checks on every delivery. The token needs to be allowed to manage webhooks."
                     : "Save a token, and Gitberth adds this webhook to every repository it deploys there.")
             </p>
             @foreach (var problem in States.For(h.Id).Problems)
@@ -377,6 +430,24 @@
         open = h.Id;
         Fill(h);
         testRepo = h.Kind == GitHostKind.Plain ? await AppRepoOnAsync(h) : null;
+        await LoadPlainKeyAsync(h);
+    }
+
+    // The webhook key of a plain server's panel, made the first time it's shown.
+    private async Task LoadPlainKeyAsync(GitHostRecord h)
+    {
+        if (h.Kind != GitHostKind.Plain) return;
+        (plainKey, plainKeyFor) = (await HostSettings.PlainHookKeyAsync(h.Id), h.Id);
+    }
+
+    private async Task NewPlainHookAsync(GitHostRecord h)
+    {
+        var confirmed = await Dialogs.ShowMessageBoxAsync("Make a new webhook URL?",
+            $"The URL the hooks on {h.Address} call now stops working at once: put the new one in each repository's hook.",
+            yesText: "Make a new URL", cancelText: "Cancel");
+        if (confirmed != true) return;
+        await RunAsync(() => HostSettings.NewPlainHookAsync(h.Id));
+        await LoadPlainKeyAsync(h);
     }
 
     private void Fill(GitHostRecord h) =>
@@ -414,9 +485,13 @@
             {
                 // The token watch reads it again: a new token starts over, and what the save's check said of it counts.
                 await Credentials.SavedAsync(host.WatchKey, host.Kind == GitHostKind.Plain ? null : true);
-                // A plain server's panel stays open: its SSH key is made there.
+                // A plain server's panel stays open: its SSH key is made there, and its webhook's URL is there.
                 (adding, open) = (null, host.Kind == GitHostKind.Plain ? host.Id : null);
-                if (host.Kind == GitHostKind.Plain) Fill(host);
+                if (host.Kind == GitHostKind.Plain)
+                {
+                    Fill(host);
+                    await LoadPlainKeyAsync(host);
+                }
             }
             hosts = await Store.ListAsync();
             Webhooks.Poke();

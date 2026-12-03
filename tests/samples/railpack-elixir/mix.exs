@@ -16,6 +16,6 @@ defmodule Hello.MixProject do
   end
 
   defp deps do
-    [{:plug_cowboy, "~> 2.7"}]
+    [{:plug_cowboy, "~> 2.8 and >= 2.8.1"}]
   end
 end

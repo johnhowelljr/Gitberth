@@ -45,7 +45,9 @@ public sealed record ProvidedVariable(string Key, string Value, string From, str
 }
 
 /// <summary>Where an app's variable of the same name was set before Gitberth set it from a database.</summary>
-public sealed record VariableReplaces(bool Environment, bool GitHub)
+/// <param name="GitHub">The repo's variables on its host have it (GitHub's, GitLab's, Forgejo's, Gitea's or Bitbucket's).</param>
+/// <param name="Host">That host's name, as the text says it.</param>
+public sealed record VariableReplaces(bool Environment, bool GitHub, string Host = "GitHub")
 {
     public static readonly VariableReplaces Nothing = new(false, false);
 
@@ -54,9 +56,9 @@ public sealed record VariableReplaces(bool Environment, bool GitHub)
     /// <summary>"It replaces the value set on the Environment tab and the repo's GitHub variable." or "".</summary>
     public string Text(string variable) => (Environment, GitHub) switch
     {
-        (true, true) => $"It replaces the {variable} set on the Environment tab and the repo's GitHub variable.",
+        (true, true) => $"It replaces the {variable} set on the Environment tab and the repo's {Host} variable.",
         (true, false) => $"It replaces the {variable} set on the Environment tab.",
-        (false, true) => $"It replaces the repo's GitHub variable {variable}.",
+        (false, true) => $"It replaces the repo's {Host} variable {variable}.",
         _ => "",
     };
 }
@@ -231,7 +233,7 @@ public sealed class DatabaseService(
             : await ContainerHasAsync(app, variable, ct);
         // An inline Compose app is deployed too, but from no repo: it has no GitHub variables.
         var github = app.FromRepo && (await GitHubNamesAsync(app, ct)).Contains(variable);
-        return new VariableReplaces(own, github);
+        return new VariableReplaces(own, github, Git.GitHostWords.NameOf(app.Owner));
     }
 
     // The repo's GitHub variables' names, read at most once a minute: the Databases section asks as it's typed in.
@@ -327,7 +329,7 @@ public sealed class DatabaseService(
                 [
                     new("Kind", null, KindText(row.Kind)), new(row.Kind == DatabaseKind.Redis ? "Container" : "Server", null, row.Server),
                     new(row.Kind == DatabaseKind.Redis ? "Name" : "Database", null, row.Name), new("Variable", null, variable),
-                    .. replaces.Any ? new[] { new Audit.AuditChange("Replaces", null, replaces.Environment && replaces.GitHub ? "the Environment tab's and GitHub's value" : replaces.Environment ? "the Environment tab's value" : "GitHub's value") } : [],
+                    .. replaces.Any ? new[] { new Audit.AuditChange("Replaces", null, replaces.Environment && replaces.GitHub ? $"the Environment tab's and {replaces.Host}'s value" : replaces.Environment ? "the Environment tab's value" : $"{replaces.Host}'s value") } : [],
                 ]);
 
             // The app takes it.
@@ -670,8 +672,8 @@ public sealed class DatabaseService(
                 row, error is null ? Audit.AuditOutcome.Succeeded : Audit.AuditOutcome.Failed,
                 [new("Data", null, error is null && drop && row.Created ? "deleted" : "kept")], target: app.IsPreview ? app.Name : null);
         }
-        // The rows go with the app's; the marks of copies that never finished go now.
-        var marks = rows.Select(r => CopyingKey(r.Id)).ToList();
+        // The rows go with the app's; their marks (a copy that never finished, made empty) go now.
+        var marks = rows.SelectMany(r => new[] { CopyingKey(r.Id), EmptyKey(r.Id) }).ToList();
         await using (var db = await dbFactory.CreateDbContextAsync(CancellationToken.None))
             await db.Settings.Where(s => marks.Contains(s.Key)).ExecuteDeleteAsync(CancellationToken.None);
     }
@@ -797,7 +799,8 @@ public sealed class DatabaseService(
     /// their variables: the same names as production's, pointing at the preview's own. A database is the preview's own when
     /// its parent has one of its own on a server (<see cref="RowsAsync"/>), or when production's variable is a postgres://
     /// URL whose host is a Postgres container on this host Gitberth can use. Made once, at its first deploy; dropped with it.
-    /// Nothing when the parent's previews get no database of their own (<see cref="PreviewDatabaseMode.Off"/>).
+    /// Nothing when the parent's previews get no database of their own (<see cref="PreviewDatabaseMode.Off"/>). A preview of
+    /// a pull request from a fork that gets none of the app's secrets gets no copy of production's data either.
     /// </summary>
     /// <param name="production">What production's deploy gets, by name: the parent's own values for every deploy and for production, and the repo's GitHub variables it doesn't set itself.</param>
     /// <param name="forPreviews">Names the parent has a value for previews of its own: the owner's choice, never replaced.</param>
@@ -814,6 +817,11 @@ public sealed class DatabaseService(
         // A copy of production's data that Gitberth stopped before it finished (it was restarted, or killed) is no copy: it
         // goes, and is made again below.
         mine = await TakeBackUnfinishedAsync(mine, log);
+        // A fork's preview gets none of the app's secrets unless the app gives them (its Previews settings), and production's
+        // data is no less secret: its databases start empty, and one it has that may hold production's data (made while the
+        // app gave forks' previews secrets, or before Gitberth marked the empty ones) is made again, empty.
+        var fork = await ForkWithoutSecretsAsync(preview, parent, ct);
+        if (fork) mine = await TakeBackCopiesAsync(mine, preview, parent, log);
         var sources = await SourcesAsync(parent, production, forPreviews, ct);
         var provided = new List<ProvidedVariable>();
         // One database of the preview's own for each of production's: variables that name the same one (Prisma's
@@ -826,7 +834,7 @@ public sealed class DatabaseService(
                 : mine.FirstOrDefault(r => r.Kind == DatabaseKind.Postgres && r.Server == members[0].Server && members.Any(m => m.Variable == r.Variable));
             if (row is null)
             {
-                row = await MakeForPreviewAsync(preview, parent, members, log, ct);
+                row = await MakeForPreviewAsync(preview, parent, members, fork, log, ct);
                 mine.Add(row);
             }
             var password = protector.TryUnprotect(row.ProtectedPassword);
@@ -864,6 +872,44 @@ public sealed class DatabaseService(
             if (login is null || await _admin.DropAsync(login, row.Name, row.Role, CancellationToken.None) is not null)
                 throw new InvalidOperationException($"The preview's database {row.Name}, whose copy of production's data didn't finish, couldn't be dropped to be made again.");
             await UnkeepAsync(row);
+        }
+        return kept;
+    }
+
+    // A preview of a pull request from a fork whose app doesn't give forks' previews secrets (Previews.PreviewCopy.WithoutSecrets).
+    private async Task<bool> ForkWithoutSecretsAsync(AppDefinition preview, AppDefinition parent, CancellationToken ct)
+    {
+        if (parent.PreviewForkSecrets) return false;
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        return await db.Previews.AsNoTracking().AnyAsync(p => p.AppId == preview.Id && p.FromFork, ct);
+    }
+
+    // A fork's preview's databases, less those that may hold production's data: each is dropped and forgotten, so its deploy
+    // makes it again, empty. One Gitberth made empty (marked so) stays, and so does a Redis, which always starts empty.
+    private async Task<List<ManagedDatabase>> TakeBackCopiesAsync(List<ManagedDatabase> rows, AppDefinition preview, AppDefinition parent, IDatabaseLog log)
+    {
+        var postgres = rows.Where(r => r.Kind == DatabaseKind.Postgres && r.Created).ToList();
+        if (postgres.Count == 0) return rows;
+        var marks = postgres.Select(r => EmptyKey(r.Id)).ToList();
+        HashSet<string> empty;
+        await using (var db = await dbFactory.CreateDbContextAsync(CancellationToken.None))
+            empty = (await db.Settings.AsNoTracking().Where(s => marks.Contains(s.Key)).Select(s => s.Key).ToListAsync(CancellationToken.None)).ToHashSet(StringComparer.Ordinal);
+        var kept = new List<ManagedDatabase>();
+        foreach (var row in rows)
+        {
+            if (!postgres.Contains(row) || empty.Contains(EmptyKey(row.Id)))
+            {
+                kept.Add(row);
+                continue;
+            }
+            log.Line($"{row.Name} may hold production's data, and a preview of a pull request from a fork gets none of it: it's made again, empty.");
+            var (_, login) = await servers.LoginAsync(row.Server, CancellationToken.None);
+            if (login is null || await _admin.DropAsync(login, row.Name, row.Role, CancellationToken.None) is not null)
+                throw new InvalidOperationException($"The preview's database {row.Name} may hold production's data, and it couldn't be dropped to be made again empty, so the preview isn't deployed.");
+            await UnkeepAsync(row);
+            Audited("preview.database.removed", parent,
+                $"Deleted the preview {preview.Name}'s database {row.Name}: it may hold production's data, and a preview of a pull request from a fork gets none of it. It's made again, empty.",
+                row, Audit.AuditOutcome.Succeeded, [new("Data", null, "deleted: a fork's preview gets none of production's")], target: preview.Name);
         }
         return kept;
     }
@@ -907,7 +953,8 @@ public sealed class DatabaseService(
     /// pull request closes or it's removed, Gitberth stopping, an error) leaves anything no one keeps: what didn't come to be
     /// is taken back at once, and whatever is kept goes with the preview.
     /// </summary>
-    private async Task<ManagedDatabase> MakeForPreviewAsync(AppDefinition preview, AppDefinition parent, IReadOnlyList<Source> members, IDatabaseLog log,
+    /// <param name="fork">A fork's preview without the app's secrets: its database starts empty, whatever the app's choice.</param>
+    private async Task<ManagedDatabase> MakeForPreviewAsync(AppDefinition preview, AppDefinition parent, IReadOnlyList<Source> members, bool fork, IDatabaseLog log,
         CancellationToken ct)
     {
         var source = members[0];
@@ -921,9 +968,11 @@ public sealed class DatabaseService(
         var variables = Audit.AuditText.Join(members.Select(m => m.Variable).ToList());
         // Production's data is copied as the server's superuser: only from a database Gitberth keeps for the app itself, or
         // one the URL's own role and password may read. Anyone who can set the app's variables (a repo's GitHub variables)
-        // could otherwise have another app's database copied into a preview that runs their code.
+        // could otherwise have another app's database copied into a preview that runs their code. Never into a fork's
+        // preview that gets no secrets.
         var copy = parent.PreviewDatabases == PreviewDatabaseMode.CopyOfProduction;
-        string? notCopied = null;
+        string? notCopied = copy && fork ? "the pull request comes from a fork, and its preview gets none of the app's secrets (its Previews settings)" : null;
+        copy &= !fork;
         if (copy && members.All(m => m.Url is not null))
         {
             foreach (var m in members)
@@ -942,10 +991,10 @@ public sealed class DatabaseService(
                 ? $"Making the preview's own database {row.Name} on {source.Server}, a copy of production's {source.Production}, for {variables}"
                 : $"Making the preview's own database {row.Name} on {source.Server}, empty, for {variables}");
             if (notCopied is not null) log.Line($"Not a copy of production's {source.Production}: {notCopied}. The preview's database starts empty.");
-            // Made in one go (never cut off halfway), then kept at once, marked while its copy isn't finished.
+            // Made in one go (never cut off halfway), then kept at once, marked while its copy isn't finished, or as empty.
             if (await _admin.CreateAsync(login, row.Name, row.Role, password, CancellationToken.None) is { } error)
                 throw new InvalidOperationException($"The preview's own database couldn't be made: {error}");
-            await KeepAsync(row, copying: copy);
+            await KeepAsync(row, copying: copy, empty: !copy);
         }
         finally
         {
@@ -981,7 +1030,9 @@ public sealed class DatabaseService(
             row, Audit.AuditOutcome.Succeeded,
             [
                 new("Variable", null, variables),
-                new("Data", null, copy ? (warnings.Count == 0 ? "copied from production" : "copied from production, some objects left out") : notCopied is null ? "empty" : "empty: production's may not be copied"),
+                new("Data", null, copy ? (warnings.Count == 0 ? "copied from production" : "copied from production, some objects left out")
+                    : fork && notCopied is not null ? "empty: a fork's preview gets none of production's"
+                    : notCopied is null ? "empty" : "empty: production's may not be copied"),
             ],
             target: preview.Name);
         return row;
@@ -1041,16 +1092,17 @@ public sealed class DatabaseService(
     }
 
     // Saved at once, whatever happens to the request or deploy that made it from here; with copying, marked until its copy
-    // of production's data is finished (CopiedAsync), in the same transaction.
-    private async Task KeepAsync(ManagedDatabase row, bool copying = false)
+    // of production's data is finished (CopiedAsync), in the same transaction; with empty, marked as made empty (a fork's
+    // preview keeps only such a one: TakeBackCopiesAsync).
+    private async Task KeepAsync(ManagedDatabase row, bool copying = false, bool empty = false)
     {
         await using var db = await dbFactory.CreateDbContextAsync(CancellationToken.None);
         await using var tx = await db.Database.BeginTransactionAsync(CancellationToken.None);
         db.ManagedDatabases.Add(row);
         await db.SaveChangesAsync(CancellationToken.None);
-        if (copying)
+        if (copying || empty)
         {
-            db.Settings.Add(new Setting { Key = CopyingKey(row.Id), Value = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture) });
+            db.Settings.Add(new Setting { Key = copying ? CopyingKey(row.Id) : EmptyKey(row.Id), Value = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture) });
             await db.SaveChangesAsync(CancellationToken.None);
         }
         await tx.CommitAsync(CancellationToken.None);
@@ -1063,18 +1115,21 @@ public sealed class DatabaseService(
         await db.Settings.Where(s => s.Key == mark).ExecuteDeleteAsync(CancellationToken.None);
     }
 
-    // A row that didn't come to be, and its mark.
+    // A row that didn't come to be (or is gone), and its marks.
     private async Task UnkeepAsync(ManagedDatabase row)
     {
         if (row.Id == 0) return;
-        var mark = CopyingKey(row.Id);
+        string[] marks = [CopyingKey(row.Id), EmptyKey(row.Id)];
         await using var db = await dbFactory.CreateDbContextAsync(CancellationToken.None);
         await db.ManagedDatabases.Where(d => d.Id == row.Id).ExecuteDeleteAsync(CancellationToken.None);
-        await db.Settings.Where(s => s.Key == mark).ExecuteDeleteAsync(CancellationToken.None);
+        await db.Settings.Where(s => marks.Contains(s.Key)).ExecuteDeleteAsync(CancellationToken.None);
     }
 
     /// <summary>The setting that marks a preview's database whose copy of production's data hasn't finished.</summary>
     internal static string CopyingKey(int databaseId) => "databases.copying." + databaseId.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>The setting that marks a preview's database Gitberth made empty: it never held production's data.</summary>
+    internal static string EmptyKey(int databaseId) => "databases.empty." + databaseId.ToString(CultureInfo.InvariantCulture);
 
     // ---- Shared ----
 

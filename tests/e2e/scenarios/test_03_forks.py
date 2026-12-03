@@ -156,7 +156,9 @@ def test_turning_forks_on_shows_its_warning_and_previews_the_forks_pull_request(
     pill = row.locator(".gb-pill2")
     until(lambda: text_of(pill) == "Ready", 60, "the fork's preview to say Ready", seen=lambda: text_of(pill))
     foot = text_of(previews_card(page).locator(".gb-card-foot"))
-    assert "A pull request from a fork also runs without added capabilities, security options or GPUs." in foot, foot
+    # Forks' previews get none of the app's secrets unless the app gives them, and this one doesn't.
+    assert ("A pull request from a fork also runs without added capabilities, security options or GPUs, and without the app's "
+            "secrets.") in foot, foot
     assert not gitberth.errors(page), f"the browser reported errors: {gitberth.errors(page)}"
 
 

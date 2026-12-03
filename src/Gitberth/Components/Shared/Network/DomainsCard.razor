@@ -146,7 +146,15 @@
                     A protected domain asks visitors to sign in through Cloudflare Access first, with a code emailed to an address allowed in
                     <a href="settings#protection">Settings › Domains › Protection</a>.@(overview.ProtectionProblem is { } why ? $" Not available yet: {why}" : "")
                 </p>
-                @if (overview.EdgeRules)
+                @if (overview.EdgeRefused is { } refusedWhy)
+                {
+                    @* nginx refused this app's rules: they're left out, and every other app keeps its own. *@
+                    <Banner Tone="warn" Title="vercel.json's rules are left out" Tip="network.domains.edge-refused" Class="gb-drefused">
+                        nginx refused the redirects, rewrites and headers in @(AppName)'s vercel.json: @refusedWhy Its domains go straight to the app, without
+                        them, until a deploy brings rules nginx takes. The other apps keep theirs.
+                    </Banner>
+                }
+                else if (overview.EdgeRules)
                 {
                     <p class="gb-help">
                         The redirects, rewrites and headers in @(AppName)'s <code>vercel.json</code> apply on these domains, through Gitberth's edge. The LAN port

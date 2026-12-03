@@ -245,6 +245,8 @@ a.gb-fn:hover { border-color: color-mix(in srgb, var(--ac, #fff) 50%, rgba(255, 
 .gb-drow-twin-state::before { content: "\00B7"; margin-right: 8px; color: var(--gb-text-4); }
 .gb-drow-twin-state.warn { color: #ffd98a; }
 .gb-dnotes { margin: 0; padding: 0 18px 12px 36px; font-size: 12.5px; color: var(--gb-text-2); }
+/* nginx refused the app's vercel.json rules: under the domains, before the help lines. */
+.gb-drefused { margin: 4px 0 8px; }
 .gb-dadd { display: flex; gap: 8px; width: 100%; align-items: center; }
 .gb-dadd .gb-input { flex: 1 1 auto; min-width: 0; }
 .gb-nrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: start; padding: 14px 18px; border-top: 1px solid var(--gb-line-1); }

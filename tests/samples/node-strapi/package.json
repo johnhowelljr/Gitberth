@@ -10,11 +10,11 @@
     "strapi": "strapi"
   },
   "dependencies": {
-    "@strapi/strapi": "^5.0.0",
+    "@strapi/strapi": "^5.37.0",
     "better-sqlite3": "^12.11.1",
     "react": "^18.0.0",
     "react-dom": "^18.0.0",
-    "react-router-dom": "^6.30.3",
+    "react-router-dom": "^6.30.6",
     "styled-components": "^6.0.0"
   },
   "engines": {

@@ -489,6 +489,13 @@ network.domains.edge:
     domains. Its LAN port goes straight to the app, without them.
   more: guides/domains#redirects-rewrites-and-headers-on-domains
 
+network.domains.edge-refused:
+  title: vercel.json's rules are left out
+  text: >-
+    nginx refused the routing rules in this app's vercel.json, so Gitberth's edge leaves them out and the app's domains
+    go straight to it. Every other app keeps its own rules. The next deploy with rules nginx takes brings them back.
+  more: guides/domains#when-nginx-refuses-an-apps-rules
+
 network.domains.make-main:
   title: Make main
   text: >-

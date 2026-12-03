@@ -42,7 +42,7 @@ public sealed record LogDrain
     /// <summary>Loki's or a URL's bearer token, sent as Authorization: Bearer.</summary>
     public string? Token { get; init; }
 
-    /// <summary>Every app's lines (and every container's); otherwise only <see cref="Apps"/>'.</summary>
+    /// <summary>Every app's lines (and every container's but Gitberth's own); otherwise only <see cref="Apps"/>'.</summary>
     public bool AllApps { get; init; } = true;
 
     public IReadOnlyList<DrainApp> Apps { get; init; } = [];
@@ -54,6 +54,12 @@ public sealed record LogDrain
 
     /// <summary>Whether it takes the lines of a source (<see cref="LogSource.Key"/>).</summary>
     public bool Covers(string key) => AllApps || Apps.Any(a => LogSources.Covers(a.Keys, key));
+
+    /// <summary>
+    /// Whether it takes a source's lines: every app's leaves out Gitberth's own container, whose lines may one day carry what
+    /// shouldn't leave this host; chosen apps take Gitberth's when it's one of them.
+    /// </summary>
+    public bool Covers(LogSource source) => AllApps ? !source.Own : Apps.Any(a => LogSources.Covers(a.Keys, source.Key));
 }
 
 /// <summary>Names, checks and what's safe to show of a destination, as Settings shows them.</summary>

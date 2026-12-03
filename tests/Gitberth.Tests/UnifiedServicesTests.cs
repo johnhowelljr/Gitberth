@@ -216,7 +216,7 @@ public sealed class UnifiedServicesTests : IDisposable
         var removed = await _rig.Actions.RemoveAsync("gb-orb", new RemoveOptions(Volumes: false, Image: false));
 
         Assert.True(removed.Ok);
-        Assert.Null(await _rig.RowAsync(a => a.Id == _rig.ObsId));
+        Assert.Null(await _rig.RowAsync(a => a.Id == _rig.OrbId));
         Assert.Contains("docker rm -f gb-orb", Writes());
     }
 

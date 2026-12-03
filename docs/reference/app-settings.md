@@ -95,7 +95,8 @@ nothing here restarts the app. See [Preview deployments](../guides/previews.md).
 | **Previews** | **Off**, **Pull requests**, or **Pull requests and branches** (a branch once it gets a new commit). Turning them off removes the previews, after asking. | **Off** | At once |
 | **At most running** | How many previews run at once (1 to 20). More wait, and start when one goes. | 3 | At once |
 | **Remove after (days without a new commit)** | A preview with no new commit for this long is removed (1 to 365). | 7 | At once |
-| **Also pull requests from forks** | Previews pull requests from other people's copies of the repo. Their code is built and run on this server, without added capabilities, security options or GPUs (no preview gets the host's devices or privileged mode). Turning it off removes their previews. | Off | At once |
+| **Also pull requests from forks** | Previews pull requests from other people's copies of the repo. Their code is built and run on this server, without added capabilities, security options or GPUs (no preview gets the host's devices or privileged mode). Turning it off removes their previews, and turns off **Forks' previews get secrets**. | Off | At once |
+| **Forks' previews get secrets** | Shown while forks are on. A fork's preview gets the app's secret variables too: its own, the secret shared ones that reach it, and the repo's; and a copy of production's database when **Each preview's database** says so. Off, it gets the plain ones only and an empty database, and its deploy log names the secrets it wasn't given. See [Forks and secrets](../guides/previews.md#forks-and-secrets). | Off (on for an app that previewed forks before this switch came) | At once: forks' previews that run get their variables again without a build, and an empty database in place of a copy |
 | **Protect previews' domains** | Visitors sign in through Cloudflare Access before they reach a preview's domain. | On | At once |
 | **Each preview's database** | **None of its own**, **An empty one** or **A copy of production's**: a database and a role of the preview's own on the same Postgres server, made before its first build and dropped with it, for the app's own database and for a variable whose production value is a `postgres://` URL to a server on this host Gitberth can use; and a Redis of its own for an app with one. A copy holds production's personal data too. See [Databases](../guides/databases.md#previews). | **An empty one** | Each preview's next deploy |
 
@@ -349,7 +350,9 @@ Type a domain such as `app.example.com` and click **Add domain** (or **Add domai
 A zone's apex (`example.com`) and its `www` name have a switch under them, **Redirect www.example.com here** (or
 **Redirect example.com here**): the other name answers with a `308` to this domain. It's off until you turn it on. See
 [www and the apex](../guides/domains.md#www-and-the-apex). An app whose `vercel.json` has routing and that runs its own
-server says that its rules apply on these domains, through Gitberth's edge.
+server (or a Compose app's web service) says that its rules apply on these domains, through Gitberth's edge. When nginx
+refuses them, the card shows **vercel.json's rules are left out** with nginx's words instead: see
+[When nginx refuses an app's rules](../guides/domains.md#when-nginx-refuses-an-apps-rules).
 
 #### Down page
 

@@ -100,7 +100,7 @@ Any answer from 200 to 299 counts as taken. Gitberth follows no redirect.
 
 ### Which apps
 
-**Every app** sends every container's lines, apps you add later and Gitberth's own included. **Chosen apps** sends only the apps you tick. A Compose app's services and an app's own Redis go with the app. A preview is an app of its own: tick it to send its lines.
+**Every app** sends every container's lines, apps you add later included, but not Gitberth's own: its lines may one day carry something that shouldn't leave this host, so they stay in Gitberth's **Logs**. To send them too, choose **Chosen apps** and tick Gitberth. **Chosen apps** sends only the apps you tick. A Compose app's services and an app's own Redis go with the app. A preview is an app of its own: tick it to send its lines.
 
 ## When a destination fails
 

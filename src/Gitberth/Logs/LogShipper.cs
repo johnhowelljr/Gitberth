@@ -60,12 +60,12 @@ public sealed class LogShipper(LogSettings settings, IHttpClientFactory http, IL
     /// <summary>Raised when a destination's health changes (it worked, it failed), for open Settings pages.</summary>
     public event Action? Changed;
 
-    /// <summary>Hands a kept line to every destination that covers its app. Never waits.</summary>
+    /// <summary>Hands a kept line to every destination that covers its app (one for every app never takes Gitberth's own). Never waits.</summary>
     public void Offer(PendingLine line)
     {
         if (!_synced) Sync();
         foreach (var worker in _workers.Values)
-            if (worker.Drain.Covers(line.Source.Key)) worker.Enqueue(line);
+            if (worker.Drain.Covers(line.Source)) worker.Enqueue(line);
     }
 
     public DrainHealth? Health(string id)

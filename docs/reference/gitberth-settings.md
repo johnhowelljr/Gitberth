@@ -35,7 +35,7 @@ Deploys reported on GitHub, and deploys that start the moment you push. See [Git
 |---|---|---|
 | **Commit statuses** | Each deploy that builds a commit marks it on GitHub: pending while it builds, then live (linking to the app) or failed (linking to the deploy log). A commit that was skipped gets success, saying why. One status per app, named **Gitberth: &lt;app&gt;**, and **Gitberth preview: &lt;app&gt;** for its previews. Needs **Commit statuses: Read and write**. | On |
 | **Comments on pull requests** | A preview of a pull request keeps one comment on it up to date: its state, address, commit and time. Needs **Pull requests: Read and write**. | On |
-| **Host name for GitHub's webhooks** | Instant deploys, shown while domains are on: a host name nothing else uses, like `hooks.example.com`. Only its addresses `/hooks/github`, `/hooks/gitlab` ([GitLab's project hooks](#gitlab)), `/hooks/gitea/<id>` and `/hooks/bitbucket` ([Git hosts](#git-hosts)) and `/hooks/deploy/<token>` ([deploy hooks](../guides/deploy-hooks.md)) go to Gitberth through the tunnel, never behind Access; every other address answers 404. **Turn on** routes it and adds the DNS record; **Save** moves it to another name; **Turn off** asks first, then takes its route out. | None: Gitberth checks every 30 seconds, and deploy hooks work on your network only |
+| **Host name for GitHub's webhooks** | Instant deploys, shown while domains are on: a host name nothing else uses, like `hooks.example.com`. Only its addresses `/hooks/github`, `/hooks/gitlab` ([GitLab's project hooks](#gitlab)), `/hooks/gitea/<id>`, `/hooks/bitbucket` and `/hooks/git/<id>/<key>` ([Git hosts](#git-hosts)) and `/hooks/deploy/<token>` ([deploy hooks](../guides/deploy-hooks.md)) go to Gitberth through the tunnel, never behind Access; every other address answers 404. **Turn on** routes it and adds the DNS record; **Save** moves it to another name; **Turn off** asks first, then takes its route out. | None: Gitberth checks every 30 seconds, and deploy hooks work on your network only |
 | **Payload URL**, **Content type**, **Secret**, **Events** | What GitHub's webhook needs, to add it by hand when the token can't (no **Webhooks: Read and write**). **Show** reveals the secret; the copy buttons copy. | |
 
 When GitHub refuses one of these on a repo, a banner says which permission is missing (for example **Commit statuses aren't set on you/website**) and Gitberth stops asking on that repo for an hour, or until a token is saved again; the banner goes with the hour, and comes back if GitHub refuses again. Other repos carry on. A token GitHub refuses outright stops it everywhere (**Commit statuses aren't set: GitHub refused the token**). A list under the webhook values says, per repo, **Webhook added**, **Webhook set up** or why not. With domains off, the section says instant deploys need them.
@@ -76,11 +76,13 @@ and whose token it has, and its buttons. **Change** opens its panel under the ro
 | **Address** (Forgejo or Gitea) | The instance's address, with the path it's served under if any. | |
 | **Access token** (**Replace the token** once one is saved) | Read and write on repository, read on user. Kept encrypted, never shown again, and sent only to the address it was saved for: a new address needs it again. | None: public repositories only |
 | **User name or email**, **API token or app password** (Bitbucket) | Your Atlassian email with an API token, or your Bitbucket user name with an app password. | |
-| **Server**, **User name (https)**, **Password or token (https)** (another Git server) | The server's host name, and the sign-in for its https URLs. | None |
+| **Server**, **User name (https)**, **Password or token (https)** (another Git server) | The server's host name, and the sign-in for its https URLs. A saved password is sent only to that server: a new name needs it again (or **Forget the password**). | None |
 | **Check and save** / **Save** | Asks a Forgejo or Gitea instance what it is and who the token is, and Bitbucket who the credentials are, then saves; a token they refuse isn't saved. | |
 | **Test** | Asks the host again who the token is. For another Git server: lists the branches of the repository in **Test with a repository**. | |
 | **Commit statuses**, **Comments on pull requests** (Forgejo, Gitea, Bitbucket) | What deploys tell the host, as for GitHub. | On |
-| **URL** (Forgejo, Gitea, Bitbucket) | The host's webhook URL, shown while there's a host name for webhooks (**GitHub integration › Instant deploys**). Gitberth adds the webhook to every repository it deploys there. | |
+| **URL** (Forgejo, Gitea, Bitbucket) | The host's webhook URL, shown while there's a host name for webhooks (**GitHub integration › Instant deploys**). Gitberth adds the webhook to every repository it deploys there, each with a secret of its own. | |
+| **On your network**, **From the internet**, **hooks/post-receive** (another Git server) | The server's own webhook URL, at Gitberth's address and (with a host name for webhooks) through the tunnel, and the post-receive hook that calls them after each push. Put the script in each repository on the server. See [A Git server's own webhook](../guides/git-hosts.md#a-git-servers-own-webhook). | |
+| **Make a new URL** (another Git server) | Asks first, then makes a new key for the server's webhook URL: the old one stops working at once. | |
 | **Make an SSH key** / **Make a new key** (another Git server) | Makes the key pair Gitberth signs in with over ssh, and shows its public key to add as a deploy key. | None |
 | **Pinned host keys**, **Forget** (another Git server) | The server's host keys Gitberth pinned on first use, by fingerprint, one for each port it's reached on. Once one is pinned, any other key is refused, of whatever type. **Forget** asks first: the next connection pins the server's key again. | |
 | **Remove** | Asks first, then forgets the host and its secrets. Its apps stay, and clone without a sign-in. | |
@@ -140,7 +142,7 @@ Each saved sign-in shows its registry, user name, when it was added, and **signe
 
 Gitberth's own new versions, how often images are checked for a newer version, and when apps may update on their own. See [Updating Gitberth](../guides/updating-gitberth.md) and [Image updates](../guides/updates.md).
 
-**Gitberth** comes first: the version this Gitberth runs (and its commit), the newest release and when it came out, **What's new in …** with the release's notes, and how the last update of Gitberth ended (**Updated to 1.12.0.**, or why it went back).
+**Gitberth** comes first: the version this Gitberth runs (and its commit), the newest release and when it came out, **What's new in …** with the release's notes, and how the last update of Gitberth ended (**Updated to 1.13.0.**, or why it went back).
 
 | Field or button | What it does | Default |
 |---|---|---|
@@ -234,7 +236,7 @@ its **Logs** tab under **History**. A copy can go to Grafana Loki, a syslog serv
 | **Keep logs for** | Lines older than this go, oldest first, every 10 minutes. 1 to 365 days. | 14 days |
 | **At most** | The most room the logs may take, 0.1 to 1000 GB. Past it, the oldest lines go until they take about 85% of it; while Docker's disk is low, three quarters of it, and half when it's almost full. Checked every 10 minutes, and each time new lines come to 5% of it. | 2 GB |
 | **Save** | Saves both and trims the logs to them at once. | |
-| **Add a destination** | Opens a dialog for one place a copy goes: **Loki** (its push URL, and **None**, **User and password** or **Token** to sign in), **Syslog** (server, port, and **UDP**, **TCP** or **TLS**) or **HTTP** (a URL, and a bearer token if it wants one), for **Every app** or **Chosen apps**. **Add and send a test** saves it encrypted and sends a test line. Up to 10. | None |
+| **Add a destination** | Opens a dialog for one place a copy goes: **Loki** (its push URL, and **None**, **User and password** or **Token** to sign in), **Syslog** (server, port, and **UDP**, **TCP** or **TLS**) or **HTTP** (a URL, and a bearer token if it wants one), for **Every app** (Gitberth's own container left out: tick it under **Chosen apps** to send its lines) or **Chosen apps**. **Add and send a test** saves it encrypted and sends a test line. Up to 10. | None |
 | **Test** | Sends a test line to that destination now. | |
 | **Edit** | The same dialog. A password or token left empty keeps the saved one while the URL stays the same; a new URL needs it again. Saved ones are never shown again. | |
 | **Remove** | Asks first, then stops sending there and forgets its secrets. The logs kept here stay. | |
@@ -460,7 +462,7 @@ What this Gitberth installation is talking to. Nothing here can be changed.
 | **git** | The version of git Gitberth uses, or **Not found**. |
 | **Railpack** | The version of Railpack in this image, and the state of gitberth-buildkit, where its builds run: `0.43.0 · builds in gitberth-buildkit (running)`, `(stopped until a build needs it)` or `(made on the first Railpack build)`. **Not in this image** for an image built without it. See [Railpack builds](railpack.md#which-builder-runs-it). |
 | **Data folder** | Where Gitberth keeps its data inside its container, `/data` in the published image. |
-| **Version** | Gitberth's version, and the commit a published image was built from, like `1.11.0 (3f9c2ab)`. |
+| **Version** | Gitberth's version, and the commit a published image was built from, like `1.12.0 (3f9c2ab)`. |
 
 ## Related
 

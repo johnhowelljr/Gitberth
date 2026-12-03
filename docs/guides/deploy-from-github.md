@@ -174,15 +174,29 @@ deploy. A Git app, an uploaded folder and a preview read it alike.
 | Key | What Gitberth does |
 |---|---|
 | `redirects` | The first that matches answers: `308` when `permanent` (the default), `307` when it's `false`, or its `statusCode` (301, 302, 303, 307 or 308). The query is kept. |
-| `rewrites` | The first that matches serves its destination. A destination that's a URL (`https://api.example.com/:path*`) is proxied there. As on Vercel, a rewrite applies only to an address that the site's own files (or the app's own server) don't answer. |
-| `headers` | Every rule that matches adds its headers. The last one wins for a header two rules set. |
+| `rewrites` | The first that matches serves its destination. A destination that's a URL (`https://api.example.com/:path*`) is proxied there. As on Vercel, a rewrite applies only to an address that the site's own files (or the app's own server) don't answer. A `statusCode` of its own is the status the answer goes out with, like `404` for a custom not-found page. |
+| `headers` | Every rule that matches adds its headers. The last one wins for a header two rules set. `Content-Type` takes the place of the one nginx would send. |
 | `cleanUrls` | `/about` serves `about.html`, and `/about.html` and `/about/index.html` redirect to `/about`. |
 | `trailingSlash` | `true` adds a slash to addresses without a file extension, `false` takes it off, with a `308`. |
-| `routes` | The older form, as far as its routes are a redirect, a rewrite or headers with `continue`. |
+| `routes` | The older form, next to the others or on its own: see [The older routes](#the-older-routes). |
 
 Sources are Vercel's patterns, like `/blog/:slug`, `/docs/:path*` and `/(.*)`, or regular expressions, and they match
 exactly, case and trailing slash included. `has` and `missing` look at the host, a header, a query value or a cookie,
 and a `has` value's named groups (and `:host`) can be used in the destination.
+
+A `has` or `missing` value is a regular expression the whole value must match, or an object of conditions that must
+all hold, as on Vercel:
+
+| Condition | Holds when the value… |
+|---|---|
+| `eq`, `neq` | is (or isn't) this text. Given as a number, it's compared as one: `3` matches `3.0`. |
+| `inc`, `ninc` | is (or isn't) one of these. |
+| `pre`, `suf` | starts or ends with this. |
+| `re` | has a match for this regular expression anywhere in it. |
+| `gt`, `gte`, `lt`, `lte` | is a number greater than (or equal to), or less than (or equal to), this one. |
+
+A number is compared when the value is a plain number: an optional sign, then digits with an optional fraction, like
+`3`, `-1.5` or `.5`. A value like `1e3` or `0x10` never matches a comparison.
 
 Where the rules apply depends on what serves the app:
 
@@ -191,13 +205,48 @@ Where the rules apply depends on what serves the app:
   alike. nginx checks them as the image is built, so a rule it can't take fails the build with nginx's own words.
 - **An app with its own server** (Node, Next.js, Nuxt, a Dockerfile, Railpack…): the rules apply on its domains,
   through Gitberth's edge (see [Redirects, rewrites and headers on domains](domains.md#redirects-rewrites-and-headers-on-domains)).
-  The LAN port is the app itself. A `cleanUrls` there only redirects `/page.html` to `/page`: the app's own server answers
-  its addresses.
+  The LAN port is the app itself. With `cleanUrls`, the edge asks the app for `/page.html` when it has nothing at
+  `/page`.
+- **A Compose app** deployed from a repo or a folder: the rules apply on its web service's domains, through Gitberth's
+  edge, as for an app with its own server.
 
 The deploy log says what's applied, like **Routing from vercel.json: 2 redirects, 1 rewrite and clean URLs.** Anything
 Gitberth can't do gets a line of its own that starts with **Skipped:** and says why, and the rest still applies. For
-example, a `has` value given as an object, or a header nginx sets itself (`Content-Type`). A Compose app's `vercel.json`
-isn't read: its services serve themselves.
+example, a header nginx always sets itself (`Date`, `Server`, `Content-Length`), or a `has` value whose regular
+expression nginx can't take.
+
+Regular expressions are kept to themselves:
+
+- **Named groups get names of their own.** nginx makes a variable of each named group, and every app at the edge shares
+  them, so Gitberth gives each group a name only that rule uses. A pattern with a group Gitberth can't rename that way is
+  skipped, and so is one that turns on extended mode (`(?x)`), which JavaScript's regular expressions don't have.
+- **Each one has a limit.** One match may take at most 100,000 steps (nginx's own limit is 10,000,000). Gitberth's
+  own patterns need far fewer, even on the longest address nginx takes. A pattern that would backtrack on and on stops
+  within a few milliseconds, and that request gets a `500` at once, before the app's other rules run. So no single
+  pattern can hold up the edge every app's domains go through. nginx has no limit for all of a request's rules
+  together, though: an app with thousands of slow patterns still makes its own requests slow.
+
+### The older routes
+
+`routes` is the form `vercel.json` had before the keys above. Gitberth reads it with Vercel's meaning, in order:
+
+- **Its matching:** `src` is a regular expression, matched without regard to case unless `caseSensitive` is `true`, as
+  on Vercel. `methods` limits a route to those methods, like `["POST"]`. `has` and `missing` work as above.
+- **Before any `handle`:** a `3xx` status with a `Location` header redirects, and a `status` alone (like
+  `{ "src": "/legacy", "status": 410 }`) answers with it, before the files. A `dest` rewrites, after the files, as
+  rewrites do. Headers with `continue` apply to every answer at the address, and a route's headers go with its redirect
+  or rewrite.
+- **After `"handle": "filesystem"`** (and `miss`, `rewrite` or `resource`): each applies only once the files (or the
+  app) have nothing at the address: a redirect, a status alone, or a rewrite, with a `status` of its own if it has one.
+- **After `"handle": "hit"`:** headers apply to answers that aren't errors.
+- **After `"handle": "error"`:** headers apply to errors, and a route with a `dest` is the error page for its
+  `status`, like `{ "src": "/(.*)", "dest": "/404.html", "status": 404 }`. Without a `status`, it's the page for 404 and
+  for 500, 502, 503 and 504. The page keeps the error's status.
+- **`check`** makes no difference: Gitberth always looks a rewrite's destination up first, as `check: true` does.
+
+What Gitberth can't follow is skipped with why: a route with `continue` that changes the path or the status for the
+routes after it, a redirect or a status alone in the `hit` or `error` phase, an error page on another site, and the
+keys it doesn't read (`transforms`, `mitigate`, `locale`, `middlewarePath`, `env`).
 
 ## Change it later
 

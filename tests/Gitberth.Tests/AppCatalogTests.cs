@@ -120,7 +120,7 @@ public sealed class AppCatalogTests : IDisposable
     [Fact]
     public async Task One_app_by_its_key_or_an_old_numeric_id()
     {
-        var orb = await _rig.Catalog.GetAsync(_rig.ObsId.ToString(System.Globalization.CultureInfo.InvariantCulture), "10.1.1.80");
+        var orb = await _rig.Catalog.GetAsync(_rig.OrbId.ToString(System.Globalization.CultureInfo.InvariantCulture), "10.1.1.80");
         Assert.NotNull(orb);
         Assert.Equal(("gb-orb", "orb", AppSource.Git), (orb.Summary.Key, orb.Row!.Name, orb.Summary.Source));
         Assert.NotNull(orb.Git);
@@ -282,7 +282,7 @@ public sealed class AppCatalogTests : IDisposable
 
         // A Git app's name is its row's only; its updates are its deploys.
         await _rig.Catalog.SaveOptionsAsync("gb-orb", (await _rig.Catalog.OptionsAsync("gb-orb")) with { Name = "Object State", Updates = UpdatePolicy.Auto, Pinned = false });
-        var orb = (await _rig.RowAsync(a => a.Id == _rig.ObsId))!;
+        var orb = (await _rig.RowAsync(a => a.Id == _rig.OrbId))!;
         Assert.Equal(("Object State", UpdatePolicy.Off, false), (orb.Name, orb.UpdatePolicy, orb.Pinned));
         Assert.Null(_rig.Titles.For("gb-orb"));
         var named = await _rig.Catalog.OptionsAsync("gb-orb");
@@ -295,15 +295,15 @@ public sealed class AppCatalogTests : IDisposable
         await using (var db = _rig.Db.CreateDbContext())
         {
             db.EnvVars.AddRange(
-                new EnvVar { AppId = _rig.ObsId, Key = "API_HOST", ProtectedValue = _rig.Protector.Protect("api.internal") },
-                new EnvVar { AppId = _rig.ObsId, Key = "DATABASE_URL", ProtectedValue = _rig.Protector.Protect("postgres://orb:hunter2@postgres/orb") });
+                new EnvVar { AppId = _rig.OrbId, Key = "API_HOST", ProtectedValue = _rig.Protector.Protect("api.internal") },
+                new EnvVar { AppId = _rig.OrbId, Key = "DATABASE_URL", ProtectedValue = _rig.Protector.Protect("postgres://orb:hunter2@postgres/orb") });
             await db.SaveChangesAsync();
         }
 
         await _rig.Catalog.SaveOptionsAsync("gb-orb", (await _rig.Catalog.OptionsAsync("gb-orb")) with { SecretKeys = ["API_HOST"] });
         await using (var db = _rig.Db.CreateDbContext())
         {
-            var secret = db.EnvVars.Where(v => v.AppId == _rig.ObsId).ToDictionary(v => v.Key, v => v.IsSecret);
+            var secret = db.EnvVars.Where(v => v.AppId == _rig.OrbId).ToDictionary(v => v.Key, v => v.IsSecret);
             Assert.Equal((true, true), (secret["API_HOST"], secret["DATABASE_URL"]));
         }
 
@@ -311,7 +311,7 @@ public sealed class AppCatalogTests : IDisposable
         await _rig.Catalog.SaveOptionsAsync("gb-orb", (await _rig.Catalog.OptionsAsync("gb-orb")) with { SecretKeys = [] });
         await using (var db = _rig.Db.CreateDbContext())
         {
-            var secret = db.EnvVars.Where(v => v.AppId == _rig.ObsId).ToDictionary(v => v.Key, v => v.IsSecret);
+            var secret = db.EnvVars.Where(v => v.AppId == _rig.OrbId).ToDictionary(v => v.Key, v => v.IsSecret);
             Assert.Equal((false, true), (secret["API_HOST"], secret["DATABASE_URL"]));
         }
     }
@@ -356,9 +356,9 @@ public sealed class AppCatalogTests : IDisposable
         Assert.Equal(id, synced.ContainerId);
         Assert.Equal(web, Assert.Single(synced.Ports, p => p.IsWeb).ContainerPort);
         // A Git app's row is the truth for its settings: syncing leaves it alone.
-        var before = (await _rig.RowAsync(a => a.Id == _rig.ObsId))!;
-        await _rig.Catalog.SyncAsync(_rig.ObsId);
-        Assert.Equal((before.ContainerId, before.UpdatedAt), ((await _rig.RowAsync(a => a.Id == _rig.ObsId))!.ContainerId, (await _rig.RowAsync(a => a.Id == _rig.ObsId))!.UpdatedAt));
+        var before = (await _rig.RowAsync(a => a.Id == _rig.OrbId))!;
+        await _rig.Catalog.SyncAsync(_rig.OrbId);
+        Assert.Equal((before.ContainerId, before.UpdatedAt), ((await _rig.RowAsync(a => a.Id == _rig.OrbId))!.ContainerId, (await _rig.RowAsync(a => a.Id == _rig.OrbId))!.UpdatedAt));
     }
 
     [Fact]
@@ -406,7 +406,7 @@ public sealed class AppCatalogTests : IDisposable
         await using (var db = _rig.Db.CreateDbContext()) Assert.Empty(db.Domains.Where(d => d.AppId == row.Id));
         Assert.True(_rig.Engine.Has("sample-index"));
         Assert.Empty(_rig.Engine.Writes);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _rig.Catalog.ForgetAsync(_rig.ObsId));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _rig.Catalog.ForgetAsync(_rig.OrbId));
     }
 
     [Fact]

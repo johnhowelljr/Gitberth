@@ -92,9 +92,9 @@ once in **Settings** › **Shared variables**, and it reaches every app, or only
 5. Click **Add**.
 
 An app picks one on its **Environment** tab: the **Shared variables** card lists the ones that reach it. Choose one under
-**Pick a shared variable…** and click **Use it**; the cross on its row lets it go again. A preview gets its parent's,
-and so does a preview of a pull request from a fork, when the app has **Also pull requests from forks** on: its code can
-read them, secrets included (see [Preview deployments](previews.md#turn-previews-on)).
+**Pick a shared variable…** and click **Use it**; the cross on its row lets it go again. A preview gets its parent's.
+A preview of a pull request from a fork gets the plain ones only, unless the app's **Forks' previews get secrets** is on
+(see [Forks and secrets](previews.md#forks-and-secrets)).
 
 ### Make a change live
 
@@ -224,11 +224,16 @@ An app from GitLab gets its project's CI/CD variables the same way, by their env
 `production` for the app's own, `preview/*` for its previews), on a **Stored in GitLab** card with **Save to GitLab**: see
 [GitLab](gitlab-integration.md#cicd-variables).
 
+An app from Forgejo or Gitea gets its repository's Actions variables, and one from Bitbucket its repository variables,
+the same way too, on a **Stored in Forgejo** (or **Gitea**, or **Bitbucket**) card. Their secrets (Forgejo's and Gitea's
+Actions secrets, Bitbucket's secured variables) can't be read, by Gitberth or anyone: the card and each deploy's log name
+them, and no app gets them. See [Git hosts](git-hosts.md#variables-kept-with-the-repository).
+
 ## Variables Gitberth sets, like Vercel
 
 For every Git app, Gitberth sets Vercel's system variables, at build time and when the app runs, so code written for
 Vercel finds what it expects. The **Set by Gitberth, like on Vercel** card on the **Environment** tab lists what it adds
-for the app. A variable with the same name that you set, in Gitberth, GitHub or GitLab, wins, even when you set it for run
+for the app. A variable with the same name that you set, in Gitberth or with the repository on its host, wins, even when you set it for run
 time only.
 
 To turn them all off for an app, turn off **Vercel's variables** in **Settings** › **Source**.

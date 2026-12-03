@@ -108,8 +108,9 @@ a Dockerfile to the repository, or write one in Gitberth with **Customize the Do
   that uses `@astrojs/node` already.
 - Gitberth adds the adapter version that matches the framework's and points the config's import at it, only in the
   build's copy of the repository. Astro 4 and older with static output still build a static site.
-- The routing in `vercel.json` (`redirects`, `rewrites`, `headers`, `cleanUrls`, `trailingSlash`) goes into the nginx
-  configuration of a site Gitberth serves with nginx, and onto the domains of an app with its own server. See
+- The routing in `vercel.json` (`redirects`, `rewrites`, `headers`, `cleanUrls`, `trailingSlash`, `routes`) goes into the
+  nginx configuration of a site Gitberth serves with nginx, and onto the domains of an app with its own server or a
+  Compose app's web service. See
   [Routing rules from vercel.json](../guides/deploy-from-github.md#routing-rules-from-verceljson).
 
 ### Node.js servers

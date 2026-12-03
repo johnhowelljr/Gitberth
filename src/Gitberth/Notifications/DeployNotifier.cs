@@ -27,9 +27,11 @@ public sealed class DeployNotifier(IDbContextFactory<GitberthDb> dbFactory, Noti
         if (app is null) return;
         var link = await notifier.LinkAsync($"apps/{app.Id}/deployments/{report.DeploymentId}", ct);
         var main = app.IsPreview || kind != NotifyEvent.DeploySucceeded ? null : DomainService.MainOf(app.Domains);
-        // (builder A) a Forgejo, Gitea or Bitbucket push says its host too.
+        // (builder A) a Forgejo, Gitea or Bitbucket push says its host too; a plain Git server's says its host name.
         notifier.Publish(Build(report, kind, app.Name, app.ContainerName, app.IsPreview, main, link, DateTime.UtcNow, gitLab: app.FromGitLab,
-            host: app.FromRepo && app.RepoHost is not (Git.GitHost.GitHub or Git.GitHost.GitLab) ? Git.GitHostWords.NameOf(app.Owner) : null));
+            host: !app.FromRepo ? null
+                : app.RepoHost == Git.GitHost.Plain ? Git.RepoRef.Of(app.Owner, app.Repo) is Git.PlainGitRepoRef { Server.Length: > 0 } plain ? plain.Server : "Git"
+                : app.RepoHost is not (Git.GitHost.GitHub or Git.GitHost.GitLab) ? Git.GitHostWords.NameOf(app.Owner) : null));
     }
 
     /// <summary>What a finished deploy is told as, or null when it isn't told. A skipped commit changed nothing that runs, so it isn't.</summary>

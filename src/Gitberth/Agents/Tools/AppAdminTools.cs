@@ -329,30 +329,35 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
     [McpServerTool(Name = "set_preview_settings", Title = "Change preview settings", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
     [ToolAccess(ApiAccess.Admin)]
     [Description("Changes a Git app's preview settings, as its Settings tab's Previews section does: how many previews run at most, the days without a new commit " +
-        "before one is removed, whether pull requests from forks get previews, whether previews' domains are behind Cloudflare Access, and each preview's database " +
-        "(none of its own, an empty one, or a copy of production's). Only what's given changes; previews on or off is set_previews. " +
-        "Forks: " + ForkWarning + " A copy of production's database: " + CopyWarning)]
+        "before one is removed, whether pull requests from forks get previews and whether those get the app's secret variables, whether previews' domains are " +
+        "behind Cloudflare Access, and each preview's database (none of its own, an empty one, or a copy of production's). Only what's given changes; previews " +
+        "on or off is set_previews. Forks: " + ForkWarning + " Their secrets: " + ForkSecretsWarning + " A copy of production's database: " + CopyWarning)]
     public async Task<object> SetPreviewSettings(
         [Description("The app: its key, name or number.")] string app,
         [Description("How many previews run at most (1 to 20); more wait for one to be removed.")] int? limit = null,
         [Description("Days without a new commit before a preview is removed (1 to 365).")] int? expiry_days = null,
-        [Description("Whether pull requests from forks get previews: anyone's code, built and run on this server.")] bool? forks = null,
+        [Description("Whether pull requests from forks get previews: anyone's code, built and run on this server. Turning it off turns fork_secrets off too.")] bool? forks = null,
+        [Description("Whether previews of pull requests from forks get the app's secret variables (its own, the shared ones and the repo's), and a copy of production's database when previews get one; off, they get its plain ones only and an empty database. Needs forks on.")] bool? fork_secrets = null,
         [Description("Whether previews' domains are behind Cloudflare Access (visitors sign in first).")] bool? @protect = null,
         [Description("Each preview's database: none (none of its own), empty (an empty one, the default) or copy_of_production.")] string? databases = null,
         CancellationToken ct = default)
     {
         var view = await ctx.AppAsync(app, ct);
         var row = view.Row is { Source: AppSource.Git, ParentAppId: null } r ? r : throw ToolError.Conflict($"{view.Summary.Title} isn't a Git app, so it has no previews.");
-        if (limit is null && expiry_days is null && forks is null && @protect is null && databases is null)
+        if (limit is null && expiry_days is null && forks is null && fork_secrets is null && @protect is null && databases is null)
             throw new ToolError("Say what to change: get_app shows the previews' settings as they are.");
         if (limit is < 1 or > 20) throw new ToolError("limit is between 1 and 20.");
         if (expiry_days is < 1 or > 365) throw new ToolError("expiry_days is between 1 and 365.");
         var current = PreviewSettings.Of(row);
+        var withForks = forks ?? current.Forks;
+        if (fork_secrets == true && !withForks) throw new ToolError("fork_secrets needs forks on: turn forks on in the same call.");
         var next = current with
         {
             Limit = limit ?? current.Limit,
             ExpiryDays = expiry_days ?? current.ExpiryDays,
-            Forks = forks ?? current.Forks,
+            Forks = withForks,
+            // Forks off takes their secrets with them, so turning forks on again later starts without.
+            ForkSecrets = withForks && (fork_secrets ?? current.ForkSecrets),
             Protect = @protect ?? current.Protect,
             Databases = databases is null ? current.Databases : DatabasesOf(databases),
         };
@@ -361,6 +366,7 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
         // What the Previews section's banners say while these are on.
         List<string> warnings = [];
         if (next.Forks) warnings.Add(ForkWarning);
+        if (next.ForkSecrets) warnings.Add(ForkSecretsWarning);
         if (next.Databases == PreviewDatabaseMode.CopyOfProduction) warnings.Add(CopyWarning);
         if (saved.Warning is { } warning) warnings.Add(warning);
         return new
@@ -370,6 +376,7 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
             limit = next.Limit,
             expiry_days = next.ExpiryDays,
             forks = next.Forks,
+            fork_secrets = next.ForkSecrets,
             protect = next.Protect,
             databases = next.Databases.ToString(),
             warnings = warnings.Count > 0 ? warnings : null,
@@ -380,9 +387,13 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
     internal const string ForkWarning = "Whoever opens a pull request from a fork decides what its preview builds and runs here, on your network. " +
         "Turn this on only if you trust everyone who can open one.";
 
+    /// <summary>The Previews section's banner while forks' previews get the app's secrets.</summary>
+    internal const string ForkSecretsWarning = "A fork's code can read every variable its preview gets, so whoever opens a pull request from a fork can read " +
+        "the app's secrets, the shared ones that reach it, and the repo's.";
+
     /// <summary>The Previews section's banner while each preview gets a copy of production's database.</summary>
     internal const string CopyWarning = "A copy holds whatever production's database holds, people's personal data too, and a preview runs a pull request's code with it. " +
-        "Choose it only when everyone who can open a pull request may see that data.";
+        "Choose it only when everyone who can open a pull request may see that data. A pull request from a fork gets an empty one unless forks' previews get secrets.";
 
     [McpServerTool(Name = "add_database", Title = "Add a database", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
     [ToolAccess(ApiAccess.Admin)]
@@ -622,7 +633,8 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
                 DockerfileMode = custom ? DockerfileMode.Custom : mode,
                 CustomDockerfile = custom ? detection.Dockerfile ?? DockerfileTemplates.Starter : null,
             };
-            var inGitHub = (await repoVariables.GetAsync(repo.AppOwner, repo.AppRepo, ct)).Variables.Select(v => v.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            // A Bitbucket secured variable reaches no app (its value can't be read), so the app keeps the suggested value for it.
+            var inGitHub = (await repoVariables.GetAsync(repo.AppOwner, repo.AppRepo, ct)).Variables.Where(v => !v.Secured).Select(v => v.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (useIt && composeInfo is { } info)
             {
                 var web = !string.IsNullOrWhiteSpace(webService) ? webService.Trim() : ComposeFiles.PickWeb(info.Services)?.Service ?? info.Services[0].Name;

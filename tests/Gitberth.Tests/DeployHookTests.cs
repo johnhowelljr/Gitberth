@@ -111,14 +111,14 @@ public sealed class DeployHookTests : IDisposable
         Assert.Equal("Contentful", hook.Name);
         Assert.True(DeployHooks.LooksLikeToken(hook.Token));
         var row = (await RowAsync(hook.Id))!;
-        Assert.Equal((_rig.ObsId, DeployHooks.Hash(hook.Token!)), (row.AppId, row.TokenHash));
+        Assert.Equal((_rig.OrbId, DeployHooks.Hash(hook.Token!)), (row.AppId, row.TokenHash));
         // Kept encrypted, never as it is.
         Assert.DoesNotContain(hook.Token!, row.ProtectedToken, StringComparison.Ordinal);
         Assert.Equal(hook.Token, _rig.Protector.Unprotect(row.ProtectedToken));
-        Assert.Equal(hook.Token, Assert.Single(await _hooks.ListAsync(_rig.ObsId)).Token);
+        Assert.Equal(hook.Token, Assert.Single(await _hooks.ListAsync(_rig.OrbId)).Token);
 
         var found = await _hooks.FindAsync(hook.Token);
-        Assert.Equal((hook.Id, _rig.ObsId), (found!.Value.Hook.Id, found.Value.App.Id));
+        Assert.Equal((hook.Id, _rig.OrbId), (found!.Value.Hook.Id, found.Value.App.Id));
         Assert.Null(await _hooks.FindAsync(DeployHooks.NewToken()));
         Assert.Null(await _hooks.FindAsync(row.TokenHash));
     }
@@ -130,7 +130,7 @@ public sealed class DeployHookTests : IDisposable
         await using (var db = _rig.Db.CreateDbContext())
             await db.DeployHooks.Where(h => h.Id == hook.Id).ExecuteUpdateAsync(s => s.SetProperty(h => h.ProtectedToken, "lost"));
 
-        Assert.Null(Assert.Single(await _hooks.ListAsync(_rig.ObsId)).Token);
+        Assert.Null(Assert.Single(await _hooks.ListAsync(_rig.OrbId)).Token);
         Assert.NotNull(await _hooks.FindAsync(hook.Token));
     }
 
@@ -147,7 +147,7 @@ public sealed class DeployHookTests : IDisposable
 
         for (var i = 3; i <= DeployHooks.MaxPerApp; i++) await CreateAsync("gb-orb", $"Hook {i}");
         Assert.Equal("An app has at most 10 deploy hooks. Delete one first.", (await _hooks.CreateAsync("gb-orb", "One more")).Problem);
-        Assert.Equal(10, (await _hooks.ListAsync(_rig.ObsId)).Count);
+        Assert.Equal(10, (await _hooks.ListAsync(_rig.OrbId)).Count);
     }
 
     [Fact]
@@ -155,8 +155,8 @@ public sealed class DeployHookTests : IDisposable
     {
         var hook = await CreateAsync("gb-orb", "CI");
         Assert.False(await _hooks.DeleteAsync(_rig.KanbanId, hook.Id));
-        Assert.True(await _hooks.DeleteAsync(_rig.ObsId, hook.Id));
-        Assert.Empty(await _hooks.ListAsync(_rig.ObsId));
+        Assert.True(await _hooks.DeleteAsync(_rig.OrbId, hook.Id));
+        Assert.Empty(await _hooks.ListAsync(_rig.OrbId));
         Assert.Null(await _hooks.FindAsync(hook.Token));
     }
 
@@ -193,7 +193,7 @@ public sealed class DeployHookTests : IDisposable
         // Gitberth would recreate itself under the call.
         Assert.NotNull((await _hooks.CreateAsync("gitberth", "CI")).Problem);
         // A preview builds what its pull request has: it's deployed by its own commits.
-        var preview = await _rig.AddAsync(new AppDefinition { Name = "orb · PR #1", Slug = "orb-pr-1", Owner = "acme", Repo = "orb", ParentAppId = _rig.ObsId });
+        var preview = await _rig.AddAsync(new AppDefinition { Name = "orb · PR #1", Slug = "orb-pr-1", Owner = "acme", Repo = "orb", ParentAppId = _rig.OrbId });
         Assert.NotNull((await _hooks.CreateAsync("gb-orb-pr-1", "CI")).Problem);
         Assert.Null(DeployHooks.KindOf((await _rig.Catalog.GetAsync("gb-orb-pr-1", ""))!.Summary, await _rig.RowAsync(a => a.Id == preview)));
         Assert.Equal("There's no app called nothing-here.", (await _hooks.CreateAsync("nothing-here", "CI")).Problem);
@@ -209,7 +209,7 @@ public sealed class DeployHookTests : IDisposable
         var answer = await _endpoint.CallAsync(hook.Token, "203.0.113.5");
 
         Assert.Equal(201, answer.Status);
-        var deploy = Assert.Single(await DeploymentsAsync(_rig.ObsId));
+        var deploy = Assert.Single(await DeploymentsAsync(_rig.OrbId));
         Assert.Equal((DeployTrigger.Hook, "Contentful", DeployStatus.Queued, (string?)null), (deploy.Trigger, deploy.HookName, deploy.Status, deploy.CommitSha));
         var json = Json(answer);
         Assert.Equal((deploy.Id, "orb", "queued"), (json.GetProperty("deployment").GetInt32(), json.GetProperty("app").GetString(), json.GetProperty("status").GetString()));
@@ -222,7 +222,7 @@ public sealed class DeployHookTests : IDisposable
 
         // The commit already runs: it's built again all the same, as what changed is the content.
         Assert.Equal(201, (await _endpoint.CallAsync(hook.Token, "203.0.113.5")).Status);
-        Assert.Equal(2, (await DeploymentsAsync(_rig.ObsId)).Count(d => d.Trigger == DeployTrigger.Hook));
+        Assert.Equal(2, (await DeploymentsAsync(_rig.OrbId)).Count(d => d.Trigger == DeployTrigger.Hook));
     }
 
     [Fact]
@@ -230,7 +230,7 @@ public sealed class DeployHookTests : IDisposable
     {
         var hook = await CreateAsync("gb-orb", "CI");
         // A build of orb is running: the queue's worker is busy with it, so what comes meanwhile waits in its one slot.
-        await _rig.AddAsync(new Deployment { AppId = _rig.ObsId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Building, StartedAt = DateTime.UtcNow });
+        await _rig.AddAsync(new Deployment { AppId = _rig.OrbId, Trigger = DeployTrigger.Poll, Status = DeployStatus.Building, StartedAt = DateTime.UtcNow });
 
         var answers = new List<DeployHookEndpoint.Answer>();
         for (var i = 0; i < 5; i++) answers.Add(await _endpoint.CallAsync(hook.Token, "203.0.113.5"));
@@ -240,12 +240,12 @@ public sealed class DeployHookTests : IDisposable
         // The newest wins the slot; the ones it took the place of are cancelled as superseded.
         var settled = await Eventually.UntilAsync(async () =>
         {
-            var hooked = (await DeploymentsAsync(_rig.ObsId)).Where(d => d.Trigger == DeployTrigger.Hook).ToList();
+            var hooked = (await DeploymentsAsync(_rig.OrbId)).Where(d => d.Trigger == DeployTrigger.Hook).ToList();
             return hooked.Count(d => d.Status == DeployStatus.Cancelled) == 4 ? hooked : null;
         }, "the four superseded deploys to be cancelled");
         Assert.Equal(newest, Assert.Single(settled, d => d.Status == DeployStatus.Queued).Id);
         Assert.All(settled.Where(d => d.Id != newest), d => Assert.Equal("Superseded by a newer deploy", d.Error));
-        var active = (await DeploymentsAsync(_rig.ObsId)).Where(d => d.IsActive).ToList();
+        var active = (await DeploymentsAsync(_rig.OrbId)).Where(d => d.IsActive).ToList();
         Assert.Equal([DeployStatus.Building, DeployStatus.Queued], active.Select(d => d.Status));
     }
 
@@ -254,12 +254,12 @@ public sealed class DeployHookTests : IDisposable
     {
         var hook = await CreateAsync("gb-orb", "Nightly");
         await using (var db = _rig.Db.CreateDbContext())
-            await db.Apps.Where(a => a.Id == _rig.ObsId).ExecuteUpdateAsync(s => s.SetProperty(a => a.DesiredState, DesiredState.Stopped));
+            await db.Apps.Where(a => a.Id == _rig.OrbId).ExecuteUpdateAsync(s => s.SetProperty(a => a.DesiredState, DesiredState.Stopped));
 
         Assert.Equal(409, (await _endpoint.CallAsync(hook.Token, "203.0.113.5")).Status);
 
-        Assert.Empty(await DeploymentsAsync(_rig.ObsId));
-        Assert.Equal(DesiredState.Stopped, (await _rig.RowAsync(a => a.Id == _rig.ObsId))!.DesiredState);
+        Assert.Empty(await DeploymentsAsync(_rig.OrbId));
+        Assert.Equal(DesiredState.Stopped, (await _rig.RowAsync(a => a.Id == _rig.OrbId))!.DesiredState);
         Assert.Equal(["Deploy hook \"Nightly\": the app is stopped, so nothing was deployed"], await ActivityAsync("gb-orb"));
     }
 
@@ -278,10 +278,10 @@ public sealed class DeployHookTests : IDisposable
             return removing.Task;
         };
 
-        var deleting = _rig.Actions.DeleteAsync(_rig.ObsId, removeImages: false, removeVolumes: false);
+        var deleting = _rig.Actions.DeleteAsync(_rig.OrbId, removeImages: false, removeVolumes: false);
         await held.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(409, (await _endpoint.CallAsync(hook.Token, "203.0.113.5")).Status);
-        Assert.Empty(await DeploymentsAsync(_rig.ObsId));
+        Assert.Empty(await DeploymentsAsync(_rig.OrbId));
 
         removing.SetResult();
         await deleting;
@@ -296,7 +296,7 @@ public sealed class DeployHookTests : IDisposable
     {
         var hook = await CreateAsync("gb-orb", "CI");
 
-        await _rig.Domains.DeleteAppAsync(_rig.ObsId);
+        await _rig.Domains.DeleteAppAsync(_rig.OrbId);
 
         Assert.Null(await RowAsync(hook.Id));
         await using var db = _rig.Db.CreateDbContext();
@@ -352,7 +352,7 @@ public sealed class DeployHookTests : IDisposable
         Assert.Equal(404, (await _endpoint.CallAsync(DeployHooks.NewToken(), "198.51.100.8")).Status);
         now += WebhookThrottle.Window;
         Assert.Equal(404, (await _endpoint.CallAsync(DeployHooks.NewToken(), "198.51.100.7")).Status);
-        Assert.Single(await DeploymentsAsync(_rig.ObsId));
+        Assert.Single(await DeploymentsAsync(_rig.OrbId));
     }
 
     // ---- The URL itself ----
@@ -392,7 +392,7 @@ public sealed class DeployHookTests : IDisposable
         Assert.Equal("POST", context.Response.Headers.Allow.ToString());
         Assert.False(context.Features.Get<IStatusCodePagesFeature>()!.Enabled);
         Assert.Equal(0, context.Response.Body.Length);
-        Assert.Empty(await DeploymentsAsync(_rig.ObsId));
+        Assert.Empty(await DeploymentsAsync(_rig.OrbId));
     }
 
     [Fact]

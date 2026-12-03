@@ -280,14 +280,15 @@ logs.destination.transport.tls:
 logs.destination.apps:
   title: Apps
   text: >-
-    Whose lines go there: every app's and every container's, or only the apps you tick. A Compose app's services and an
-    app's own Redis come with it.
+    Whose lines go there: every app's and every container's but Gitberth's own, or only the apps you tick. A Compose
+    app's services and an app's own Redis come with it.
   more: guides/logs#which-apps
 
 logs.destination.apps.all:
   title: Every app
   text: >-
-    Every container's lines, apps you add later too, and Gitberth's own.
+    Every container's lines, apps you add later too, but not Gitberth's own: they stay on this host. To send them too,
+    choose Chosen apps and tick Gitberth.
   more: guides/logs#which-apps
 
 logs.destination.apps.chosen:

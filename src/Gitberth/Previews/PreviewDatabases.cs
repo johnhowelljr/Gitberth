@@ -35,11 +35,15 @@ public static partial class PreviewDatabases
     }
 
     /// <summary>Why a preview isn't deployed: what reaches it, from where, and what to do.</summary>
-    public static string Refusal(IReadOnlyList<Shared> shared, string parent)
+    /// <param name="repoVariables">
+    /// Where the repo's own variables are kept, as <see cref="Services.RepoVariables.Words"/> says it ("the repo's GitHub
+    /// variables", "the repo's Forgejo Actions variables", …).
+    /// </param>
+    public static string Refusal(IReadOnlyList<Shared> shared, string parent, string repoVariables = "the repo's GitHub variables")
     {
         var names = Join(shared.Select(s => s.Name).ToList());
-        var from = shared.All(s => s.FromGitHub) ? "from the repo's GitHub variables"
-            : shared.Any(s => s.FromGitHub) ? "from Gitberth and the repo's GitHub variables" : "set in Gitberth for all deploys";
+        var from = shared.All(s => s.FromGitHub) ? $"from {repoVariables}"
+            : shared.Any(s => s.FromGitHub) ? $"from Gitberth and {repoVariables}" : "set in Gitberth for all deploys";
         var it = shared.Count == 1 ? "it" : "each";
         return $"{names} would reach this preview with production's value ({from}), so the preview's build and code would use production's database. "
             + $"On {parent}'s Environment tab, give {it} a value for Previews: a database of the previews' own, or the same value if previews may share production's.";
