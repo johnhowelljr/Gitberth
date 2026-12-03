@@ -8,22 +8,22 @@ Back up Gitberth's data volume (see [Back up and restore](backups-and-restore.md
 
 ## Update from Gitberth
 
-**Settings › Updates** starts with **Gitberth**: the version it runs, like **This Gitberth runs 1.11.0 (3f9c2ab).**, and whether a newer one is out. Gitberth asks GitHub for its newest release a few minutes after it starts and then every 6 hours; **Check now** asks at once. A pre-release is never offered.
+**Settings › Updates** starts with **Gitberth**: the version it runs, like **This Gitberth runs 1.12.0 (3f9c2ab).**, and whether a newer one is out. Gitberth asks GitHub for its newest release a few minutes after it starts and then every 6 hours; **Check now** asks at once. A pre-release is never offered.
 
-When a new version is out, the card says **Gitberth 1.12.0 is out**, **What's new in 1.12.0** opens the release's notes, and **Update to 1.12.0** updates it:
+When a new version is out, the card says **Gitberth 1.13.0 is out**, **What's new in 1.13.0** opens the release's notes, and **Update to 1.13.0** updates it:
 
 1. **Pull** the new version's image, by its version tag. If the pull fails, nothing changes and the card says why: an image that's only on this host under that tag is never used.
 2. **Check its version**: the image must say it's that version, or it isn't used.
-3. **Copy Gitberth's databases and keys** into a volume of its own, `gitberth-data-before-<version>`, like `gitberth-data-before-1.11.0`: what a new version can change when it starts. The databases are copied consistently while Gitberth runs. Your apps' data, uploads and logs aren't copied, so an update needs little room. The two newest copies are kept.
+3. **Copy Gitberth's databases and keys** into a volume of its own, `gitberth-data-before-<version>`, like `gitberth-data-before-1.12.0`: what a new version can change when it starts. The databases are copied consistently while Gitberth runs. Your apps' data, uploads and logs aren't copied, so an update needs little room. The two newest copies are kept.
 4. **Start the updater**: a container of the new version that stops this Gitberth, keeps it as `gitberth-before-<version>`, and starts the new version under Gitberth's own name with all of its settings (ports, volumes, networks, environment, labels, restart policy). Then it waits up to 3 minutes for the new version to answer.
 
-The page says **Gitberth is updating; this page comes back by itself.** and loads again on the new version, where the card says **Updated to 1.12.0.** The old container is removed. Your apps keep running throughout, as in [What happens while Gitberth restarts](#what-happens-while-gitberth-restarts).
+The page says **Gitberth is updating; this page comes back by itself.** and loads again on the new version, where the card says **Updated to 1.13.0.** The old container is removed. Your apps keep running throughout, as in [What happens while Gitberth restarts](#what-happens-while-gitberth-restarts).
 
 An update waits while a deploy, a backup or a restore runs: the card says which, and **Update by itself** tries again later.
 
 ### If the new version doesn't start
 
-If the new version stops, or doesn't answer within 3 minutes, the updater removes it, puts Gitberth's databases and keys back from the copy (the new version may have changed them when it started), and starts the old Gitberth again. If the new version never started (Docker couldn't make or start its container), nothing is put back: nothing changed. Nothing else in Gitberth's data volume is touched: your apps keep running with their data as it is, and their files, uploads, logs and Gitberth's own work and restore folders stay. Each database's copy goes in beside it before it takes its place, so if putting one back fails, the log says which file is which. The card then says why, like **The update to 1.12.0 failed and Gitberth went back to 1.11.0: It stopped right after it started (exit code 1).**, and the notification **The update of Gitberth to 1.12.0 failed** says the same. The updater's own log is in Gitberth's data volume, at `update/updater.log`.
+If the new version stops, or doesn't answer within 3 minutes, the updater removes it, puts Gitberth's databases and keys back from the copy (the new version may have changed them when it started), and starts the old Gitberth again. If the new version never started (Docker couldn't make or start its container), nothing is put back: nothing changed. Nothing else in Gitberth's data volume is touched: your apps keep running with their data as it is, and their files, uploads, logs and Gitberth's own work and restore folders stay. Each database's copy goes in beside it before it takes its place, so if putting one back fails, the log says which file is which. The card then says why, like **The update to 1.13.0 failed and Gitberth went back to 1.12.0: It stopped right after it started (exit code 1).**, and the notification **The update of Gitberth to 1.13.0 failed** says the same. The updater's own log is in Gitberth's data volume, at `update/updater.log`.
 
 ### When a new version comes out
 
@@ -116,7 +116,7 @@ again, set it back to `ghcr.io/johnhowelljr/gitberth:latest`.
 
 ### See which image you run
 
-In Gitberth, **Settings › System** shows the **Version**, with the commit a published image was built from, like `1.11.0 (3f9c2ab)`, and the sidebar shows `v1.11.0`. On the host:
+In Gitberth, **Settings › System** shows the **Version**, with the commit a published image was built from, like `1.12.0 (3f9c2ab)`, and the sidebar shows `v1.12.0`. On the host:
 
 ```bash
 docker compose images
