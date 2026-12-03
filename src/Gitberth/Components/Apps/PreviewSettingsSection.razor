@@ -34,7 +34,7 @@
                 {
                     <SwitchRow Title="Forks' previews get secrets" Value="forkSecrets" ValueChanged="v => forkSecrets = v" Changed="@(forkSecrets != loaded.ForkSecrets)"
                                Tip="app.settings.previews.fork-secrets"
-                               Sub="Off: a fork's preview gets the app's plain variables only, never a secret one, whether its own, shared or the repo's." />
+                               Sub="@ForkSecretsSub" />
                 }
             </div>
             <SwitchRow Title="Protect previews' domains" Value="protect" ValueChanged="v => protect = v" Changed="@(protect != loaded.Protect)" Tip="app.settings.previews.protect"
@@ -73,7 +73,7 @@
             @if (forkSecrets)
             {
                 <Banner Tone="serious" Title="Your secrets, readable by a fork's code">
-                    A fork's code can read every variable its preview gets: the app's secrets, the shared ones that reach it, and the repo's. Anyone who can open a pull request from a fork can read them.
+                    A fork's code can read every variable its preview gets: the app's secrets, the shared ones that reach it, and the repo's@(databases == PreviewDatabaseMode.CopyOfProduction ? ", and its copy of production's database" : ""). Anyone who can open a pull request from a fork can read them.
                 </Banner>
             }
         }
@@ -116,10 +116,15 @@
     // Forks off takes their secrets with them.
     private PreviewSettings Wanted => new(mode, limit, days, forks, protect, databases, forks && forkSecrets);
 
+    // A copy of production's data is no less secret: off, a fork's preview gets an empty database in its place.
+    private string ForkSecretsSub => "Off: a fork's preview gets the app's plain variables only, never a secret one (its own, shared or the repo's)"
+        + (databases == PreviewDatabaseMode.CopyOfProduction ? ", and an empty database, never a copy of production's." : ".");
+
     private string DatabasesHelp => databases switch
     {
         PreviewDatabaseMode.Off => "Previews get no database of their own. A variable that would give them production's database stops their deploys, unless it has a value for previews on the Environment tab.",
-        PreviewDatabaseMode.CopyOfProduction => "Each preview gets a database of its own on the same Postgres server, with production's data copied in when it's made; a Redis of its own starts empty.",
+        PreviewDatabaseMode.CopyOfProduction => "Each preview gets a database of its own on the same Postgres server, with production's data copied in when it's made; a Redis of its own starts empty."
+            + (forks && !forkSecrets ? " A preview of a pull request from a fork gets an empty one, as it gets none of the app's secrets." : ""),
         _ => "Each preview gets a database of its own on the same Postgres server, empty, so its migrations make their own tables; and a Redis of its own when the app has one.",
     };
 

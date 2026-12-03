@@ -337,7 +337,7 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
         [Description("How many previews run at most (1 to 20); more wait for one to be removed.")] int? limit = null,
         [Description("Days without a new commit before a preview is removed (1 to 365).")] int? expiry_days = null,
         [Description("Whether pull requests from forks get previews: anyone's code, built and run on this server. Turning it off turns fork_secrets off too.")] bool? forks = null,
-        [Description("Whether previews of pull requests from forks get the app's secret variables (its own, the shared ones and the repo's); off, they get its plain ones only. Needs forks on.")] bool? fork_secrets = null,
+        [Description("Whether previews of pull requests from forks get the app's secret variables (its own, the shared ones and the repo's), and a copy of production's database when previews get one; off, they get its plain ones only and an empty database. Needs forks on.")] bool? fork_secrets = null,
         [Description("Whether previews' domains are behind Cloudflare Access (visitors sign in first).")] bool? @protect = null,
         [Description("Each preview's database: none (none of its own), empty (an empty one, the default) or copy_of_production.")] string? databases = null,
         CancellationToken ct = default)
@@ -393,7 +393,7 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
 
     /// <summary>The Previews section's banner while each preview gets a copy of production's database.</summary>
     internal const string CopyWarning = "A copy holds whatever production's database holds, people's personal data too, and a preview runs a pull request's code with it. " +
-        "Choose it only when everyone who can open a pull request may see that data.";
+        "Choose it only when everyone who can open a pull request may see that data. A pull request from a fork gets an empty one unless forks' previews get secrets.";
 
     [McpServerTool(Name = "add_database", Title = "Add a database", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
     [ToolAccess(ApiAccess.Admin)]

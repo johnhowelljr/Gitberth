@@ -314,6 +314,16 @@ public static class NginxRouting
     /// <summary>The lowest of the codes nginx returns to itself: a rule can't answer with one of them.</summary>
     public const int FirstInnerCode = InnerCode - VercelRouting.MaxStatuses;
 
+    /// <summary>
+    /// What one of a rule's regexes may take in one request, set at its start for nginx's PCRE2 (whose own limit is 10,000,000
+    /// steps): 100,000 steps and 10 MB. Gitberth's own patterns need at most about 30,000 steps and 300 KB on the longest
+    /// address or header nginx takes (8 KB), measured with nginx 1.30 and PCRE2 10.49. A pattern that would backtrack on and
+    /// on stops at the limit within about 4 ms (280 ms at PCRE2's own), and nginx answers that request with a 500 at once,
+    /// so no single pattern can tie up the edge every app's domains go through. nginx has no limit for a request's patterns
+    /// all together: each that stays under the limit costs up to about 3 ms.
+    /// </summary>
+    internal const string RegexLimits = "(*LIMIT_HEAP=10000)(*LIMIT_MATCH=100000)";
+
     // What every server with rules has: redirects stay relative (the visitor's https://), and the chains' variables may be
     // empty.
     private static void Common(StringBuilder sb, string i)
@@ -647,8 +657,8 @@ public static class NginxRouting
             return sb.ToString();
         }
 
-        /// <summary>A regex in quotes, for nginx's parser to give back exactly.</summary>
-        private static string Regex(string regex) => "\"" + regex.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        /// <summary>A rule's regex in quotes, for nginx's parser to give back exactly, with PCRE2's limits first (<see cref="RegexLimits"/>).</summary>
+        private static string Regex(string regex) => "\"" + (RegexLimits + regex).Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
         // A source in a comment line: one line, printable.
         private static string Comment(string source)

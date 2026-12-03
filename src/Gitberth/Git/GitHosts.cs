@@ -153,8 +153,18 @@ public sealed class GitHostStore(SettingsService settings)
     /// <summary>The private half of the SSH key pair Gitberth made for a plain Git server (PEM), encrypted.</summary>
     public static string SshKeyKey(string id) => $"githosts.{id}.sshKey";
 
-    /// <summary>The secret Gitberth signs (and checks) the host's webhook deliveries with, encrypted.</summary>
+    /// <summary>
+    /// The host's one webhook secret, encrypted: a plain Git server's webhook URL is made from it; on Forgejo, Gitea and
+    /// Bitbucket, it's what Gitberth 1.11 set on every webhook it added there, so it now checks only a webhook not moved to a
+    /// secret of its own yet, and goes once none is left (<see cref="RepoWebhookRootKey"/>).
+    /// </summary>
     public static string WebhookSecretKey(string id) => $"githosts.{id}.webhookSecret";
+
+    /// <summary>
+    /// What each repo's own webhook secret is made from (<see cref="RepoWebhookSecret"/>), encrypted: a secret no webhook ever
+    /// carried. One made from the host's one secret could be signed for by anyone who read that secret off a 1.11 webhook.
+    /// </summary>
+    public static string RepoWebhookRootKey(string id) => $"githosts.{id}.repoWebhookRoot";
 
     /// <summary>The webhook Gitberth added (or took over) on each of the host's repos: its ID and URL, by repo, as JSON (<see cref="WebhookKeeper"/>).</summary>
     public static string WebhookIdsKey(string id) => $"githosts.{id}.webhookIds";
@@ -286,7 +296,7 @@ public sealed class GitHostStore(SettingsService settings)
             var gone = list.FirstOrDefault(h => h.Id == id);
             if (gone is null) return null;
             list.Remove(gone);
-            foreach (var key in new[] { SecretKey(id), SshKeyKey(id), WebhookSecretKey(id), WebhookIdsKey(id) }) await settings.SetAsync(key, null, ct);
+            foreach (var key in new[] { SecretKey(id), SshKeyKey(id), WebhookSecretKey(id), RepoWebhookRootKey(id), WebhookIdsKey(id) }) await settings.SetAsync(key, null, ct);
             await WriteAsync(list, ct);
             return gone;
         }
@@ -306,28 +316,36 @@ public sealed class GitHostStore(SettingsService settings)
         return publicKey;
     }
 
-    /// <summary>The host's webhook secret, when one was made; null before its first webhook.</summary>
+    /// <summary>The host's one webhook secret, when there is one (<see cref="WebhookSecretKey"/>).</summary>
     public Task<string?> ReadWebhookSecretAsync(string id, CancellationToken ct = default) => settings.GetSecretAsync(WebhookSecretKey(id), ct);
+
+    /// <summary>What the repos' own webhook secrets are made from, when it was made; null before the first such webhook.</summary>
+    public Task<string?> ReadRepoWebhookRootAsync(string id, CancellationToken ct = default) => settings.GetSecretAsync(RepoWebhookRootKey(id), ct);
+
+    /// <summary>Ensures what the repos' own webhook secrets are made from, made on first use; returns it.</summary>
+    public Task<string> RepoWebhookRootAsync(string id, CancellationToken ct = default) => EnsureSecretAsync(RepoWebhookRootKey(id), ct);
 
     /// <summary>The webhooks Gitberth keeps on the host's repos, as the keeper records them (JSON; null when none).</summary>
     public Task<string?> WebhookIdsAsync(string id, CancellationToken ct = default) => settings.GetAsync(WebhookIdsKey(id), ct);
 
     /// <summary>
-    /// The secret of the webhook Gitberth keeps on one repo: its own, made from the host's secret (<paramref name="root"/>)
-    /// and the repo's full name as the host's deliveries name it (owner/name on Forgejo and Gitea, workspace/slug on
-    /// Bitbucket), in any case. Whoever reads one repo's webhook secret can't sign another repo's deliveries with it, and
-    /// nothing more is kept: the host's secret makes each one again.
+    /// The secret of the webhook Gitberth keeps on one repo: its own, made from the host's root for them
+    /// (<paramref name="root"/>, <see cref="RepoWebhookRootKey"/>) and the repo's full name as the host's deliveries name it
+    /// (owner/name on Forgejo and Gitea, workspace/slug on Bitbucket), in any case. Whoever reads one repo's webhook secret
+    /// can't sign another repo's deliveries with it, and nothing more is kept: the root makes each one again.
     /// </summary>
     public static string RepoWebhookSecret(string root, string repoFullName) =>
         Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(root), Encoding.UTF8.GetBytes("gitberth-webhook\n" + repoFullName.Trim().ToLowerInvariant())))
             .ToLowerInvariant();
 
-    /// <summary>Ensures a webhook secret for the host, made on first use; returns it.</summary>
-    public async Task<string> WebhookSecretAsync(string id, CancellationToken ct = default)
+    /// <summary>Ensures the host's one webhook secret (a plain Git server's URL), made on first use; returns it.</summary>
+    public Task<string> WebhookSecretAsync(string id, CancellationToken ct = default) => EnsureSecretAsync(WebhookSecretKey(id), ct);
+
+    private async Task<string> EnsureSecretAsync(string key, CancellationToken ct)
     {
-        if (await settings.GetSecretAsync(WebhookSecretKey(id), ct) is { } secret) return secret;
-        await settings.SetSecretAsync(WebhookSecretKey(id), WebhookSignature.NewSecret(), ct);
-        return await settings.GetSecretAsync(WebhookSecretKey(id), ct) ?? throw new InvalidOperationException("The webhook's secret couldn't be saved.");
+        if (await settings.GetSecretAsync(key, ct) is { } secret) return secret;
+        await settings.SetSecretAsync(key, WebhookSignature.NewSecret(), ct);
+        return await settings.GetSecretAsync(key, ct) ?? throw new InvalidOperationException("The webhook's secret couldn't be saved.");
     }
 
     /// <summary>A new webhook secret for the host (a plain Git server's new URL), in place of the one it had; returns it.</summary>

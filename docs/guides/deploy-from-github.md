@@ -215,6 +215,17 @@ Gitberth can't do gets a line of its own that starts with **Skipped:** and says 
 example, a header nginx always sets itself (`Date`, `Server`, `Content-Length`), or a `has` value whose regular
 expression nginx can't take.
 
+Regular expressions are kept to themselves:
+
+- **Named groups get names of their own.** nginx makes a variable of each named group, and every app at the edge shares
+  them, so Gitberth gives each group a name only that rule uses. A pattern with a group Gitberth can't rename that way is
+  skipped, and so is one that turns on extended mode (`(?x)`), which JavaScript's regular expressions don't have.
+- **Each one has a limit.** One match may take at most 100,000 steps (nginx's own limit is 10,000,000). Gitberth's
+  own patterns need far fewer, even on the longest address nginx takes. A pattern that would backtrack on and on stops
+  within a few milliseconds, and that request gets a `500` at once, before the app's other rules run. So no single
+  pattern can hold up the edge every app's domains go through. nginx has no limit for all of a request's rules
+  together, though: an app with thousands of slow patterns still makes its own requests slow.
+
 ### The older routes
 
 `routes` is the form `vercel.json` had before the keys above. Gitberth reads it with Vercel's meaning, in order:

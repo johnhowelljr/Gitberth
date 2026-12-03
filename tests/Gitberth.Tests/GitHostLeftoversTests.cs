@@ -230,8 +230,10 @@ public sealed class RepoVariablesOnOtherHostsTests : IDisposable
 
 /// <summary>
 /// Each webhook Gitberth keeps on a Forgejo, Gitea or Bitbucket repo has a secret of its own (review 1): a delivery is checked
-/// against the secret of the repo it names, so whoever reads one repo's webhook can't sign another's. A webhook set before,
-/// with the host's one secret, still counts until the keeper moves it over, which it does by itself at its first look.
+/// against the secret of the repo it names, so whoever reads one repo's webhook can't sign another's. The repos' secrets are
+/// made from a root no webhook ever carried, never from the host's one secret that 1.11 put on every webhook. A webhook set
+/// before, with that secret, still counts until the keeper moves it over, which it does by itself at its first look; then
+/// that secret goes.
 /// </summary>
 public sealed class RepoWebhookSecretTests : IDisposable
 {
@@ -252,7 +254,8 @@ public sealed class RepoWebhookSecretTests : IDisposable
 
     private static byte[] Push(string fullName) => Encoding.UTF8.GetBytes($$$"""{"ref":"refs/heads/main","repository":{"full_name":"{{{fullName}}}"}}""");
 
-    private async Task<(GitHostRecord Host, string Root)> ForgejoAsync()
+    // The host as 1.11 left it, with its one webhook secret (every webhook it added there carried it), and two apps' repos.
+    private async Task<(GitHostRecord Host, string Legacy)> ForgejoAsync()
     {
         var host = await _hosts.Store.SaveAsync(new GitHostRecord { Id = "forge23456", Kind = GitHostKind.Gitea, Address = Instance, Flavor = "Forgejo" }, "tok-9f8e7d6c5b4a");
         await _hosts.AddAppAsync("web", Owner, "web");
@@ -263,7 +266,10 @@ public sealed class RepoWebhookSecretTests : IDisposable
     [Fact]
     public async Task A_delivery_is_checked_against_the_secret_of_the_repo_it_names()
     {
-        var (host, root) = await ForgejoAsync();
+        var (host, legacy) = await ForgejoAsync();
+        var root = await _hosts.Store.RepoWebhookRootAsync(host.Id);
+        // The repos' secrets come from a root of their own, never from the one secret 1.11 put on every webhook.
+        Assert.NotEqual(legacy, root);
         var web = Push("acme/web");
         var webSecret = GitHostStore.RepoWebhookSecret(root, "acme/web");
         Assert.Matches("^[0-9a-f]{64}$", webSecret);
@@ -273,9 +279,11 @@ public sealed class RepoWebhookSecretTests : IDisposable
 
         Assert.Equal(202, await _endpoint.HandleAsync(host.Id, "push", Hex(webSecret, web), web, "10.1.1.9"));
         Assert.True(_watch.TakeWebhookPoke(Owner, "web"));
-        // api's secret doesn't sign for web, nor does the host's own once nothing says web's webhook still has it.
+        // api's secret doesn't sign for web, nor does the host's one secret once nothing says web's webhook still has it,
+        // nor a repo's secret made from that one: whoever read it off a 1.11 webhook could make every repo's.
         Assert.Equal(401, await _endpoint.HandleAsync(host.Id, "push", Hex(GitHostStore.RepoWebhookSecret(root, "acme/api"), web), web, "10.1.1.8"));
-        Assert.Equal(401, await _endpoint.HandleAsync(host.Id, "push", Hex(root, web), web, "10.1.1.8"));
+        Assert.Equal(401, await _endpoint.HandleAsync(host.Id, "push", Hex(legacy, web), web, "10.1.1.8"));
+        Assert.Equal(401, await _endpoint.HandleAsync(host.Id, "push", Hex(GitHostStore.RepoWebhookSecret(legacy, "acme/web"), web), web, "10.1.1.8"));
         // A delivery that names no repo has no secret to be checked against.
         var nameless = Encoding.UTF8.GetBytes("""{"zen":"hello"}""");
         Assert.Equal(401, await _endpoint.HandleAsync(host.Id, "push", Hex(root, nameless), nameless, "10.1.1.8"));
@@ -283,9 +291,9 @@ public sealed class RepoWebhookSecretTests : IDisposable
     }
 
     [Fact]
-    public async Task A_webhook_set_with_the_hosts_secret_is_moved_to_its_own_at_the_keepers_first_look_and_the_hosts_secret_stops_signing_for_it()
+    public async Task A_webhook_set_with_the_hosts_secret_is_moved_to_its_own_at_the_keepers_first_look_and_the_hosts_secret_goes_once_none_has_it()
     {
-        var (host, root) = await ForgejoAsync();
+        var (host, legacy) = await ForgejoAsync();
         await _hosts.Settings.SetAsync(SettingKeys.DomainsEnabled, "true");
         await _hosts.Settings.SetAsync(SettingKeys.GitHubWebhookHost, "hooks.example.com");
         // As 1.11 left it: web's webhook, recorded with the host's one secret.
@@ -294,15 +302,17 @@ public sealed class RepoWebhookSecretTests : IDisposable
             ["forge2.example.net/acme/web"] = new { Id = 5, Url = HookUrl },
         }));
         var web = Push("acme/web");
-        Assert.Equal(202, await _endpoint.HandleAsync(host.Id, "push", Hex(root, web), web, "10.1.1.9"));
+        Assert.Equal(202, await _endpoint.HandleAsync(host.Id, "push", Hex(legacy, web), web, "10.1.1.9"));
 
+        // Forgejo fails web's first change for a moment.
+        var patches = 0;
         var forgejo = new GitLabStub
         {
             Respond = r => (r.Method.Method, r.RequestUri!.AbsolutePath) switch
             {
                 ("GET", "/api/v1/repos/acme/web/hooks") => GitLabStub.Json(HttpStatusCode.OK, $$"""[{"id":5,"type":"gitea","config":{"url":"{{HookUrl}}"},"events":["push"],"active":true}]"""),
                 ("GET", "/api/v1/repos/acme/api/hooks") => GitLabStub.Json(HttpStatusCode.OK, "[]"),
-                ("PATCH", _) => GitLabStub.Json(HttpStatusCode.OK, "{}"),
+                ("PATCH", _) => Interlocked.Increment(ref patches) == 1 ? GitLabStub.Json(HttpStatusCode.BadGateway, "{}") : GitLabStub.Json(HttpStatusCode.OK, "{}"),
                 ("POST", "/api/v1/repos/acme/api/hooks") => GitLabStub.Json(HttpStatusCode.Created, """{"id":6}"""),
                 _ => null,
             },
@@ -313,17 +323,30 @@ public sealed class RepoWebhookSecretTests : IDisposable
             gitHostStates: new GitHostStates());
         await keeper.EnsureAllAsync();
 
-        // Each webhook got its repo's own secret: web's set again, api's made with it.
-        Assert.Equal(GitHostStore.RepoWebhookSecret(root, "acme/web"), JsonNode.Parse(forgejo.BodyOf("PATCH /api/v1/repos/acme/web/hooks/5"))!["config"]!["secret"]!.GetValue<string>());
+        // api's webhook is made with its own secret, from a root that isn't the host's one secret. web's stays on that
+        // secret for now, and it still signs for web alone.
+        var root = await _hosts.Store.ReadRepoWebhookRootAsync(host.Id);
+        Assert.NotNull(root);
+        Assert.NotEqual(legacy, root);
         Assert.Equal(GitHostStore.RepoWebhookSecret(root, "acme/api"), JsonNode.Parse(forgejo.BodyOf("POST /api/v1/repos/acme/api/hooks"))!["config"]!["secret"]!.GetValue<string>());
         var kept = WebhookKeeper.KeptHooks(await _hosts.Store.WebhookIdsAsync(host.Id));
-        Assert.True(kept["forge2.example.net/acme/web"].Own);
-        Assert.True(kept["forge2.example.net/acme/api"].Own);
+        Assert.Equal((false, true), (kept["forge2.example.net/acme/web"].Own, kept["forge2.example.net/acme/api"].Own));
+        Assert.Equal(legacy, await _hosts.Store.ReadWebhookSecretAsync(host.Id));
+        Assert.Equal(202, await _endpoint.HandleAsync(host.Id, "push", Hex(legacy, web), web, "10.1.1.9"));
+        var api = Push("acme/api");
+        Assert.Equal(401, await _endpoint.HandleAsync(host.Id, "push", Hex(legacy, api), api, "10.1.1.8"));
+
+        // The next look moves web over, and the host's one secret goes: nothing it signs is Gitberth's any more.
+        await keeper.EnsureAllAsync();
+        Assert.Equal(GitHostStore.RepoWebhookSecret(root, "acme/web"), JsonNode.Parse(forgejo.BodyOf("PATCH /api/v1/repos/acme/web/hooks/5"))!["config"]!["secret"]!.GetValue<string>());
+        Assert.True(WebhookKeeper.KeptHooks(await _hosts.Store.WebhookIdsAsync(host.Id))["forge2.example.net/acme/web"].Own);
         var moved = Assert.Single(audit.Entries, e => e.Action == "githost.webhook.moved");
         Assert.Equal("Gave Gitberth's webhook on forge2.example.net/acme/web a secret of its own: its deliveries are checked against that one alone now.", moved.Summary);
+        Assert.Null(await _hosts.Store.ReadWebhookSecretAsync(host.Id));
 
         // From now on only web's own secret signs for it.
-        Assert.Equal(401, await _endpoint.HandleAsync(host.Id, "push", Hex(root, web), web, "10.1.1.8"));
+        Assert.Equal(401, await _endpoint.HandleAsync(host.Id, "push", Hex(legacy, web), web, "10.1.1.8"));
+        Assert.Equal(401, await _endpoint.HandleAsync(host.Id, "push", Hex(GitHostStore.RepoWebhookSecret(legacy, "acme/web"), web), web, "10.1.1.8"));
         Assert.Equal(202, await _endpoint.HandleAsync(host.Id, "push", Hex(GitHostStore.RepoWebhookSecret(root, "acme/web"), web), web, "10.1.1.9"));
         // Done: the next look doesn't set it again.
         var calls = forgejo.Calls.Count;
@@ -335,7 +358,7 @@ public sealed class RepoWebhookSecretTests : IDisposable
     public async Task Bitbucket_s_webhooks_have_a_secret_of_their_own_per_repo_too()
     {
         var host = await _hosts.Store.SaveAsync(new GitHostRecord { Id = "bbbbbb1234", Kind = GitHostKind.Bitbucket, Address = BitbucketRepoRef.WebRoot, Username = "acme" }, "s3cr3t-api-key");
-        var root = await _hosts.Store.WebhookSecretAsync(host.Id);
+        var root = await _hosts.Store.RepoWebhookRootAsync(host.Id);
         await _hosts.AddAppAsync("site", "bitbucket:acme", "site");
         var site = Push("acme/site");
         Assert.Equal(202, await _endpoint.HandleAsync(null, "repo:push", "sha256=" + Hex(GitHostStore.RepoWebhookSecret(root, "acme/site"), site), site, "10.1.1.9"));
@@ -618,6 +641,8 @@ public sealed class ForkPreviewLeftoversTests : IDisposable
     private readonly GitLabStub _host = new();
     private readonly AuditLog _audit = new();
     private readonly List<string> _lsRemotes = [];
+    // Each readable fork's main, by its URL: F unless a test moves it.
+    private readonly Dictionary<string, string> _forkHeads = [];
     private readonly PreviewService _previews;
     private readonly int _orb;
 
@@ -630,8 +655,8 @@ public sealed class ForkPreviewLeftoversTests : IDisposable
             {
                 var url = args[^1];
                 lock (_lsRemotes) _lsRemotes.Add(url);
-                return Task.FromResult(url == "https://bitbucket.org/someone/orb.git"
-                    ? new ProcessResult(0, $"ref: refs/heads/main\tHEAD\n{F}\trefs/heads/main\n", "")
+                return Task.FromResult(url == "https://bitbucket.org/someone/orb.git" || Regex.IsMatch(url, @"^https://bitbucket\.org/fork[0-9]+/orb\.git$")
+                    ? new ProcessResult(0, $"ref: refs/heads/main\tHEAD\n{_forkHeads.GetValueOrDefault(url, F)}\trefs/heads/main\n", "")
                     : new ProcessResult(128, "", "remote: Repository not found.\nfatal: repository 'https://bitbucket.org/nobody/orb.git/' not found"));
             },
         };
@@ -651,12 +676,12 @@ public sealed class ForkPreviewLeftoversTests : IDisposable
             .SetProperty(a => a.PreviewForks, forks).SetProperty(a => a.PreviewForkSecrets, forkSecrets));
     }
 
-    private async Task CheckAsync(string owner, RemoteInfo remote)
+    private async Task CheckAsync(string owner, RemoteInfo remote, bool poked = true)
     {
         List<AppDefinition> watched;
         await using (var db = _rig.Db.CreateDbContext())
             watched = await RepoWatcher.Watched(db.Apps.AsNoTracking()).Where(a => a.Id == _orb).ToListAsync();
-        await _previews.CheckRepoAsync(owner, "orb", remote, poked: true, watched, new HashSet<int>());
+        await _previews.CheckRepoAsync(owner, "orb", remote, poked, watched, new HashSet<int>());
     }
 
     private async Task<List<PreviewInfo>> PreviewsAsync()
@@ -718,6 +743,48 @@ public sealed class ForkPreviewLeftoversTests : IDisposable
             await db.Apps.Where(a => a.Id == made[1].AppId).ExecuteUpdateAsync(s => s.SetProperty(a => a.CurrentCommit, F));
         var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => _previews.PromoteAsync(made[1].AppId));
         Assert.StartsWith("This preview's commit is in someone/orb, the fork the pull request comes from", refused.Message);
+    }
+
+    [Fact]
+    public async Task A_bitbucket_fork_is_read_again_only_for_a_new_commit_and_one_look_reads_so_many_forks_at_most()
+    {
+        // Ten pull requests, each from a fork of its own, every fork's main at F, as Bitbucket's short hashes say.
+        var hashes = Enumerable.Range(1, 10).ToDictionary(n => n, _ => F[..12]);
+        _host.Respond = r => r.RequestUri!.AbsolutePath == "/2.0/repositories/acme/orb/pullrequests" ? GitLabStub.Json(HttpStatusCode.OK, JsonSerializer.Serialize(new
+        {
+            values = hashes.Select(h => new
+            {
+                id = h.Key, title = $"PR {h.Key}",
+                source = new { branch = new { name = "main" }, commit = new { hash = h.Value }, repository = new { full_name = $"fork{h.Key}/orb" } },
+                destination = new { repository = new { full_name = "acme/orb" } },
+            }),
+        })) : null;
+        var remote = new RemoteInfo("main", [new RemoteBranch("main", Main)]);
+        await OrbAsync("bitbucket:acme", forks: true);
+        _previews.ForkReadsPerLook = 4;
+        List<string> Read() { lock (_lsRemotes) return [.. _lsRemotes]; }
+
+        // One look reads four forks at most, the first ones; the next pass asks again by itself, for the rest.
+        await CheckAsync("bitbucket:acme", remote);
+        Assert.Equal(Enumerable.Range(1, 4).Select(n => $"https://bitbucket.org/fork{n}/orb.git"), Read());
+        await CheckAsync("bitbucket:acme", remote, poked: false);
+        Assert.Equal(Enumerable.Range(5, 4).Select(n => $"https://bitbucket.org/fork{n}/orb.git"), Read().Skip(4));
+        await CheckAsync("bitbucket:acme", remote, poked: false);
+        Assert.Equal(["https://bitbucket.org/fork9/orb.git", "https://bitbucket.org/fork10/orb.git"], Read().Skip(8));
+        Assert.Equal(10, (await PreviewsAsync()).Count(p => p is { FromFork: true, HeadSha: F }));
+
+        // Every pull request still names the commit its fork had: nothing is read again, however often Bitbucket pokes.
+        await CheckAsync("bitbucket:acme", remote);
+        await CheckAsync("bitbucket:acme", remote);
+        Assert.Equal(10, Read().Count);
+
+        // A new commit in one fork: that fork alone is read, and its preview follows it.
+        const string A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        _forkHeads["https://bitbucket.org/fork3/orb.git"] = A;
+        hashes[3] = A[..12];
+        await CheckAsync("bitbucket:acme", remote);
+        Assert.Equal(["https://bitbucket.org/fork3/orb.git"], Read().Skip(10));
+        Assert.Equal(A, (await PreviewsAsync()).Single(p => p.PullRequest == 3).HeadSha);
     }
 
     [Fact]

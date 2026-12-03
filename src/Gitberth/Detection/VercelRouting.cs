@@ -593,43 +593,106 @@ public static partial class VercelRouting
 
     /// <summary>
     /// Every named group's opening in a regex, written (?&lt;name&gt;, (?'name' or (?P&lt;name&gt;, with its name as written
-    /// (anything up to the closing &gt; or '): where it starts, how long the opening is. Escapes and character classes
-    /// are passed over, and so are lookbehinds.
+    /// (anything up to the closing &gt; or '): where it starts, how long the opening is. The regex is read as nginx's PCRE2
+    /// reads it (<see cref="Scan"/>).
     /// </summary>
-    internal static IEnumerable<(int Start, int Length, string Name)> NamedGroups(string pattern)
+    internal static IEnumerable<(int Start, int Length, string Name)> NamedGroups(string pattern) =>
+        Scan(pattern).Groups.Where(g => g.Name is not null).Select(g => (g.Start, g.Length, g.Name!));
+
+    /// <summary>
+    /// A regex as nginx's PCRE2 reads it: where each capturing group opens, an unnamed ( (Name null) or a named one with its
+    /// name as written, and whether an options group turns extended mode on ((?x), (?ix-s:…)). Passed over as PCRE2 passes
+    /// them: an escaped character (\c with the one after it: \c[ is one character, ESC), a character class (a ] first in it
+    /// is one of its characters, and a POSIX [:name:] inside it is read whole), a (?#…) comment (to the first ), with no
+    /// escapes), and every other (? group: lookarounds, (?:…, options. Read any other way, a group nginx makes a variable of
+    /// could go unseen, and keep a name every site at the edge shares.
+    /// </summary>
+    private static (List<(int Start, int Length, string? Name)> Groups, bool Extended) Scan(string pattern)
     {
-        var inClass = false;
+        var groups = new List<(int Start, int Length, string? Name)>();
+        var extended = false;
         for (var i = 0; i < pattern.Length; i++)
         {
             var c = pattern[i];
-            if (c == '\\') { i++; continue; }
-            if (inClass)
+            if (c == '\\')
             {
-                if (c == ']') inClass = false;
+                i = EscapeEnd(pattern, i);
                 continue;
             }
             if (c == '[')
             {
-                inClass = true;
-                // A ] right after [ or [^ is a character of the class.
-                if (i + 1 < pattern.Length && pattern[i + 1] == '^') i++;
-                if (i + 1 < pattern.Length && pattern[i + 1] == ']') i++;
+                i = ClassEnd(pattern, i);
                 continue;
             }
-            if (c != '(' || i + 2 >= pattern.Length || pattern[i + 1] != '?') continue;
-            var open = pattern[i + 2] switch
+            if (c != '(') continue;
+            if (i + 1 >= pattern.Length || pattern[i + 1] != '?')
             {
-                '<' when i + 3 < pattern.Length && pattern[i + 3] is not ('=' or '!') => 3,
+                groups.Add((i, 1, null));
+                continue;
+            }
+            var at = i + 2;
+            if (at < pattern.Length && pattern[at] == '#')
+            {
+                // A comment runs to the first ), whatever is in it.
+                var close = pattern.IndexOf(')', at);
+                i = close < 0 ? pattern.Length : close;
+                continue;
+            }
+            var open = at >= pattern.Length ? 0 : pattern[at] switch
+            {
+                '<' when at + 1 < pattern.Length && pattern[at + 1] is not ('=' or '!') => 3,
                 '\'' => 3,
-                'P' when i + 3 < pattern.Length && pattern[i + 3] == '<' => 4,
+                'P' when at + 1 < pattern.Length && pattern[at + 1] == '<' => 4,
                 _ => 0,
             };
-            if (open == 0) continue;
-            var close = pattern[i + open - 1] == '\'' ? '\'' : '>';
-            var end = pattern.IndexOf(close, i + open);
-            if (end < 0) continue;
-            yield return (i, end + 1 - i, pattern[(i + open)..end]);
+            if (open > 0)
+            {
+                var end = pattern.IndexOf(pattern[i + open - 1] == '\'' ? '\'' : '>', i + open);
+                if (end < 0) continue;
+                groups.Add((i, end + 1 - i, pattern[(i + open)..end]));
+                i = end;
+                continue;
+            }
+            // Options, like (?i) or (?x-s:…): the letters before any - are the ones turned on.
+            var j = at;
+            while (j < pattern.Length && (char.IsAsciiLetter(pattern[j]) || pattern[j] == '^')) j++;
+            if (pattern.AsSpan(at, j - at).IndexOfAny('x', 'X') >= 0) extended = true;
         }
+        return (groups, extended);
+    }
+
+    // The last character of the escape at i: a \ and the character after it, or \c and the two after it (\c[ is ESC).
+    private static int EscapeEnd(string pattern, int i) => i + (i + 2 < pattern.Length && pattern[i + 1] == 'c' ? 2 : 1);
+
+    // Where the character class that opens at i ends: its ], or the pattern's end when it has none.
+    private static int ClassEnd(string pattern, int i)
+    {
+        i++;
+        if (i < pattern.Length && pattern[i] == '^') i++;
+        // A ] first in a class is one of its characters.
+        if (i < pattern.Length && pattern[i] == ']') i++;
+        for (; i < pattern.Length; i++)
+        {
+            if (pattern[i] == '\\') i = EscapeEnd(pattern, i);
+            else if (pattern[i] == ']') return i;
+            else if (pattern[i] == '[' && PosixEnd(pattern, i) is int end) i = end;
+        }
+        return pattern.Length;
+    }
+
+    // Where a POSIX class like [:alpha:] (or [.x.] or [=x=], which PCRE2 refuses) that starts at i in a character class
+    // ends, as PCRE2's check_posix_syntax finds it: at the terminator and ], before any other ] or [: ; null for none.
+    private static int? PosixEnd(string pattern, int i)
+    {
+        if (i + 1 >= pattern.Length || pattern[i + 1] is not (':' or '.' or '=') || pattern.Length - (i + 1) < 3) return null;
+        var terminator = pattern[i + 1];
+        for (var j = i + 2; j + 1 < pattern.Length; j++)
+        {
+            if (pattern[j] == '\\' && pattern[j + 1] is ']' or '\\') j++;
+            else if ((pattern[j] == '[' && pattern[j + 1] == terminator) || pattern[j] == ']') return null;
+            else if (pattern[j] == terminator && pattern[j + 1] == ']') return j + 1;
+        }
+        return null;
     }
 
     // ---- path-to-regexp 6, as Vercel calls it ----
@@ -832,15 +895,20 @@ public static partial class VercelRouting
     /// <summary>
     /// Why a pattern can't go into nginx, or null when it can: .NET can't compile it (PCRE and JavaScript agree with it on
     /// everything vercel.json uses), or it uses what .NET takes and nginx's PCRE2 refuses (a group named with a number, or
-    /// with more than letters, digits and _, or longer than 128, two groups named alike, .NET's balancing groups).
+    /// with more than letters, digits and _, or longer than 128, two groups named alike, .NET's balancing groups), or reads
+    /// otherwise (extended mode), or it has a named group Gitberth didn't name: nginx makes a variable of every named group,
+    /// and every site at the edge shares it, Gitberth's own ($gb_connection) and nginx's ($args) included.
     /// </summary>
     internal static string? RegexProblem(string pattern)
     {
         if (pattern.Contains('\n') || pattern.Contains('\r') || pattern.Contains('\0')) return "it has a line break";
         // PCRE's verbs and conditionals, and .NET's balancing groups, are no JavaScript.
         if (pattern.Contains("(*", StringComparison.Ordinal) || pattern.Contains("(?(", StringComparison.Ordinal)) return "it uses PCRE-only syntax";
+        var (groups, extended) = Scan(pattern);
+        // Nor is extended mode, and PCRE2's (?xx) reads a character class otherwise than .NET does.
+        if (extended) return "it turns on extended mode, (?x), which JavaScript doesn't have";
         var names = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (_, _, name) in NamedGroups(pattern))
+        foreach (var name in groups.Select(g => g.Name).OfType<string>())
         {
             if (name.Contains('-')) return "it uses a .NET balancing group";
             if (name.Length > 0 && char.IsAsciiDigit(name[0])) return "it names a group with a number";
@@ -848,16 +916,21 @@ public static partial class VercelRouting
             if (name.Length > 128) return "a group's name is longer than 128 characters";
             if (!names.Add(name)) return "it names two groups alike";
         }
+        Regex compiled;
         try
         {
-            _ = new Regex(pattern, RegexOptions.None, TimeSpan.FromSeconds(1));
-            return null;
+            compiled = new Regex(pattern, RegexOptions.None, TimeSpan.FromSeconds(1));
         }
         catch (ArgumentException ex)
         {
             var why = ex.Message.Split('\n')[0].Trim();
             return why.Length > 160 ? why[..160] + "…" : why;
         }
+        // Every named group is one Gitberth named (or renamed), as nginx's PCRE2 reads the regex (above) and as .NET does: a
+        // group either reading finds under another name would keep that name in nginx.
+        if (names.Concat(compiled.GetGroupNames().Where(n => !int.TryParse(n, NumberStyles.None, CultureInfo.InvariantCulture, out _))).Any(n => !OwnGroupName().IsMatch(n)))
+            return "it names a group in a way Gitberth can't rename";
+        return null;
     }
 
     // ---- destinations and header values ----
@@ -1240,52 +1313,16 @@ public static partial class VercelRouting
     {
         var sb = new StringBuilder();
         var groups = new List<string?>();
-        var inClass = false;
-        for (var i = 0; i < pattern.Length; i++)
+        var at = 0;
+        foreach (var (start, length, name) in Scan(pattern).Groups)
         {
-            var c = pattern[i];
-            if (c == '\\' && i + 1 < pattern.Length)
-            {
-                sb.Append(c).Append(pattern[++i]);
-                continue;
-            }
-            if (inClass)
-            {
-                if (c == ']') inClass = false;
-                sb.Append(c);
-                continue;
-            }
-            if (c == '[')
-            {
-                inClass = true;
-                sb.Append(c);
-                // A ] right after [ or [^ is a character of the class.
-                if (i + 1 < pattern.Length && pattern[i + 1] == '^') sb.Append(pattern[++i]);
-                if (i + 1 < pattern.Length && pattern[i + 1] == ']') sb.Append(pattern[++i]);
-                continue;
-            }
-            if (c != '(')
-            {
-                sb.Append(c);
-                continue;
-            }
-            if (i + 1 < pattern.Length && pattern[i + 1] == '?')
-            {
-                var named = NamedAt().Match(pattern, i);
-                if (named.Success && named.Index == i)
-                {
-                    groups.Add(named.Groups[1].Value);
-                    sb.Append($"(?<{prefix}_{groups.Count}>");
-                    i += named.Length - 1;
-                    continue;
-                }
-                sb.Append(c);
-                continue;
-            }
-            groups.Add(null);
-            sb.Append($"(?<{prefix}_{groups.Count}>");
+            // A name nginx can't take (a number, a balancing group) stays as it is, for RegexProblem to say so.
+            if (name is not null && !GroupName().IsMatch(name)) continue;
+            groups.Add(name);
+            sb.Append(pattern, at, start - at).Append($"(?<{prefix}_{groups.Count}>");
+            at = start + length;
         }
-        return (sb.ToString(), groups);
+        return (sb.Append(pattern, at, pattern.Length - at).ToString(), groups);
     }
 
     private static string? Str(JsonElement e, string name) =>
@@ -1307,12 +1344,14 @@ public static partial class VercelRouting
     [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]*$")]
     private static partial Regex GroupName();
 
+    // The names Gitberth gives groups in a regex it checks: a source's and a route's by number (gb_r1_2), a has value's after
+    // its own (gb_r1_h_slug). None is a variable Gitberth or nginx has otherwise.
+    [GeneratedRegex("^gb_[rwhe][0-9]+_(?:[0-9]+|h_[A-Za-z_][A-Za-z0-9_]*)$")]
+    private static partial Regex OwnGroupName();
+
     // An HTTP method, as routes' methods name them.
     [GeneratedRegex("^[A-Za-z]{1,32}$")]
     private static partial Regex MethodName();
-
-    [GeneratedRegex(@"\G\(\?(?:P?<|')([A-Za-z_][A-Za-z0-9_]*)[>']")]
-    private static partial Regex NamedAt();
 
     // :name, with path-to-regexp's optional modifier (which a single value ignores).
     [GeneratedRegex(@":([A-Za-z0-9_]+)([*+?])?")]

@@ -283,17 +283,18 @@ public sealed class GitHostWebhookEndpoint(IDbContextFactory<GitberthDb> dbFacto
 
     /// <summary>
     /// Whether the delivery is signed with the secret of the webhook Gitberth keeps on the repo it names: that repo's own
-    /// (<see cref="GitHostStore.RepoWebhookSecret"/>), or, for a webhook Gitberth set before repos had their own and hasn't
-    /// moved over yet (its record says so), the host's one secret. No secret yet means none of the host's deliveries is
-    /// Gitberth's; a delivery that names no repo has no secret to be checked against.
+    /// (<see cref="GitHostStore.RepoWebhookSecret"/>, made from a root no webhook ever carried), or, for a webhook Gitberth
+    /// set before repos had their own and hasn't moved over yet (its record says so), the host's one secret. No secret yet
+    /// means none of the host's deliveries is Gitberth's; a delivery that names no repo has no secret to be checked against.
     /// </summary>
     private async Task<bool> SignedAsync(GitHostRecord? host, (string Owner, string Repo)? named, byte[] body, string? signature, CancellationToken ct)
     {
-        if (host is null || named is not { } repo || await hosts.ReadWebhookSecretAsync(host.Id, ct) is not { Length: > 0 } root) return false;
-        if (GitHostWebhookEvents.Signed(GitHostStore.RepoWebhookSecret(root, $"{repo.Owner}/{repo.Repo}"), body, signature)) return true;
+        if (host is null || named is not { } repo) return false;
+        if (await hosts.ReadRepoWebhookRootAsync(host.Id, ct) is { Length: > 0 } root
+            && GitHostWebhookEvents.Signed(GitHostStore.RepoWebhookSecret(root, $"{repo.Owner}/{repo.Repo}"), body, signature)) return true;
         var kept = WebhookKeeper.KeptHooks(await hosts.WebhookIdsAsync(host.Id, ct));
         return kept.TryGetValue(RepoRef.FullNameOf(OwnerOf(host, repo.Owner), repo.Repo), out var hook) && !hook.Own
-            && GitHostWebhookEvents.Signed(root, body, signature);
+            && await hosts.ReadWebhookSecretAsync(host.Id, ct) is { Length: > 0 } legacy && GitHostWebhookEvents.Signed(legacy, body, signature);
     }
 
     /// <summary>The endpoint itself: reads at most <see cref="MaxBody"/>, checks the signature, and answers with a status code and no body.</summary>

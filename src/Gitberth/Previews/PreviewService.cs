@@ -119,10 +119,26 @@ public sealed class PreviewService(
 
     /// <summary>A repo's open pull requests as GitHub last listed them, and the heads the repo listed then.</summary>
     /// <param name="Forks">Pull requests from forks are in it with their heads (a Bitbucket fork's read from the fork), for an app that previews them.</param>
-    private sealed record PullCache(DateTime At, IReadOnlyList<PullRequestInfo>? Pulls, IReadOnlyDictionary<int, string> Heads, string? Error, bool Forks = true);
+    /// <param name="Soon">Some Bitbucket forks weren't read in this look (<see cref="ForkReadsPerLook"/>): the list is asked for again at the next pass.</param>
+    private sealed record PullCache(DateTime At, IReadOnlyList<PullRequestInfo>? Pulls, IReadOnlyDictionary<int, string> Heads, string? Error, bool Forks = true,
+        bool Soon = false);
 
     // A fork Gitberth couldn't read, by fork and why: said once in Gitberth's log, not at every look.
     private readonly ConcurrentDictionary<string, string> _forkProblems = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The most Bitbucket forks one look at a repo reads with git (ls-remote), however many pull requests come from forks.
+    /// A fork whose pull requests still name the commits read before isn't read again, so this counts only new pull requests
+    /// and new commits; the rest are read at the next passes, the longest waiting first. It keeps one repo's look, inline in
+    /// the watcher's pass, from holding up every app's.
+    /// </summary>
+    internal int ForkReadsPerLook { get; set; } = 8;
+
+    // A Bitbucket fork's branches as its last ls-remote read them (null when it couldn't be read), and when, by the repo
+    // whose pull requests come from it and the fork.
+    private sealed record ForkTips(RemoteInfo? Tips, DateTime At);
+
+    private readonly ConcurrentDictionary<string, ForkTips> _forkTips = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly ConcurrentDictionary<string, PullCache> _pulls = new(StringComparer.OrdinalIgnoreCase);
 
@@ -220,21 +236,28 @@ public sealed class PreviewService(
         var current = heads.GroupBy(h => h.Number).ToDictionary(g => g.Key, g => g.Last().Sha);
         _pulls.TryGetValue(key, out var cache);
         var changed = cache is null || cache.Heads.Count != current.Count || current.Any(h => !cache.Heads.TryGetValue(h.Key, out var sha) || sha != h.Value);
-        if (cache is not null && !poked && !changed && now - cache.At < PullsEvery && (cache.Forks || !forks)) return cache.Pulls;
+        if (cache is not null && !poked && !changed && !cache.Soon && now - cache.At < PullsEvery && (cache.Forks || !forks)) return cache.Pulls;
         try
         {
             // A GitLab project's merge requests, through GitLab's API; a GitHub repo's pull requests through GitHub's; and so on.
             // A plain Git server has none: its branches get previews. A Bitbucket pull request from a fork has its commits in the
-            // fork: its head is read from there.
+            // fork: its head is read from there, and the forks this look left are read at the next pass.
+            var more = false;
+            async Task<List<PullRequestInfo>> BitbucketAsync(BitbucketRepoRef bitbucketRepo)
+            {
+                var (found, left) = await BitbucketPullsAsync(bitbucketRepo, forks, ct);
+                more = left;
+                return found;
+            }
             var list = RepoRef.Of(owner, repo) switch
             {
                 GitLabRepoRef project => gitLab is not null ? await gitLab.ListOpenMergeRequestsAsync(project, ct) : throw new GitLabApiException("GitLab isn't set up in this Gitberth."),
                 GiteaRepoRef giteaRepo => gitea is not null ? await gitea.ListOpenPullsAsync(giteaRepo, ct) : [],
-                BitbucketRepoRef bitbucketRepo => bitbucket is not null ? await BitbucketPullsAsync(bitbucketRepo, forks, ct) : [],
+                BitbucketRepoRef bitbucketRepo => bitbucket is not null ? await BitbucketAsync(bitbucketRepo) : [],
                 PlainGitRepoRef => [],
                 _ => await pulls.ListOpenAsync(owner, repo, ct),
             };
-            _pulls[key] = new PullCache(now, list, current, null, forks);
+            _pulls[key] = new PullCache(now, list, current, null, forks, more);
             return list;
         }
         catch (HostApiException ex)
@@ -249,14 +272,52 @@ public sealed class PreviewService(
     /// <summary>
     /// A Bitbucket repo's open pull requests. One of the repo's own branches takes its whole SHA from the repo's ls-remote
     /// (<see cref="CheckRepoAsync"/>); one from a fork from the fork's, read with Bitbucket's sign-in, when an app here
-    /// previews forks (else it's left out, and no fork is asked). A fork Gitberth can't read, or whose branch is gone, gives
-    /// its pull request no head: it's still open, but gets no preview, and one it has stays as it is.
+    /// previews forks (else it's left out, and no fork is asked). A fork is read again only when a pull request from it names
+    /// a commit it didn't have then (Bitbucket's short hash), at most <see cref="ForkReadsPerLook"/> forks a look, one never
+    /// read first, then the longest waiting (More: some are left for the next pass); one Gitberth couldn't read is tried
+    /// again after <see cref="PullsEvery"/>. A fork Gitberth can't read, whose branch is gone, or that waits its turn, gives
+    /// its pull request no head: it's still open, but gets no preview yet, and one it has stays as it is.
     /// </summary>
-    private async Task<List<PullRequestInfo>> BitbucketPullsAsync(BitbucketRepoRef repo, bool forks, CancellationToken ct)
+    private async Task<(List<PullRequestInfo> Pulls, bool More)> BitbucketPullsAsync(BitbucketRepoRef repo, bool forks, CancellationToken ct)
     {
         var list = await bitbucket!.ListOpenPullsAsync(repo, ct);
-        if (!forks) return list.Where(p => !p.FromFork).ToList();
-        var tips = new Dictionary<string, RemoteInfo?>(StringComparer.OrdinalIgnoreCase);
+        if (!forks) return (list.Where(p => !p.FromFork).ToList(), false);
+        var now = Now();
+        string Key(BitbucketRepoRef fork) => $"{repo.FullName}|{fork.FullName}";
+        // The pull request's whole head, as its fork's last read gave it, while that's still the commit Bitbucket names.
+        string? Known(PullRequestInfo p, BitbucketRepoRef fork) =>
+            p.HeadSha.Length > 0 && _forkTips.TryGetValue(Key(fork), out var t) && t.Tips?.Branches.FirstOrDefault(b => b.Name == p.HeadRef)?.Sha is { } sha
+            && sha.StartsWith(p.HeadSha, StringComparison.OrdinalIgnoreCase) ? sha : null;
+        var fromForks = list.Where(p => p.FromFork).Select(p => (Pull: p, Fork: PreviewNames.BitbucketFork(p.HeadRepo))).ToList();
+        var due = fromForks.Where(x => x.Fork is not null && Known(x.Pull, x.Fork) is null)
+            .Select(x => (x.Fork!, x.Pull.Number)).DistinctBy(x => x.Item1.FullName, StringComparer.OrdinalIgnoreCase)
+            .Where(x => !_forkTips.TryGetValue(Key(x.Item1), out var t) || t.Tips is not null || now - t.At >= PullsEvery)
+            .OrderBy(x => _forkTips.TryGetValue(Key(x.Item1), out var t) ? t.At : DateTime.MinValue)
+            .ToList();
+        var readNow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (fork, number) in due.Take(ForkReadsPerLook))
+        {
+            RemoteInfo? tip;
+            try
+            {
+                tip = await git.LsRemoteAsync(fork, ct);
+                _forkProblems.TryRemove(fork.FullName, out _);
+            }
+            catch (GitException ex)
+            {
+                tip = null;
+                if (!_forkProblems.TryGetValue(fork.FullName, out var said) || said != ex.Message)
+                    logger.LogWarning("Can't read {Fork}, the fork pull request #{Number} of {Repo} comes from, so it gets no preview: {Error}",
+                        fork.FullName, number, repo.FullName, ex.Message);
+                _forkProblems[fork.FullName] = ex.Message;
+            }
+            _forkTips[Key(fork)] = new ForkTips(tip, now);
+            readNow.Add(Key(fork));
+        }
+        // A fork no open pull request comes from any more is forgotten.
+        var sources = fromForks.Where(x => x.Fork is not null).Select(x => Key(x.Fork!)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var gone in _forkTips.Keys.Where(k => k.StartsWith(repo.FullName + "|", StringComparison.OrdinalIgnoreCase) && !sources.Contains(k)).ToList())
+            _forkTips.TryRemove(gone, out _);
         var all = new List<PullRequestInfo>();
         foreach (var p in list)
         {
@@ -265,31 +326,14 @@ public sealed class PreviewService(
                 all.Add(p);
                 continue;
             }
-            var sha = "";
-            if (PreviewNames.BitbucketFork(p.HeadRepo) is { } fork)
-            {
-                if (!tips.TryGetValue(fork.FullName, out var tip))
-                {
-                    try
-                    {
-                        tip = await git.LsRemoteAsync(fork, ct);
-                        _forkProblems.TryRemove(fork.FullName, out _);
-                    }
-                    catch (GitException ex)
-                    {
-                        tip = null;
-                        if (!_forkProblems.TryGetValue(fork.FullName, out var said) || said != ex.Message)
-                            logger.LogWarning("Can't read {Fork}, the fork pull request #{Number} of {Repo} comes from, so it gets no preview: {Error}",
-                                fork.FullName, p.Number, repo.FullName, ex.Message);
-                        _forkProblems[fork.FullName] = ex.Message;
-                    }
-                    tips[fork.FullName] = tip;
-                }
-                sha = tip?.Branches.FirstOrDefault(b => b.Name == p.HeadRef)?.Sha ?? "";
-            }
-            all.Add(p with { HeadSha = sha, HeadRepo = PreviewNames.BitbucketFork(p.HeadRepo)?.FullName });
+            var fork = PreviewNames.BitbucketFork(p.HeadRepo);
+            // Read in this look: its branch's tip now; else the one read before, while it's still the pull request's commit.
+            var sha = fork is null ? ""
+                : readNow.Contains(Key(fork)) ? _forkTips[Key(fork)].Tips?.Branches.FirstOrDefault(b => b.Name == p.HeadRef)?.Sha ?? ""
+                : Known(p, fork) ?? "";
+            all.Add(p with { HeadSha = sha, HeadRepo = fork?.FullName });
         }
-        return all;
+        return (all, due.Count > ForkReadsPerLook);
     }
 
     private async Task CheckParentAsync(int parentId, RemoteInfo remote, IReadOnlyList<PullRequestInfo>? open, CancellationToken ct)

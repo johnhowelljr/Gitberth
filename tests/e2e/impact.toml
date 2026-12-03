@@ -1380,6 +1380,10 @@ refine = [
 [[rule]]
 globs = ["src/Gitberth/Databases/**"]
 groups = ["27", "32"]
+refine = [
+    # [lo-fix] a fork's preview without the app's secrets gets an empty database, never a copy of production's.
+    { match = 'ForkWithoutSecrets|TakeBackCopies|EmptyKey', groups = ["03", "27"] },
+]
 
 [[rule]]
 globs = ["src/Gitberth/Templates/**"]
@@ -1399,7 +1403,7 @@ refine = [
     { match = '[Gg]it[Ll]ab|GitHost|[Mm]erge request', groups = ["@t33-mr", "@t33-fork"] },   # merge requests' previews
     { match = 'Gitea|Bitbucket|GitHostWords|PlainGit', groups = ["02", "47"] },   # Forgejo's, Gitea's and Bitbucket's pull requests (builder A)
     # [lo-G] a Bitbucket fork's pull request, a preview put right as a fork's, forks' previews and the app's secrets.
-    { match = 'HeadRepo|BecameFork|ForkSecrets|ApplyToForks|BitbucketPulls|_forkProblems', groups = ["03", "47"] },
+    { match = 'HeadRepo|BecameFork|ForkSecrets|ApplyToForks|BitbucketPulls|_forkProblems|ForkReadsPerLook|_forkTips', groups = ["03", "47"] },
 ]
 
 [[rule]]

@@ -344,6 +344,10 @@ public sealed class VercelRoutingTests
         var (regex, groups) = VercelRouting.NumberGroups(@"^/(a)/[(]\((?:x)(?=y)(?<n>z)$", "p");
         Assert.Equal(@"^/(?<p_1>a)/[(]\((?:x)(?=y)(?<p_2>z)$", regex);
         Assert.Equal(["n"], groups.Skip(1));
+        // \c[ is one character, (?#[) a comment, and a POSIX class's ] stays in its class: none of them opens one.
+        (regex, groups) = VercelRouting.NumberGroups(@"^/\c[(a)(?#[)(?'b'b)[[:alpha:]](c)$", "p");
+        Assert.Equal(@"^/\c[(?<p_1>a)(?#[)(?<p_2>b)[[:alpha:]](?<p_3>c)$", regex);
+        Assert.Equal([null, "b", null], groups);
     }
 
     // ---- nginx for a static site ----
@@ -744,6 +748,91 @@ public sealed class VercelRoutingTests
         // A ( inside a character class opens no group.
         Assert.Equal("[(?<a>]x", rules.Redirects[1].Match.Has.Single().Regex);
         Assert.Equal(2, rules.Redirects.Count);
+    }
+
+    // The names nginx makes variables of, as .NET reads a regex: it reads these alike with PCRE2.
+    private static IEnumerable<string> GroupNames(string regex) => new Regex(regex).GetGroupNames().Where(n => !int.TryParse(n, out _));
+
+    [Fact]
+    public void A_group_no_scan_may_miss_keeps_a_name_of_its_own_in_a_has_value_a_routes_src_and_a_source()
+    {
+        // nginx makes a variable of every named group, and every site at the edge shares it: a group called gb_connection
+        // would empty Gitberth's own map, and websockets would stop for every app. \c[ is one character (ESC), \c\ another,
+        // (?#[) a comment, and a POSIX class keeps its ] inside the class, so none of them opens a class that hides a group.
+        var rules = Rules("""
+            { "redirects": [
+                { "source": "/c", "destination": "/", "has": [{ "type": "header", "key": "x-a", "value": "\\c[?(?<gb_connection>x)?" }] },
+                { "source": "/k", "destination": "/", "has": [{ "type": "header", "key": "x-a", "value": "(?#[)(?<gb_connection>x)?" }] },
+                { "source": "/p", "destination": "/", "has": [{ "type": "header", "key": "x-a", "value": "[[:^alpha:][](?<gb_up>x)]" }] },
+                { "source": "/b", "destination": "/", "has": [{ "type": "header", "key": "x-a", "value": "\\c\\(?<args>x)" }] },
+                { "source": "/o", "destination": "/", "has": [{ "type": "query", "key": "q", "value": { "re": "(?#[)(?<gb_dollar>x)" } }] },
+                { "source": "/x/(\\c[(?<gb_connection>y))", "destination": "/" },
+                { "source": "/y/((?#[)(?<gb_connection>z))", "destination": "/" }
+              ],
+              "routes": [
+                { "src": "/r\\c[(?<gb_connection>x)?", "status": 410 },
+                { "src": "/s(?#[)(?<gb_connection>x)?", "status": 410 }
+              ] }
+            """);
+        Assert.Equal([
+            @"\c[?(?<gb_r1_h_gb_connection>x)?", "(?#[)(?<gb_r2_h_gb_connection>x)?", "[[:^alpha:][](?<gb_r3_h_gb_up>x)]", @"\c\(?<gb_r4_h_args>x)",
+            @"(?=[\s\S]*?(?:(?#[)(?<gb_r5_h_gb_dollar>x)))[\s\S]*",
+        ], rules.Redirects.Take(5).Select(r => r.Match.Has.Single().Regex));
+        // A source's pattern can't name its groups, however it's hidden.
+        Assert.Contains(@"Skipped: the redirect from /x/(\c[(?<gb_connection>y)): its pattern at 3 names a group, which Gitberth can't number the way Vercel does.", rules.Skipped);
+        Assert.Contains("Skipped: the redirect from /y/((?#[)(?<gb_connection>z)): its pattern at 3 names a group, which Gitberth can't number the way Vercel does.", rules.Skipped);
+        // A route's src groups are numbered, whatever they were called.
+        Assert.Equal([@"(?i)^/?(?:/r\c[(?<gb_r6_1>x)?$)", "(?i)^/?(?:/s(?#[)(?<gb_r7_1>x)?$)"], rules.Redirects.Skip(5).Select(r => r.Match.Regex));
+        Assert.Equal(7, rules.Redirects.Count);
+        // Every name a regex gives nginx is Gitberth's, and none is one of its maps' or nginx's own.
+        var regexes = rules.Redirects.SelectMany(r => r.Match.Has.Select(h => "^(?:" + h.Regex + ")$").Append(r.Match.Regex)).ToList();
+        Assert.All(regexes.SelectMany(GroupNames), n => Assert.Matches("^gb_r[0-9]+_(?:[0-9]+|h_[A-Za-z0-9_]+)$", n));
+        // (A rule's source is in a comment line above its chain, as it was written; nginx reads no comment.)
+        var edge = string.Join('\n', NginxRouting.EdgeConfig([new EdgeSite("a.example.com", null, "http://gb-a:3000", rules)]).Split('\n').Where(l => !l.TrimStart().StartsWith('#')));
+        foreach (var taken in new[] { "gb_connection", "gb_up", "args", "gb_dollar" }) Assert.DoesNotContain($"(?<{taken}>", edge);
+    }
+
+    [Fact]
+    public void Every_rule_regex_nginx_runs_starts_with_pcre2s_limits_on_a_static_site_and_at_the_edge()
+    {
+        // PCRE2's own limit is 10,000,000 steps, about 280 ms of an nginx worker for a pattern that backtracks on and on; with
+        // these it stops in a few, and that request gets a 500. Gitberth's own patterns need at most about 30,000 steps.
+        Assert.Equal("(*LIMIT_HEAP=10000)(*LIMIT_MATCH=100000)", NginxRouting.RegexLimits);
+        var rules = Rules("""
+            { "redirects": [{ "source": "/old/:slug", "destination": "/new/:slug", "has": [
+                { "type": "header", "key": "x-a", "value": "(?<v>a+)+" }, { "type": "query", "key": "q" }, { "type": "cookie", "key": "c", "value": "b" }] }],
+              "routes": [{ "src": "/api/(.*)", "methods": ["POST"], "status": 410 }] }
+            """);
+        Assert.Empty(rules.Skipped);
+        foreach (var conf in new[] { NginxRouting.StaticConfig(rules, spaFallback: false), NginxRouting.EdgeConfig([new EdgeSite("a.example.com", null, "http://gb-a:3000", rules)]) })
+        {
+            // The redirect's path, header value, query key, cookie key and cookie value; the route's path and method.
+            var regexes = Regex.Matches(conf, """if \(\$(?:gb_p|gb_v|args|http_cookie|request_method) ~ "([^"]*)"\)""").Select(m => m.Groups[1].Value).ToList();
+            Assert.Equal(7, regexes.Count);
+            Assert.All(regexes, r => Assert.StartsWith(NginxRouting.RegexLimits, r, StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public void A_regex_whose_named_groups_gitberth_cant_rename_or_that_reads_otherwise_in_pcre2_is_refused()
+    {
+        // .NET finds a group the reading above doesn't (PCRE2 doesn't either here): refused, never passed on with its name.
+        Assert.Equal("it names a group in a way Gitberth can't rename", VercelRouting.RegexProblem("^(?:[[:^alpha:](?<gb_connection>x)])$"));
+        Assert.Equal("it names a group in a way Gitberth can't rename", VercelRouting.RegexProblem("^(?<gb_r1_c1>x)$"));
+        // PCRE2 finds a group .NET doesn't: it reads [:^alpha:] as one POSIX class, so the class ends at the ] after [ and the
+        // group is outside it, where nginx makes a variable of it. Refused too, unless the name is one Gitberth gave it.
+        Assert.Empty(GroupNames("[[:^alpha:][](?<gb_up>x)]"));
+        Assert.Equal("it names a group in a way Gitberth can't rename", VercelRouting.RegexProblem("[[:^alpha:][](?<gb_up>x)]"));
+        Assert.Null(VercelRouting.RegexProblem("[[:^alpha:][](?<gb_r1_h_gb_up>x)]"));
+        // Gitberth's own names pass.
+        Assert.Null(VercelRouting.RegexProblem("(?i)^/?(?:/a/(?<gb_w12_1>.*)(?<gb_e3_h_slug>x)$)"));
+        // Extended mode is no JavaScript, and PCRE2's (?xx) reads [ ] as an empty start, so [ ][](?<…>) would hide a group from
+        // .NET's reading.
+        foreach (var extended in new[] { "(?x)a b", "(?xx)[ ][](?<gb_connection>x)", "a(?ix-s:b)", "(?X)a" })
+            Assert.Equal("it turns on extended mode, (?x), which JavaScript doesn't have", VercelRouting.RegexProblem(extended));
+        Assert.Null(VercelRouting.RegexProblem("a(?-x:b)"));
+        var rules = Rules("""{ "redirects": [{ "source": "/x", "destination": "/", "has": [{ "type": "header", "key": "x-a", "value": "(?x) a # b" }] }] }""");
+        Assert.Equal(["Skipped: the redirect from /x: its has header item #1's value isn't a pattern Gitberth can use (it turns on extended mode, (?x), which JavaScript doesn't have)."], rules.Skipped);
     }
 
     [Fact]

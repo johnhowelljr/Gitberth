@@ -102,11 +102,14 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
     /// repos are its (by their Owner column), what it refused (its state), and how it's called with the token (null when
     /// none is saved). Copies: asked again, the host makes a second webhook with the same URL (GitLab, Forgejo, Gitea,
     /// Bitbucket; GitHub refuses one), so its secret is made here, a lost POST is asked again a minute later at the soonest,
-    /// and a second copy is removed. DeliveryName: each repo's webhook gets a secret of its own, made from the host's and the
-    /// repo's name as its deliveries say it (Forgejo, Gitea, Bitbucket); null: one secret for all (GitHub, GitLab).
+    /// and a second copy is removed. DeliveryName: each repo's webhook gets a secret of its own, made from the host's root
+    /// (SecretKey) and the repo's name as its deliveries say it (Forgejo, Gitea, Bitbucket); null: one secret for all
+    /// (GitHub, GitLab). LegacyKey: the one secret 1.11 set on all of the host's webhooks, which checks only the ones not moved
+    /// over yet; it goes once none is left.
     /// </summary>
     private sealed record HookHost(string Name, string AuditName, string IdsKey, string SecretKey, GitHubIntegrationState State, Func<string, string> UrlOf,
-        Func<string, bool> Owns, bool Copies, Func<CancellationToken, Task<HookCalls?>> ConnectAsync, Func<string, string, string>? DeliveryName = null);
+        Func<string, bool> Owns, bool Copies, Func<CancellationToken, Task<HookCalls?>> ConnectAsync, Func<string, string, string>? DeliveryName = null,
+        string? LegacyKey = null);
 
     /// <summary>
     /// A host's calls for one repo (by the app's Owner and Repo), with its token. Delete removes a second copy of its hook:
@@ -272,7 +275,7 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
             if (host.Kind == GitHostKind.Gitea && gitea is not null)
             {
                 var prefix = RepoRef.GiteaPrefix + host.Address + "/";
-                list.Add(new HookHost(host.Title, "githost", GitHostStore.WebhookIdsKey(host.Id), GitHostStore.WebhookSecretKey(host.Id), gitHostStates.For(host.Id),
+                list.Add(new HookHost(host.Title, "githost", GitHostStore.WebhookIdsKey(host.Id), GitHostStore.RepoWebhookRootKey(host.Id), gitHostStates.For(host.Id),
                     name => GitHostWebhookEndpoint.GiteaUrl(name, host.Id), owner => owner.StartsWith(prefix, StringComparison.OrdinalIgnoreCase), Copies: true,
                     async c =>
                     {
@@ -283,11 +286,11 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
                             (owner, repo, id, c2) => gitea.DeleteHookAsync(conn, (GiteaRepoRef)RepoRef.Of(owner, repo), id, c2));
                     },
                     // Forgejo's and Gitea's deliveries name the repo owner/name.
-                    DeliveryName: (owner, repo) => ((GiteaRepoRef)RepoRef.Of(owner, repo)).Path));
+                    DeliveryName: (owner, repo) => ((GiteaRepoRef)RepoRef.Of(owner, repo)).Path, LegacyKey: GitHostStore.WebhookSecretKey(host.Id)));
             }
             else if (host.Kind == GitHostKind.Bitbucket && bitbucket is not null)
             {
-                list.Add(new HookHost(host.Title, "githost", GitHostStore.WebhookIdsKey(host.Id), GitHostStore.WebhookSecretKey(host.Id), gitHostStates.For(host.Id),
+                list.Add(new HookHost(host.Title, "githost", GitHostStore.WebhookIdsKey(host.Id), GitHostStore.RepoWebhookRootKey(host.Id), gitHostStates.For(host.Id),
                     GitHostWebhookEndpoint.BitbucketUrl, owner => RepoRef.HostOf(owner) == GitHost.Bitbucket, Copies: true,
                     async c =>
                     {
@@ -298,7 +301,7 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
                             (owner, repo, id, c2) => bitbucket.DeleteHookAsync(conn, (BitbucketRepoRef)RepoRef.Of(owner, repo), id, c2));
                     },
                     // Bitbucket's deliveries name the repo workspace/slug.
-                    DeliveryName: (owner, repo) => RepoRef.Of(owner, repo).FullName));
+                    DeliveryName: (owner, repo) => RepoRef.Of(owner, repo).FullName, LegacyKey: GitHostStore.WebhookSecretKey(host.Id)));
             }
         }
         return list;
@@ -378,9 +381,14 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
         async Task SaveAsync()
         {
             var now = AsSetting(kept);
-            if (now == saved) return;
-            await settings.SetAsync(hookHost.IdsKey, now, ct);
-            saved = now;
+            if (now != saved)
+            {
+                await settings.SetAsync(hookHost.IdsKey, now, ct);
+                saved = now;
+            }
+            // The host's one secret (1.11's, on every webhook it added) checks only a webhook still on it: once none is, it goes.
+            if (hookHost.LegacyKey is { } legacy && kept.Values.All(k => k.Own) && await settings.GetAsync(legacy, ct) is not null)
+                await settings.SetSecretAsync(legacy, null, ct);
         }
         // Instant deploys are off: the webhooks stay where they are, and another Gitberth may take over that host name
         // and them meanwhile. Back on, only one with the payload URL counts as Gitberth's again.

@@ -120,7 +120,11 @@ comes from one of the repository's branches. Any other is previewed as a fork's 
 Bitbucket keeps a fork's commits in the fork only, and no ref for a pull request. So a preview of a pull request from a
 fork reads its branch from the fork, with Bitbucket's sign-in, and its deploys fetch it from there:
 
-- The sign-in must be able to read the fork. A fork it can't read gets no preview, and Gitberth's log says why once.
+- The sign-in must be able to read the fork. A fork it can't read gets no preview, and Gitberth's log says why once;
+  Gitberth tries it again every 5 minutes.
+- A fork is read again only when its pull request names a new commit, and one look reads 8 forks at most, so many pull
+  requests from forks never hold up Gitberth's checks of other apps. The rest are read at the next checks (every 30
+  seconds by default), the longest waiting first.
 - Its commit is the fork's, so it gets no build status; its comment on the pull request is kept up to date as usual.
 - **Promote** isn't offered for it: production builds from its own repository only, so merge the pull request instead.
 - The **Fork** tag on the **Previews** tab names the fork.
@@ -165,9 +169,12 @@ a delivery over 1 MB gets `413`. A push or a pull request on a repository Gitber
 look at it at once (the deploy shows **Push on Forgejo**, or **Push on Bitbucket**); anything else gets `204`. Polling
 carries on as well, so nothing is missed if a delivery is.
 
+The repositories' secrets are made from a key of the host's that no webhook ever carried, so a secret read off an older
+webhook can't make them.
+
 A webhook Gitberth added before each repository had a secret of its own (with one secret for the host) is moved over by
 itself: the next time Gitberth looks at its webhooks, it gives each one its repository's secret, and the audit log says
-so. Until then, the host's one secret still counts for that webhook alone.
+so. Until then, the host's one secret still counts for that webhook alone. Once no webhook has it, Gitberth forgets it.
 
 ### A Git server's own webhook
 

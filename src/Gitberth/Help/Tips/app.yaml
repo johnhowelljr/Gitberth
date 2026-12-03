@@ -1114,9 +1114,10 @@ app.settings.previews.forks:
 app.settings.previews.fork-secrets:
   title: Forks' previews get secrets
   text: >-
-    A fork's preview gets the app's secret variables too: its own, the shared ones that reach it, and the repository's.
-    Its code can read every one of them, so whoever opens a pull request from a fork can. Off, it gets the plain ones
-    only, and its deploy log names the secrets it wasn't given.
+    A fork's preview gets the app's secret variables too: its own, the shared ones that reach it, and the repository's;
+    and a copy of production's database when previews get one. Its code can read every one of them, so whoever opens a
+    pull request from a fork can. Off, it gets the plain ones only and an empty database, and its deploy log names the
+    secrets it wasn't given.
   default: "Off; on for an app that previewed forks before this switch came"
   more: guides/previews#forks-and-secrets
 
@@ -1154,7 +1155,8 @@ app.settings.previews.database.copy:
   title: A copy of production's
   text: >-
     Each preview gets a database of its own with production's data copied in, personal data included, and runs a pull
-    request's code with it. Choose it only when everyone who can open one may see that data.
+    request's code with it. Choose it only when everyone who can open one may see that data. A pull request from a fork
+    gets an empty one unless forks' previews get secrets.
   more: guides/databases#previews
 
 app.settings.previews.save:

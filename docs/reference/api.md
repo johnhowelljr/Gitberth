@@ -484,7 +484,7 @@ Access: **Admin** · idempotent
 
 ### `set_preview_settings`
 
-Changes a Git app's preview settings, as its Settings tab's Previews section does: how many previews run at most, the days without a new commit before one is removed, whether pull requests from forks get previews and whether those get the app's secret variables, whether previews' domains are behind Cloudflare Access, and each preview's database (none of its own, an empty one, or a copy of production's). Only what's given changes; previews on or off is set_previews. Forks: Whoever opens a pull request from a fork decides what its preview builds and runs here, on your network. Turn this on only if you trust everyone who can open one. Their secrets: A fork's code can read every variable its preview gets, so whoever opens a pull request from a fork can read the app's secrets, the shared ones that reach it, and the repo's. A copy of production's database: A copy holds whatever production's database holds, people's personal data too, and a preview runs a pull request's code with it. Choose it only when everyone who can open a pull request may see that data.
+Changes a Git app's preview settings, as its Settings tab's Previews section does: how many previews run at most, the days without a new commit before one is removed, whether pull requests from forks get previews and whether those get the app's secret variables, whether previews' domains are behind Cloudflare Access, and each preview's database (none of its own, an empty one, or a copy of production's). Only what's given changes; previews on or off is set_previews. Forks: Whoever opens a pull request from a fork decides what its preview builds and runs here, on your network. Turn this on only if you trust everyone who can open one. Their secrets: A fork's code can read every variable its preview gets, so whoever opens a pull request from a fork can read the app's secrets, the shared ones that reach it, and the repo's. A copy of production's database: A copy holds whatever production's database holds, people's personal data too, and a preview runs a pull request's code with it. Choose it only when everyone who can open a pull request may see that data. A pull request from a fork gets an empty one unless forks' previews get secrets.
 
 Access: **Admin** · idempotent
 
@@ -494,7 +494,7 @@ Access: **Admin** · idempotent
 | `limit` | integer | no | How many previews run at most (1 to 20); more wait for one to be removed. |
 | `expiry_days` | integer | no | Days without a new commit before a preview is removed (1 to 365). |
 | `forks` | boolean | no | Whether pull requests from forks get previews: anyone's code, built and run on this server. Turning it off turns fork_secrets off too. |
-| `fork_secrets` | boolean | no | Whether previews of pull requests from forks get the app's secret variables (its own, the shared ones and the repo's); off, they get its plain ones only. Needs forks on. |
+| `fork_secrets` | boolean | no | Whether previews of pull requests from forks get the app's secret variables (its own, the shared ones and the repo's), and a copy of production's database when previews get one; off, they get its plain ones only and an empty database. Needs forks on. |
 | `protect` | boolean | no | Whether previews' domains are behind Cloudflare Access (visitors sign in first). |
 | `databases` | string | no | Each preview's database: none (none of its own), empty (an empty one, the default) or copy_of_production. |
 

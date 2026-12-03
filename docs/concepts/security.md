@@ -49,7 +49,7 @@ The keys are in `/data/keys`, in the same volume as the database. Anyone with a 
 
 A repo's GitHub Actions variables aren't secret: anyone who can see the repo can read them. Forgejo's, Gitea's and Bitbucket's repository variables aren't either. Their secrets (Forgejo's and Gitea's Actions secrets, Bitbucket's secured variables) can't be read by Gitberth, so no app gets them. Use **Secret** variables in Gitberth for passwords and keys (see [Environment variables](../guides/environment-variables.md)).
 
-A preview of a pull request from a fork runs someone else's code, which can read every variable it gets. So it gets none of the app's secrets unless the app's **Forks' previews get secrets** is on (see [Forks and secrets](../guides/previews.md#forks-and-secrets)).
+A preview of a pull request from a fork runs someone else's code, which can read every variable it gets. So it gets none of the app's secrets unless the app's **Forks' previews get secrets** is on (see [Forks and secrets](../guides/previews.md#forks-and-secrets)), and no copy of production's database either: its own database starts empty.
 
 ## The Docker socket
 
@@ -90,9 +90,13 @@ Gitberth's own page is an app like any other, so you can give it a domain on its
 
 Gitberth keeps a route's settings when it rewrites the route, Cloudflare Access included. With [protection](../guides/domains.md#protect-a-domain) set up, you can instead turn on **Protected** next to the domain and let Gitberth make the Access application.
 
+## One edge for every app's rules
+
+The apps whose `vercel.json` has routing rules share one nginx, Gitberth's edge, and so do the www redirects. One app's rules can't change what another app's visitors get. nginx makes a variable of every named group in a regular expression, so Gitberth gives each group a name only that rule uses, and skips a pattern whose groups it can't rename. Each match may take at most 100,000 steps, so no single pattern can hold up the edge. See [Routing rules from vercel.json](../guides/deploy-from-github.md#routing-rules-from-verceljson).
+
 ## Webhooks from Git hosts
 
-With [instant deploys](../guides/github-integration.md#instant-deploys) on, these addresses are open to the internet without a sign-in: `https://<the host name you chose>/hooks/github`, `/hooks/gitlab`, `/hooks/gitea/<id>`, `/hooks/bitbucket` and `/hooks/git/<id>/<key>`, and nothing else on that host name but deploy hooks' (below). GitHub's only accepts deliveries signed with the secret Gitberth made; Forgejo's, Gitea's and Bitbucket's only those signed with the secret of the repository they name, which Gitberth made for that repository's webhook alone (HMAC-SHA256, compared in fixed time); GitLab's only those that carry its own secret token; a [Git server's](../guides/git-hosts.md#a-git-servers-own-webhook) only a URL that carries its key (both compared in fixed time). Each refuses bodies over 1 MB (a Git server's over 16 KB), answers a sender that keeps getting it wrong with `429` for 10 minutes, and never deploys anything by itself: it only makes Gitberth check the repo now, as it would anyway within 30 seconds.
+With [instant deploys](../guides/github-integration.md#instant-deploys) on, these addresses are open to the internet without a sign-in: `https://<the host name you chose>/hooks/github`, `/hooks/gitlab`, `/hooks/gitea/<id>`, `/hooks/bitbucket` and `/hooks/git/<id>/<key>`, and nothing else on that host name but deploy hooks' (below). GitHub's only accepts deliveries signed with the secret Gitberth made; Forgejo's, Gitea's and Bitbucket's only those signed with the secret of the repository they name, which Gitberth made for that repository's webhook alone, from a key no webhook ever carried (HMAC-SHA256, compared in fixed time); GitLab's only those that carry its own secret token; a [Git server's](../guides/git-hosts.md#a-git-servers-own-webhook) only a URL that carries its key (both compared in fixed time). Each refuses bodies over 1 MB (a Git server's over 16 KB), answers a sender that keeps getting it wrong with `429` for 10 minutes, and never deploys anything by itself: it only makes Gitberth check the repo now, as it would anyway within 30 seconds.
 
 ## The status page and the down page
 

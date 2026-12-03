@@ -62,13 +62,15 @@ That code can also read every variable its preview gets. So a fork's preview get
 - **Left out**: the app's own secret variables (marked **Secret**, or secret by their name or value), the secret
   [shared variables](environment-variables.md#shared-variables) that reach the app, and the repo's secret ones (a GitLab
   variable masked there, or one that looks secret). A left-out name isn't given at all, so no other value of it stands in.
-- **Given**: the plain variables, Vercel's, and a database of the preview's own that Gitberth makes for it (it's the
-  preview's, not production's).
-- The deploy log names each secret it left out.
+- **Given**: the plain variables, Vercel's, and a database of the preview's own that Gitberth makes for it. It starts
+  empty, even when **Each preview's database** is **A copy of production's**: production's data is no less secret.
+- The deploy log names each secret it left out, and says when the database is empty for that reason.
 
-Turning the switch on or off gives the forks' previews that run their variables again at once, without a build. An app
-that already previewed forks before this switch came has it on, so its previews keep what they had; every other app
-starts with it off. Turning forks off turns it off too.
+Turning the switch on or off gives the forks' previews that run their variables again at once, without a build. Turned
+off, a fork's preview that has a database that may hold production's data (a copy made while the switch was on) gets a
+new, empty one in its place: the deploy log and the audit log say so. An app that already previewed forks before this
+switch came has it on, so its previews keep what they had; every other app starts with it off. Turning forks off turns
+it off too.
 
 > **Note**
 > With **Forks' previews get secrets** on, whoever can open a pull request from a fork can read the app's secrets, the
@@ -232,7 +234,7 @@ Previews**, under **Each preview's database**:
 |---|---|
 | **None of its own** | No database: a variable that would give it production's database stops its deploy, as above. |
 | **An empty one** (the default) | A database and a role of its own on the same server (`website_pr_12`), empty. |
-| **A copy of production's** | The same, with production's data copied in when it's made. It holds production's personal data too: choose it only when everyone who can open a pull request may see that. |
+| **A copy of production's** | The same, with production's data copied in when it's made. It holds production's personal data too: choose it only when everyone who can open a pull request may see that. A pull request from a fork gets an empty one unless **Forks' previews get secrets** is on (see [Forks and secrets](#forks-and-secrets)). |
 
 The preview's database is made before its first build, its deploys set the same variable pointing at it (production's
 URL with the preview's own role, password and database), and it's dropped with the preview. An app with a Redis of its own

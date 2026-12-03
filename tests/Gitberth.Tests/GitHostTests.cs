@@ -449,8 +449,8 @@ public sealed class GitHostWebhookTests : IDisposable
     public async Task A_signed_push_on_a_deployed_repo_pokes_the_watcher_and_a_bad_signature_is_refused()
     {
         var host = await _store.SaveAsync(new GitHostRecord { Id = "abcdef1234", Kind = GitHostKind.Gitea, Address = "https://git.example.com" }, "tok-9f8e7d6c5b4a");
-        // Each repo's webhook has a secret of its own, made from the host's.
-        var root = await _store.WebhookSecretAsync(host.Id);
+        // Each repo's webhook has a secret of its own, made from the host's root for them.
+        var root = await _store.RepoWebhookRootAsync(host.Id);
         var secret = GitHostStore.RepoWebhookSecret(root, "acme/web");
         await using (var db = _db.CreateDbContext())
         {
@@ -484,7 +484,7 @@ public sealed class GitHostWebhookTests : IDisposable
         // No webhook made yet: no delivery is Gitberth's.
         var body = Encoding.UTF8.GetBytes("""{"repository":{"full_name":"acme/site"}}""");
         Assert.Equal(401, await _endpoint.HandleAsync(null, "repo:push", Hex("anything", body), body, "10.1.1.9"));
-        var secret = GitHostStore.RepoWebhookSecret(await _store.WebhookSecretAsync(host.Id), "acme/site");
+        var secret = GitHostStore.RepoWebhookSecret(await _store.RepoWebhookRootAsync(host.Id), "acme/site");
         await using (var db = _db.CreateDbContext())
         {
             db.Apps.Add(new AppDefinition { Name = "site", Slug = "site", Source = AppSource.Git, Owner = "bitbucket:acme", Repo = "site", Branch = "main" });

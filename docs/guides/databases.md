@@ -142,6 +142,10 @@ Choose what in the app's **Settings › Previews**, under **Each preview's datab
 > **A copy of production's** puts whatever production's database holds, people's personal data too, in every preview,
 > which runs a pull request's code. Choose it only when everyone who can open a pull request may see that data.
 
+A preview of a pull request from a fork gets an empty database even then, unless the app's **Forks' previews get
+secrets** is on (see [Forks and secrets](previews.md#forks-and-secrets)). Turned off later, the copy a fork's preview has
+is dropped at its next deploy and made again, empty.
+
 Gitberth copies only a database the app may read itself: the app's own database (added as above), or the one a
 `postgres://` URL names when that URL's own user and password sign in to the server, and that role owns the database, was
 granted `CONNECT` on it, or is a superuser. A URL that doesn't (one pointed at another app's database in the repo's GitHub
