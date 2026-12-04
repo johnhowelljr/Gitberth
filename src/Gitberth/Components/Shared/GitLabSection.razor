@@ -194,8 +194,8 @@
         (GitHubFeature.Statuses, { } repo) => $"Commit statuses aren't set on {repo}",
         (GitHubFeature.Comments, null) => "Merge request comments aren't made: GitLab refused the token",
         (GitHubFeature.Comments, { } repo) => $"Merge request comments aren't made on {repo}",
-        (_, null) => "The project hook isn't added to your projects: GitLab refused the token",
-        (_, { } repo) => $"The project hook isn't added to {repo}",
+        // A project hook refused on one project is never among the problems (GitHubIntegrationState.Problems): its row says so.
+        _ => "The project hook isn't added to your projects: GitLab refused the token",
     };
 
     protected override async Task OnInitializedAsync()

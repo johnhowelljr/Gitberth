@@ -278,20 +278,20 @@ else
     // PortChanger works out whether it may recreate the container from a plan that changes nothing.
     private async Task LoadVerdictAsync(string key, string name, System.Text.Json.Nodes.JsonObject inspect)
     {
-        try
+        // Docker couldn't be read: PortChanger.PlanAsync says so in the plan itself, with a Missing verdict that keeps the
+        // table read-only until the next refresh works it out. It catches every failure but a cancellation of its own
+        // token, and none is passed here; the inspect's ports are the ones the diagram reads to draw it.
+        var plan = await Changer.PlanAsync(name, ContainerPorts.Rules(inspect));
+        if (disposed || key != verdictFor) return;
+        await InvokeAsync(() =>
         {
-            var plan = await Changer.PlanAsync(name, ContainerPorts.Rules(inspect));
-            if (disposed || key != verdictFor) return;
-            await InvokeAsync(() =>
-            {
-                verdict = plan.Verdict;
-                StateHasChanged();
-            });
-        }
-        catch (Exception)
-        {
-            // Docker couldn't be read: the table stays read-only until the next refresh works it out.
-        }
+            verdict = plan.Verdict;
+            StateHasChanged();
+        });
+        // (Was: this in a try whose catch left the verdict as it was when Docker couldn't be read, which the plan now
+        // says.) A render asked for after the tab was disposed is dropped by the renderer, so InvokeAsync doesn't throw
+        // for one either.
+        // The verdict decides the Ports card's mode (PortsModes.Of): null until it's here, read-only meanwhile.
     }
 
     // ---- The diagram ----
@@ -492,11 +492,11 @@ else
         {
             var plan = await SettingsService.PlanPortsAsync(App.Summary.Key, App.Summary.ContainerId, draft.ToPortRows(),
                 App.Row is { } row ? AppSettingsModel.PortsKey(row.Ports) : null);
-            if (plan.Problems.Count > 0)
-            {
-                Snackbar.Add(string.Join(" ", plan.Problems.Select(p => p.Message)), Severity.Warning);
-                return null;
-            }
+            // A ports-only plan has no problems of its own: SettingsRules.Check never checks ports (the draft's check above
+            // does), Gitberth's own options are as loaded but the web port (no name or scheduled restart to check), and a
+            // Git app's read-only fields (image, network mode) aren't touched. What can still refuse it is its Blocked,
+            // which ApplyPlanAsync says, or the change dialog shows. (Was: say the plan's problems as a warning and stop.)
+            // AppSettingsService.ApplyAsync checks the problems again in any case.
             return plan;
         }
         catch (Exception ex)
@@ -605,12 +605,12 @@ else
         try
         {
             var outcome = await SettingsService.ApplyAsync(plan, timing);
-            // Another change of this container came back: this one was never made, so it isn't followed or called done.
-            if (outcome.Job is { } other && ChangeText.NotThisChange(other, plan.Change, App.Summary.Title) is { } refused)
-            {
-                Snackbar.Add(refused, Severity.Warning);
-                return;
-            }
+            // A job here is always this plan's own: AppSettingsService.ApplyAsync starts plan.Change with PortChanger.Start,
+            // which returns the running job only when it runs this very plan, and otherwise a new job for this plan already
+            // over with the busy text. So a check that another change's job came back (ChangeText.NotThisChange, kept for the
+            // agent tools) could never refuse here, as in the change dialog's StartAsync; a busy container is said by the
+            // job's own result, which the Ports card shows. (Was: if the job ran another plan, say so as a warning and stop.)
+            // Its outcome, then:
             Snackbar.Add(outcome.Message, outcome.Ok ? Severity.Success : Severity.Error);
             if (!outcome.Ok) return;
             if (outcome.Job is { } started) Follow(started);

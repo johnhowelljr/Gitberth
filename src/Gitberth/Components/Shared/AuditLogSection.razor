@@ -101,11 +101,11 @@
         busy = true;
         try
         {
-            if (await Options.SaveAsync(days, outside) is { } problem)
-            {
-                Snackbar.Add(problem, Severity.Error);
-                return;
-            }
+            // Options.SaveAsync refuses only a number of days RetentionProblem finds, and Save is disabled
+            // while there's one (the field's error says why), so this always saves: what it returns is
+            // never a problem here.
+            await Options.SaveAsync(days, outside);
+            // Saved: said, and the summary read again.
             Snackbar.Add("Saved. The audit log keeps entries for " + AuditSettings.Days(days) + (outside ? "." : ", and leaves out changes made outside Gitberth."), Severity.Success);
             await ReadAsync();
         }

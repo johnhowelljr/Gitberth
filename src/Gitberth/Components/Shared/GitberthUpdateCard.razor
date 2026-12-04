@@ -128,16 +128,16 @@
     {
         Gitberth.Backup.RestoreStepState.Done => "good",
         Gitberth.Backup.RestoreStepState.Failed => "critical",
-        Gitberth.Backup.RestoreStepState.Running => "accent",
-        _ => "neutral",
+        // Running: the update's steps are only ever Running, Done or Failed (UpdateGitberth.Step).
+        _ => "accent",
     };
 
     private static string StepIcon(Gitberth.Backup.RestoreStepState state) => state switch
     {
         Gitberth.Backup.RestoreStepState.Done => Icons.Material.Outlined.CheckCircle,
         Gitberth.Backup.RestoreStepState.Failed => Icons.Material.Outlined.ErrorOutline,
-        Gitberth.Backup.RestoreStepState.Running => Icons.Material.Outlined.HourglassTop,
-        _ => Icons.Material.Outlined.RadioButtonUnchecked,
+        // Running, as above: no step is ever Waiting or Skipped.
+        _ => Icons.Material.Outlined.HourglassTop,
     };
 
     protected override async Task OnInitializedAsync()

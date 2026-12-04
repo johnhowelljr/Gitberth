@@ -109,13 +109,13 @@
         timer = null;
         if (cts is null) return;
         await cts.CancelAsync();
-        try
-        {
-            if (pump is not null) await pump;
-        }
-        catch (OperationCanceledException)
-        {
-        }
+        // The pump never ends in a cancellation: Task.Run is given no token, and the run's own
+        // OperationCanceledException is caught inside it, which then returns. So awaiting it
+        // only waits for it to end.
+        if (pump is not null) await pump;
+        // (Any other exception of the run is the pump's own failure, as before: it isn't
+        // caught here either, and the next Start makes a new pump and a new token source
+        // in any case.)
         cts.Dispose();
         cts = null;
     }

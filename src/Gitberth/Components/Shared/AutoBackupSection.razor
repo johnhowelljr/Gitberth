@@ -420,10 +420,10 @@
             await ReadAsync(form: false);
             Snackbar.Add($"The passphrase is set: new backups are locked with key {saved?.Key?.ShortId}.", Severity.Success);
         }
-        catch (ArgumentException ex)
-        {
-            Snackbar.Add(ex.Message, Severity.Warning);
-        }
+        // SetPassphraseAsync refuses only what AutoBackupRules.PassphraseProblem finds (too short, or not
+        // the same twice), and Set passphrase is disabled while BackupText.CanSave says so: the same two
+        // checks, so it never refuses one from here (the fields' own lines say what's wrong before Set
+        // passphrase can be clicked).
         finally
         {
             settingPass = false;
