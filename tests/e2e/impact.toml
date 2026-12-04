@@ -268,7 +268,9 @@ wallabag = 2
 [[rule]]
 globs = ["README.md", "PLAN.md", "CONTRIBUTING.md", "LICENSE.md", "THIRD-PARTY-NOTICES.md", ".gitleaks.toml",
          ".github/**", ".gitignore", ".env.example", "tests/e2e/README.md", "tests/e2e/impact.py", "tests/e2e/impact.toml",
-         "tests/e2e/impact_test.py", "tests/e2e/shots/**"]  # shots/: the docs' screenshots, taken on demand only
+         "tests/e2e/impact_test.py", "tests/e2e/shots/**",   # shots/: the docs' screenshots, taken on demand only
+         # Coverage (run.sh --coverage) and the Windows launcher: only a coverage run, or a run from Windows, uses them.
+         "tests/coverage/**", "tests/e2e/remote.ps1"]
 groups = ["@none"]
 
 # The docs are built into Gitberth's image (its Help, /help): pages, pictures, flow charts and help.yaml. The unit tests
@@ -303,6 +305,11 @@ groups = ["@t00-gitlab", "33"]
 [[rule]]
 globs = ["tests/e2e/standins/bb.py"]  # the Bitbucket stand-in and the plain Git server (builder A)
 groups = ["47"]
+
+# A coverage run's JS coverage: it acts only with E2E_COVERAGE=1, but every scenario imports it, which 00 shows.
+[[rule]]
+globs = ["tests/e2e/scenarios/e2e/jscov.py"]
+groups = ["00"]
 
 [[rule]]
 globs = ["tests/e2e/scenarios/e2e/**", "tests/e2e/scenarios/conftest.py"]

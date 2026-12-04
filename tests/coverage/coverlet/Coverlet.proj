@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    coverlet's MSBuild tasks (coverlet.msbuild, MIT) for the coverage build of Gitberth that the end-to-end rig runs
+    (tests/coverage/Dockerfile). It's the same coverlet.core as the unit tests' collector (coverlet.collector, the same
+    version), with the collector's settings, so the unit run and the server count the same lines. Nothing is compiled
+    here: the project only brings the package's tasks.
+
+      CovInstrument  instruments Module (Gitberth.dll) in place, then copies it and its .pdb to InstrumentedOut, the
+                     instrumenter's state to StateOut, and the path the counts go to (fixed now: TMPDIR's
+                     Gitberth_<id>) to HitsPathOut. Run it with -m:1 -nodeReuse:false: coverlet puts the original
+                     module back when the process ends, so the copies are what's kept.
+      CovReport      Cobertura (Out) from the state (State) and the counts found at their path.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Keep it the same version as coverlet.collector in tests/Gitberth.Tests. -->
+    <PackageReference Include="coverlet.msbuild" Version="6.0.4" PrivateAssets="all" />
+  </ItemGroup>
+
+  <Target Name="CovInstrument">
+    <Error Condition="'$(Module)' == '' or !Exists('$(Module)')" Text="CovInstrument needs Module: the Gitberth.dll to instrument." />
+    <Error Condition="'$(InstrumentedOut)' == '' or '$(StateOut)' == '' or '$(HitsPathOut)' == ''" Text="CovInstrument needs InstrumentedOut, StateOut and HitsPathOut." />
+    <!-- The collector's defaults: [coverlet.*]* left out, no attributes but ExcludeFromCodeCoverage, no auto-property skipping. -->
+    <Coverlet.MSbuild.Tasks.InstrumentationTask Path="$(Module)" Include="[Gitberth]*" Exclude="[coverlet.*]*" IncludeTestAssembly="true"
+        SingleHit="false" UseSourceLink="false" SkipAutoProps="false" DeterministicReport="false">
+      <Output TaskParameter="InstrumenterState" PropertyName="_CovState" />
+    </Coverlet.MSbuild.Tasks.InstrumentationTask>
+    <PropertyGroup>
+      <_CovTemp>$([System.IO.Path]::GetTempPath())</_CovTemp>
+    </PropertyGroup>
+    <ItemGroup>
+      <!-- coverlet's backup of the original module, Gitberth_<id>.dll: its name says where the counts go. -->
+      <_CovBackup Include="$(_CovTemp)Gitberth_*.dll" />
+    </ItemGroup>
+    <Error Condition="'@(_CovBackup)' == ''" Text="coverlet left no backup of Gitberth.dll in $(_CovTemp): it didn't instrument it (see above)." />
+    <Copy SourceFiles="$(Module);$([System.IO.Path]::ChangeExtension('$(Module)', '.pdb'))" DestinationFolder="$(InstrumentedOut)" />
+    <Copy SourceFiles="$(_CovState)" DestinationFiles="$(StateOut)" />
+    <WriteLinesToFile File="$(HitsPathOut)" Lines="@(_CovBackup->'$(_CovTemp)%(Filename)')" Overwrite="true" />
+  </Target>
+
+  <Target Name="CovReport">
+    <Error Condition="'$(State)' == '' or !Exists('$(State)') or '$(Out)' == ''" Text="CovReport needs State (the instrumenter's state) and Out." />
+    <!-- CoverageResultTask takes its services from the InstrumentationTask run in the same process: one that instruments
+         nothing (no module matches) sets them up. -->
+    <Coverlet.MSbuild.Tasks.InstrumentationTask Path="$(CoverletToolsPath)coverlet.msbuild.tasks.dll" Include="[gitberth-nothing]*" Exclude="[*]*" />
+    <Coverlet.MSbuild.Tasks.CoverageResultTask Output="$(Out)" OutputFormat="cobertura" InstrumenterState="$(State)"
+        Threshold="0" ThresholdType="line" ThresholdStat="minimum" />
+  </Target>
+</Project>

@@ -1673,7 +1673,7 @@ def make_plan(args):
         left = left_out_text(cut, builder, sel, set(core) | set(rest))
         if left and final == "full":
             planner.note("This change reaches every group (a package or target change): run the full suite before it "
-                         "goes out (-Tier full, or Actions > E2E).")
+                         "goes out (run.sh full).")
     else:
         runs = builder.runs(sel, lanes, shards, args.template_shards or 1, args.timings)
     return Plan(imap, final, tier, reasons, sel, smoke, runs, lanes, shards, planner.warnings, planner.notes,

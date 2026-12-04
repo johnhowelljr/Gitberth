@@ -1,5 +1,5 @@
 #!/bin/sh
-# Gitberth's end-to-end rig, on a Docker host that allows privileged containers (CT 101 here, and GitHub's runners).
+# Gitberth's end-to-end rig, on a Linux Docker host that allows privileged containers (from Windows: tests/e2e/remote.ps1).
 #   run.sh [impact] [--base REF | --base-tree DIR] [--lanes N] [--budget MIN] [--no-unit]
 #                          the default way to test a change, in 10 minutes in all: the unit tests, then the scenario
 #                          tests the change touches (tests/e2e/impact.toml) and a short smoke, most specific first, as
@@ -10,12 +10,20 @@
 #   run.sh smoke | wide | full | release [--lanes N] [--no-unit]
 #                          the smoke (6 tests); the hub files' set; every group, slow tests too; full, then every
 #                          template (production timings). full and release are the whole suite: on demand, before a
-#                          release (GitHub Actions runs them in about 25 min: Actions > E2E, or an e2e-* tag)
+#                          release (about an hour on two lanes)
 #   run.sh groups NN|@alias ... [--smoke] [--templates a,b] [--lanes N] [--no-unit]
 #                          the groups named: 12+slow keeps 12's slow tests, 31 is the template smoke (--templates: only those)
 #   run.sh run-plan FILE [--no-unit]
 #                          a plan made elsewhere (impact.py plan --format tsv); every command above ends in it
-#   run.sh unit            the unit tests (dotnet test tests/Gitberth.Tests) in mcr.microsoft.com/dotnet/sdk:10.0
+#   --coverage             with any command above: the unit run and Gitberth in the rigs measured (tests/coverage), then
+#                          the merged report in tests/e2e/out/coverage (index.html, summary.txt)
+#   run.sh coverage [--lanes N] [--templates [a,b]] [--no-unit]
+#                          the whole suite with coverage (full; --templates adds the template smoke), then the merged
+#                          report and the floors (tests/coverage/floors.json): it fails under one
+#   run.sh unit [--coverage [--filter EXPR] [--merge DIR]]
+#                          the unit tests (dotnet test tests/Gitberth.Tests) in mcr.microsoft.com/dotnet/sdk:10.0;
+#                          --coverage: in Release, measured, and the report (--filter: dotnet test's; --merge DIR: an
+#                          earlier coverage run's server.xml and js.xml files merged in, e.g. a copy of its tests/e2e/out)
 #   run.sh test [args]     one rig: up, a fresh Gitberth (no apps, empty stand-ins), then the scenarios; args go to pytest,
 #                          e.g. run.sh test -k branch_previews (no args: every group but the template smoke). Its
 #                          junit.xml, report.txt and screenshots are copied to tests/e2e/out/<a|b|c>
@@ -42,6 +50,8 @@
 #                      out of Gitberth's pages (its helper label): the docs' screenshots (shots/run.sh) set them, and
 #                      E2E_SHOTS_ONLY=a,b, the pictures they keep
 #   E2E_NUGET_VOLUME   the unit tests' NuGet cache (gbe2e-nuget)
+#   E2E_SDK_IMAGE      a coverage run's SDK (mcr.microsoft.com/dotnet/sdk:10.0, pinned by its digest here), and
+#   E2E_TOOLS_VOLUME   ReportGenerator's cache (gbe2e-tools)
 # Everything it makes on this host is named gitberth-e2e or gbe2e-*. It never touches anything else.
 set -eu
 
@@ -168,11 +178,12 @@ engine() {
   done
 }
 
-# Only what the rig builds and runs goes in: Gitberth's sources, the docs it embeds for its Help, and this folder (not an
-# earlier run's report).
+# Only what the rig builds and runs goes in: Gitberth's sources, the docs it embeds for its Help, this folder (not an
+# earlier run's report) and the coverage build's (tests/coverage).
 sync_tree() {
   (cd "$ROOT" && tar --exclude=bin --exclude=obj --exclude=__pycache__ --exclude=.pytest_cache --exclude=tests/e2e/out \
-    -cf - Dockerfile .dockerignore LICENSE.md THIRD-PARTY-NOTICES.md docker-compose.yml docs src/Gitberth tests/e2e) \
+    -cf - Dockerfile .dockerignore LICENSE.md THIRD-PARTY-NOTICES.md docker-compose.yml docs src/Gitberth tests/e2e \
+    tests/coverage) \
     | docker exec -i "$RIG" sh -c 'rm -rf /e2e/src.new && mkdir -p /e2e/src.new && tar -xf - -C /e2e/src.new && rm -rf /e2e/src && mv /e2e/src.new /e2e/src'
 }
 
@@ -186,18 +197,40 @@ inner() {
     *) refuse "E2E_TIMINGS is test or production, not $E2E_TIMINGS" ;;
   esac
   docker exec -e E2E_PUBLIC_HOST="$RIG_IP" -e E2E_KEEP="${E2E_KEEP:-}" -e E2E_TEMPLATES="${E2E_TEMPLATES:-}" \
-    -e E2E_GITBERTH_IMAGE="${E2E_GITBERTH_IMAGE:-}" -e E2E_HIDE_RIG="${E2E_HIDE_RIG:-}" -e E2E_SHOTS_ONLY="${E2E_SHOTS_ONLY:-}" "$@"
+    -e E2E_GITBERTH_IMAGE="${E2E_GITBERTH_IMAGE:-}" -e E2E_HIDE_RIG="${E2E_HIDE_RIG:-}" -e E2E_SHOTS_ONLY="${E2E_SHOTS_ONLY:-}" \
+    -e E2E_COVERAGE="${E2E_COVERAGE:-}" -e E2E_COV_SDK="${E2E_COV_SDK:-}" "$@"
 }
 
 # ---- the unit tests: on a copy of the tree, so a checkout never gets root's bin/ and obj/
 
+# The copy, in the SDK container: the tree at /repo, read-only, to /src (the coverage build compiles at /src too).
+COPY_TREE='mkdir /src && tar -C /repo --exclude=./.git --exclude=./tests/e2e/out \
+  --exclude=./src/Gitberth/bin --exclude=./src/Gitberth/obj --exclude=./tests/Gitberth.Tests/bin \
+  --exclude=./tests/Gitberth.Tests/obj --exclude=./tests/Gitberth.UiTests/bin --exclude=./tests/Gitberth.UiTests/obj \
+  -cf - . | tar -C /src -xf - && cd /src'
+
+# With coverage (E2E_COVERAGE=1): in Release, as the image is built, with coverlet's collector and the pinned SDK, and
+# UNIT_FILTER as dotnet test's --filter; its Cobertura goes to tests/e2e/out/unit/coverage.xml.
 unit_tests() {
-  say "unit tests: dotnet test tests/Gitberth.Tests (mcr.microsoft.com/dotnet/sdk:10.0)"
-  docker run --rm -v "$ROOT:/repo:ro" -v "${E2E_NUGET_VOLUME:-gbe2e-nuget}:/root/.nuget/packages" \
-    mcr.microsoft.com/dotnet/sdk:10.0 sh -c 'mkdir /src && tar -C /repo --exclude=./.git --exclude=./tests/e2e/out \
-      --exclude=./src/Gitberth/bin --exclude=./src/Gitberth/obj --exclude=./tests/Gitberth.Tests/bin \
-      --exclude=./tests/Gitberth.Tests/obj --exclude=./tests/Gitberth.UiTests/bin --exclude=./tests/Gitberth.UiTests/obj \
-      -cf - . | tar -C /src -xf - && cd /src && dotnet test tests/Gitberth.Tests --nologo'
+  if [ "${E2E_COVERAGE:-}" = 1 ]; then
+    say "unit tests with coverage: dotnet test tests/Gitberth.Tests -c Release${UNIT_FILTER:+ --filter $UNIT_FILTER} ($E2E_COV_SDK)"
+    rm -rf "$HERE/out/unit" && mkdir -p "$HERE/out/unit"
+    # The script's own $ are the container's.
+    # shellcheck disable=SC2016
+    set -- -v "$HERE/out/unit:/out" -e "FILTER=${UNIT_FILTER:-}" -e "OWNER=$(id -u):$(id -g)" "$E2E_COV_SDK" sh -c "$COPY_TREE"'
+      set -- tests/Gitberth.Tests -c Release --nologo --collect "XPlat Code Coverage" --results-directory /tmp/cov
+      [ -z "$FILTER" ] || set -- "$@" --filter "$FILTER"
+      rc=0
+      dotnet test "$@" || rc=$?
+      f=$(find /tmp/cov -name coverage.cobertura.xml | head -n 1)
+      if [ -n "$f" ]; then cp "$f" /out/coverage.xml; else echo "[e2e] the unit run left no coverage file" >&2; [ "$rc" != 0 ] || rc=1; fi
+      chown -R "$OWNER" /out
+      exit "$rc"'
+  else
+    say "unit tests: dotnet test tests/Gitberth.Tests (mcr.microsoft.com/dotnet/sdk:10.0)"
+    set -- mcr.microsoft.com/dotnet/sdk:10.0 sh -c "$COPY_TREE"' && dotnet test tests/Gitberth.Tests --nologo'
+  fi
+  docker run --rm -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -v "$ROOT:/repo:ro" -v "${E2E_NUGET_VOLUME:-gbe2e-nuget}:/root/.nuget/packages" "$@"
 }
 
 # ---- choosing: tests/e2e/impact.py
@@ -227,6 +260,7 @@ git_diff() {
 }
 
 TIER=""; SEL=""; TEMPLATES=""; BASE_REF=""; BASE_TREE=""; LANES=1; NO_UNIT=""; SMOKE=""; NO_REFINE=""; OUT=""; BUDGET=""
+COVERAGE=""; UNIT_FILTER=""; MERGE=""
 
 options() {
   while [ $# -gt 0 ]; do
@@ -244,6 +278,7 @@ options() {
         esac
         shift 2 ;;
       --no-unit) NO_UNIT=1; shift ;;
+      --coverage) COVERAGE=1; shift ;;
       --smoke) SMOKE=--smoke; shift ;;
       --no-smoke) SMOKE=--no-smoke; shift ;;
       --no-refine) NO_REFINE=1; shift ;;
@@ -381,13 +416,13 @@ summary() {
 }
 
 # run_plan <plan.tsv> <with unit tests: 1 or empty>: the unit tests and the rigs' up side by side, the unit tests gate
-# the scenarios, then the lanes side by side. Exit 0 only when everything passed.
+# the scenarios (not in a coverage run), then the lanes side by side. Exit 0 only when everything passed.
 run_plan() {
   PLAN=$1
   [ -f "$PLAN" ] || refuse "no plan file $PLAN"
   TITLE=$(sed -n 's/^# tier //p' "$PLAN" | head -n 1)
   lanes=$(sed -n 's/^# lanes \([1-3]\)$/\1/p' "$PLAN" | head -n 1)
-  [ -n "$TITLE" ] && [ -n "$lanes" ] || refuse "$PLAN isn't a plan (impact.py plan --format tsv)"
+  if [ -z "$TITLE" ] || [ -z "$lanes" ]; then refuse "$PLAN isn't a plan (impact.py plan --format tsv)"; fi
   bad=$(grep -v '^#' "$PLAN" | grep -cvE "^[1-3]${TAB}(test|production)${TAB}(-|[a-z0-9-]+(,[a-z0-9-]+)*)${TAB}[^${TAB}]*\$" || true)
   [ "$bad" = 0 ] || refuse "$PLAN has $bad line(s) that aren't a lane, timings, templates and pytest's arguments"
   if [ "$lanes" -gt 1 ] && [ -n "$INSTANCE" ]; then refuse "E2E_INSTANCE picks the rig for one lane; this plan has $lanes"; fi
@@ -419,7 +454,8 @@ run_plan() {
     if [ "$rc" = 0 ]; then UNIT_STATE="passed ($(minutes "$secs") min)"; else UNIT_STATE="failed ($(minutes "$secs") min; see [unit] above)"; UNIT_OK=0; fi
   fi
   for p in $ups; do wait "$p" || true; done
-  if [ "$UNIT_OK" = 1 ]; then
+  # A coverage run measures the scenarios even when a unit test failed (the run fails all the same).
+  if [ "$UNIT_OK" = 1 ] || [ "${E2E_COVERAGE:-}" = 1 ]; then
     pids=""
     for lane in $used; do
       if [ "$lanes" = 1 ]; then l=$(label "$INSTANCE"); else l=$(lanes_of 3 | cut -d' ' -f"$lane"); fi
@@ -432,15 +468,136 @@ run_plan() {
   summary
 }
 
+# ---- coverage: tests/coverage, and tests/e2e/README.md's "Coverage"
+
+# ReportGenerator (dotnet-reportgenerator-globaltool, Apache-2.0), pinned; installed once into $E2E_TOOLS_VOLUME.
+RG_VERSION=5.6.0
+
+# cov_sdk: the SDK image a coverage run compiles Gitberth with, in the unit run and in the rigs' coverage build alike
+# (their Gitberth.dll then has the same lines): E2E_SDK_IMAGE as this host has it (pulled when it hasn't), by its digest.
+cov_sdk() {
+  img=${E2E_SDK_IMAGE:-mcr.microsoft.com/dotnet/sdk:10.0}
+  docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img" >/dev/null || die "couldn't pull $img"
+  digest=$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$img" | grep -F "${img%:*}@" | head -n 1 || true)
+  echo "${digest:-$img}"
+}
+
+# coverage_on: this run measures, everything it starts too (E2E_COVERAGE, E2E_COV_SDK).
+coverage_on() {
+  E2E_COVERAGE=1
+  [ -n "${E2E_COV_SDK:-}" ] || E2E_COV_SDK=$(cov_sdk)
+  export E2E_COVERAGE E2E_COV_SDK
+  say "coverage: Gitberth is compiled with $E2E_COV_SDK for the unit run and the rigs alike"
+}
+
+# py <args>: Python 3 here, else in a python image with the tree (and --merge's folder) at the same paths.
+py() {
+  if command -v python3 >/dev/null 2>&1; then python3 "$@"; return; fi
+  set -- "${E2E_PYTHON_IMAGE:-python:3.13-alpine}" python3 "$@"
+  [ -z "$MERGE" ] || set -- -v "$MERGE:$MERGE:ro" "$@"
+  docker run --rm --user "$(id -u):$(id -g)" -v "$ROOT:$ROOT" -w "$ROOT" "$@" </dev/null
+}
+
+# lane_inputs: the Cobertura files of the lanes run_plan ran (each run's server.xml and js.xml), one per line.
+lane_inputs() {
+  for l in $LABELS; do
+    [ -f "$W/lane-$l" ] || continue
+    while read -r _ _ name; do
+      printf '%s\n%s\n' "$HERE/out/$name/coverage/server.xml" "$HERE/out/$name/coverage/js.xml"
+    done <"$W/lane-$l"
+  done
+}
+
+# coverage_report <floors: 1 or empty> <file listing the inputs, one per line>: the merged report into
+# tests/e2e/out/coverage: ReportGenerator's line-by-line HTML (index.html) in the SDK image, and the summary
+# (tests/coverage/summary.py: summary.txt, its headline printed), the floors checked when asked. 1 when no input is there,
+# or a floor failed.
+coverage_report() {
+  floors=$1
+  out=$HERE/out/coverage
+  rm -rf "$out" && mkdir -p "$out"
+  : >"$W/cov-have"
+  reports=""
+  while IFS= read -r f; do
+    if [ ! -f "$f" ]; then say "coverage: missing $f"; continue; fi
+    echo "$f" >>"$W/cov-have"
+    case $f in "$HERE/out/"*) p="/out/${f#"$HERE/out/"}" ;; *) p="/merge/${f#"$MERGE/"}" ;; esac
+    reports="$reports${reports:+;}$p"
+  done <"$2"
+  [ -n "$reports" ] || { say "coverage: no Cobertura file to report"; return 1; }
+  say "coverage: the report, in tests/e2e/out/coverage (ReportGenerator $RG_VERSION)"
+  set -- -v "$ROOT:/src:ro" -v "$HERE/out:/out" -v "${E2E_TOOLS_VOLUME:-gbe2e-tools}:/tools"
+  [ -z "$MERGE" ] || set -- "$@" -v "$MERGE:/merge:ro"
+  # The Cobertura files name the sources as the builds saw them, /src/src/Gitberth/...: the tree is mounted there.
+  docker run --rm -e DOTNET_CLI_TELEMETRY_OPTOUT=1 "$@" -e "RG=$RG_VERSION" -e "REPORTS=$reports" -e "OWNER=$(id -u):$(id -g)" \
+    "${E2E_COV_SDK:-mcr.microsoft.com/dotnet/sdk:10.0}" sh -c '
+      rg=/tools/reportgenerator-$RG
+      if [ ! -x "$rg/reportgenerator" ]; then
+        rm -rf "$rg"
+        dotnet tool install dotnet-reportgenerator-globaltool --version "$RG" --tool-path "$rg" >/dev/null || exit 1
+      fi
+      rc=0
+      "$rg/reportgenerator" "-reports:$REPORTS" -targetdir:/out/coverage -reporttypes:Html \
+        "-filefilters:-*/obj/*;-*/Data/Migrations/*" -title:Gitberth -verbosity:Warning || rc=$?
+      chown -R "$OWNER" /out/coverage
+      exit "$rc"' </dev/null || say "coverage: ReportGenerator failed (above); the summary below is complete all the same"
+  set --
+  while IFS= read -r f; do set -- "$@" "$f"; done <"$W/cov-have"
+  set -- "$ROOT/tests/coverage/summary.py" "$@" --tree "$ROOT" --out "$out/summary.txt" --brief
+  [ -z "$floors" ] || set -- "$@" --floors "$ROOT/tests/coverage/floors.json"
+  echo "===== COVERAGE ====="
+  summary_rc=0
+  py "$@" || summary_rc=$?
+  echo "the report: tests/e2e/out/coverage/index.html (line by line); summary.txt (areas, the worst files, exclusions)"
+  echo "===== END OF COVERAGE ====="
+  return "$summary_rc"
+}
+
 # ---- commands
+
+# measured <floors: 1 or empty> <plan.tsv>: run_plan with coverage on, then the report of its unit run and lanes.
+measured() {
+  measured_rc=0
+  run_plan "$2" "$([ -n "$NO_UNIT" ] || echo 1)" || measured_rc=$?
+  { [ -n "$NO_UNIT" ] || echo "$HERE/out/unit/coverage.xml"; lane_inputs; } >"$W/cov-inputs"
+  [ -z "$NO_UNIT" ] || say "coverage: --no-unit, so the report has no unit run in it"
+  coverage_report "$1" "$W/cov-inputs" || measured_rc=1
+  return "$measured_rc"
+}
 
 case "${1:-}" in
   ''|impact|smoke|wide|full|release|groups|--*)
     options "$@"
     workdir
+    [ -z "$COVERAGE" ] || coverage_on
     make_plan
     cat "$W/plan.txt"
-    run_plan "$W/plan.tsv" "$([ -n "$NO_UNIT" ] || echo 1)"
+    if [ -n "$COVERAGE" ]; then measured "" "$W/plan.tsv"; else run_plan "$W/plan.tsv" "$([ -n "$NO_UNIT" ] || echo 1)"; fi
+    ;;
+  coverage)
+    # The whole suite, measured: full, or release with --templates (alone: every template; a,b: those).
+    shift
+    tier=full
+    rest=""
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --templates)
+          tier=release
+          if [ $# -ge 2 ] && [ "${2#-}" = "$2" ]; then TEMPLATES=$2; shift; fi
+          shift ;;
+        --lanes|--timings) [ $# -ge 2 ] || refuse "$1 needs a value"; rest="$rest $1 $2"; shift 2 ;;
+        --no-unit|--coverage) rest="$rest $1"; shift ;;
+        *) refuse "coverage takes --lanes N, --templates [a,b], --timings and --no-unit, not $1" ;;
+      esac
+    done
+    # Its own options, one word each.
+    # shellcheck disable=SC2086
+    options "$tier" $rest
+    workdir
+    coverage_on
+    make_plan
+    cat "$W/plan.txt"
+    measured 1 "$W/plan.tsv"
     ;;
   plan)
     shift
@@ -456,10 +613,34 @@ case "${1:-}" in
     file=$1
     shift
     options "$@"
-    run_plan "$file" "$([ -n "$NO_UNIT" ] || echo 1)"
+    workdir
+    if [ -n "$COVERAGE" ]; then coverage_on; measured "" "$file"; else run_plan "$file" "$([ -n "$NO_UNIT" ] || echo 1)"; fi
     ;;
   unit)
-    unit_tests
+    shift
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --coverage) COVERAGE=1; shift ;;
+        --filter|--merge)
+          [ $# -ge 2 ] || refuse "$1 needs a value"
+          if [ "$1" = --filter ]; then UNIT_FILTER=$2; else MERGE=$(cd "$2" 2>/dev/null && pwd) || refuse "no such folder: $2"; fi
+          shift 2 ;;
+        *) refuse "unit takes --coverage, --filter EXPR and --merge DIR, not $1" ;;
+      esac
+    done
+    if [ -z "$COVERAGE" ]; then
+      [ -z "$UNIT_FILTER$MERGE" ] || refuse "--filter and --merge go with --coverage"
+      unit_tests
+      exit
+    fi
+    workdir
+    coverage_on
+    unit_rc=0
+    unit_tests || unit_rc=$?
+    { echo "$HERE/out/unit/coverage.xml"
+      [ -z "$MERGE" ] || find "$MERGE" \( -name server.xml -o -name js.xml \) -type f | sort; } >"$W/cov-inputs"
+    coverage_report "" "$W/cov-inputs" || unit_rc=1
+    exit "$unit_rc"
     ;;
   busy)
     shift

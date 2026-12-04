@@ -1,0 +1,9 @@
+# The rig's Gitberth when it runs the coverage build (run.sh --coverage; inner.sh adds this file after
+# rig/compose.e2e.yml). Its counts go to a folder in the rig's engine, outside the container, one folder per start
+# (tests/coverage/entry.sh). They're written as Gitberth stops, so it gets a long grace to stop in. The self-update keeps
+# both: the updater gives the new container the old one's whole config.
+services:
+  gitberth:
+    stop_grace_period: 2m
+    volumes:
+      - /e2e/cov/hits:/coverage/hits

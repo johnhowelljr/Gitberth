@@ -17,13 +17,16 @@ import time
 import pytest
 from playwright.sync_api import sync_playwright
 
-from e2e import config
+from e2e import config, jscov
 from e2e.engine import Engine, gitberth_logs
 from e2e.gitberth import Gitberth
 from e2e.gitlab import GitLab
 from e2e.standin import Cloudflare, DockerHub, GitHub, StandIns
 
 WATCH_SECONDS = 10
+
+# A coverage run (E2E_COVERAGE=1): each page's JS coverage is taken before it closes, wherever a scenario closes it.
+jscov.install()
 
 
 # ---- the rig ----
@@ -81,6 +84,8 @@ def browser():
     with sync_playwright() as p:
         b = p.chromium.launch(args=["--disable-dev-shm-usage"])
         yield b
+        # A coverage run: the JS coverage of pages still open.
+        jscov.take_all()
         b.close()
 
 
