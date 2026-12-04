@@ -429,7 +429,8 @@ internal sealed class HostEngine : HttpMessageHandler
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        if (BeforeRequest is { } before) await before(request.RequestUri!.AbsolutePath);
+        // A request held by a test's gate ends as a real one would when its caller gives up on it.
+        if (BeforeRequest is { } before) await before(request.RequestUri!.AbsolutePath).WaitAsync(cancellationToken);
         return Respond(request);
     }
 
@@ -441,6 +442,7 @@ internal sealed class HostEngine : HttpMessageHandler
         var path = request.RequestUri!.AbsolutePath;
         lock (_gate) Requests.Add($"{request.Method} {path}");
         if (Answers?.Invoke(request) is { } answered) return answered;
+        if (Joins && request.Method == HttpMethod.Post && Joined(request, path) is { } joined) return joined;
         if (request.Method != HttpMethod.Get)
         {
             lock (_gate) Writes.Add($"engine {request.Method} {path}");
@@ -468,6 +470,50 @@ internal sealed class HostEngine : HttpMessageHandler
             };
         }
     }
+
+    /// <summary>
+    /// POST /networks/{name}/connect and /disconnect carried out on the container's endpoints (its inspect and its line in
+    /// the list), with the aliases and address asked for, as Docker would. Off by default: refused like every change.
+    /// </summary>
+    public bool Joins { get; set; }
+
+    private HttpResponseMessage? Joined(HttpRequestMessage request, string path)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(path, "/networks/([^/]+)/(connect|disconnect)$");
+        if (!match.Success) return null;
+        var network = Uri.UnescapeDataString(match.Groups[1].Value);
+        var body = JsonNode.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult())!;
+        var container = (string)body["Container"]!;
+        lock (_gate)
+        {
+            Writes.Add($"engine POST {path}");
+            if (!_inspects.TryGetValue(container, out var inspect)) return Answer("""{"message":"No such container"}""", HttpStatusCode.NotFound);
+            var listed = _listed.Single(l => (string)l["Id"]! == (string)inspect["Id"]!);
+            var name = ((string)inspect["Name"]!).TrimStart('/');
+            var config = body["EndpointConfig"] as JsonObject;
+            var aliases = (config?["Aliases"] as JsonArray ?? []).Select(a => (string)a!).ToList();
+            foreach (var endpoints in new[] { Endpoints(inspect), Endpoints(listed) })
+            {
+                if (match.Groups[2].Value == "disconnect")
+                {
+                    endpoints.Remove(network);
+                    continue;
+                }
+                endpoints[network] = new JsonObject
+                {
+                    ["Aliases"] = new JsonArray([.. aliases.Select(a => (JsonNode?)a)]),
+                    ["DNSNames"] = new JsonArray([name, .. aliases.Select(a => (JsonNode?)a)]),
+                    ["NetworkID"] = Networks.FirstOrDefault(n => (string)n["Name"]! == network)?["Id"]?.DeepClone(),
+                    ["IPAMConfig"] = config?["IPAMConfig"]?.DeepClone(),
+                    ["IPAddress"] = ContainerPorts.Running(inspect) ? "172.21.0.99" : "",
+                };
+            }
+        }
+        return Answer("");
+    }
+
+    private static JsonObject Endpoints(JsonObject container) =>
+        (JsonObject)(((JsonObject)(container["NetworkSettings"] ??= new JsonObject()))["Networks"] ??= new JsonObject());
 
     /// <summary>Awaited before each docker command runs, with its line: a test holds one while something else happens.</summary>
     public Func<string, Task>? BeforeCommand { get; set; }

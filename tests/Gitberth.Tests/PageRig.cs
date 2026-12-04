@@ -185,6 +185,9 @@ internal sealed class PageRig : BunitContext
             config.SnackbarConfiguration.ShowCloseIcon = true;
             config.SnackbarConfiguration.VisibleStateDuration = 4000;
             config.SnackbarConfiguration.PreventDuplicates = false;
+            // Past MudBlazor's 5 at once the rest wait their turn unshown, and Said only hears the shown ones: here every
+            // one shows, so a test that says a lot in a few seconds hears each.
+            config.SnackbarConfiguration.MaxDisplayedSnackbars = 1000;
         });
         services.AddHttpContextAccessor();
         services.AddSingleton<IHostApplicationLifetime>(new Running());
@@ -405,4 +408,13 @@ internal static class PageControls
 {
     /// <summary><see cref="PageRig.PressAsync"/>: a click on what isn't disabled.</summary>
     public static Task PressAsync(this IElement control) => PageRig.PressAsync(control);
+
+    /// <summary>
+    /// A field changed (@onchange), awaiting what the change does: bUnit's own Change() doesn't wait for a handler that
+    /// awaits (Docker, the database), so the next look could come before it's done.
+    /// </summary>
+    public static Task ChangeToAsync(this IElement field, string value) => field.ChangeAsync(new ChangeEventArgs { Value = value });
+
+    /// <summary>Text typed (@oninput), awaiting what the input does (see <see cref="ChangeToAsync"/>).</summary>
+    public static Task TypeAsync(this IElement field, string value) => field.InputAsync(new ChangeEventArgs { Value = value });
 }

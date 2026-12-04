@@ -221,10 +221,10 @@
             Snackbar.Add(answer.Message, answer.Ok ? Severity.Success : Severity.Warning);
             await ReadAsync();
         }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"Couldn't remove them: {ex.Message.TrimEnd('.')}.", Severity.Error);
-        }
+        // No catch: RemoveDeletedAppsImagesAsync answers every failure, Docker's or the database's, as a DiskAnswer (its
+        // catch takes every exception while the call isn't cancelled, and this one never is), and ReadAsync says its own
+        // in the section.
+        // (Coverage, 2026-12-04: the catch that was here could never run.)
         finally
         {
             removing = false;
