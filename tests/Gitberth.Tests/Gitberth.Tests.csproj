@@ -8,6 +8,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Component tests of the pages and components (MIT): each rendered with the services the other tests build (PageRig). -->
+    <PackageReference Include="bunit" Version="2.15.2" />
     <PackageReference Include="coverlet.collector" Version="6.0.4" />
     <!-- An in-memory server for the public pages' pipeline (PublicPagesTests). -->
     <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.*" />

@@ -671,15 +671,9 @@
                 // The name the Apps list gives it, which an app renamed in Gitberth goes by.
                 if (look.Tag is null && TitleOf(m.Container) is { } title) look = look with { Name = title };
                 <div class="gb-np-mrow @(m.Running ? null : "gb-np-row--down")" role="row" @key="m.Container">
+                    @* Every member has a page: NetworkService links each to its own, or to its app's. *@
                     <span class="gb-np-m-who" role="cell">
-                        @if (m.Link is not null)
-                        {
-                            <a class="gb-np-who" href="@m.Link" data-tip-text="@($"Open {look.Name}")">@MemberWho(m, look)</a>
-                        }
-                        else
-                        {
-                            <span class="gb-np-who">@MemberWho(m, look)</span>
-                        }
+                        <a class="gb-np-who" href="@m.Link" data-tip-text="@($"Open {look.Name}")">@MemberWho(m, look)</a>
                     </span>
                     @if (names)
                     {

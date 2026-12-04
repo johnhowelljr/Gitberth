@@ -1,0 +1,408 @@
+using AngleSharp.Dom;
+using Bunit;
+using Bunit.TestDoubles;
+using Gitberth.Agents;
+using Gitberth.Apps;
+using Gitberth.Credentials;
+using Gitberth.Data;
+using Gitberth.Deploy;
+using Gitberth.Detection;
+using Gitberth.Disk;
+using Gitberth.Docker;
+using Gitberth.Domains;
+using Gitberth.Git;
+using Gitberth.Health;
+using Gitberth.Images;
+using Gitberth.Keeper;
+using Gitberth.Network;
+using Gitberth.Notifications;
+using Gitberth.Security;
+using Gitberth.Services;
+using Gitberth.Sources;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
+using MudBlazor;
+using MudBlazor.Services;
+
+namespace Gitberth.Tests;
+
+/// <summary>
+/// A page or component of Gitberth's, rendered by bUnit as the app shows it: MudBlazor's services, and its popover, dialog
+/// and snackbar providers as MainLayout has them (so a page's dialogs and menus open, in <see cref="Layer"/>); JS interop
+/// in loose mode (every call answers its default, and is kept in <c>JSInterop.Invocations</c>); and every service
+/// Program.cs registers. Those are <see cref="AppsRig"/>'s where it has one (CT 101's containers from the fixtures,
+/// answered alike by the Engine API and the docker CLI, and a SQLite database with orb and kanban), the rest built from
+/// them as the app builds them, with the host's /proc files from the fixtures and the network as <see cref="Http"/>
+/// answers it (404 unless a test says otherwise). Nothing leaves the process and nothing runs in the background: no
+/// hosted service is started.
+/// </summary>
+/// <remarks>
+/// A test changes what the services see through the rig (<c>Rig.Engine</c>, <c>Rig.Settings</c>, <see cref="Http"/>,
+/// <see cref="Scanner"/>), or registers its own service in <c>Services</c> before the first render. Child components a
+/// test isn't about can be stubbed: <c>ComponentFactories.AddStub&lt;GitLabSection&gt;()</c>.
+/// </remarks>
+internal sealed class PageRig : BunitContext
+{
+    private readonly List<(Severity Severity, string Text)> _said = [];
+    private readonly HashSet<Snackbar> _seen = [];
+
+    public PageRig()
+    {
+        Http = new FakeHttp();
+        Rig = new AppsRig(Http);
+        // The host's network, read as on CT 101: its /proc files from the fixtures (no helper container is run).
+        Scanner = new HostScanner(Rig.Cli, Rig.Options, NullLogger<HostScanner>.Instance)
+        {
+            InContainer = false, OnLinux = true, ReadFile = path => Proc.GetValueOrDefault(path),
+        };
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        AddServices(Services);
+    }
+
+    /// <summary>CT 101's containers and the database every service here uses.</summary>
+    public AppsRig Rig { get; }
+
+    /// <summary>The network: GitHub's, Cloudflare's and the registries' answers, and every request made.</summary>
+    public FakeHttp Http { get; }
+
+    /// <summary>The host's network as the pages read it (CT 101's /proc files).</summary>
+    public HostScanner Scanner { get; }
+
+    /// <summary>The host's /proc files the scanner reads, by path (CT 101's from the fixtures); a test may change them.</summary>
+    public Dictionary<string, string> Proc { get; } = DockerFixtures.ProcFiles();
+
+    /// <summary>The audit log, in memory: what the page recorded.</summary>
+    public Gitberth.Audit.AuditLog Audit { get; } = new();
+
+    /// <summary>MudBlazor's snackbars. Asking for it (or for any service) builds the services: register a test's own first.</summary>
+    public ISnackbar Snackbar
+    {
+        get
+        {
+            if (_snackbar is null)
+            {
+                _snackbar = Services.GetRequiredService<ISnackbar>();
+                _snackbar.OnSnackbarsUpdated += Heard;
+            }
+            return _snackbar;
+        }
+    }
+
+    private ISnackbar? _snackbar;
+
+    /// <summary>Every snackbar the page showed since it was shown, in order (they go after a few seconds; these stay).</summary>
+    public IReadOnlyList<(Severity Severity, string Text)> Said
+    {
+        get
+        {
+            lock (_said) return [.. _said];
+        }
+    }
+
+    /// <summary>The texts of <see cref="Said"/>.</summary>
+    public IReadOnlyList<string> Snacks => Said.Select(s => s.Text).ToList();
+
+    /// <summary>MudBlazor's providers, as MainLayout has them: the dialogs, menus and snackbars a page opens show here.</summary>
+    public IRenderedComponent<IComponent> Layer => _layer ??= Render(Providers);
+
+    private IRenderedComponent<IComponent>? _layer;
+
+    public BunitNavigationManager Nav => Services.GetRequiredService<BunitNavigationManager>();
+
+    /// <summary>The component, rendered beside MudBlazor's providers (<see cref="Layer"/>), with the parameters given.</summary>
+    public IRenderedComponent<T> Show<T>(Action<ComponentParameterCollectionBuilder<T>>? parameters = null) where T : IComponent
+    {
+        _ = Snackbar;
+        _ = Layer;
+        return Render<T>(parameters ?? (_ => { }));
+    }
+
+    /// <summary>
+    /// What an element says, as someone reads it: each piece of text on its own, one space between pieces (so "Host
+    /// ports" and "70" in two spans read "Host ports 70"), none before a comma or a full stop, and nothing marked
+    /// aria-hidden (decoration such as an app's logo, whose monogram depends on what else the app's image is known as).
+    /// </summary>
+    public static string Text(IElement element) => System.Text.RegularExpressions.Regex.Replace(
+        string.Join(' ', element.GetDescendants().OfType<IText>().Where(t => !Hidden(t, element))
+            .Select(t => string.Join(' ', t.Data.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))).Where(t => t.Length > 0)),
+        @" (?=[,.:;)])", "");
+
+    // Inside something aria-hidden, below the element asked about.
+    private static bool Hidden(INode node, IElement within)
+    {
+        for (var e = node.ParentElement; e is not null && e != within; e = e.ParentElement)
+            if (e.GetAttribute("aria-hidden") == "true") return true;
+        return false;
+    }
+
+    /// <summary>The button whose own text is <paramref name="text"/> (its icon and tip aside), in the page or a dialog.</summary>
+    public static IElement Button<T>(IRenderedComponent<T> where, string text) where T : IComponent => Pick(where.FindAll("button"), text);
+
+    /// <summary>The button whose own text is <paramref name="text"/>, within part of a page (a section, a row).</summary>
+    public static IElement Button(IElement within, string text) => Pick(within.QuerySelectorAll("button"), text);
+
+    private static IElement Pick(IEnumerable<IElement> buttons, string text)
+    {
+        var all = buttons.ToList();
+        return all.FirstOrDefault(b => b.TextContent.Trim() == text)
+            ?? throw new InvalidOperationException($"No button says \"{text}\". Buttons: {string.Join(", ", all.Select(b => $"\"{b.TextContent.Trim()}\""))}");
+    }
+
+    private static void Providers(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder b)
+    {
+        b.OpenComponent<MudPopoverProvider>(0);
+        b.CloseComponent();
+        b.OpenComponent<MudDialogProvider>(1);
+        b.AddAttribute(2, nameof(MudDialogProvider.MaxWidth), MaxWidth.Small);
+        b.AddAttribute(3, nameof(MudDialogProvider.FullWidth), true);
+        b.AddAttribute(4, nameof(MudDialogProvider.CloseOnEscapeKey), true);
+        b.CloseComponent();
+        b.OpenComponent<MudSnackbarProvider>(5);
+        b.CloseComponent();
+    }
+
+    private void Heard()
+    {
+        lock (_said)
+            foreach (var shown in _snackbar!.ShownSnackbars)
+                if (_seen.Add(shown))
+                    _said.Add((shown.Severity, shown.Message ?? ""));
+    }
+
+    /// <summary>The services Program.cs registers, on the rig's: the same types, built the same way.</summary>
+    private void AddServices(BunitServiceProvider services)
+    {
+        var rig = Rig;
+        services.AddLogging();
+        services.AddMudServices(config =>
+        {
+            config.SnackbarConfiguration.PositionClass = Defaults.Classes.Position.BottomRight;
+            config.SnackbarConfiguration.ShowCloseIcon = true;
+            config.SnackbarConfiguration.VisibleStateDuration = 4000;
+            config.SnackbarConfiguration.PreventDuplicates = false;
+        });
+        services.AddHttpContextAccessor();
+        services.AddSingleton<IHostApplicationLifetime>(new Running());
+        services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
+        services.AddSingleton<IHttpClientFactory>(Http);
+
+        // The rig's own.
+        services.AddSingleton(rig.Options);
+        services.AddSingleton(rig.Db);
+        services.AddSingleton(rig.Protector);
+        services.AddSingleton(rig.Settings);
+        services.AddSingleton(rig.Api);
+        services.AddSingleton(rig.Cli);
+        services.AddSingleton(rig.Domains);
+        services.AddSingleton(rig.Health);
+        services.AddSingleton(rig.Titles);
+        services.AddSingleton(rig.Restarts);
+        services.AddSingleton(rig.ContainerLocks);
+        services.AddSingleton(rig.AppLocks);
+        services.AddSingleton(rig.Network);
+        services.AddSingleton(rig.Apps);
+        services.AddSingleton(rig.Book);
+        services.AddSingleton(rig.Store);
+        services.AddSingleton(rig.Events);
+        services.AddSingleton(rig.Stats);
+        services.AddSingleton<IChangeJournal>(rig.Journal);
+        services.AddSingleton(rig.Activity);
+        services.AddSingleton(rig.Catalog);
+        services.AddSingleton(rig.Databases);
+        services.AddSingleton(rig.Pipeline);
+        services.AddSingleton(rig.Hub);
+        services.AddSingleton(rig.RepoVariables);
+        services.AddSingleton(rig.Queue);
+        services.AddSingleton(rig.Actions);
+        services.AddSingleton(rig.Containers);
+        services.AddSingleton(rig.PreviewGate);
+        services.AddSingleton(Scanner);
+        services.AddSingleton(Audit);
+        services.AddSingleton(Gitberth.Help.HelpDocs.Bundled);
+        services.AddSingleton(Gitberth.Help.TipCatalog.Bundled);
+        services.AddSingleton(Gitberth.Templates.TemplateCatalog.Bundled);
+
+        // The rest, as Program.cs has them.
+        services.AddSingleton<Gitberth.Audit.AuditSettings>();
+        services.AddSingleton<Gitberth.Audit.ExpectedChanges>();
+        services.AddSingleton<LoginThrottle>();
+        services.AddSingleton<AdminAuthService>();
+        services.AddSingleton<GitHubApi>();
+        services.AddSingleton<CloudflareApi>();
+        services.AddSingleton<TunnelLocator>();
+        services.AddSingleton<EdgeService>();
+        services.AddSingleton<GitClient>();
+        services.AddSingleton<SelfContainer>();
+        services.AddSingleton<Gitberth.Compose.ComposeRunner>();
+        services.AddSingleton<Gitberth.Compose.ComposeApps>();
+        services.AddSingleton<ProjectAnalyzer>();
+        services.AddSingleton<Gitberth.Railpack.RailpackPlanner>();
+        services.AddSingleton<Gitberth.Railpack.IRailpackPlanner>(sp => sp.GetRequiredService<Gitberth.Railpack.RailpackPlanner>());
+        services.AddSingleton<Gitberth.Railpack.RailpackBuildKit>();
+        services.AddSingleton<Gitberth.Railpack.IRailpackBuildKit>(sp => sp.GetRequiredService<Gitberth.Railpack.RailpackBuildKit>());
+        services.AddSingleton<GitHubWrites>();
+        services.AddSingleton<GitHubIntegrationState>();
+        services.AddSingleton<GitLabApi>();
+        services.AddSingleton<GitLabIntegrationState>();
+        services.AddSingleton<GitLabSettings>();
+        services.AddSingleton<GitHostStore>();
+        services.AddSingleton<GitHostStates>();
+        services.AddSingleton<GiteaApi>();
+        services.AddSingleton<BitbucketApi>();
+        services.AddSingleton<GitHostSettings>();
+        services.AddSingleton<GitHostWebhookEndpoint>();
+        services.AddSingleton<GitHubReporter>();
+        services.AddSingleton<NotificationSettings>();
+        services.AddSingleton<IMailer, SmtpMailer>();
+        services.AddSingleton<NotificationSender>();
+        services.AddSingleton<Notifier>();
+        services.AddSingleton<DeployNotifier>();
+        services.AddSingleton<IDeployReporter>(sp => new DeployReporters(
+            [sp.GetRequiredService<GitHubReporter>(), sp.GetRequiredService<DeployNotifier>()], NullLogger<DeployReporters>.Instance));
+        services.AddSingleton<ContainerAlerts>();
+        services.AddSingleton<WebhookThrottle>();
+        services.AddSingleton<GitHubWebhookEndpoint>();
+        services.AddSingleton<GitLabWebhookEndpoint>();
+        services.AddSingleton<WebhookKeeper>();
+        services.AddSingleton<BuildCache>();
+        services.AddSingleton<WatchState>();
+        services.AddSingleton<HostPortMap>();
+        services.AddSingleton(sp => new Lazy<HostPortMap>(sp.GetRequiredService<HostPortMap>));
+        services.AddSingleton(sp => new Lazy<AppActions>(sp.GetRequiredService<AppActions>));
+        services.AddSingleton<IContainerEngine, DockerEngine>();
+        services.AddSingleton<HostHelpers>();
+        services.AddSingleton<IHostPortProbe>(sp => sp.GetRequiredService<HostHelpers>());
+        services.AddSingleton<ILanCheck>(sp => sp.GetRequiredService<HostHelpers>());
+        services.AddSingleton<IHostPortChecks, HostPortChecks>();
+        services.AddSingleton<INameCheck, NameCheck>();
+        services.AddSingleton<IContainerUsers>(sp => sp.GetRequiredService<ContainerService>());
+        services.AddSingleton<PortChanger>();
+        services.AddSingleton(sp => new Lazy<PortChanger>(sp.GetRequiredService<PortChanger>));
+        services.AddSingleton<ContainerUpdater>();
+        services.AddSingleton<IHealthProbe, HealthProbe>();
+        services.AddSingleton<AppSettingsService>();
+        services.AddSingleton(_ => new Gitberth.Backup.RestoreGate(rig.Options));
+        services.AddSingleton<Gitberth.Backup.IBackupEngine>(sp => sp.GetRequiredService<DockerApi>());
+        services.AddSingleton<Gitberth.Backup.BackupService>();
+        services.AddSingleton<Gitberth.Backup.IBackupService>(sp => sp.GetRequiredService<Gitberth.Backup.BackupService>());
+        services.AddSingleton<Gitberth.Backup.RestoreService>();
+        services.AddSingleton<Gitberth.Backup.IRestoreService>(sp => sp.GetRequiredService<Gitberth.Backup.RestoreService>());
+        services.AddSingleton<Gitberth.Backup.AutoDestinations>();
+        services.AddSingleton<Gitberth.Backup.AutoBackups>();
+        services.AddSingleton<RegistryService>();
+        services.AddSingleton<ImageService>();
+        services.AddSingleton<UpdateService>();
+        services.AddSingleton<IHookUpdates>(sp => sp.GetRequiredService<UpdateService>());
+        services.AddSingleton<UpdateGitberth>();
+        services.AddSingleton<AppCreator>();
+        services.AddSingleton<UploadStore>();
+        services.AddSingleton<UploadApps>();
+        services.AddSingleton(sp => new Lazy<AppCatalog>(sp.GetRequiredService<AppCatalog>));
+        services.AddSingleton(sp => new OneOffRunner(sp.GetRequiredService<DockerCli>(), rig.Options, NullLogger<OneOffRunner>.Instance, sp.GetRequiredService<DockerApi>()));
+        services.AddSingleton<ReleaseCommands>();
+        services.AddSingleton(sp => new Lazy<ReleaseCommands>(sp.GetRequiredService<ReleaseCommands>));
+        services.AddSingleton<CommandJobs>();
+        services.AddSingleton(_ => new Gitberth.Workbench.WorkbenchTickets());
+        services.AddSingleton<Gitberth.Workbench.TerminalSessions>();
+        services.AddSingleton<Gitberth.Workbench.AppFiles>();
+        services.AddSingleton<Gitberth.Workbench.ConfigFiles>();
+        services.AddSingleton<Gitberth.Logs.LogStore>();
+        services.AddSingleton<Gitberth.Logs.LogSettings>();
+        services.AddSingleton<Gitberth.Logs.LogShipper>();
+        services.AddSingleton<Gitberth.Logs.LogCollector>();
+        services.AddSingleton<Gitberth.SharedVariables.SharedStore>();
+        services.AddSingleton<Gitberth.SharedVariables.SharedVariableService>();
+        services.AddSingleton<DeployHooks>();
+        services.AddSingleton<DeployHookEndpoint>();
+        services.AddSingleton(sp => new Lazy<ContainerService>(sp.GetRequiredService<ContainerService>));
+        services.AddSingleton(sp => new Lazy<AppSettingsService>(sp.GetRequiredService<AppSettingsService>));
+        services.AddSingleton(sp => new Lazy<UpdateService>(sp.GetRequiredService<UpdateService>));
+        services.AddSingleton<NetworkKeeper>();
+        services.AddSingleton<ContainerPortNotes>();
+        services.AddSingleton<LanAddresses>();
+        services.AddSingleton<CronScheduler>();
+        services.AddSingleton<RestartScheduler>();
+        services.AddSingleton<GitHubPulls>();
+        services.AddSingleton<Gitberth.Previews.PreviewService>();
+        services.AddSingleton(sp => new Lazy<ImageService>(sp.GetRequiredService<ImageService>));
+        services.AddSingleton(sp => new Lazy<AppCreator>(sp.GetRequiredService<AppCreator>));
+        services.AddSingleton<Gitberth.Databases.DatabaseServers>();
+        services.AddSingleton(sp => new Lazy<Gitberth.Databases.DatabaseService>(sp.GetRequiredService<Gitberth.Databases.DatabaseService>));
+        services.AddSingleton<Gitberth.Templates.TemplateInstaller>();
+        services.AddSingleton<Gitberth.Templates.TemplateBuiltIns>();
+        services.AddSingleton<DownStates>();
+        services.AddSingleton<DownWatcher>();
+        services.AddSingleton<Gitberth.Uptime.UptimeCertificates>();
+        services.AddSingleton<Gitberth.Uptime.UptimeChecker>();
+        services.AddSingleton<Gitberth.Uptime.UptimeStore>();
+        services.AddSingleton<Gitberth.Uptime.UptimeMonitor>();
+        services.AddSingleton<Gitberth.Uptime.UptimeSettings>();
+        services.AddSingleton<Gitberth.Public.StatusPage>();
+        services.AddSingleton<Gitberth.Public.PublicPages>();
+        services.AddSingleton<StartupTasks>();
+        // AddGitberthAgents' services, without its sign-in schemes and the MCP server (no endpoint is served here).
+        services.AddSingleton<ApiTokens>();
+        services.AddSingleton<ApiTokenThrottle>();
+        services.AddSingleton<ToolDenials>();
+        services.AddSingleton<AgentContext>();
+        foreach (var type in ToolCatalog.Types) services.AddSingleton(type);
+        services.AddSingleton<AttentionBoard>();
+        services.AddSingleton<HealthRules>();
+        services.AddSingleton<ResourceAlerts>();
+        // AddAppKeeper, AddDiskCare and AddCredentialWatch's services, without their hosted services.
+        services.AddSingleton<KeeperSettings>();
+        services.AddSingleton<AppKeeper>();
+        services.AddSingleton<UnhealthyRestarts>();
+        services.AddSingleton<DiskSettings>();
+        services.AddSingleton<DiskCleanup>();
+        services.AddSingleton<CredentialSignals>();
+        services.AddSingleton<CredentialWatch>();
+    }
+
+    private bool _disposed;
+
+    protected override async ValueTask DisposeAsyncCore()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        if (_snackbar is not null) _snackbar.OnSnackbarsUpdated -= Heard;
+        await base.DisposeAsyncCore();
+        Rig.Dispose();
+    }
+
+    // Some services only dispose asynchronously (AppFiles): a plain `using` disposes them as `await using` does.
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) DisposeAsyncCore().AsTask().GetAwaiter().GetResult();
+        base.Dispose(disposing);
+    }
+
+    /// <summary>
+    /// Clicks it as someone would: a disabled control can't be clicked (bUnit would dispatch the click all the same).
+    /// Awaits what the click does; one that opens a dialog finishes only once the dialog is answered.
+    /// </summary>
+    public static Task PressAsync(IElement control) => control.HasAttribute("disabled")
+        ? throw new InvalidOperationException($"\"{control.TextContent.Trim()}\" is disabled: nobody can click it.")
+        : control.ClickAsync(new MouseEventArgs());
+
+    /// <summary>Gitberth running: nothing stops it while a test does.</summary>
+    private sealed class Running : IHostApplicationLifetime
+    {
+        public CancellationToken ApplicationStarted => CancellationToken.None;
+        public CancellationToken ApplicationStopping => CancellationToken.None;
+        public CancellationToken ApplicationStopped => CancellationToken.None;
+        public void StopApplication() { }
+    }
+}
+
+/// <summary>The page tests' way to use a control as someone would.</summary>
+internal static class PageControls
+{
+    /// <summary><see cref="PageRig.PressAsync"/>: a click on what isn't disabled.</summary>
+    public static Task PressAsync(this IElement control) => PageRig.PressAsync(control);
+}
