@@ -346,7 +346,7 @@
     private RepoRef? Typed => remote is not null && repo is not null ? repo
         : !string.IsNullOrWhiteSpace(url) && RepoUrls.TryParse(url, gitLabInstance, gitHosts, out var typed, out _) ? typed : null;
 
-    private bool TypedGitLab => Typed is GitLabRepoRef;
+    // (Coverage, 2026-12-04: an unused TypedGitLab property was here; nothing read it.)
 
     private string HostIcon => Typed is { } r ? GitberthIcons.OfHost(r.Host, r is GiteaRepoRef g ? GitHostWords.Name(GitHost.Gitea, g.Instance) : null) : Icons.Custom.Brands.GitHub;
 

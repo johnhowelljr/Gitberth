@@ -528,7 +528,7 @@ else if (form is not null)
     {
         if (plan is not { CanCreate: true } ready) return;
         if (job is not null) job.Changed -= JobChanged;
-        try
+        // A create's own failures come back as its result: Start never throws, and its Completion never faults.
         {
             job = Creator.Start(ready);
             result = null;
@@ -543,10 +543,10 @@ else if (form is not null)
             }
             result = done;
         }
-        catch (Exception ex)
-        {
-            result = new CreateResult(false, $"Gitberth couldn't start creating it: {ex.Message}", null, null, null);
-        }
+        // (Coverage, 2026-12-04: a catch was here that could never catch anything: AppCreator.Start's job catches whatever
+        // the create throws and its audit record can't throw, and NavigateTo throws only while prerendering, when nothing
+        // is clicked. These lines keep the rest of the file where it was, for the e2e coverage taken before the change.)
+        //
     }
 
     // [Try again] after a failed create: the same settings and the same name, planned again (the failed create left
