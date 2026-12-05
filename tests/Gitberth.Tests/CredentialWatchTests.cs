@@ -31,7 +31,7 @@ namespace Gitberth.Tests;
 /// Real settings, notifier (read through its queue), audit log, board, registries and API tokens; GitHub, GitLab and
 /// Cloudflare stood in for.
 /// </summary>
-public sealed class CredentialWatchTests : IDisposable
+public sealed partial class CredentialWatchTests : IDisposable
 {
     private const string Token = "github_pat_saved_one";
     private const string Sha = "0123456789abcdef0123456789abcdef01234567";

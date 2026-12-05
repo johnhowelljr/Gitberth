@@ -233,3 +233,19 @@ public sealed record Snippet(IReadOnlyList<(string Text, bool Marked)> Parts)
         return new Snippet(parts);
     }
 }
+
+/// <summary>What's wrong with the docs and the tips, at start.</summary>
+public static class HelpProblems
+{
+    /// <summary>
+    /// The docs and the tips are part of the build: what's wrong with them stops a developer's Gitberth at once (the unit
+    /// tests hold them to the same), and a release says it in the log and shows what it can.
+    /// </summary>
+    public static void Report(IReadOnlyList<string> problems, bool development, ILogger logger)
+    {
+        if (problems.Count > 0 && development)
+            throw new InvalidOperationException("The help or the tips have problems:\n" + string.Join("\n", problems));
+        foreach (var problem in problems)
+            logger.LogWarning("Help: {Problem}", problem);
+    }
+}

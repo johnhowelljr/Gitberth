@@ -11,7 +11,7 @@ namespace Gitberth.Tests;
 /// each way it ends comes back: a plan, a retry of what may pass, a failure in Railpack's words, a timeout, a cancel. The
 /// docker CLI is a stand-in that writes Railpack's own files (Fixtures/Railpack) where the helper's /out is mounted.
 /// </summary>
-public sealed class RailpackPlannerTests : IDisposable
+public sealed partial class RailpackPlannerTests : IDisposable
 {
     private const string HostData = "/var/lib/docker/volumes/gitberth-data/_data";
     private const string Own = "0c1a38670237";

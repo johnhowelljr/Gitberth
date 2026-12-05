@@ -145,6 +145,19 @@ public sealed class AdminAuthService(SettingsService settings, GitberthOptions o
         context.RejectPrincipal();
         await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
     }
+
+    /// <summary>
+    /// /account/renew: the browser that just changed the password swaps its sign-in for one under the new password, with
+    /// the renewal it was given (<see cref="RedeemRenewal"/>), and goes back to Settings › Password. A used, late or
+    /// unknown renewal leads back to the sign-in page.
+    /// </summary>
+    public static async Task<IResult> RenewAsync(HttpContext context, AdminAuthService auth, Audit.AuditLog audit, string? renewal)
+    {
+        if (auth.RedeemRenewal(renewal) is not { } user) return Results.Redirect("/login");
+        await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, user, new AuthenticationProperties { IsPersistent = true });
+        Audit.AuditEndpoints.Renewed(audit, user.Identity?.Name ?? UserName, context);
+        return Results.Redirect("/settings?password=changed#password");
+    }
 }
 
 /// <param name="Error">Why the password wasn't changed; null when it was.</param>

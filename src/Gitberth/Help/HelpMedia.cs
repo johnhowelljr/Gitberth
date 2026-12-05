@@ -32,7 +32,7 @@ public sealed record HelpMedia(string Path, byte[] Bytes, string ContentType, in
     /// </summary>
     internal static (int? Width, int? Height) SizeOf(string type, byte[] b)
     {
-        try
+        // Each case reads only within the length it checks for first, so none can read past the file's end.
         {
             switch (type)
             {
@@ -46,7 +46,7 @@ public sealed record HelpMedia(string Path, byte[] Bytes, string ContentType, in
                     return Svg(Encoding.UTF8.GetString(b));
             }
         }
-        catch (ArgumentOutOfRangeException) { }
+        // A file too short for its type, or of another type, says no size.
         return (null, null);
     }
 

@@ -218,14 +218,14 @@ public sealed class GitHostStore(SettingsService settings)
     public async Task<GitHostRecord?> PlainAsync(string hostName, CancellationToken ct = default) =>
         (await ListAsync(ct)).FirstOrDefault(h => h.Kind == GitHostKind.Plain && string.Equals(h.Address, hostName, StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>The host a repo is on, when it's in Settings › Git hosts.</summary>
-    public async Task<GitHostRecord?> ForRepoAsync(RepoRef repo, CancellationToken ct = default) => repo switch
-    {
-        GiteaRepoRef gitea => await GiteaAsync(gitea.Instance, ct),
-        BitbucketRepoRef => await BitbucketAsync(ct),
-        PlainGitRepoRef plain => await PlainAsync(plain.Server, ct),
-        _ => null,
-    };
+    // The host a repo is on is found by its kind where it's needed: GiteaAsync by the instance's address, BitbucketAsync,
+    // PlainAsync by the server's host name.
+    //
+    //
+    //
+    //
+    //
+    //
 
     public Task<string?> SecretAsync(string id, CancellationToken ct = default) => settings.GetSecretAsync(SecretKey(id), ct);
 

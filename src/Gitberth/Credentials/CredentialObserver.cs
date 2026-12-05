@@ -24,8 +24,8 @@ public sealed class CredentialObserver(string kind, CredentialSignals signals) :
         return response;
     }
 
-    // The token the request carries: GitHub's as Authorization (Bearer), GitLab's as PRIVATE-TOKEN. A request without one
-    // (a public repo's read) says nothing about any token.
+    // The token the request carries: GitHub's as Authorization (Bearer), GitLab's as PRIVATE-TOKEN; none says nothing.
+    [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage(Justification = "Its catch never runs (the typed Authorization getter gives null for a value it can't parse; TryGetValues and the hash don't throw): it stays so the watch can never break the call it watches.")]
     private static string? HashOf(HttpRequestMessage request)
     {
         try

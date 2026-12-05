@@ -70,8 +70,8 @@ public static class RailpackProviders
     /// </summary>
     public static string Summary(RailpackInfo info) => Title(info.Provider) + Framework(info.Metadata) + WithRailpack;
 
-    /// <summary>The provider's marker files that are in <paramref name="folder"/> (start.sh, mix.exs…), in the order Railpack checks them.</summary>
-    public static IReadOnlyList<string> Markers(string? provider, string folder)
+    /// <summary>The provider's marker files that are in <paramref name="folder"/> (start.sh, mix.exs…), in the order Railpack checks them; <paramref name="list"/> stands in for listing the folder in tests.</summary>
+    public static IReadOnlyList<string> Markers(string? provider, string folder, Func<string, string, IEnumerable<string>>? list = null)
     {
         if (Find(Normalize(provider)) is not { } known || !Directory.Exists(folder)) return [];
         var found = new List<string>();
@@ -81,7 +81,7 @@ public static class RailpackProviders
             {
                 try
                 {
-                    found.AddRange(Directory.EnumerateFiles(folder, marker, SearchOption.TopDirectoryOnly)
+                    found.AddRange((list ?? ((f, m) => Directory.EnumerateFiles(f, m, SearchOption.TopDirectoryOnly)))(folder, marker)
                         .Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal));
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
