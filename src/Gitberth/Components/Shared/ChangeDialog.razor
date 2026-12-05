@@ -422,6 +422,8 @@
         finally
         {
             starting = false;
+            // What it's doing, or how it went, in the heading too.
+            MudDialog.StateHasChanged();
         }
     }
 
@@ -443,14 +445,22 @@
         await InvokeAsync(() =>
         {
             result = done;
-            StateHasChanged();
+            Redraw();
         });
     }
 
     // Raised on the change's own thread as each step starts and ends.
     private void Changed()
     {
-        if (!disposed) _ = InvokeAsync(StateHasChanged);
+        if (!disposed) _ = InvokeAsync(Redraw);
+    }
+
+    // The heading (its title, and the step line under it) is drawn by MudBlazor's dialog, not here: drawn again with it,
+    // or it keeps the words it had when the dialog opened.
+    private void Redraw()
+    {
+        StateHasChanged();
+        MudDialog.StateHasChanged();
     }
 
     // [Start the original] after a failed rollback: the new container goes, and the original comes back as it was.

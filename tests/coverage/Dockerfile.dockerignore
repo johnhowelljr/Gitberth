@@ -1,0 +1,15 @@
+# tests/coverage/Dockerfile's own ignore file (it replaces the repo's .dockerignore for that build): the same, but this
+# folder goes in.
+.git
+.vs
+.vscode
+.idea
+.env
+**/bin
+**/obj
+**/App_Data
+**/*.db
+**/*.db-shm
+**/*.db-wal
+tests/*
+!tests/coverage

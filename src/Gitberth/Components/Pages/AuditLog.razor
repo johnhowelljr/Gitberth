@@ -131,9 +131,9 @@
     </div>
 </div>
 
-@if (fresh > 0)
+@if (Fresh > 0)
 {
-    <button type="button" class="audit-fresh" @onclick="LoadAsync"><SvgIcon Icon="@Icons.Material.Outlined.ArrowUpward" />@AuditLook.Count(fresh, "new entry", "new entries"): show</button>
+    <button type="button" class="audit-fresh" @onclick="LoadAsync"><SvgIcon Icon="@Icons.Material.Outlined.ArrowUpward" />@AuditLook.Count(Fresh, "new entry", "new entries"): show</button>
 }
 
 @if (entries.Count == 0 && loading)
@@ -370,7 +370,10 @@ else
     private List<AuditRecord> entries = [];
     private bool more, loading = true, verifying;
     private long? total;
-    private int fresh;
+    // The entries recorded since the list was read, by id, and the newest entry it shows: one up to that one is in the
+    // list (or its filters leave it out), so it isn't new.
+    private readonly HashSet<long> fresh = [];
+    private long newestShown;
     private AuditSummary? summary;
     private AuditVerification? verification;
     private AuditRecord? selected;
@@ -422,8 +425,17 @@ else
     // A new entry while the page is open: counted, and shown when asked (the list doesn't jump under the reader).
     private void OnRecorded(AuditRecord record)
     {
-        Interlocked.Increment(ref fresh);
+        lock (fresh)
+            if (record.Id > newestShown) fresh.Add(record.Id);
         _ = InvokeAsync(StateHasChanged);
+    }
+
+    private int Fresh
+    {
+        get
+        {
+            lock (fresh) return fresh.Count;
+        }
     }
 
     protected override async Task OnParametersSetAsync()
@@ -451,12 +463,18 @@ else
     private async Task LoadAsync()
     {
         loading = true;
-        fresh = 0;
+        lock (fresh) fresh.Clear();
         try
         {
             var query = filter.ToQuery(DateTime.UtcNow, PageSize);
             var page = await Log.QueryAsync(query);
             entries = page.Entries.ToList();
+            // One stored while it was read (the query waits for the writer) is in the list already: not new as well.
+            lock (fresh)
+            {
+                newestShown = Math.Max(newestShown, entries.Count > 0 ? entries.Max(e => e.Id) : 0);
+                fresh.RemoveWhere(id => id <= newestShown);
+            }
             more = page.More;
             total = await Log.CountAsync(query);
             summary = await Log.SummaryAsync();

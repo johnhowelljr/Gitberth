@@ -67,8 +67,8 @@ public static partial class ComposeParser
     {
         try
         {
-            var stream = new YamlStream();
-            stream.Load(new StringReader(yaml ?? ""));
+            // Within limits: a file nested too deep, or an anchor that leads back to itself, is refused as YAML that can't be read.
+            var stream = Compose.ComposeYaml.Load(yaml ?? "");
             if (stream.Documents.Count == 0 || stream.Documents[0].RootNode is YamlScalarNode { Value: null or "" })
             {
                 issues.Add(DockerRunParser.Error("The paste is empty: paste a Compose service (its YAML).", null));

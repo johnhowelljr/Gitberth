@@ -62,8 +62,8 @@ public static class ComposeFiles
         YamlMappingNode root;
         try
         {
-            var stream = new YamlStream();
-            stream.Load(new StringReader(yaml ?? ""));
+            // Within limits: a file nested too deep, or an anchor that leads back to itself, is refused as YAML that can't be read.
+            var stream = ComposeYaml.Load(yaml ?? "");
             if (stream.Documents.Count == 0 || stream.Documents[0].RootNode is not YamlMappingNode mapping)
                 return new ComposeFileInfo([], [], "That isn't a Compose file: it should start with services:.");
             root = mapping;

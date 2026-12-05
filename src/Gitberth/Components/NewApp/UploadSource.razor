@@ -94,13 +94,14 @@
         </div>
     </section>
 
-    @if (detection is not null && composeInfo is { Error: null, Services.Count: > 0 } compose)
+    @* A file that can't be read keeps the card while there's another to pick, or Compose is chosen: its picker is here, and its problems say why. *@
+    @if (detection is not null && composeInfo is { } compose && (compose is { Error: null, Services.Count: > 0 } || useCompose || composeFiles.Count > 1))
     {
         <section class="gb-card gb-sec" aria-labelledby="gb-upl-compose-title">
             <div class="gb-sec-head">
                 <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.AccountTree" /></span>
                 <div style="min-width:0">
-                    <div class="gb-h3"><span id="gb-upl-compose-title">It has a @composeFile with @Count(compose.Services.Count, "service")</span><Tip Key="upload.compose" /></div>
+                    <div class="gb-h3"><span id="gb-upl-compose-title">It has a @(composeFile + (compose.Services.Count > 0 ? " with " + Count(compose.Services.Count, "service") : ""))</span><Tip Key="upload.compose" /></div>
                     <p>Deploy it with Compose, as one app with all its services, or build one container from the folder.</p>
                 </div>
             </div>
@@ -109,7 +110,7 @@
                     <button type="button" class="gb-choice @(useCompose ? "on" : null)" role="radio" aria-checked="@(useCompose ? "true" : "false")" disabled="@Busy" data-tip="newapp.git.with-compose" @onclick="() => UseComposeAsync(true)">
                         <span class="gb-radio @(useCompose ? "on" : null)"></span>
                         <span style="min-width:0"><span class="gb-choice-title" style="display:block">With Compose</span>
-                            <span class="gb-choice-sub">@string.Join(", ", compose.Services.Select(s => s.Name)): one app, deployed with docker compose</span></span>
+                            <span class="gb-choice-sub">@(compose.Services.Count > 0 ? string.Join(", ", compose.Services.Select(s => s.Name)) + ": one" : "One") app, deployed with docker compose</span></span>
                     </button>
                     <button type="button" class="gb-choice @(useCompose ? null : "on")" role="radio" aria-checked="@(useCompose ? "false" : "true")" disabled="@Busy" data-tip="newapp.git.one-container" @onclick="() => UseComposeAsync(false)">
                         <span class="gb-radio @(useCompose ? null : "on")"></span>
@@ -131,9 +132,12 @@
                                 </select>
                             </Field>
                         }
-                        <Field Label="Web service" Tip="newapp.web-service" Help="Its container is the app's: its domains, LAN port, health URL and logs. The others stay inside the app.">
-                            <Seg T="string" Options="@(compose.Services.Select(s => new SegOption<string>(s.Name, s.Name)).ToList())" Value="composeWeb" ValueChanged="PickWebAsync" Label="Web service" />
-                        </Field>
+                        @if (compose.Services.Count > 0)
+                        {
+                            <Field Label="Web service" Tip="newapp.web-service" Help="Its container is the app's: its domains, LAN port, health URL and logs. The others stay inside the app.">
+                                <Seg T="string" Options="@(compose.Services.Select(s => new SegOption<string>(s.Name, s.Name)).ToList())" Value="composeWeb" ValueChanged="PickWebAsync" Label="Web service" />
+                            </Field>
+                        }
                     </div>
                     @foreach (var problem in Gitberth.Compose.ComposeApps.Problems(composeTexts.GetValueOrDefault(composeFile ?? "") ?? "", composeWeb))
                     {

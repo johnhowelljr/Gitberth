@@ -115,7 +115,7 @@ public sealed class HealthRules(SettingsService settings, AuditLog? audit = null
 
     public Task SaveAlertsAsync(AlertRules next, CancellationToken ct = default)
     {
-        if (Problem(next.CpuPercent, next.CpuMinutes, next.MemoryPercent, next.MemoryMinutes) is { } problem) throw new ArgumentException(problem, nameof(next));
+        if (next.On && Problem(next.CpuPercent, next.CpuMinutes, next.MemoryPercent, next.MemoryMinutes) is { } problem) throw new ArgumentException(problem);
         return UpdateAsync(c => c with { Alerts = next }, c =>
         {
             var was = c.Alerts;
@@ -140,7 +140,7 @@ public sealed class HealthRules(SettingsService settings, AuditLog? audit = null
     public Task SetAppAsync(string container, AppHealthRules next, CancellationToken ct = default)
     {
         if (next.Alerts == AppAlertMode.Own && Problem(next.CpuPercent, next.CpuMinutes, next.MemoryPercent, next.MemoryMinutes) is { } problem)
-            throw new ArgumentException(problem, nameof(next));
+            throw new ArgumentException(problem);
         return UpdateAsync(c => c with { Apps = next == new AppHealthRules() ? c.Apps.Remove(container) : c.Apps.SetItem(container, next) }, c =>
         {
             var was = c.Apps.GetValueOrDefault(container) ?? new AppHealthRules();

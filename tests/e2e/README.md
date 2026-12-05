@@ -17,11 +17,14 @@ scenario deploys mustn't either.
 
 ## Running it
 
-**Testing a change takes 10 minutes in all**: the unit tests, the rigs' setup, and the scenario tests the change
-touches. **The whole suite is on demand**, before a release: about 25 minutes on GitHub Actions, or about an hour on
-CT 101's two rigs.
+Everything here runs on your own machines: a Linux Docker host that allows privileged containers, or a Windows PC that
+reaches one over SSH (`remote.ps1`, below). Nothing runs on GitHub.
 
-On a Docker host that allows privileged containers:
+**Testing a change takes 10 minutes in all**: the unit tests, the rigs' setup, and the scenario tests the change
+touches. **The whole suite is on demand**, before a release: about an hour on two lanes (`run.sh full --lanes 2`; with
+every template's smoke, `release`). Coverage is on demand too (see "Coverage" below).
+
+On the Docker host:
 
 ```sh
 sh tests/e2e/run.sh impact --base origin/next --lanes 2   # the default way to test a change: 10 minutes in all
@@ -31,7 +34,9 @@ sh tests/e2e/run.sh groups 29 12+slow @t28-paste          # the groups and alias
 sh tests/e2e/run.sh groups 31 --templates memos,miniflux  # the template smoke, for those templates only
 sh tests/e2e/run.sh wide | full | release --lanes 2       # the hub set; every group (slow tests too); full + every template
 sh tests/e2e/run.sh run-plan plan.tsv                     # a plan made elsewhere (impact.py plan --format tsv)
-sh tests/e2e/run.sh unit                                  # the unit tests, in mcr.microsoft.com/dotnet/sdk:10.0
+sh tests/e2e/run.sh coverage --lanes 2                    # the whole suite measured, the floors checked (see Coverage)
+sh tests/e2e/run.sh groups 40 44 --coverage               # any command above, measured
+sh tests/e2e/run.sh unit [--coverage [--filter EXPR] [--merge DIR]]   # the unit tests, in mcr.microsoft.com/dotnet/sdk:10.0
 sh tests/e2e/run.sh test [pytest args]                    # one rig, pytest as given (no args: every group but 31)
 sh tests/e2e/run.sh up | down | status                    # start or update the rig; remove everything it made
 sh tests/e2e/run.sh logs [gitberth|standin|cloudflared|<container>] [lines]
@@ -39,25 +44,39 @@ sh tests/e2e/run.sh password                              # the rig's admin pass
 sh tests/e2e/run.sh help
 ```
 
+From Windows, `tests/e2e/remote.ps1` runs any of these on the Docker host over SSH: it uploads the tree (with the
+sample apps' own `bin/` scripts) to a folder of its own there, runs the command, brings the host's `tests/e2e/out` back
+into this tree's (replacing it), opens the coverage report when the run made one, and removes the folder. The rigs stay
+up for the next run, until `-Down`:
+
+```powershell
+powershell -File tests\e2e\remote.ps1 -DockerHost root@dockerhost unit --coverage          # a minute or two
+powershell -File tests\e2e\remote.ps1 -DockerHost root@dockerhost coverage --lanes 2       # the whole suite, measured
+powershell -File tests\e2e\remote.ps1 -DockerHost root@dockerhost full --lanes 2           # the whole suite
+powershell -File tests\e2e\remote.ps1 -DockerHost root@dockerhost -Down                    # take the rigs down
+```
+
+`-Key` names an SSH key (else ssh's own keys and agent), `-Env NAME=VALUE` passes a variable on (for example
+`E2E_NUGET_VOLUME=dotnet-nuget`), `-WithGit` uploads `.git` for the commands that compare with git (`impact`, `plan
+--base`), and `-NoOpen` leaves the report closed. The host needs `sh`, `tar` and `base64`, and its user Docker. A
+checkout with Windows line endings is fine: the scripts' are put back to Unix ones on the host.
+
 A bare `run.sh` is `run.sh impact` (its base defaults to `origin/main`). Every command but `plan`, `test`, `unit` and
 the rig's own ends in `run-plan`: it prints the plan, runs the unit tests beside the rigs' `up` (a unit failure stops
-the scenarios), runs the lanes side by side, and ends with an `E2E SUMMARY` block and a one-line `in short:`. It exits 0
-only when everything passed.
+the scenarios, but not in a coverage run), runs the lanes side by side, and ends with an `E2E SUMMARY` block and a
+one-line `in short:`; a coverage run then adds its `COVERAGE` block. It exits 0 only when everything passed.
 
 Options: `--base REF` (impact's base, with git) or `--base-tree DIR` (a copy of the base, for a copy of the tree
 without git); `--lanes 1|2|3`; `--budget MIN` (impact's minutes in all, 10 by default; 0: no limit); `--no-unit`;
-`--smoke` (add the smoke to groups); `--templates a,b`; `--timings test|production`; `--out FILE` (plan: keep the plan).
+`--smoke` (add the smoke to groups); `--templates a,b`; `--timings test|production`; `--out FILE` (plan: keep the plan);
+`--coverage` (measure it).
 
 Variables: `E2E_KEEP=1` leaves the apps the scenarios made in place, so you can look at them afterwards.
 `E2E_INSTANCE=b|c` picks the rig for one lane. `E2E_TIMINGS`, `E2E_TEST_TIMINGS` and `E2E_TEMPLATES`: see
 "Timings" below. `E2E_DIND_IMAGE` (`docker:29-dind`) and `E2E_DIND_ARGS` (dockerd's flags, for example
 `--registry-mirror=https://mirror.gcr.io`): a rig whose engine had others is started again, its volume kept.
-`E2E_NUGET_VOLUME` is the unit tests' NuGet cache (`gbe2e-nuget`; CT 101 uses its warm `dotnet-nuget`).
-
-From a PC without Docker, a wrapper such as `e2e-run.ps1 -Tree <tree>` does all of it on the Docker host: it plans
-against a local copy of the base (or next as last pushed, on the host), uploads the tree, runs the plan on both rigs
-and copies each lane's outputs back next to its log. Its `-Tier`, `-Groups`, `-Templates`, `-Budget`, `-Lanes`,
-`-Timings`, `-NoUnit` and `-DryRun` match the options above.
+`E2E_NUGET_VOLUME` is the unit tests' NuGet cache (`gbe2e-nuget`; a host that has a warm one can name it).
+`E2E_SDK_IMAGE` and `E2E_TOOLS_VOLUME`: see "Coverage".
 
 The app templates' smoke, `run.sh release` or `run.sh groups 31 --templates memos,miniflux`, installs each template in
 the gallery, waits for it to answer on its LAN port and deletes it. It always runs on its own (`-k
@@ -104,8 +123,8 @@ rule's own groups do. A changed scenario file runs its own group, plus each grou
 rule says `NN+slow` or names the test. `notes` name what no scenario reaches, such as the engine tests
 (`GITBERTH_ENGINE_IT=1`) or the UI tests, and the report prints them.
 
-**Keeping the map right.** `python3 tests/e2e/impact.py check` checks it against the tree (the Build workflow runs it
-on every push): a scenario file without its group, a test an alias names that doesn't exist, slow lists that don't
+**Keeping the map right.** `python3 tests/e2e/impact.py check` checks it against the tree (run it before you push):
+a scenario file without its group, a test an alias names that doesn't exist, slow lists that don't
 match the marks, a regex that doesn't compile. A new scenario file needs its group; moved code needs its globs. A file
 only the catch-all matches runs `@wide` and the report warns: add a rule. The selector's own tests:
 `python3 -m unittest discover -s tests/e2e -p impact_test.py`.
@@ -140,25 +159,92 @@ A rig is never shared: every run starts by resetting it. A run holds its rigs (a
 which the runs it starts inherit through `E2E_LOCKED`), and also looks inside each rig for a run of an older `run.sh`.
 A second run on a busy rig stops at once: `rig b (gitberth-e2e-b) is running scenarios; try again when it's done`.
 
-## On GitHub Actions
+## The full suite and the release suite
 
-The whole suite runs on GitHub's hosted runners, each run in a rig of its own: `.github/workflows/e2e.yml`, about 11
-jobs and about 25 minutes, leaving CT 101 free. It's on demand; nothing starts it on a push. Two ways:
+Both run on your own Docker host, on demand: `run.sh full --lanes 2` before a release (every group, slow tests too,
+about an hour), and `run.sh release --lanes 2` when the templates changed (full, then every template's smoke with
+production timings). From Windows, `remote.ps1 -DockerHost <user@host> full --lanes 2`. Each lane's outputs
+(`junit.xml`, `report.txt`, screenshots) land in `tests/e2e/out/<lane>`, and the run ends with its `E2E SUMMARY`.
+`impact.py` can still shard a plan (`--shards N --format matrix`) and turn failures into annotations (`impact.py
+annotate`) for a CI of your own; nothing in the repo runs them.
 
-- **By hand:** Actions › E2E › Run workflow, or `gh workflow run e2e.yml --ref next -f suite=release`. `suite` is
-  release, full, impact (against `base`), groups (with `groups`) or smoke; `timings` and `shards` too.
-- **By a tag, with git alone:** push a tag named `e2e-*`, for example
-  `git tag e2e-1.4-rc1 && git push origin e2e-1.4-rc1`. It runs the release suite with test timings on 8 runners, plus
-  3 for the templates. It needs no API token, so a bot that pushes over SSH can start it.
+## Coverage
 
-The plan job's summary shows the plan; each job uploads its outputs (`junit.xml`, `report.txt`, screenshots, and
-Gitberth's and the stand-ins' logs) as an `e2e-<id>` artifact for 14 days; the summary job puts every job's results in
-one table. A job's log and artifacts need a GitHub sign-in, so a failed job also turns each failure into an annotation
-(`impact.py annotate`: the scenario, its assertion and Gitberth's log during it), which anyone can read, the check-runs
-API included. Docker Hub is reached through `mirror.gcr.io`. The repo is public, so the runners cost nothing.
+How much of Gitberth the tests reach, line by line: the unit tests and the end-to-end scenarios together, measured on
+your own Docker host and merged into one report. Like the full suite it's on demand.
 
-The Build workflow's "E2E impact" job writes every push's and pull request's plan, with what it leaves for the full
-suite, to the run's summary; nothing runs in a rig there.
+**What counts:**
+
+- **C#:** the hand-written code under `src/Gitberth`. Generated code isn't counted: the EF migrations
+  (`Data/Migrations/**`) and everything under `obj/` (the regular expressions' generated code, for one).
+- **UI:** every `.razor` component.
+- **JS:** Gitberth's own scripts, `wwwroot/js/gitberth.js`, `help.js`, `tips.js` and `workbench.js` (not the vendored
+  `wwwroot/lib`). A line counts when it holds code: not blank, not only a comment.
+
+Tests and the sample apps aren't counted. A line is covered when the unit tests or any scenario reached it.
+
+**Running it:**
+
+```sh
+sh tests/e2e/run.sh coverage --lanes 2                   # the whole suite (full), measured; the floors checked
+sh tests/e2e/run.sh coverage --lanes 2 --templates       # and every template's smoke (release); --templates a,b: those
+sh tests/e2e/run.sh groups 40 44 --coverage --lanes 1     # any tier, measured: the report, no floors
+sh tests/e2e/run.sh unit --coverage                       # the unit tests alone, measured (a couple of minutes)
+sh tests/e2e/run.sh unit --coverage --filter "FullyQualifiedName~Health" --merge ../last-coverage
+                                                          # some unit tests, plus an earlier run's scenarios: is it covered now?
+```
+
+From Windows, the same through `remote.ps1`, for example `remote.ps1 -DockerHost <user@host> coverage --lanes 2`: the
+report comes back into `tests/e2e/out/coverage` and opens.
+
+**How it's measured.** Both sides use coverlet (MIT), so their reports merge line by line:
+
+- The unit tests run in Release, as the image is built, with coverlet's collector.
+- In the rigs, Gitberth is a coverage build (`tests/coverage/Dockerfile`): the image as it ships, with its
+  `Gitberth.dll` compiled by the same SDK image as the unit run (pinned by digest: `E2E_SDK_IMAGE`, the host's
+  `mcr.microsoft.com/dotnet/sdk:10.0` by default) and instrumented by coverlet's MSBuild tasks
+  (`tests/coverage/coverlet/Coverlet.proj`). It writes its counts as it stops, and every start writes into a folder of
+  its own outside the container (`tests/coverage/entry.sh`, `compose.coverage.yml`, with two minutes to stop in). So a
+  stop, a restart, a restore's restart and the self-update's swap each keep theirs: the self-update's new version is
+  built `FROM gitberth:e2e`, the coverage build. A start that never stopped cleanly (killed) left none, and the run's
+  `lifetimes.txt` says so.
+- After a lane's scenarios, Gitberth is stopped; its starts' counts are added up (`tests/coverage/hits.py`) and
+  coverlet writes the lane's `server.xml` (`report.sh`, in the rig's tool image `gitberth:e2e-covtool`).
+- The browser takes Chromium's precise block coverage of every page `Gitberth.new_page` makes, from before its first
+  navigation until it closes (`scenarios/e2e/jscov.py`); `tests/coverage/jscov.py` turns it into the lane's `js.xml`.
+- The merged report is ReportGenerator's (Apache-2.0, a pinned version installed once into the volume
+  `E2E_TOOLS_VOLUME`, `gbe2e-tools`), in the SDK image. Then `tests/coverage/summary.py` sums it up.
+
+**Reading the report.** Everything lands in `tests/e2e/out` (never committed):
+
+- `coverage/index.html`: ReportGenerator's report, line by line, every file with its covered and uncovered lines (it's
+  large: a page per class, a couple of hundred MB);
+- `coverage/summary.txt`: the headline by kind (C#, UI, JS, all counted), by area (top folder), the 30 files with the
+  most uncovered lines, and every exclusion; the run prints its headline;
+- the inputs, for merging later: `unit/coverage.xml` and each lane's `<lane>/coverage/server.xml`, `js.xml` and
+  `lifetimes.txt` (Gitberth's starts and what each left).
+
+`summary.py` merges any set of these, for example after copying an earlier run's `tests/e2e/out` aside:
+
+```sh
+python3 tests/coverage/summary.py tests/e2e/out                                       # everything in a run's out
+python3 tests/coverage/summary.py tests/e2e/out --files Health.razor Deploy/ --show   # those files' uncovered lines
+```
+
+It warns about files whose lines differ between its inputs: an input from another version of the file, whose counts
+for it no longer apply.
+
+**Floors.** `tests/coverage/floors.json` holds one floor per kind, and each counted file's lines as they were. `run.sh
+coverage` fails when a kind falls under its floor, and says which, how far, and the files that lost covered lines.
+Floors only go up: after a run that reached more, `python3 tests/coverage/summary.py tests/e2e/out --floors
+tests/coverage/floors.json --raise` writes the new figures (it refuses while a kind is under). The file stays on the
+machine that keeps it, like the reports: it's in `.gitignore`, and without it there's nothing to check yet.
+
+**Exclusions.** A line no test can reach is deleted when it's dead code. Code that can't run under test is excluded
+with its reason, and `summary.py` lists every exclusion:
+
+- C#: `[ExcludeFromCodeCoverage(Justification = "why")]` on the method or class (in a `.razor` file, `@attribute`).
+- JS: `// coverage-exclude-next-line: why`, or `// coverage-exclude-start: why` ... `// coverage-exclude-end`.
 
 ## Measuring
 

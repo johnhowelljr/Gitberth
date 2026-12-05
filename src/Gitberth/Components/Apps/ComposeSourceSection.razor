@@ -19,23 +19,23 @@
     }
     else
     {
-        <Field Label="Compose file" For="set-compose-file" Tip="app.settings.compose.file" Changed="@(file.Trim() != (View.Row?.ComposeFile ?? ""))" Was="@View.Row?.ComposeFile"
+        <Field Label="Compose file" For="set-compose-file" Tip="app.settings.compose.file" Changed="@(file.Trim() != (View.Row?.ComposeFile ?? ""))" Was="@View.Row?.ComposeFile" Error="@(problems.FirstOrDefault())"
                Help="@($"In {(View.Row?.Subdirectory is { } sub ? $"{sub}/" : "the repository's root")}, like compose.yaml or docker-compose.yml.")">
-            <input id="set-compose-file" class="gb-input gb-input--mono" value="@file" @oninput="e => file = e.Value?.ToString() ?? string.Empty" spellcheck="false" />
+            <input id="set-compose-file" class="gb-input gb-input--mono" value="@file" @oninput="e => Edited(() => file = e.Value?.ToString() ?? string.Empty)" spellcheck="false" />
         </Field>
     }
     <Field Label="Web service" Tip="app.settings.compose.web" Changed="@(web != View.Row?.WebService)" Was="@View.Row?.WebService"
            Help="Its container is the app's: its domains, LAN port, health URL, logs and uptime checks. The others stay inside the app.">
         @if (Services.Count > 0)
         {
-            <Seg T="string" Options="@(Services.Select(s => new SegOption<string>(s, s)).ToList())" Value="web" ValueChanged="v => web = v" Label="Web service" />
+            <Seg T="string" Options="@(Services.Select(s => new SegOption<string>(s, s)).ToList())" Value="web" ValueChanged="v => Edited(() => web = v)" Label="Web service" />
         }
         else
         {
-            <input class="gb-input gb-input--mono" value="@web" @oninput="e => web = e.Value?.ToString() ?? string.Empty" aria-label="Web service" spellcheck="false" />
+            <input class="gb-input gb-input--mono" value="@web" @oninput="e => Edited(() => web = e.Value?.ToString() ?? string.Empty)" aria-label="Web service" spellcheck="false" />
         }
     </Field>
-    <SwitchRow Title="Put every service on Gitberth's network" Value="everyShared" ValueChanged="v => everyShared = v" Changed="@(everyShared != loadedShared)" Tip="app.settings.compose.shared"
+    <SwitchRow Title="Put every service on Gitberth's network" Value="everyShared" ValueChanged="v => Edited(() => everyShared = v)" Changed="@(everyShared != loadedShared)" Tip="app.settings.compose.shared"
                Sub="@($"So a worker or a cron service reaches the app's database and other apps by name, as its web service does. Only the web service is {View.Row?.Slug} there; the others have no name of their own.")" />
     @if (Changes.Count > 0)
     {
@@ -122,6 +122,14 @@
         yaml = e.Value?.ToString() ?? "";
         problems = yaml == loadedYaml ? [] : Gitberth.Compose.ComposeApps.Problems(yaml, null);
         if (Services.Count > 0 && !Services.Contains(web)) web = Gitberth.Compose.ComposeFiles.PickWeb(Gitberth.Compose.ComposeFiles.Read(yaml).Services)?.Service ?? Services[0];
+    }
+
+    // Something typed or picked again: the last save's refusal goes (saving checks it again); an inline file's own
+    // problems stay, as typed.
+    private void Edited(Action change)
+    {
+        change();
+        problems = Inline && yaml != loadedYaml ? Gitberth.Compose.ComposeApps.Problems(yaml, null) : [];
     }
 
     private async Task SaveAsync()

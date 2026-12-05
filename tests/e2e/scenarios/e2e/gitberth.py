@@ -10,7 +10,7 @@ from urllib.parse import quote, urlsplit
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
-from . import config
+from . import config, jscov
 from .engine import Engine, gitberth_logs
 from .net import get, get_json
 from .wait import until
@@ -139,6 +139,10 @@ class Gitberth:
                                            viewport={"width": width, "height": height}, color_scheme="dark")
         context.set_default_timeout(30_000)
         page = context.new_page()
+        # A coverage run's JS coverage (e2e/jscov.py), from before the first navigation; popups too. Otherwise nothing.
+        jscov.track(page)
+        if jscov.ON:
+            context.on("page", jscov.track)
         errors = self._errors.setdefault(id(page), [])
         page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
         page.on("pageerror", lambda e: errors.append(f"page: {e}"))

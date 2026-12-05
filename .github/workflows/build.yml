@@ -1,5 +1,7 @@
-# Tests every push to main and next (the next version's branch) and every pull request. A release, and every push to
-# main, then publish the image to ghcr.io/<owner>/gitberth for Intel/AMD and ARM; next only gets the checks:
+# Checks every push to main and next (the next version's branch) and every pull request: a secret scan of the whole
+# history, and ShellCheck on the installer. The tests run on a Docker host of one's own, not here (tests/e2e/README.md).
+# A release, and every push to main, then publish the image to ghcr.io/<owner>/gitberth for Intel/AMD and ARM; next only
+# gets the checks:
 #   a release v1.2.3  →  :1.2.3, :1.2 and :latest (a pre-release gets only its own version, like :1.3.0-rc.1)
 #   a push to main    →  :edge
 #   every published build  →  :sha-<commit>
@@ -27,22 +29,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    name: Unit tests
-    runs-on: ubuntu-latest
-    # The same SDK image the tests are run in by hand, so CI sees what a developer sees.
-    container: mcr.microsoft.com/dotnet/sdk:10.0
-    steps:
-      - uses: actions/checkout@v7
-      - name: Test
-        run: dotnet test tests/Gitberth.Tests --nologo --logger "trx;LogFileName=unit.trx" --results-directory "$RUNNER_TEMP/unit"
-      - name: Each failed test as an annotation anyone can read (a job's log needs signing in)
-        if: failure()
-        run: |
-          trx="$RUNNER_TEMP/unit/unit.trx"
-          if [ ! -f "$trx" ]; then echo "::error title=Unit tests::No results: the tests didn't run (the Test step says why)."; exit 0; fi
-          grep -o '<UnitTestResult [^>]*outcome="Failed"[^>]*>' "$trx" | sed -E 's/.*testName="([^"]*)".*/::error title=Unit test failed::\1/' || true
-
   secrets:
     name: Secrets
     # gitleaks over every commit in the repository: nothing is released or published while it finds a secret. Only the
@@ -67,36 +53,11 @@ jobs:
       - name: ShellCheck
         run: shellcheck -s sh install.sh tests/e2e/run.sh tests/e2e/rig/inner.sh
 
-  e2e-impact:
-    name: E2E impact
-    # Which end-to-end tests this change needs (tests/e2e/impact.toml) within the 10-minute budget, and what it leaves
-    # for the full suite, as a report in the run's summary; nothing runs in a rig here. Fails only when the map or the
-    # selector is broken. No other job needs it, so releases never wait on it.
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Check the maps and the selectors
-        run: |
-          python3 tests/e2e/impact.py check
-          python3 -m unittest discover -s tests/e2e -p impact_test.py
-          python3 tests/e2e/shots/stale.py check
-          python3 -m unittest discover -s tests/e2e/shots -p stale_test.py
-      - name: The change's tier
-        env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          case "$BASE" in ''|0000000000000000000000000000000000000000) BASE=origin/main ;; esac
-          python3 tests/e2e/impact.py plan --git "$BASE" --lanes 2 --format markdown >> "$GITHUB_STEP_SUMMARY"
-
   release:
     name: Release
     # A version tag pushed with git: its GitHub release, unless one was made on GitHub already.
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [test, secrets]
+    needs: [secrets]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -127,11 +88,11 @@ jobs:
 
   image:
     name: Image
-    needs: [test, secrets, release]
-    # After the tests and the secret scan; for a pushed tag, only when its release was made here (a release made on
-    # GitHub builds on its own).
+    needs: [secrets, release]
+    # After the secret scan; for a pushed tag, only when its release was made here (a release made on GitHub builds on
+    # its own).
     if: >-
-      always() && needs.test.result == 'success' && needs.secrets.result == 'success' && github.event_name != 'pull_request'
+      always() && needs.secrets.result == 'success' && github.event_name != 'pull_request'
       && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
       && (github.ref_type != 'tag' || github.event_name != 'push' || needs.release.outputs.made == 'true')
     runs-on: ubuntu-latest
@@ -189,9 +150,9 @@ jobs:
     # Every release shows its Docker image: the image as files to download, one per platform, for `docker load`, and a
     # "Docker image" section in its notes with the pull command. A release's own run adds them right after the build; any
     # later run catches up a release that's missing them. What a release has already is left as it is.
-    needs: [test, secrets, image]
+    needs: [secrets, image]
     if: >-
-      always() && needs.test.result == 'success' && needs.secrets.result == 'success' && github.event_name != 'pull_request'
+      always() && needs.secrets.result == 'success' && github.event_name != 'pull_request'
       && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
     runs-on: ubuntu-latest
     permissions:

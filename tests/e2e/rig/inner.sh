@@ -10,6 +10,9 @@
 #   inner.sh password        the rig's admin password, for a person who wants to look at the UI
 # E2E_TEST_TIMINGS (from run.sh, through docker exec) reaches docker compose from this script's environment: unset, the
 # rig's compose file gives Gitberth its shorter waits; empty, none. E2E_TEMPLATES goes on to the scenarios.
+# E2E_COVERAGE=1 (run.sh --coverage): Gitberth is the coverage build (tests/coverage/Dockerfile, compiled with the SDK
+# image E2E_COV_SDK names), which keeps each start's counts in /e2e/cov/hits; the runner takes the pages' JS coverage;
+# after the scenarios, test leaves both as Cobertura in /e2e/out/coverage (server.xml, js.xml).
 set -eu
 
 SRC=/e2e/src
@@ -25,24 +28,37 @@ PUBLIC_HOST=${E2E_PUBLIC_HOST:-192.168.70.10}
 # The name Gitberth's image runs under: gitberth:e2e, or another tag of it (the docs' screenshots use gitberth:local).
 IMAGE=${E2E_GITBERTH_IMAGE:-gitberth:e2e}
 ENV_FILE=/e2e/gitberth.env
+# A coverage run: tests/coverage's build and scripts, and where the counts go (hits/<each start>/), outside Gitberth.
+COVERAGE=${E2E_COVERAGE:-}
+COV=$SRC/tests/coverage
+COV_DIR=/e2e/cov
 
 say() { echo "[rig] $*"; }
 die() { echo "[rig] $*" >&2; exit 1; }
 
-compose() { docker compose -p gitberth -f "$SRC/docker-compose.yml" -f "$E2E/rig/compose.e2e.yml" --env-file "$ENV_FILE" "$@"; }
+compose() {
+  if [ "$COVERAGE" = 1 ]; then
+    docker compose -p gitberth -f "$SRC/docker-compose.yml" -f "$E2E/rig/compose.e2e.yml" -f "$COV/compose.coverage.yml" \
+      --env-file "$ENV_FILE" "$@"
+  else
+    docker compose -p gitberth -f "$SRC/docker-compose.yml" -f "$E2E/rig/compose.e2e.yml" --env-file "$ENV_FILE" "$@"
+  fi
+}
 
 image_id() { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || true; }
 container_image() { docker container inspect -f '{{.Image}}' "$1" 2>/dev/null || true; }
 running() { [ "$(docker container inspect -f '{{.State.Running}}' "$1" 2>/dev/null || true)" = "true" ]; }
 
-# build <tag> <context> [dockerfile]: quiet unless it fails. BuildKit's cache makes an unchanged build give the same
-# image, so nothing restarts: without provenance and SBOM attestations, whose timestamps would make every build new.
+# build <tag> <context> [dockerfile [docker build's options...]]: quiet unless it fails. BuildKit's cache makes an
+# unchanged build give the same image, so nothing restarts: without provenance and SBOM attestations, whose timestamps
+# would make every build new.
 build() {
   tag=$1
   ctx=$2
   log="$LOGS/build-$(echo "$tag" | tr '/:' '__').log"
   mkdir -p "$LOGS"
-  if [ -n "${3:-}" ]; then set -- -f "$3"; else set --; fi
+  shift 2
+  if [ -n "${1:-}" ]; then file=$1; shift; set -- -f "$file" "$@"; else set --; fi
   if ! docker build --progress=plain --provenance=false --sbom=false "$@" -t "$tag" "$ctx" >"$log" 2>&1; then
     tail -n 80 "$log" >&2
     die "building $tag failed (full log in the rig at $log)"
@@ -104,6 +120,7 @@ wait_gitberth() {
 
 start_gitberth() {
   write_env
+  [ "$COVERAGE" != 1 ] || mkdir -p "$COV_DIR/hits"
   compose up -d --remove-orphans gitberth >"$LOGS/compose.log" 2>&1 || { cat "$LOGS/compose.log"; die "docker compose up failed"; }
   wait_gitberth
   # The waits Gitberth really has (only that one variable is printed: its environment holds the admin password too).
@@ -114,7 +131,18 @@ start_gitberth() {
 up_gitberth() {
   before=$(image_id gitberth:e2e)
   say "building Gitberth from the tree (only what changed; the very first build takes a few minutes)"
-  build gitberth:e2e "$SRC"
+  if [ "$COVERAGE" = 1 ]; then
+    # The coverage build is gitberth:e2e, so whatever starts gitberth:e2e starts it (a newer version scenario 44 builds
+    # FROM it, and its way back): the image as it ships (gitberth:e2e-plain) with its /app compiled by the unit run's SDK
+    # and instrumented. gitberth:e2e-covtool makes the report.
+    sdk=${E2E_COV_SDK:-mcr.microsoft.com/dotnet/sdk:10.0}
+    build gitberth:e2e-plain "$SRC"
+    say "building the coverage build (tests/coverage/Dockerfile, compiled with $sdk)"
+    build gitberth:e2e-covtool "$SRC" "$COV/Dockerfile" --target tool --build-arg "SDK=$sdk"
+    build gitberth:e2e "$SRC" "$COV/Dockerfile" --build-arg "SDK=$sdk" --build-arg BASE=gitberth:e2e-plain
+  else
+    build gitberth:e2e "$SRC"
+  fi
   [ "$before" = "$(image_id gitberth:e2e)" ] || say "Gitberth's image changed"
   # The CA bundle Gitberth trusts: its own image's system CAs, plus the rig's test CA.
   docker run --rm --entrypoint sh -v gbe2e-trust:/trust gitberth:e2e -c \
@@ -199,6 +227,8 @@ reset() {
   remove_apps
   wget -q -O /dev/null --post-data='{}' --header='Content-Type: application/json' "http://$STANDIN_IP:8099/__control/reset" \
     || die "the stand-ins didn't reset"
+  # Counts start afresh too: those of the Gitberth just stopped, and any an earlier run left.
+  rm -rf "${COV_DIR:?}/hits" "$COV_DIR/meta" "$COV_DIR/sum.hits"
   start_gitberth
   # The fake cloudflared starts afresh too (its log, and the configuration it runs), on the host's network.
   docker restart cloudflare-tunnel >/dev/null 2>&1 || true
@@ -222,8 +252,59 @@ runner() {
     -v /var/run/docker.sock:/var/run/docker.sock -v "$E2E":/e2e:ro -v gitberth_gitberth-data:/gbdata -v "$OUT":/out \
     -e E2E_GITBERTH_URL=http://gitberth:8080 -e E2E_STANDIN_URL="http://$STANDIN:8099" -e E2E_ADMIN_PASSWORD="$pw" \
     -e E2E_PUBLIC_HOST="$PUBLIC_HOST" -e E2E_KEEP="${E2E_KEEP:-}" -e E2E_TEMPLATES="${E2E_TEMPLATES:-}" \
-    -e E2E_SHOTS_ONLY="${E2E_SHOTS_ONLY:-}" -e E2E_GITBERTH_CONTAINER=gitberth -e E2E_OUT=/out \
+    -e E2E_SHOTS_ONLY="${E2E_SHOTS_ONLY:-}" -e E2E_GITBERTH_CONTAINER=gitberth -e E2E_OUT=/out -e E2E_COVERAGE="$COVERAGE" \
     -w /e2e/scenarios gbe2e-runner:latest python3 -m pytest -p no:cacheprovider "$@"
+}
+
+# helper <image> <args>: a short-lived container of the rig's for the coverage's scripts, on no network.
+helper() {
+  image=$1
+  shift
+  docker run --rm --network none --label "$RIG_LABEL" -v "$COV_DIR:/cov" -v "$COV:/tool:ro" -v "$OUT:/out" -v "$SRC:/src:ro" \
+    "$image" "$@"
+}
+
+# A coverage run's results, after its scenarios, into $OUT/coverage: Gitberth is stopped (it writes its last start's
+# counts as it stops), every start's counts are added up (hits.py) and reported by coverlet itself in the tool image
+# (report.sh: server.xml), and the pages' JS coverage is turned into Cobertura lines (jscov.py: js.xml). The state and
+# where the counts go come from the build that ran (its container; else gitberth:e2e). Then Gitberth starts again, as a
+# run leaves it. Nothing here fails the run: what's missing is said.
+collect_coverage() {
+  mkdir -p "$OUT/coverage" "$COV_DIR"
+  docker stop -t 120 gitberth >/dev/null 2>&1 || true
+  rm -rf "$COV_DIR/meta" "$COV_DIR/sum.hits"
+  mkdir -p "$COV_DIR/meta"
+  if ! docker cp gitberth:/cov/. "$COV_DIR/meta" >/dev/null 2>&1; then
+    docker rm -f gbe2e-covmeta >/dev/null 2>&1 || true
+    if docker create --name gbe2e-covmeta --label "$RIG_LABEL" gitberth:e2e >/dev/null 2>&1; then
+      docker cp gbe2e-covmeta:/cov/. "$COV_DIR/meta" >/dev/null 2>&1 || true
+    fi
+    docker rm -f gbe2e-covmeta >/dev/null 2>&1 || true
+  fi
+  hits=$(cat "$COV_DIR/meta/hits-path.txt" 2>/dev/null || true)
+  if [ -z "$hits" ]; then
+    say "coverage: Gitberth's image has no coverage state (/cov/hits-path.txt): no server.xml"
+  elif ! helper gbe2e-runner:latest python3 /tool/hits.py sum /cov/hits "${hits##*/}" /cov/sum.hits \
+        --lifetimes /out/coverage/lifetimes.txt >"$LOGS/coverage-hits.log" 2>&1; then
+    cat "$LOGS/coverage-hits.log"
+    say "coverage: no start of Gitberth left counts: no server.xml"
+  else
+    say "coverage: $(tail -n 1 "$LOGS/coverage-hits.log") (each in out/coverage/lifetimes.txt)"
+    if helper gitberth:e2e-covtool sh /cov-tool/report.sh /cov/meta/state.xml.gz /cov/meta/hits-path.txt /cov/sum.hits \
+         /out/coverage/server.xml >"$LOGS/coverage-report.log" 2>&1; then
+      say "coverage: Gitberth's lines in out/coverage/server.xml"
+    else
+      tail -n 30 "$LOGS/coverage-report.log"
+      say "coverage: coverlet's report failed (above): no server.xml"
+    fi
+  fi
+  if helper gbe2e-runner:latest python3 /tool/jscov.py /out/jscov /src /out/coverage/js.xml >"$LOGS/coverage-js.log" 2>&1; then
+    say "coverage: $(tail -n 1 "$LOGS/coverage-js.log" | sed 's/^jscov: //; s/ -> .*//'), in out/coverage/js.xml"
+  else
+    cat "$LOGS/coverage-js.log"
+    say "coverage: the JS coverage couldn't be converted: no js.xml"
+  fi
+  docker start gitberth >/dev/null 2>&1 || true
 }
 
 run_tests() {
@@ -245,6 +326,7 @@ run_tests() {
   echo "===== E2E REPORT ====="
   cat "$OUT/report.txt" 2>/dev/null || echo "(no report: pytest exited with $rc before writing one)"
   echo "===== END OF REPORT ====="
+  [ "$COVERAGE" != 1 ] || collect_coverage
   return "$rc"
 }
 
