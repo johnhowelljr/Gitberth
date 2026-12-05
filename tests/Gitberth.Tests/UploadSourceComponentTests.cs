@@ -208,8 +208,23 @@ public class UploadSourceComponentTests
         Says(cut, "Creates gb-shop, then builds and starts it.");
         await cut.FindAll("[aria-label='How to deploy it'] [role=radio]")[0].PressAsync();
         Says(cut, "Creates the Compose project gb-shop, then builds and starts its services.");
+
+        // A file that can't be read: no ports to offer, but its card stays, the file picker in it, and says why; so does Deploy.
         await cut.Find("#upl-compose-file").ChangeToAsync("compose.yml");
         Assert.Empty(cut.FindAll("[aria-label^='Container port']"));
+        Assert.Equal("It has a compose.yml", cut.Find("#gb-upl-compose-title").TextContent);
+        Assert.Equal("compose.yml", cut.Find("#upl-compose-file").GetAttribute("value"));
+        Says(cut, "Worth knowing The YAML can't be read at line ");
+        await PageRig.Button(cut, "Deploy").PressAsync();
+        Says(cut, "Not created yet");
+        Assert.Contains("The YAML can't be read at line ", PageRig.Text(cut.FindAll(".gb-banner, [class*=gb-banner]").Last()));
+        // As one container from there, and back: another file is still a pick away.
+        await cut.FindAll("[aria-label='How to deploy it'] [role=radio]")[1].PressAsync();
+        Says(cut, "Gitberth builds with its own Dockerfile.");
+        await cut.FindAll("[aria-label='How to deploy it'] [role=radio]")[0].PressAsync();
+        await cut.Find("#upl-compose-file").ChangeToAsync("compose.yaml");
+        Says(cut, "It has a compose.yaml with 2 services");
+        Assert.NotEmpty(cut.FindAll("[aria-label^='Container port']"));
     }
 
     [Fact]

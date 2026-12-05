@@ -117,10 +117,10 @@
             saved = draft = Rules.App(Container);
             Snackbar.Add("Saved its health alerts and restarts.", Severity.Success);
         }
-        // SetAppAsync refuses only "its own" numbers HealthRules.Problem finds, and Save is
-        // disabled while Problem (the same check, for the same draft) says so: it never refuses
-        // one from here, and the line under the fields says what's wrong before Save can be
-        // clicked.
+        catch (ArgumentException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Warning);
+        }
         finally
         {
             saving = false;

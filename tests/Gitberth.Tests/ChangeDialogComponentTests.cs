@@ -133,6 +133,28 @@ public sealed class ChangeDialogComponentTests
     }
 
     [Fact]
+    public async Task A_change_followed_while_it_runs_says_its_steps_and_how_it_ended_in_its_heading_too()
+    {
+        await using var page = new PageRig();
+        var settings = new ContainerSettings { Image = "nginx:stable-alpine" };
+        var change = new PortChangePlan { Container = "sample-index", Verdict = RecreateVerdict.Yes, Steps = ["Create", "Swap", "Start"] };
+        var ended = new TaskCompletionSource<PortChangeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var job = new PortChangeJob(change) { Completion = ended.Task };
+        await OpenAsync(page, Plan(settings, settings, change: change, lines: [new(SettingField.Env, "TZ", "", "UTC", ApplyKind.Recreate)]), job: job);
+        Assert.Equal("Recreating sample-index", page.Layer.Find(".gb-cdlg-t").TextContent);
+
+        // A step under way: the line under the heading follows it.
+        job.Report(new PortChangeStep(2, 3, "Swapping the containers", StepState.Running));
+        page.Layer.WaitForAssertion(() => Assert.StartsWith("Step 2 of 3 · ", page.Layer.Find(".gb-cdlg-s").TextContent), Wait);
+
+        // Over: the heading says whose change it was, not what it was doing, and the step line goes.
+        ended.SetResult(new PortChangeResult(PortChangeOutcome.Done, "Over in 2.1 s."));
+        page.Layer.WaitForAssertion(() => Assert.Equal("sample-index is back", page.Layer.Find(".gb-result-title").TextContent), Wait);
+        page.Layer.WaitForAssertion(() => Assert.Equal("Changes to sample-index", page.Layer.Find(".gb-cdlg-t").TextContent), Wait);
+        Assert.Empty(page.Layer.FindAll(".gb-cdlg-s"));
+    }
+
+    [Fact]
     public async Task A_change_rolled_back_shows_the_new_containers_last_output_on_asking()
     {
         await using var page = new PageRig();
@@ -185,8 +207,12 @@ public sealed class ChangeDialogComponentTests
             Lines = [new(null, "Name", "sample-index", "Index", ApplyKind.Gitberth)],
         };
         var dialog = await OpenAsync(page, named);
+        var asked = page.Layer.Find(".gb-cdlg-t").TextContent;
         await Apply(page).PressAsync();
         page.Layer.WaitForAssertion(() => Assert.Equal("Done Saved.", PageRig.Text(page.Layer.Find(".gb-result"))), Wait);
+        // The heading follows: what was asked, then whose changes they were.
+        Assert.NotEqual("Changes to sample-index", asked);
+        page.Layer.WaitForAssertion(() => Assert.Equal("Changes to sample-index", page.Layer.Find(".gb-cdlg-t").TextContent), Wait);
         await PageRig.Button(page.Layer, "Done").PressAsync();
         Assert.True(((await dialog.Result.WaitAsync(Wait))!.Data as SettingsOutcome)!.Ok);
 

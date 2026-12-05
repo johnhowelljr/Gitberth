@@ -81,11 +81,11 @@ public sealed class LogSettings(SettingsService settings, AuditLog? audit = null
     public Task SaveDrainAsync(LogDrain drain, CancellationToken ct = default)
     {
         var clean = DrainText.Clean(drain);
-        if (DrainText.Problem(clean) is { } problem) throw new ArgumentException(problem, nameof(drain));
+        if (DrainText.Problem(clean) is { } problem) throw new ArgumentException(problem);
         return UpdateAsync(async () =>
         {
             var at = _drains.FindIndex(d => d.Id == clean.Id);
-            if (at < 0 && _drains.Count >= MaxDrains) throw new ArgumentException($"Gitberth sends logs to at most {MaxDrains} places.", nameof(drain));
+            if (at < 0 && _drains.Count >= MaxDrains) throw new ArgumentException($"Gitberth sends logs to at most {MaxDrains} places.");
             var next = at < 0 ? _drains.Add(clean) : _drains.SetItem(at, clean);
             await settings.SetSecretAsync(DrainsKey, JsonSerializer.Serialize(next, Json), ct);
             _drains = next;

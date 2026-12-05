@@ -149,8 +149,8 @@ public sealed class SettingsSectionsComponentTests
         await page.Layer.Find("#nd-url").TypeAsync("https://discord.com/api/webhooks/42/y");
         await DialogButton(page, "Add and send a test").PressAsync();
         await add.WaitAsync(Wait);
-        Assert.Equal(Severity.Error, page.Said[^1].Severity);
-        Assert.StartsWith($"Gitberth sends to at most {NotificationSettings.MaxDestinations} places.", page.Said[^1].Text);
+        // In plain words, without .NET's " (Parameter 'channel')" after them.
+        Assert.Equal((Severity.Error, $"Gitberth sends to at most {NotificationSettings.MaxDestinations} places."), page.Said[^1]);
         cut.WaitForAssertion(() => Assert.True(PageRig.Button(cut, "Add a destination").HasAttribute("disabled")), Wait);
     }
 
@@ -301,7 +301,7 @@ public sealed class SettingsSectionsComponentTests
     // ---- Health alerts ----
 
     [Fact]
-    public async Task Health_alerts_numbers_are_checked_as_typed_and_saved_and_off_with_a_wrong_number_is_refused()
+    public async Task Health_alerts_numbers_are_checked_as_typed_and_saved_and_turned_off_whatever_the_hidden_numbers_say()
     {
         await using var page = new PageRig();
         var rules = page.Services.GetRequiredService<HealthRules>();
@@ -319,16 +319,22 @@ public sealed class SettingsSectionsComponentTests
         await cut.Find("#ha-cpu-min").ChangeToAsync("lots");
         Assert.Equal("0", cut.Find("#ha-cpu-min").GetAttribute("value"));
 
-        // Off, the numbers hidden: Save is on, but a wrong number still can't be saved.
+        // Off, the numbers hidden: saved as off, whatever they say (they're used only while it's on).
         await Switch(cut, "Alert on high CPU and memory").PressAsync();
         Assert.Empty(cut.FindAll("#ha-cpu"));
         await save().PressAsync();
-        // (The exception's own words follow: " (Parameter 'next')", see the notes.)
-        Assert.Equal(Severity.Warning, page.Said[^1].Severity);
-        Assert.StartsWith("Minutes go from 1 to 60.", page.Said[^1].Text);
+        Assert.Equal((Severity.Success, "Saved. Health alerts are off."), page.Said[^1]);
+        Assert.False(rules.Current.Alerts.On);
+        Assert.False(rules.For("gb-orb").On);
+        Assert.True(save().HasAttribute("disabled"));
 
-        // On again, every number right: saved.
+        // On again: the numbers as they were typed, the wrong one said, and Save off until it's right.
         await Switch(cut, "Alert on high CPU and memory").PressAsync();
+        Assert.Equal(("80", "0"), (cut.Find("#ha-cpu").GetAttribute("value"), cut.Find("#ha-cpu-min").GetAttribute("value")));
+        Assert.Equal("Minutes go from 1 to 60.", cut.Find("#health-alerts .gb-tone-warning").TextContent);
+        Assert.True(save().HasAttribute("disabled"));
+
+        // Every number right: saved.
         await cut.Find("#ha-cpu-min").ChangeToAsync("10");
         await cut.Find("#ha-mem").ChangeToAsync("85");
         await cut.Find("#ha-mem-min").ChangeToAsync("15");
@@ -336,6 +342,27 @@ public sealed class SettingsSectionsComponentTests
         Assert.Equal((Severity.Success, "Saved. Health alerts use these numbers now."), page.Said[^1]);
         Assert.Equal((true, 80, 10, 85, 15), (rules.Current.Alerts.On, rules.Current.Alerts.CpuPercent, rules.Current.Alerts.CpuMinutes, rules.Current.Alerts.MemoryPercent, rules.Current.Alerts.MemoryMinutes));
         Assert.True(save().HasAttribute("disabled"));
+    }
+
+    [Fact]
+    public async Task Save_tapped_as_a_wrong_number_is_typed_says_why_and_saves_nothing()
+    {
+        await using var page = new PageRig();
+        var rules = page.Services.GetRequiredService<HealthRules>();
+        var cut = page.Show<HealthAlertsSection>();
+        await cut.Find("#ha-cpu-min").ChangeToAsync("15");
+        var save = PageRig.Button(cut, "Save");
+
+        // 500 typed and Save tapped with the keyboard still up: the field's change (on blur) and the tap reach Gitberth
+        // together, before the page with Save off reaches the browser, so the tap on Save as it was comes after the change.
+        await cut.Find("#ha-cpu").ChangeToAsync("500");
+        await save.PressAsync();
+
+        Assert.Equal((Severity.Warning, "A percentage goes from 10 to 100."), page.Said[^1]);
+        Assert.Equal(new AlertRules(), rules.Current.Alerts);
+        Assert.Equal("500", cut.Find("#ha-cpu").GetAttribute("value"));
+        Assert.Equal("A percentage goes from 10 to 100.", cut.Find("#health-alerts .gb-tone-warning").TextContent);
+        Assert.True(PageRig.Button(cut, "Save").HasAttribute("disabled"));
     }
 
     // ---- Audit log ----

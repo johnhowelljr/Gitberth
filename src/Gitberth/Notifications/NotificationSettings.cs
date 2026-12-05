@@ -104,11 +104,11 @@ public sealed class NotificationSettings(SettingsService settings, Audit.AuditLo
     public Task SaveDestinationAsync(Destination channel, CancellationToken ct = default)
     {
         var clean = Clean(channel);
-        if (DestinationText.Problem(clean) is { } problem) throw new ArgumentException(problem, nameof(channel));
+        if (DestinationText.Problem(clean) is { } problem) throw new ArgumentException(problem);
         return UpdateAsync(async () =>
         {
             var at = _destinations.FindIndex(c => c.Id == clean.Id);
-            if (at < 0 && _destinations.Count >= MaxDestinations) throw new ArgumentException($"Gitberth sends to at most {MaxDestinations} places.", nameof(channel));
+            if (at < 0 && _destinations.Count >= MaxDestinations) throw new ArgumentException($"Gitberth sends to at most {MaxDestinations} places.");
             var next = at < 0 ? _destinations.Add(clean) : _destinations.SetItem(at, clean);
             await settings.SetSecretAsync(SettingKeys.NotifyDestinations, JsonSerializer.Serialize(next, Json), ct);
             var before = at < 0 ? null : _destinations[at];

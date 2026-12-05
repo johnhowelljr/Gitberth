@@ -196,6 +196,31 @@ public sealed class AuditLogPageComponentTests
         Assert.Equal(200, Rows(cut).Count);
     }
 
+    [Fact]
+    public async Task An_entry_stored_while_the_page_reads_the_log_is_listed_once_and_only_later_ones_are_new()
+    {
+        await using var page = new PageRig();
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var log = new AuditLogService(page.Rig.Options, NullLogger<AuditLogService>.Instance) { BeforeBatch = () => hold.Task };
+        page.Services.AddSingleton(log);
+
+        // Recorded as the page opens, and stored while it reads the log (its query waits for the writer): in the list,
+        // and not counted as new on top of it.
+        log.Record(new AuditEntry("auth.signin", "admin signed in from 10.1.1.20.") { Actor = Admin, Target = "admin" });
+        var cut = page.Show<AuditPage>();
+        Assert.Equal(6, cut.FindAll(".audit-row--skel").Count);
+        hold.SetResult();
+        cut.WaitForAssertion(() => Assert.Equal(["admin signed in from 10.1.1.20."], Summaries(cut)), Wait);
+        Assert.Empty(cut.FindAll(".audit-fresh"));
+
+        // One recorded after: counted as new, and listed once asked; then nothing is new.
+        log.Record(new AuditEntry("settings.changed", "Changed setting 1.") { Actor = Admin, Target = "setting 1" });
+        cut.WaitForAssertion(() => Assert.Equal("1 new entry: show", PageRig.Text(cut.Find(".audit-fresh"))), Wait);
+        await cut.Find(".audit-fresh").ClickAsync(new MouseEventArgs());
+        cut.WaitForAssertion(() => Assert.Equal(["Changed setting 1.", "admin signed in from 10.1.1.20."], Summaries(cut)), Wait);
+        Assert.Empty(cut.FindAll(".audit-fresh"));
+    }
+
     // ---- helpers ----
 
     // Six changes of the week, oldest first: a person's to an app, Docker's outside Gitberth, a failed deploy, a refused

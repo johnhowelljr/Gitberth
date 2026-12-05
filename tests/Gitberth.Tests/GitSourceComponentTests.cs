@@ -325,13 +325,48 @@ public class GitSourceComponentTests
         await Card(cut, "This repo has a").QuerySelectorAll("[role=radio]")[0].PressAsync();
         Says(cut, "Creates the Compose project gb-shop");
 
-        // A file that can't be read: no ports to offer, and its card (with the file picker) goes; Analyze again starts over.
+        // A file that can't be read: no ports to offer, but its card stays, the file picker in it, and says why; so does Create.
         await cut.Find("#git-compose-file").ChangeToAsync("compose.yml");
         Assert.Empty(cut.FindAll("[aria-label^='Container port']"));
-        Assert.Empty(cut.FindAll("#git-compose-file"));
+        Assert.Equal("This repo has a compose.yml", cut.Find("#gb-compose-title").TextContent);
+        Assert.Equal("compose.yml", cut.Find("#git-compose-file").GetAttribute("value"));
+        Says(cut, "Worth knowing The YAML can't be read at line ");
+        Assert.Empty(cut.FindAll("[role=radiogroup][aria-label='Web service']"));
+        await PageRig.Button(cut, "Create and deploy").PressAsync();
+        Says(cut, "Not created yet");
+        Assert.Contains("The YAML can't be read at line ", PageRig.Text(cut.FindAll(".gb-banner, [class*=gb-banner]").Last()));
+        // As one container from there, and back: the card is still there to pick another file with.
+        await Card(cut, "This repo has a").QuerySelectorAll("[role=radio]")[1].PressAsync();
+        Says(cut, "Gitberth builds with the repo's own Dockerfile.");
+        await Card(cut, "This repo has a").QuerySelectorAll("[role=radio]")[0].PressAsync();
+        await cut.Find("#git-compose-file").ChangeToAsync("compose.yaml");
+        Assert.StartsWith("This repo has a compose.yaml with 2 services", PageRig.Text(Card(cut, "This repo has a")));
+        Assert.NotEmpty(cut.FindAll("[aria-label^='Container port']"));
+
+        // Analyze again starts over.
+        await cut.Find("#git-compose-file").ChangeToAsync("compose.yml");
         await PageRig.Button(cut, "Analyze again").PressAsync();
         Analyzed(cut);
         Assert.Equal("compose.yaml", cut.Find("#git-compose-file").GetAttribute("value"));
+    }
+
+    [Fact]
+    public async Task A_first_compose_file_that_cant_be_read_still_offers_the_others()
+    {
+        await using var rig = new Rig();
+        rig.Git.Branch("main", ("compose.yaml", "services: [\n"), ("docker-compose.yml", TwoServices),
+            ("Dockerfile", "FROM nginx:1.27\nCOPY . /usr/share/nginx/html\nEXPOSE 80\n"), ("index.html", "<h1>shop</h1>"));
+        var cut = rig.Show("https://github.com/acme/shop");
+        Analyzed(cut);
+
+        // Built as one container, as before; with Compose a click away, and the file that reads picked from there.
+        Says(cut, "Gitberth builds with the repo's own Dockerfile.");
+        Assert.Equal("This repo has a compose.yaml", cut.Find("#gb-compose-title").TextContent);
+        await Card(cut, "This repo has a").QuerySelectorAll("[role=radio]")[0].PressAsync();
+        Says(cut, "Worth knowing The YAML can't be read at line ");
+        await cut.Find("#git-compose-file").ChangeToAsync("docker-compose.yml");
+        Assert.StartsWith("This repo has a docker-compose.yml with 2 services", PageRig.Text(Card(cut, "This repo has a")));
+        Says(cut, "Creates the Compose project gb-shop, then builds and starts its services.");
     }
 
     [Fact]

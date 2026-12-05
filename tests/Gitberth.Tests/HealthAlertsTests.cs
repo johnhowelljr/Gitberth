@@ -66,6 +66,38 @@ public class HealthAlertsTests
     public void Settings_that_cant_be_read_are_the_defaults() =>
         Assert.Equal(new AlertRules(), HealthRules.Parse("{not json").Alerts);
 
+    [Fact]
+    public async Task Numbers_a_save_refuses_are_said_in_plain_words()
+    {
+        using var rig = new AutoRig();
+        var rules = new HealthRules(rig.Settings, rig.Audit);
+        await rules.LoadAsync();
+        // The message as the page shows it: no " (Parameter 'next')" after it.
+        Assert.Equal("Minutes go from 1 to 60.", (await Assert.ThrowsAsync<ArgumentException>(() => rules.SaveAlertsAsync(new AlertRules { CpuMinutes = 0 }))).Message);
+        Assert.Equal("A percentage goes from 10 to 100.",
+            (await Assert.ThrowsAsync<ArgumentException>(() => rules.SetAppAsync("web", new AppHealthRules { Alerts = AppAlertMode.Own, CpuPercent = 5 }))).Message);
+    }
+
+    [Fact]
+    public async Task Alerts_are_turned_off_whatever_numbers_they_hold_and_the_numbers_are_checked_once_they_are_on_again()
+    {
+        using var rig = new AutoRig();
+        var rules = new HealthRules(rig.Settings, rig.Audit);
+        await rules.LoadAsync();
+
+        // Off with a number out of range, as an app's own numbers may be while it has none: it's used only while on.
+        await rules.SaveAlertsAsync(new AlertRules { On = false, CpuMinutes = 0 });
+        Assert.False(rules.For("web").On);
+        Assert.Equal((false, 0), (rules.Current.Alerts.On, rules.Current.Alerts.CpuMinutes));
+        Assert.Contains(rig.Audit.Entries, e => e.Action == "settings.health.alerts.changed" && e.Summary == "Health alerts are off.");
+
+        // On again with it: refused, and still off.
+        await Assert.ThrowsAsync<ArgumentException>(() => rules.SaveAlertsAsync(rules.Current.Alerts with { On = true }));
+        Assert.False(rules.For("web").On);
+        await rules.SaveAlertsAsync(rules.Current.Alerts with { On = true, CpuMinutes = 10 });
+        Assert.Equal(new AlertThresholds(true, 90, 10, 90, 5), rules.For("web"));
+    }
+
     // ---- the alerts ----
 
     [Fact]

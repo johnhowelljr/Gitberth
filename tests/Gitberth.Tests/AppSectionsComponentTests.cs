@@ -48,25 +48,31 @@ public class AppSectionsComponentTests
         Assert.Equal("web", cut.Find("input[aria-label='Web service']").GetAttribute("value"));
         Assert.Equal("false", shared().GetAttribute("aria-checked"));
 
-        // A file outside the app's folder: refused, and said.
+        // A file outside the app's folder: refused, said, and shown under the field, with Save off.
         await cut.Find("#set-compose-file").TypeAsync("../compose.yaml");
         await PageRig.Button(cut, "Save and deploy").PressAsync();
         Assert.Equal((Severity.Warning, "The Compose file is a path inside the app's folder, like compose.yaml."), page.Said[^1]);
+        Assert.Equal("The Compose file is a path inside the app's folder, like compose.yaml.", cut.Find("#set-compose-file ~ .gb-field-error").TextContent);
+        Assert.True(PageRig.Button(cut, "Save and deploy").HasAttribute("disabled"));
         Assert.Equal("shop", (await page.Rig.RowAsync(a => a.Slug == "shop"))!.Name);
         Assert.Equal("compose.yaml", (await page.Rig.RowAsync(a => a.Slug == "shop"))!.ComposeFile);
 
-        // Save stays off with the refusal shown, even once the file is typed again (finding: typing doesn't clear it); Undo
-        // does. The same file written with a slash: nothing to deploy, the section reads the app again.
-        await cut.Find("#set-compose-file").TypeAsync("compose.yml");
-        Assert.True(PageRig.Button(cut, "Save and deploy").HasAttribute("disabled"));
-        await PageRig.Button(cut, "Undo").PressAsync();
+        // Typed again: the refusal goes and Save is on (the save checks it again). The same file written with a slash:
+        // nothing to deploy, the section reads the app again.
         await cut.Find("#set-compose-file").TypeAsync("/compose.yaml");
+        Assert.Empty(cut.FindAll(".gb-field-error"));
+        Assert.False(PageRig.Button(cut, "Save and deploy").HasAttribute("disabled"));
         await PageRig.Button(cut, "Save and deploy").PressAsync();
         Assert.Equal(1, saved);
 
-        // Another web service, refused by the database: said.
+        // A web service left out: refused; typing one clears it too. That one, refused by the database: said.
+        await cut.Find("input[aria-label='Web service']").TypeAsync("");
+        await PageRig.Button(cut, "Save and deploy").PressAsync();
+        Assert.Equal((Severity.Warning, "Pick the web service."), page.Said[^1]);
+        Assert.True(PageRig.Button(cut, "Save and deploy").HasAttribute("disabled"));
         await PageSteps.RefuseWritesAsync(page, "Apps");
         await cut.Find("input[aria-label='Web service']").TypeAsync("api");
+        Assert.Empty(cut.FindAll(".gb-field-error"));
         await PageRig.Button(cut, "Save and deploy").PressAsync();
         Assert.Equal(Severity.Error, page.Said[^1].Severity);
         Assert.Equal("web", (await page.Rig.RowAsync(a => a.Slug == "shop"))!.WebService);

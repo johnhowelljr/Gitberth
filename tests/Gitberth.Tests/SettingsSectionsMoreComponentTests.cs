@@ -269,8 +269,8 @@ public sealed class SettingsSectionsMoreComponentTests
         await logs.SaveDrainAsync(new LogDrain { Id = "late", Kind = DrainKind.Http, Name = "Late", Url = "https://other.example.com/in" });
         await DialogButton(page, "Add and send a test").PressAsync();
         await add.WaitAsync(Wait);
-        Assert.Equal(Severity.Error, page.Said[^1].Severity);
-        Assert.StartsWith($"Gitberth sends logs to at most {LogSettings.MaxDrains} places.", page.Said[^1].Text);
+        // In plain words, without .NET's " (Parameter 'drain')" after them.
+        Assert.Equal((Severity.Error, $"Gitberth sends logs to at most {LogSettings.MaxDrains} places."), page.Said[^1]);
     }
 
     // ---- Shared variables ----
