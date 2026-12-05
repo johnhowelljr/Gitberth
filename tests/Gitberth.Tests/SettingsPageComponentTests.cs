@@ -114,14 +114,15 @@ public sealed class SettingsPageComponentTests
         Assert.Contains("No registry sign-ins", Text(Section(cut, "registries")));
         Assert.True(save().HasAttribute("disabled"));
 
-        cut.Find("#reg-host").Input("GHCR.io ");
-        cut.Find("#reg-user").Input("deployer");
+        // Each field typed into and awaited: the button is looked at once the page has taken the text.
+        await page.TypeAsync(() => cut.Find("#reg-host"), "GHCR.io ");
+        await page.TypeAsync(() => cut.Find("#reg-user"), "deployer");
         Assert.True(save().HasAttribute("disabled"));
-        cut.Find("#reg-secret").Input("ghp_wrong");
+        await page.TypeAsync(() => cut.Find("#reg-secret"), "ghp_wrong");
         Assert.False(save().HasAttribute("disabled"));
 
         // The registry refuses it: nothing is saved, the secret field is emptied, the rest stays to correct.
-        await save().PressAsync();
+        await page.PressAsync(save);
         Assert.Equal("Not saved ghcr.io refused the sign-in, so nothing was saved. Docker said: refused: the tests never change a container",
             Text(cut.Find("#registries .gb-banner")));
         Assert.Null(cut.Find("#reg-secret").GetAttribute("value"));
@@ -131,8 +132,8 @@ public sealed class SettingsPageComponentTests
         page.Rig.Engine.Answers = r => r.RequestUri!.AbsolutePath.EndsWith("/auth", StringComparison.Ordinal)
             ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"Status":"Login Succeeded"}""", Encoding.UTF8, "application/json") }
             : null;
-        cut.Find("#reg-secret").Input("ghp_right");
-        await save().PressAsync();
+        await page.TypeAsync(() => cut.Find("#reg-secret"), "ghp_right");
+        await page.PressAsync(save);
         Assert.Contains("Signed in to ghcr.io as deployer. Saved.", page.Snacks);
         Assert.Empty(cut.FindAll("#registries .gb-banner"));
         Assert.Equal(["ghcr.io: deployer · signed in today"], Registries(cut));
@@ -152,9 +153,9 @@ public sealed class SettingsPageComponentTests
         Assert.Contains("no such table: Registries", page.Said[^1].Text);
         Assert.Single(cut.FindAll(".gb-regrow"));
 
-        cut.Find("#reg-host").Input("ghcr.io");
-        cut.Find("#reg-user").Input("someone");
-        cut.Find("#reg-secret").Input("ghp_x");
+        await page.TypeAsync(() => cut.Find("#reg-host"), "ghcr.io");
+        await page.TypeAsync(() => cut.Find("#reg-user"), "someone");
+        await page.TypeAsync(() => cut.Find("#reg-secret"), "ghp_x");
         await PageRig.Button(cut, "Verify and save").PressAsync();
         Assert.Contains("no such table: Registries", Text(cut.Find("#registries .gb-banner")));
 
@@ -174,21 +175,23 @@ public sealed class SettingsPageComponentTests
         var updates = () => Section(cut, "updates");
         Assert.Contains("New apps show an update badge", Text(updates()));
 
-        cut.Find("#upd-hours").Change("0");
+        // Each field changed and each choice made, awaited and found as it's used: every change renders the page again,
+        // and with it the policy's buttons, which get new handlers.
+        await page.ChangeToAsync(() => cut.Find("#upd-hours"), "0");
         Assert.Contains("Every 1 to 168 hours.", Text(updates()));
         Assert.True(PageRig.Button(updates(), "Save").HasAttribute("disabled"));
-        cut.Find("#upd-hours").Change("12");
-        cut.Find("#updates input[aria-label=From]").Change("02:30");
-        cut.Find("#updates input[aria-label=To]").Change("02:30");
+        await page.ChangeToAsync(() => cut.Find("#upd-hours"), "12");
+        await page.ChangeToAsync(() => cut.Find("#updates input[aria-label=From]"), "02:30");
+        await page.ChangeToAsync(() => cut.Find("#updates input[aria-label=To]"), "02:30");
         Assert.Contains("Give the window some length.", Text(updates()));
-        cut.Find("#updates input[aria-label=To]").Change("04:00");
+        await page.ChangeToAsync(() => cut.Find("#updates input[aria-label=To]"), "04:00");
 
-        Choose(updates(), "When I ask");
+        await page.PressAsync(() => Option(updates(), "When I ask"));
         Assert.Contains("New apps are only checked for updates when you ask", Text(updates()));
-        Choose(updates(), "Automatically");
+        await page.PressAsync(() => Option(updates(), "Automatically"));
         Assert.Contains("New apps update on their own in the window above", Text(updates()));
 
-        await PageRig.Button(updates(), "Save").PressAsync();
+        await page.PressAsync(() => PageRig.Button(updates(), "Save"));
         Assert.Contains("Saved", page.Snacks);
         Assert.Equal("12", await page.Rig.Settings.GetAsync(Gitberth.Images.UpdateWatcher.CheckHoursKey));
         Assert.Equal("02:30-04:00", await page.Rig.Settings.GetAsync(Gitberth.Images.UpdateWatcher.AutoWindowKey));
@@ -196,8 +199,8 @@ public sealed class SettingsPageComponentTests
 
         // A database that won't take the change says so.
         await RefuseWritesAsync(page, "Settings");
-        cut.Find("#upd-hours").Change("24");
-        await PageRig.Button(updates(), "Save").PressAsync();
+        await page.ChangeToAsync(() => cut.Find("#upd-hours"), "24");
+        await page.PressAsync(() => PageRig.Button(updates(), "Save"));
         Assert.Equal(Severity.Error, page.Said[^1].Severity);
         Assert.Equal("12", await page.Rig.Settings.GetAsync(Gitberth.Images.UpdateWatcher.CheckHoursKey));
     }
@@ -213,7 +216,7 @@ public sealed class SettingsPageComponentTests
         var cut = Open(page);
 
         cut.WaitForAssertion(() => Assert.Contains("No cloudflared container is running on this host.", Text(Section(cut, "domains"))), Wait);
-        cut.Find("#cf-token").Input("cf-token-value");
+        await page.TypeAsync(() => cut.Find("#cf-token"), "cf-token-value");
         await PageRig.Button(Section(cut, "domains"), "Save token").PressAsync();
         Assert.Equal((Severity.Error, "No cloudflared container is running on this host. Gitberth reads which tunnel to use from it, so start the tunnel first."), page.Said[^1]);
         Assert.False(await page.Rig.Domains.TokenSavedAsync());
@@ -266,7 +269,7 @@ public sealed class SettingsPageComponentTests
         Assert.Contains("Protection Not set up", Text(Section(cut, "domains")));
 
         // Who may sign in can't be saved while the database refuses it.
-        cut.Find("#protect-emails").Input("ann@example.com\nbob@example.com");
+        await page.TypeAsync(() => cut.Find("#protect-emails"), "ann@example.com\nbob@example.com");
         await RefuseWritesAsync(page, "Settings");
         await PageRig.Button(Section(cut, "domains"), "Save").PressAsync();
         Assert.Equal(Severity.Error, page.Said[^1].Severity);
@@ -333,7 +336,7 @@ public sealed class SettingsPageComponentTests
         await page.Rig.Settings.SetAsync(SettingKeys.DomainsEnabled, "true");
         var cut = Open(page);
 
-        cut.Find("#hook-host").Input("hooks.example.com");
+        await page.TypeAsync(() => cut.Find("#hook-host"), "hooks.example.com");
         await LoseAsync(page, "Domains");
         await PageRig.Button(cut, "Turn on").PressAsync();
         Assert.Contains("no such table: Domains", page.Said[^1].Text);
@@ -357,7 +360,7 @@ public sealed class SettingsPageComponentTests
         Assert.Empty(cut.FindAll("#network .gb-banner"));
         Assert.Equal("10.1.1.80", cut.Find("#lan-host").GetAttribute("value"));
 
-        cut.Find("#lan-host").Input(" ct101.lan ");
+        await page.TypeAsync(() => cut.Find("#lan-host"), " ct101.lan ");
         await PageRig.Button(Section(cut, "network"), "Save").PressAsync();
         Assert.Equal("ct101.lan", await page.Rig.Settings.GetAsync(SettingKeys.PublicHost));
         // Saved again as it is: nothing changes.
@@ -388,7 +391,7 @@ public sealed class SettingsPageComponentTests
         var section = () => Section(cut, "own-lan");
         Assert.Contains("Off", Text(cut.Find("#own-lan .gb-tag")));
 
-        cut.Find("#lan-block").Input("10.1.1.224/28");
+        await page.TypeAsync(() => cut.Find("#lan-block"), "10.1.1.224/28");
         await PageRig.Button(section(), "Test").PressAsync();
         Assert.Equal(["A device answers on 10.1.1.230: pick a block no device uses.", "The router answers from the block"],
             cut.FindAll("#own-lan .gb-impact-row").Select(Text).ToList());
@@ -405,7 +408,7 @@ public sealed class SettingsPageComponentTests
 
         // A new block makes the last results stale; a free one passes, and says what it's doing meanwhile.
         lan.Devices.Clear();
-        cut.Find("#lan-block").Input("10.1.1.208/28");
+        await page.TypeAsync(() => cut.Find("#lan-block"), "10.1.1.208/28");
         Assert.Empty(cut.FindAll("#own-lan .gb-impact-row"));
         var make = new TaskCompletionSource();
         engine.Gates["create-network gitberth-lan"] = make;
@@ -476,7 +479,7 @@ public sealed class SettingsPageComponentTests
         api.Fails = null;
         var second = Read(page.Show<SettingsPage>());
         Assert.Contains("Suggest a block", Text(second.Find("section#own-lan")));
-        second.Find("#lan-block").Input("10.1.1.208/28");
+        await page.TypeAsync(() => second.Find("#lan-block"), "10.1.1.208/28");
         await RefuseWritesAsync(page, "Settings");
         await PageRig.Button(second.Find("section#own-lan"), "Turn on").PressAsync();
         Assert.Equal(Severity.Error, page.Said[^1].Severity);
@@ -504,12 +507,12 @@ public sealed class SettingsPageComponentTests
         await using var page = new PageRig();
         var cut = Open(page);
 
-        cut.Find("#watch-interval").Change("5");
+        await page.ChangeToAsync(() => cut.Find("#watch-interval"), "5");
         await PageRig.Button(Section(cut, "deploys"), "Save").PressAsync();
         Assert.Equal((Severity.Error, "Check for new commits every 10 to 3600 seconds."), page.Said[^1]);
         Assert.Null(await page.Rig.Settings.GetAsync(SettingKeys.WatchIntervalSeconds));
 
-        cut.Find("#watch-interval").Change("90");
+        await page.ChangeToAsync(() => cut.Find("#watch-interval"), "90");
         await PageRig.Button(Section(cut, "deploys"), "Save").PressAsync();
         Assert.Equal("90", await page.Rig.Settings.GetAsync(SettingKeys.WatchIntervalSeconds));
     }
@@ -522,19 +525,19 @@ public sealed class SettingsPageComponentTests
         var cut = Open(page);
         var change = () => PageRig.Button(cut, "Change password");
 
-        cut.Find("#pw-now").Input("the-old-password");
-        cut.Find("#pw-new").Input("a-new-password");
-        cut.Find("#pw-again").Input("a-new-passwort");
+        await page.TypeAsync(() => cut.Find("#pw-now"), "the-old-password");
+        await page.TypeAsync(() => cut.Find("#pw-new"), "a-new-password");
+        await page.TypeAsync(() => cut.Find("#pw-again"), "a-new-passwort");
         await change().PressAsync();
         Assert.Equal((Severity.Error, "The new passwords don't match."), page.Said[^1]);
 
-        cut.Find("#pw-now").Input("not-the-password");
-        cut.Find("#pw-again").Input("a-new-password");
+        await page.TypeAsync(() => cut.Find("#pw-now"), "not-the-password");
+        await page.TypeAsync(() => cut.Find("#pw-again"), "a-new-password");
         await change().PressAsync();
         Assert.Equal((Severity.Error, "The current password is wrong."), page.Said[^1]);
         Assert.Equal("a-new-password", cut.Find("#pw-new").GetAttribute("value"));
 
-        cut.Find("#pw-now").Input("the-old-password");
+        await page.TypeAsync(() => cut.Find("#pw-now"), "the-old-password");
         await change().PressAsync();
         Assert.StartsWith("http://localhost/account/renew?renewal=", page.Nav.Uri);
         Assert.True(page.Nav.History.First().Options.ForceLoad);
@@ -585,7 +588,8 @@ public sealed class SettingsPageComponentTests
     }
 
     // The page once it has read everything: it first shows while git's version is asked, with Docker's engine already
-    // there but Docker's networks and own LAN addresses not yet.
+    // there but Docker's networks and own LAN addresses not yet. The wait ends as soon as the render shows it, while the
+    // renderer still ends that render: settled, a test's next click or change goes through before the call returns.
     private static IRenderedComponent<SettingsPage> Read(IRenderedComponent<SettingsPage> cut)
     {
         cut.WaitForAssertion(() =>
@@ -594,21 +598,24 @@ public sealed class SettingsPageComponentTests
             Assert.DoesNotContain("Reading it from Docker…", cut.Find("section#network").TextContent);
             Assert.DoesNotContain("Reading it from Docker…", cut.Find("section#own-lan").TextContent);
         }, Wait);
+        PageRig.Settle(cut);
         return cut;
     }
 
-    // A click that asks first (a MudBlazor message box): the question shows, it's answered, and the click finishes.
+    // A click that asks first (a MudBlazor message box): the question shows, it's answered (found as it's clicked, see
+    // PageRig.PressAsync), and the click finishes.
     private static async Task AnswerAsync(PageRig page, IElement button, string question, string answer)
     {
         var click = button.PressAsync();
         page.Layer.WaitForAssertion(() => Assert.Contains(question, page.Layer.Markup), Wait);
-        await PageRig.Button(page.Layer, answer).PressAsync();
+        await page.PressAsync(() => PageRig.Button(page.Layer, answer));
         await click.WaitAsync(Wait);
         page.Layer.WaitForAssertion(() => Assert.DoesNotContain(question, page.Layer.Markup), Wait);
     }
 
-    private static void Choose(IElement section, string option) =>
-        section.QuerySelectorAll(".gb-seg-btn").Single(b => b.TextContent.Trim().StartsWith(option, StringComparison.Ordinal)).Click();
+    // A choice of a segmented control in the section.
+    private static IElement Option(IElement section, string option) =>
+        section.QuerySelectorAll(".gb-seg-btn").Single(b => b.TextContent.Trim().StartsWith(option, StringComparison.Ordinal));
 
     private static async Task SqlAsync(PageRig page, string sql)
     {

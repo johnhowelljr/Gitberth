@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Gitberth.Backup;
 using Gitberth.Data;
 using Gitberth.Docker;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Gitberth.Tests;
@@ -234,6 +235,39 @@ public sealed class BackupServiceTests
         Assert.Contains(engine.Calls, c => c.StartsWith("rm gitberth-helper-backup-", StringComparison.Ordinal));
         // What was written is no backup anyone can restore.
         await Assert.ThrowsAsync<BackupFileException>(() => BackupReader.VerifyAsync(new MemoryStream(file.ToArray()), BackupHost.Passphrase));
+    }
+
+    [Fact]
+    public async Task A_snapshot_waits_for_a_lock_another_connection_holds_a_moment()
+    {
+        // As the last connection to close holds the file while it writes the log into it (audit.db's and uptime.db's
+        // stores close theirs after every call): the copy waits for it, rather than failing with "database is locked".
+        using var host = new BackupHost();
+        var source = Path.Combine(host.Options.DataDir, "uptime.db");
+        var copy = Path.Combine(host.Options.DataDir, "uptime-copy.db");
+        await using var holder = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = source, Pooling = false }.ToString());
+        await holder.OpenAsync();
+        await SqlAsync(holder, "CREATE TABLE checks (at INTEGER); INSERT INTO checks VALUES (42); BEGIN EXCLUSIVE;");
+
+        var snapshot = Task.Run(() => BackupService.Snapshot(source, copy));
+        await Eventually.UntilAsync(() => File.Exists(copy), "the snapshot to open its copy");
+        await Task.Delay(200);
+        Assert.False(snapshot.IsCompleted, snapshot.Exception?.InnerException?.Message);
+
+        await SqlAsync(holder, "COMMIT;");
+        await snapshot.WaitAsync(Eventually.Limit);
+        await using var read = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = copy, Pooling = false }.ToString());
+        await read.OpenAsync();
+        await using var cmd = read.CreateCommand();
+        cmd.CommandText = "SELECT at FROM checks";
+        Assert.Equal(42L, await cmd.ExecuteScalarAsync());
+    }
+
+    private static async Task SqlAsync(SqliteConnection db, string sql)
+    {
+        await using var cmd = db.CreateCommand();
+        cmd.CommandText = sql;
+        await cmd.ExecuteNonQueryAsync();
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text;
 using AngleSharp.Dom;
 using Bunit;
@@ -283,5 +284,33 @@ public class UploadSourceComponentTests
         cut.WaitForAssertion(() => Says(cut, "Railpack couldn't plan the build Railpack's node provider failed: no lockfile it can read."), Wait);
         await PageRig.Button(cut, "Deploy").PressAsync();
         Says(cut, "Not created yet Railpack's node provider failed: no lockfile it can read.");
+    }
+
+    [Fact]
+    public async Task A_deploy_click_sent_before_deploy_was_hidden_creates_nothing_gitberth_cant_build()
+    {
+        await using var rig = new Rig();
+        var cut = rig.Show();
+        var notes = await rig.StageAsync("notes", ("README.md", "Nothing to build here."));
+        await Rig.UploadedAsync(cut, notes);
+        Looked(cut);
+
+        // Customize off: nothing can build it, so Settings and its Deploy go.
+        await Switch(cut, "Customize the Dockerfile").PressAsync();
+        Assert.Empty(cut.FindAll("#upload-settings"));
+
+        // A Deploy click the browser sent before that redraw reached it (a slow link) still arrives: refused, nothing made.
+        var deploy = typeof(UploadSource).GetMethod("CreateAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        await cut.InvokeAsync(() => (Task)deploy.Invoke(cut.Instance, null)!);
+        Assert.Null(await rig.Page.Rig.RowAsync(a => a.FromUpload));
+        Assert.NotNull(rig.Store.Find(notes.Id));
+        Assert.EndsWith("/", rig.Page.Nav.Uri);
+        Says(cut, "Gitberth can't tell what this is");
+
+        // With a Dockerfile of its own, the same Deploy makes it.
+        await Switch(cut, "Customize the Dockerfile").PressAsync();
+        await PageRig.Button(cut, "Deploy").PressAsync();
+        cut.WaitForAssertion(() => Assert.Contains("/apps/", rig.Page.Nav.Uri), Wait);
+        Assert.Equal(Gitberth.Data.DockerfileMode.Custom, (await rig.Page.Rig.RowAsync(a => a.FromUpload))?.DockerfileMode);
     }
 }

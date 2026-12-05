@@ -136,18 +136,18 @@ public sealed class NetworkPageComponentTests
         Assert.Equal(3, options.Count);
         Assert.StartsWith("All ", options[0]);
 
-        Choose(cut, "Containers");
+        await ChooseAsync(page, cut, "Containers");
         var containers = Rows(cut);
         Assert.Contains(containers, r => r.Contains("Kanban"));
         Assert.DoesNotContain(containers, r => r.Contains("SSH") || r.Contains("A program on the host"));
 
-        Choose(cut, "The host");
+        await ChooseAsync(page, cut, "The host");
         var host = Rows(cut);
         Assert.Contains(host, r => r.Contains("SSH"));
         Assert.DoesNotContain(host, r => r.Contains("Kanban"));
         Assert.Equal(all, containers.Count + host.Count);
 
-        Choose(cut, "All");
+        await ChooseAsync(page, cut, "All");
         Assert.Equal(all, Rows(cut).Count);
     }
 
@@ -171,7 +171,7 @@ public sealed class NetworkPageComponentTests
         Assert.Contains("Nothing holds a host port", cut.Find("[aria-labelledby=np-ports-t]").TextContent);
         Assert.Contains("No container publishes a port and nothing on the host listens on one.", cut.Find("[aria-labelledby=np-ports-t]").TextContent);
 
-        Choose(cut, "Containers");
+        await ChooseAsync(page, cut, "Containers");
         Assert.Contains("Nothing in this group", cut.Find("[aria-labelledby=np-ports-t]").TextContent);
         Assert.Contains("Show all host ports to see the rest.", cut.Find("[aria-labelledby=np-ports-t]").TextContent);
     }
@@ -456,8 +456,10 @@ public sealed class NetworkPageComponentTests
     private static List<string> Tags(IRenderedComponent<NetworkPage> cut, string text) =>
         cut.FindAll(".gb-np-c-note .gb-tag").Where(t => t.TextContent == text).SelectMany(t => t.ClassList).Where(c => c != "gb-tag").Distinct().ToList();
 
-    private static void Choose(IRenderedComponent<NetworkPage> cut, string group) =>
-        cut.FindAll(".gb-seg-btn").Single(b => b.TextContent.Trim().StartsWith(group, StringComparison.Ordinal)).Click();
+    // A group of the filter picked, found as it's clicked and awaited (PageRig.PressAsync): bUnit's own Click() only
+    // queues the click while the renderer is busy, and the next look would come before it.
+    private static Task ChooseAsync(PageRig page, IRenderedComponent<NetworkPage> cut, string group) =>
+        page.PressAsync(() => cut.FindAll(".gb-seg-btn").Single(b => b.TextContent.Trim().StartsWith(group, StringComparison.Ordinal)));
 
     private static Timer Timer(IRenderedComponent<NetworkPage> cut) =>
         (Timer)typeof(NetworkPage).GetField("timer", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(cut.Instance)!;
@@ -488,7 +490,8 @@ public sealed class NetworkPageComponentTests
 
     // The page once it has read Docker (its ports: live, or the banner saying why not; its networks: listed or not), with
     // its own 15-second refresh stopped: a test fires it (Tick) when it wants one, so a slow run's refresh never re-renders
-    // the page between finding a control and clicking it.
+    // the page between finding a control and clicking it. The wait ends as soon as the render shows it, while the renderer
+    // still ends that render: settled, a test's next click goes through before the call returns.
     private static void Loaded(IRenderedComponent<NetworkPage> cut)
     {
         cut.WaitForAssertion(() =>
@@ -497,6 +500,7 @@ public sealed class NetworkPageComponentTests
             Assert.Empty(cut.FindAll("[aria-labelledby=np-nets-t] .gb-skel"));
         }, Wait);
         Timer(cut).Change(Timeout.Infinite, Timeout.Infinite);
+        PageRig.Settle(cut);
     }
 
     // A container started or stopped: the host-port map reads Docker again rather than keep its last reading.

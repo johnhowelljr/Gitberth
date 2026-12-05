@@ -77,6 +77,13 @@ internal sealed class BackupHost : IDisposable
             ExitDelay = TimeSpan.Zero, DatabaseReady = TimeSpan.FromSeconds(5), CopyValues = values, ChooseSlug = chooseSlug,
         };
 
+    /// <summary>
+    /// Its database closed, as Gitberth's is when it starts: the connections the set-up left open in the pool go now, and the
+    /// last one writes the log (where every table is still) into gitberth.db as it closes. Left open, one would do that
+    /// whenever the pool is cleared (any test's Dispose clears every pool), over what a test wrote into the file.
+    /// </summary>
+    public void CloseDatabase() => SqliteConnection.ClearPool(new SqliteConnection($"Data Source={Options.DbPath}"));
+
     /// <summary>Gitberth's own files, as a running Gitberth has them (its database is the host's own).</summary>
     public void Files(string key)
     {

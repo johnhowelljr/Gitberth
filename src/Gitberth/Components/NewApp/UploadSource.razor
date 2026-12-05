@@ -707,11 +707,11 @@
             errors = ["The upload waited too long and was let go of. Upload it again."];
             return;
         }
-        // (Coverage, 2026-12-04: a check refusing what nothing can build was here. Deploy shows only when the card can build
-        // it, the Dockerfile is customized or Compose deploys it (the Settings card's own condition), so it never refused
-        // anything. These lines keep the rest of the file where it was, for the e2e coverage taken before the change.)
-        //
-        //
+        if (!customize && !useCompose && !detection.CanBuild)
+        {
+            errors = [UploadApps.CantTell(detection)];
+            return;
+        }
         if (!customize && RailpackRefusal is { } refusal)
         {
             errors = [refusal];

@@ -30,11 +30,16 @@ internal static class PageSteps
     }
 
     /// <summary>A click that asks first (a MudBlazor message box or dialog): the question shows, it's answered, and the click finishes.</summary>
-    public static async Task AnswerAsync(PageRig page, IElement button, string question, string answer)
+    public static Task AnswerAsync(PageRig page, IElement button, string question, string answer) => AnsweredAsync(page, button.PressAsync(), question, answer);
+
+    /// <summary>As <see cref="AnswerAsync(PageRig, IElement, string, string)"/>, the button found as it's clicked (<see cref="PageRig.PressAsync(Func{IElement})"/>).</summary>
+    public static Task AnswerAsync(PageRig page, Func<IElement> button, string question, string answer) => AnsweredAsync(page, page.PressAsync(button), question, answer);
+
+    // The answer, too, is found as it's clicked (PageRig.PressAsync).
+    private static async Task AnsweredAsync(PageRig page, Task click, string question, string answer)
     {
-        var click = button.PressAsync();
         page.Layer.WaitForAssertion(() => Assert.Contains(question, PageRig.Text(page.Layer.Find(".mud-dialog"))), Wait);
-        await PageRig.Button(page.Layer, answer).PressAsync();
+        await page.PressAsync(() => PageRig.Button(page.Layer, answer));
         await click.WaitAsync(Wait);
         page.Layer.WaitForAssertion(() => Assert.Empty(page.Layer.FindAll(".mud-dialog")), Wait);
     }
@@ -55,9 +60,23 @@ internal static class PageSteps
     public static async Task<IReadOnlyList<string>> PickAsync(PageRig page, IElement menuButton, string item)
     {
         await menuButton.ClickAsync(new MouseEventArgs());
+        return await PickedAsync(page, item);
+    }
+
+    /// <summary>As <see cref="PickAsync(PageRig, IElement, string)"/>, the menu's button found as it's clicked (<see cref="PageRig.PressAsync(Func{IElement})"/>).</summary>
+    public static async Task<IReadOnlyList<string>> PickAsync(PageRig page, Func<IElement> menuButton, string item)
+    {
+        await page.Renderer.Dispatcher.InvokeAsync(() => menuButton().ClickAsync(new MouseEventArgs()));
+        return await PickedAsync(page, item);
+    }
+
+    // The item, too, is found as it's clicked: the menu's page may render again meanwhile (its own refresh), and the menu with it.
+    private static async Task<IReadOnlyList<string>> PickedAsync(PageRig page, string item)
+    {
         page.Layer.WaitForAssertion(() => Assert.Contains(page.Layer.FindAll(".mud-popover-open .mud-menu-item"), i => PageRig.Text(i) == item), Wait);
         var items = page.Layer.FindAll(".mud-popover-open .mud-menu-item").Select(PageRig.Text).ToList();
-        await page.Layer.FindAll(".mud-popover-open .mud-menu-item").First(i => PageRig.Text(i) == item).ClickAsync(new MouseEventArgs());
+        await page.Renderer.Dispatcher.InvokeAsync(() =>
+            page.Layer.FindAll(".mud-popover-open .mud-menu-item").First(i => PageRig.Text(i) == item).ClickAsync(new MouseEventArgs()));
         return items;
     }
 

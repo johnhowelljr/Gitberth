@@ -393,6 +393,28 @@ internal sealed class PageRig : BunitContext
         ? throw new InvalidOperationException($"\"{control.TextContent.Trim()}\" is disabled: nobody can click it.")
         : control.ClickAsync(new MouseEventArgs());
 
+    /// <summary>
+    /// The control <paramref name="find"/> finds, clicked as someone clicks what the screen shows at that moment: found and
+    /// clicked in one step on the renderer's thread. A page that renders again on its own (an event it heard, its timer, a
+    /// load that ended) then can't give the control a new handler between the look and the click (bUnit's
+    /// UnknownEventHandlerIdException), and a click while a render is under way waits for it to end instead of going
+    /// beside it. Awaits what the click does (<see cref="PressAsync(IElement)"/>).
+    /// </summary>
+    public Task PressAsync(Func<IElement> find) => Renderer.Dispatcher.InvokeAsync(() => PressAsync(find()));
+
+    /// <summary>Text typed (@oninput) into the field <paramref name="find"/> finds, found and typed into in one step (see <see cref="PressAsync(Func{IElement})"/>).</summary>
+    public Task TypeAsync(Func<IElement> find, string value) => Renderer.Dispatcher.InvokeAsync(() => find().TypeAsync(value));
+
+    /// <summary>A field changed (@onchange), found and changed in one step (see <see cref="PressAsync(Func{IElement})"/>).</summary>
+    public Task ChangeToAsync(Func<IElement> find, string value) => Renderer.Dispatcher.InvokeAsync(() => find().ChangeToAsync(value));
+
+    /// <summary>
+    /// Waits for the render under way to end. A wait (WaitForAssertion, WaitForState) is answered as soon as the render it
+    /// waited for has drawn what it looks for, while the renderer is still ending that render (its components' after-render
+    /// work): a synchronous click, change or input made then is only queued, and returns before its handler has run.
+    /// </summary>
+    public static void Settle<T>(IRenderedComponent<T> cut) where T : IComponent => cut.InvokeAsync(() => { }).GetAwaiter().GetResult();
+
     /// <summary>Gitberth running: nothing stops it while a test does.</summary>
     private sealed class Running : IHostApplicationLifetime
     {

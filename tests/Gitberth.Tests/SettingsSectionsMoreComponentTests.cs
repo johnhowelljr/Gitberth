@@ -172,12 +172,14 @@ public sealed class SettingsSectionsMoreComponentTests
         var row = () => cut.Find("#logs .gb-notirow");
         Assert.Contains("HTTP · https://logs.example.com/in · Every app", PageRig.Text(row()));
 
+        // Each control is found as it's used (PageRig.PressAsync): the shipper's health renders the list again on its own,
+        // and the dialog renders again once it has read the apps.
         // Tested: refused, then taken.
-        await PageRig.Button(row(), "Test").PressAsync();
+        await page.PressAsync(() => PageRig.Button(row(), "Test"));
         Assert.Equal(Severity.Error, page.Said[^1].Severity);
         Assert.StartsWith("The test line didn't go: ", page.Said[^1].Text);
         refuses = false;
-        await PageRig.Button(row(), "Test").PressAsync();
+        await page.PressAsync(() => PageRig.Button(row(), "Test"));
         Assert.Equal((Severity.Success, "A test line went to Collector."), page.Said[^1]);
 
         // A line that can't be sent: the destination says it's failing.
@@ -187,10 +189,10 @@ public sealed class SettingsSectionsMoreComponentTests
         Assert.StartsWith("Failing for ", PageRig.Text(row().QuerySelector("[data-health]")!));
 
         // Edited: its name; saved and said.
-        var edit = PageRig.Button(row(), "Edit").PressAsync();
+        var edit = page.PressAsync(() => PageRig.Button(row(), "Edit"));
         page.Layer.WaitForAssertion(() => Assert.NotEmpty(page.Layer.FindAll("#dr-name")), Wait);
-        await page.Layer.Find("#dr-name").TypeAsync("Central");
-        await DialogButton(page, "Save").PressAsync();
+        await page.TypeAsync(() => page.Layer.Find("#dr-name"), "Central");
+        await page.PressAsync(() => DialogButton(page, "Save"));
         await edit.WaitAsync(Wait);
         Assert.Equal((Severity.Success, "Saved Central."), page.Said[^1]);
     }
@@ -207,49 +209,52 @@ public sealed class SettingsSectionsMoreComponentTests
         });
         var cut = page.Show<LogsSection>();
 
+        // Each control is found as it's used (PageRig.PressAsync): the dialog renders again once it has read the apps, and
+        // its segmented choices get new handlers when it does.
         // Edit: its apps chosen, one that's gone still listed; a new URL without the token is refused.
-        var edit = PageRig.Button(cut.Find("#logs .gb-notirow"), "Edit").PressAsync();
+        var edit = page.PressAsync(() => PageRig.Button(cut.Find("#logs .gb-notirow"), "Edit"));
         page.Layer.WaitForAssertion(() => Assert.NotEmpty(page.Layer.FindAll(".gb-drain-apps input")), Wait);
         var apps = page.Layer.FindAll(".gb-drain-apps label").Select(PageRig.Text).ToList();
         Assert.Contains("old-app", apps);
         Assert.Contains("orb", apps);
         Assert.Equal("orb", PageRig.Text(page.Layer.FindAll(".gb-drain-apps label").Single(l => l.QuerySelector("input")!.HasAttribute("checked") && PageRig.Text(l) == "orb")));
-        await page.Layer.Find("#dr-url").TypeAsync("https://other.example.com/in");
-        await DialogButton(page, "Save").PressAsync();
+        await page.TypeAsync(() => page.Layer.Find("#dr-url"), "https://other.example.com/in");
+        await page.PressAsync(() => DialogButton(page, "Save"));
         page.Layer.WaitForAssertion(() => Assert.Contains("The URL changed, so enter the password or token again", PageRig.Text(page.Layer.Find(".mud-dialog .gb-banner"))), Wait);
         // Every app unticked: refused too.
-        while (page.Layer.FindAll(".gb-drain-apps input").FirstOrDefault(b => b.HasAttribute("checked")) is { } box)
-            await box.ChangeAsync(new ChangeEventArgs { Value = false });
-        await page.Layer.Find("#dr-token").TypeAsync("n3w");
-        await DialogButton(page, "Save").PressAsync();
+        while (page.Layer.FindAll(".gb-drain-apps input").Any(b => b.HasAttribute("checked")))
+            await page.Renderer.Dispatcher.InvokeAsync(() => page.Layer.FindAll(".gb-drain-apps input").First(b => b.HasAttribute("checked")).ChangeAsync(new ChangeEventArgs { Value = false }));
+        await page.TypeAsync(() => page.Layer.Find("#dr-token"), "n3w");
+        await page.PressAsync(() => DialogButton(page, "Save"));
         page.Layer.WaitForAssertion(() => Assert.Contains("Choose at least one app", PageRig.Text(page.Layer.Find(".mud-dialog .gb-banner"))), Wait);
-        await page.Layer.FindAll(".gb-drain-apps input").First(i => PageRig.Text(i.ParentElement!) == "orb").ChangeAsync(new ChangeEventArgs { Value = true });
-        await DialogButton(page, "Cancel").PressAsync();
+        await page.Renderer.Dispatcher.InvokeAsync(() =>
+            page.Layer.FindAll(".gb-drain-apps input").First(i => PageRig.Text(i.ParentElement!) == "orb").ChangeAsync(new ChangeEventArgs { Value = true }));
+        await page.PressAsync(() => DialogButton(page, "Cancel"));
         await edit.WaitAsync(Wait);
         Assert.Equal("https://logs.example.com/in", logs.Drains[0].Url);
 
         // A new one: Loki with a token, then syslog over TLS (its port follows), chosen apps; cancelled.
-        var add = PageRig.Button(cut, "Add a destination").PressAsync();
+        var add = page.PressAsync(() => PageRig.Button(cut, "Add a destination"));
         page.Layer.WaitForAssertion(() => Assert.NotEmpty(page.Layer.FindAll("#drain-dialog")), Wait);
-        await DialogSeg(page, "Token").PressAsync();
+        await page.PressAsync(() => DialogSeg(page, "Token"));
         Assert.NotEmpty(page.Layer.FindAll("#dr-token"));
-        await DialogSeg(page, "Syslog").PressAsync();
+        await page.PressAsync(() => DialogSeg(page, "Syslog"));
         Assert.Equal("514", page.Layer.Find("#dr-port").GetAttribute("value"));
-        await DialogSeg(page, "TLS").PressAsync();
+        await page.PressAsync(() => DialogSeg(page, "TLS"));
         Assert.Equal("6514", page.Layer.Find("#dr-port").GetAttribute("value"));
-        await DialogSeg(page, "TCP").PressAsync();
+        await page.PressAsync(() => DialogSeg(page, "TCP"));
         Assert.Equal("514", page.Layer.Find("#dr-port").GetAttribute("value"));
-        await DialogSeg(page, "Chosen apps").PressAsync();
+        await page.PressAsync(() => DialogSeg(page, "Chosen apps"));
         page.Layer.WaitForAssertion(() => Assert.NotEmpty(page.Layer.FindAll(".gb-drain-apps input")), Wait);
-        await DialogButton(page, "Cancel").PressAsync();
+        await page.PressAsync(() => DialogButton(page, "Cancel"));
         await add.WaitAsync(Wait);
 
         // The apps can't be read: the dialog says so, and keeps the destination's own.
         await LoseAsync(page, "Apps");
-        edit = PageRig.Button(cut.Find("#logs .gb-notirow"), "Edit").PressAsync();
+        edit = page.PressAsync(() => PageRig.Button(cut.Find("#logs .gb-notirow"), "Edit"));
         page.Layer.WaitForAssertion(() => Assert.Contains("The apps couldn't be read: ", PageRig.Text(page.Layer.Find(".mud-dialog"))), Wait);
         Assert.Equal(["old-app", "orb"], page.Layer.FindAll(".gb-drain-apps label").Select(PageRig.Text).Order(StringComparer.Ordinal));
-        await DialogButton(page, "Cancel").PressAsync();
+        await page.PressAsync(() => DialogButton(page, "Cancel"));
         await edit.WaitAsync(Wait);
     }
 
@@ -262,12 +267,13 @@ public sealed class SettingsSectionsMoreComponentTests
             await logs.SaveDrainAsync(new LogDrain { Id = $"d{i}", Kind = DrainKind.Http, Name = $"Sink {i}", Url = $"https://logs{i}.example.com/in" });
         var cut = page.Show<LogsSection>();
 
-        var add = PageRig.Button(cut, "Add a destination").PressAsync();
+        // Each control found as it's used: the dialog renders again once it has read the apps (PageRig.PressAsync).
+        var add = page.PressAsync(() => PageRig.Button(cut, "Add a destination"));
         page.Layer.WaitForAssertion(() => Assert.NotEmpty(page.Layer.FindAll("#drain-dialog")), Wait);
-        await DialogSeg(page, "HTTP").PressAsync();
-        await page.Layer.Find("#dr-url").TypeAsync("https://late.example.com/in");
+        await page.PressAsync(() => DialogSeg(page, "HTTP"));
+        await page.TypeAsync(() => page.Layer.Find("#dr-url"), "https://late.example.com/in");
         await logs.SaveDrainAsync(new LogDrain { Id = "late", Kind = DrainKind.Http, Name = "Late", Url = "https://other.example.com/in" });
-        await DialogButton(page, "Add and send a test").PressAsync();
+        await page.PressAsync(() => DialogButton(page, "Add and send a test"));
         await add.WaitAsync(Wait);
         // In plain words, without .NET's " (Parameter 'drain')" after them.
         Assert.Equal((Severity.Error, $"Gitberth sends logs to at most {LogSettings.MaxDrains} places."), page.Said[^1]);
@@ -304,15 +310,12 @@ public sealed class SettingsSectionsMoreComponentTests
         var tz = await shared.SaveAsync(new SharedEdit(null, "TZ", "Europe/Paris", false, false, EnvScope.All, true));
         var cut = Shared(page);
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("#shared-pending [data-app=gb-orb]")), Wait);
-        await PageRig.Button(cut.Find("#shared-pending [data-app=gb-orb]"), "Apply").PressAsync();
+        await page.PressAsync(() => PageRig.Button(cut.Find("#shared-pending [data-app=gb-orb]"), "Apply"));
 
-        // Nothing waits once the variable is gone: the list goes; the page reads it once more (its follow, 3 s after the
-        // apply) and stops.
-        await shared.RemoveAsync(tz.Id);
+        // The variable goes behind the page's back (straight from the database, so the page isn't told): only its own
+        // follow, every 3 seconds after the apply, reads the list again, and it goes once nothing waits.
+        await SqlAsync(page, $"DELETE FROM \"SharedVariables\" WHERE \"Id\" = {tz.Id}");
         cut.WaitForAssertion(() => Assert.Empty(cut.FindAll("#shared-pending")), Wait);
-        var renders = cut.RenderCount;
-        cut.WaitForState(() => cut.RenderCount > renders, Wait);
-        Assert.Empty(cut.FindAll("#shared-pending"));
     }
 
     [Fact]
@@ -458,17 +461,19 @@ public sealed class SettingsSectionsMoreComponentTests
         Updates(page, release: () => fails ? throw new HttpRequestException("GitHub answered 503 Service Unavailable") : new GitberthRelease("1.12.0", "v1.12.0", null, null, null, null), ownImage: null);
         var cut = UpdateCard(page);
 
-        await PageRig.Button(cut, "Check now").PressAsync();
+        // Each control is found as it's pressed: a check raises Changed, and the card then reads its status again and
+        // renders on its own, which gives the policy's buttons new handlers.
+        await page.PressAsync(() => PageRig.Button(cut, "Check now"));
         Assert.Equal(Severity.Warning, page.Said[^1].Severity);
         Assert.Equal("The last check didn't work: GitHub answered 503 Service Unavailable. Gitberth asks again in 6 hours.", PageRig.Text(cut.Find("#gu-check-problem")));
         Assert.Equal("Up to date, as far as the last check knows.", cut.Find("#gu-latest").TextContent);
 
         fails = false;
-        await PageRig.Button(cut, "Check now").PressAsync();
+        await page.PressAsync(() => PageRig.Button(cut, "Check now"));
         Assert.Equal((Severity.Success, "Gitberth is up to date."), page.Said[^1]);
 
         // Update by itself, here where it can't replace itself: said so.
-        await cut.FindAll("#gitberth-update .gb-seg-btn").Single(b => PageRig.Text(b) == "Update by itself").PressAsync();
+        await page.PressAsync(() => Policy(cut, "Update by itself"));
         Assert.Equal("This Gitberth can't replace itself, so it tells you instead.", cut.Find("#gu-policy").TextContent);
     }
 
@@ -480,14 +485,17 @@ public sealed class SettingsSectionsMoreComponentTests
         // Docker answers each call a moment later, as it does: the page hears each step while the update runs.
         page.Rig.Engine.BeforeRequest = async _ => await Task.Yield();
         var cut = UpdateCard(page);
-        await PageRig.Button(cut, "Check now").PressAsync();
+        // Each control is found as it's pressed: the check, the policy and every step of the update raise Changed, and the
+        // card then reads its status again (from Docker too, a moment later) and renders on its own, which gives the
+        // policy's buttons new handlers.
+        await page.PressAsync(() => PageRig.Button(cut, "Check now"));
         Assert.Equal((Severity.Info, "Gitberth 1.13.0 is out."), page.Said[^1]);
 
         // By itself: in the night window, here where it can.
-        await cut.FindAll("#gitberth-update .gb-seg-btn").Single(b => PageRig.Text(b) == "Update by itself").PressAsync();
+        await page.PressAsync(() => Policy(cut, "Update by itself"));
         Assert.StartsWith("Between 03:00 and 05:00 (", cut.Find("#gu-policy").TextContent);
 
-        await PageRig.Button(cut, "Update to 1.13.0").PressAsync();
+        await page.PressAsync(() => PageRig.Button(cut, "Update to 1.13.0"));
         cut.WaitForAssertion(() => Assert.Equal(Severity.Warning, page.Said[^1].Severity), Wait);
         Assert.StartsWith("The update didn't start: ", page.Said[^1].Text);
         Assert.Contains(page.JSInterop.Invocations, i => i.Identifier == "gitberth.reloadAfterRestart");
@@ -665,6 +673,10 @@ public sealed class SettingsSectionsMoreComponentTests
             Version = "1.12.0",
         });
     }
+
+    // A choice of "When a new version comes out".
+    private static IElement Policy(IRenderedComponent<GitberthUpdateCard> cut, string option) =>
+        cut.FindAll("#gitberth-update .gb-seg-btn").Single(b => PageRig.Text(b) == option);
 
     private static IRenderedComponent<GitberthUpdateCard> UpdateCard(PageRig page)
     {

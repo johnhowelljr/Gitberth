@@ -47,12 +47,13 @@ public class AppPreviewsTerminalComponentTests
         return preview;
     }
 
-    // A menu's item that asks first: the menu opened, the item picked, the question answered.
-    private static async Task AnswerFromMenuAsync(PageRig page, IElement menuButton, string item, string question, string answer)
+    // A menu's item that asks first: the menu opened, the item picked, the question answered; each control found as it's
+    // clicked (the tab reads its previews again every 5 seconds, and renders them again).
+    private static async Task AnswerFromMenuAsync(PageRig page, Func<IElement> menuButton, string item, string question, string answer)
     {
-        await menuButton.ClickAsync(new MouseEventArgs());
+        await page.PressAsync(menuButton);
         page.Layer.WaitForAssertion(() => Assert.Contains(page.Layer.FindAll(".mud-popover-open .mud-menu-item"), i => PageRig.Text(i) == item), Wait);
-        await PageSteps.AnswerAsync(page, page.Layer.FindAll(".mud-popover-open .mud-menu-item").First(i => PageRig.Text(i) == item), question, answer);
+        await PageSteps.AnswerAsync(page, () => page.Layer.FindAll(".mud-popover-open .mud-menu-item").First(i => PageRig.Text(i) == item), question, answer);
     }
 
     [Fact]
@@ -63,39 +64,41 @@ public class AppPreviewsTerminalComponentTests
         var view = await ViewAsync(page, "gb-orb");
         var cut = page.Show<AppPreviewsTab>(p => p.Add(x => x.View, view).Add(x => x.LanHost, "10.1.1.80"));
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("button[aria-label^='More for']")), Wait);
-        var more = () => cut.Find("button[aria-label^='More for']");
+        IElement More() => cut.Find("button[aria-label^='More for']");
 
-        // Without the build cache: its deploy opens.
-        await PageSteps.PickAsync(page, more(), "Redeploy without the build cache");
-        cut.WaitForAssertion(() => Assert.Contains($"/apps/{preview}/deployments/", page.Nav.Uri), Wait);
-
-        // The database takes no deploy now: a redeploy says so.
+        // The database takes no deploy now: a redeploy says so. Before any deploy of the preview is under way: the tab reads
+        // its previews again every 5 seconds, and once one is, it shows the preview building and greys Redeploy out.
         await PageSteps.RefuseWritesAsync(page, "Deployments");
-        await PageSteps.PickAsync(page, more(), "Redeploy");
+        await PageSteps.PickAsync(page, More, "Redeploy");
         cut.WaitForAssertion(() => Assert.Equal(Severity.Error, page.Said[^1].Severity), Wait);
         await PageSteps.AllowWritesAsync(page, "Deployments");
+
+        // Without the build cache: its deploy opens.
+        await PageSteps.PickAsync(page, More, "Redeploy without the build cache");
+        cut.WaitForAssertion(() => Assert.Contains($"/apps/{preview}/deployments/", page.Nav.Uri), Wait);
 
         // The production branch's newest commit can't be read: promoting says so, and nothing is deployed.
         page.Services.GetRequiredService<PreviewService>().ProductionHead = (_, _) => Task.FromResult<string?>(null);
         var said = page.Said.Count;
-        await AnswerFromMenuAsync(page, more(), "Promote to production…", "Promote PR #7 to production?", "Promote");
+        await AnswerFromMenuAsync(page, More, "Promote to production…", "Promote PR #7 to production?", "Promote");
         cut.WaitForAssertion(() => Assert.True(page.Said.Count > said), Wait);
         Assert.StartsWith("Gitberth can't see the newest commit on main right now", page.Said[^1].Text);
 
         // Its skipped commit can't be saved: removing it says so, and it stays.
         await PageSteps.RefuseWritesAsync(page, "Settings");
         said = page.Said.Count;
-        await AnswerFromMenuAsync(page, more(), "Remove…", "Remove the preview of PR #7?", "Remove");
+        await AnswerFromMenuAsync(page, More, "Remove…", "Remove the preview of PR #7?", "Remove");
         cut.WaitForAssertion(() => Assert.True(page.Said.Count > said), Wait);
         Assert.Equal(Severity.Error, page.Said[^1].Severity);
         Assert.NotNull(await page.Rig.RowAsync(a => a.Id == preview));
         await PageSteps.AllowWritesAsync(page, "Settings");
 
-        // The previews can't be listed: said, and none shown.
+        // The previews can't be listed: said once the tab has tried, and none shown.
         await PageSteps.LoseAsync(page, "Previews");
         var lost = page.Show<AppPreviewsTab>(p => p.Add(x => x.View, view).Add(x => x.LanHost, "10.1.1.80"));
-        lost.WaitForAssertion(() => Assert.Empty(lost.FindAll("button[aria-label^='More for']")), Wait);
-        Assert.Contains(page.Said, s => s.Severity == Severity.Error && s.Text.Contains("no such table", StringComparison.Ordinal));
+        lost.WaitForAssertion(() => Assert.Contains(page.Said, s => s.Severity == Severity.Error && s.Text.Contains("no such table", StringComparison.Ordinal)), Wait);
+        lost.WaitForAssertion(() => Assert.Equal("No previews yet", lost.Find(".gb-empty-title").TextContent.Trim()), Wait);
+        Assert.Empty(lost.FindAll("button[aria-label^='More for']"));
         await PageSteps.FindAsync(page, "Previews");
     }
 
