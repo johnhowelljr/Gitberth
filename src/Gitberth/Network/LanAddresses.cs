@@ -185,7 +185,7 @@ public sealed record LanHolder(string Container, string Title, string Address, s
 /// <param name="Note">Something to know first: the saved block's network is gone, say.</param>
 public sealed record LanState(bool On, string? Block, LanSubnet? Subnet, IReadOnlyList<LanHolder> Holders, string? Problem, string? Note = null)
 {
-    public static LanState Unknown(string why) => new(false, null, null, [], why);
+    // No state is made up when Docker can't be read: StateAsync throws then, and its callers say why.
 }
 
 /// <summary>A container's own LAN address as its LAN address card shows it.</summary>

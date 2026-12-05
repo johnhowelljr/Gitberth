@@ -411,6 +411,14 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
         {
             from.Open();
             to.Open();
+            // The backup API doesn't wait for a lock by itself: it would fail at once ("database is locked") when another
+            // connection holds the file a moment, as the last one to close does while it writes the log into it (audit.db's
+            // and uptime.db's stores close theirs after every call). It waits as long as any of Gitberth's commands does.
+            using (var wait = from.CreateCommand())
+            {
+                wait.CommandText = "PRAGMA busy_timeout = 30000";
+                wait.ExecuteNonQuery();
+            }
             from.BackupDatabase(to);
         }
     }

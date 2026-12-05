@@ -82,15 +82,15 @@ public sealed class CronScheduler(
         using var auditActor = Gitberth.Audit.AuditScope.Begin(Gitberth.Audit.AuditActor.System(Gitberth.Audit.AuditVia.Schedule));
         try
         {
-            var next = Minute(DateTime.UtcNow).AddMinutes(1);
-            while (!stoppingToken.IsCancellationRequested)
+            var next = Minute(Time.GetUtcNow().UtcDateTime).AddMinutes(1);
+            while (true)
             {
                 // Timers can wake a little early and the clock can move, so each minute runs once. Minutes missed while
                 // Gitberth was busy or asleep are skipped, as Vercel doesn't catch up on them either.
-                var now = DateTime.UtcNow;
+                var now = Time.GetUtcNow().UtcDateTime;
                 if (now < next)
                 {
-                    await Task.Delay(next - now, stoppingToken);
+                    await Task.Delay(next - now, Time, stoppingToken);
                     continue;
                 }
                 var minute = Minute(now);
@@ -388,4 +388,7 @@ public sealed class CronScheduler(
             lock (_lock) return (_runningSince, [.. _recent]);
         }
     }
+
+    /// <summary>The clock its minutes are counted on (a test's own, so they come at once).</summary>
+    internal TimeProvider Time { get; init; } = TimeProvider.System;
 }

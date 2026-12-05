@@ -39,7 +39,7 @@ public sealed class RestartScheduler(
 
     /// <summary>How often the schedules are looked at: a minute, shorter only in the test rig (<see cref="TestTimings"/>).</summary>
     internal TimeSpan TickEvery { get; set; } = TimeSpan.FromMinutes(1);
-
+    internal TimeSpan FirstTickAfter { get; init; } = TimeSpan.FromSeconds(30);
     /// <summary>
     /// How long a minute of a schedule lasts: a minute, shorter only in the test rig (<see cref="TestTimings"/>). What's said
     /// about a schedule (the audit log, Activity, the logs) is always in its own minutes.
@@ -62,8 +62,8 @@ public sealed class RestartScheduler(
         try
         {
             // After start-up has repaired anything a restart of Gitberth interrupted.
-            await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
-            while (!stoppingToken.IsCancellationRequested)
+            await Task.Delay(FirstTickAfter, stoppingToken);
+            while (true)
             {
                 try
                 {

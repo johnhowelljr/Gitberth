@@ -150,12 +150,12 @@ public static class UploadEndpoints
         ToolDenials denials, ILoggerFactory loggers)
     {
         var ct = context.RequestAborted;
-        var caller = ApiCaller.From(context.User);
-        if (caller is null)
-        {
-            await AgentPaths.WriteErrorAsync(context, StatusCodes.Status401Unauthorized, "Send a token: Authorization: Bearer gbt_….");
-            return;
-        }
+        // Never null here: the endpoint's policy (ApiTokenHandler.Policy) authenticates with the token's scheme alone, so the
+        // request only gets this far as the principal that scheme made, always ApiCaller.ToPrincipal()'s, which From reads
+        // back whole. A request without a good token is answered 401 by the policy (ApiTokenHandler's challenge) before this
+        // runs; a browser's cookie never counts here.
+        var caller = ApiCaller.From(context.User)!;
+        // (Who's calling: its name, access and address, for the checks and the audit log below.)
         if (!caller.May(ApiAccess.Operate))
         {
             await RefuseAsync(context, caller, ApiAccess.Operate, audit, denials);

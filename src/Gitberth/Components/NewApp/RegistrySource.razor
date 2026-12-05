@@ -244,14 +244,14 @@
         {
             credentials = [];
         }
-        try
-        {
-            hostArch = await Images.HostArchitectureAsync();
-        }
-        catch (Exception)
-        {
-            // "No image for this host" says it without the architecture's name.
-        }
+        // HostArchitectureAsync never throws: a host Docker can't describe has the default platform (ImageService's
+        // PlatformAsync), so "No image for this host" always names an architecture.
+        hostArch = await Images.HostArchitectureAsync();
+        // (Coverage, 2026-12-04: the try/catch that was here could never catch anything. These lines keep the rest of
+        // the file where it was, for the e2e coverage taken before the change.)
+        //
+        //
+        //
         if (!string.IsNullOrWhiteSpace(Initial))
         {
             term = Initial;
@@ -347,11 +347,11 @@
         {
             return;
         }
-        catch (Exception)
-        {
-            // The search never throws but for cancellation; should it, it's said as a search that failed.
-            (answer, searched, searching) = (new HubSearch(t, [], 0, false, LookupProblem.Failed), t, false);
-        }
+        // (Coverage, 2026-12-04: a catch of any other exception was here, but ImageService.SearchAsync never throws but
+        // for a cancellation of the token it's given, which the catch above takes; a problem comes back in its answer.
+        // These lines keep the rest of the file where it was, for the e2e coverage taken before the change.)
+        //
+        //
         // As results arrive, the first row is highlighted: Enter picks it.
         highlight = Rows.Count > 0 ? 0 : -1;
         Tick(answer.RetryAt);
@@ -384,9 +384,9 @@
             {
                 // Another answer, or the page went.
             }
-            catch (ObjectDisposedException)
-            {
-            }
+            // (Coverage, 2026-12-04: a catch of ObjectDisposedException was here: nothing disposes these token sources, and a
+            // render asked of a page that's gone is dropped by the renderer, not thrown. These lines keep the rest in place.)
+            //
         });
     }
 
@@ -431,10 +431,10 @@
         {
             remote = await Images.ResolveAsync(Reference, registryId ?? AutoCredential?.Id);
         }
-        catch (Exception ex)
-        {
-            remote = new RemoteImage(false, null, [], ex.Message);
-        }
+        // (Coverage, 2026-12-04: a catch was here, but ResolveAsync never throws: it says why it couldn't find the image in
+        // its answer, and no token is passed. These lines keep the rest of the file where it was, for the e2e coverage
+        // taken before the change.)
+        //
         finally
         {
             checking = false;

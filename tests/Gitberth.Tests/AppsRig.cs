@@ -58,8 +58,10 @@ internal sealed class AppsRig : IDisposable
         public void StopApplication() { }
     }
 
-    public AppsRig()
+    /// <param name="network">Where GitHub, Cloudflare and the rest are asked; by default nothing here talks to them (it throws).</param>
+    public AppsRig(IHttpClientFactory? network = null)
     {
+        Http = network ?? new NoHttp();
         Options = new GitberthOptions { DataDir = Path.Combine(Path.GetTempPath(), "gitberth-apps-" + Guid.NewGuid().ToString("N")[..8]), RunningInContainer = true, OwnContainer = Self };
         Directory.CreateDirectory(Options.DataDir);
         Db = new Factory(new DbContextOptionsBuilder<GitberthDb>().UseSqlite($"Data Source={Options.DbPath}").Options);
@@ -80,7 +82,7 @@ internal sealed class AppsRig : IDisposable
         Engine = new HostEngine();
         Api = new DockerApi("unix:///var/run/docker.sock", Engine);
         Cli = new DockerCli(Options) { Runner = Engine.RunAsync };
-        var http = new NoHttp();
+        var http = Http;
         Domains = new DomainService(Db, Settings, new CloudflareApi(http), new TunnelLocator(Cli), Cli, NullLogger<DomainService>.Instance);
         Health = new HealthSettings(Settings);
         Titles = new ContainerTitles(Settings);
@@ -102,12 +104,12 @@ internal sealed class AppsRig : IDisposable
         Databases = new Gitberth.Databases.DatabaseService(Db, Cli, Protector,
             new Gitberth.Databases.DatabaseServers(Cli, Settings, Options, NullLogger<Gitberth.Databases.DatabaseServers>.Instance), Options,
             NullLogger<Gitberth.Databases.DatabaseService>.Instance, catalog: Catalog);
-        var hub = new LiveLogHub();
-        var repoVariables = new RepoVariables(new GitHubApi(http), Settings);
+        var hub = Hub = new LiveLogHub();
+        var repoVariables = RepoVariables = new RepoVariables(new GitHubApi(http), Settings);
         var pipeline = new DeployPipeline(Db, new GitClient(Options, Settings), Cli, new ProjectAnalyzer(), AppLocks, hub, Protector, Options, http, repoVariables,
             Domains, new WatchState(), new Stopping(), NullLogger<DeployPipeline>.Instance);
         Pipeline = pipeline;
-        var queue = new DeployQueue(pipeline, hub, Db, new Stopping(), NullLogger<DeployQueue>.Instance);
+        var queue = Queue = new DeployQueue(pipeline, hub, Db, new Stopping(), NullLogger<DeployQueue>.Instance);
         ContainerService? containers = null;
         Actions = new AppActions(Db, queue, Cli, AppLocks, Options, repoVariables, Domains, Restarts, Apps, NullLogger<AppActions>.Instance,
             Catalog, new Lazy<ContainerService>(() => containers!), changer: null, settings: null, Network, Titles, Health, PreviewGate)
@@ -150,6 +152,11 @@ internal sealed class AppsRig : IDisposable
     /// <summary>Apps' databases: the catalog lets go of them when it forgets an app.</summary>
     public Gitberth.Databases.DatabaseService Databases { get; }
     public DeployPipeline Pipeline { get; }
+    /// <summary>The network every service here asks (GitHub, Cloudflare, registries): <see cref="NoHttp"/> unless the test gave one.</summary>
+    public IHttpClientFactory Http { get; }
+    public LiveLogHub Hub { get; }
+    public RepoVariables RepoVariables { get; }
+    public DeployQueue Queue { get; }
     public AppActions Actions { get; }
     public ContainerService Containers { get; }
 
@@ -242,6 +249,18 @@ internal sealed class HostEngine : HttpMessageHandler
 
     /// <summary>Images by ID, as GET /images/{id}/json answers them; any other is missing.</summary>
     public Dictionary<string, JsonObject> Images { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>What GET /info answers (the host's name, CPUs, memory and Docker's version); not found when null.</summary>
+    public string? Info { get; set; }
+
+    /// <summary>Docker's networks as GET /networks lists them: CT 101's from the fixtures, less or more as a test makes them.</summary>
+    public List<JsonObject> Networks { get; } = DockerFixtures.Json("networks-json.json").AsArray().OfType<JsonObject>().Select(n => (JsonObject)n.DeepClone()).ToList();
+
+    /// <summary>A container as GET /containers/json lists it (its state, ports and networks there), to change in place.</summary>
+    public JsonObject Listed(string name)
+    {
+        lock (_gate) return _listed.Single(l => ((string)l["Names"]![0]!).TrimStart('/') == name);
+    }
 
     /// <summary>Every call to the Engine API, as "GET /v1.56/containers/json".</summary>
     public List<string> Requests { get; } = [];
@@ -410,14 +429,20 @@ internal sealed class HostEngine : HttpMessageHandler
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        if (BeforeRequest is { } before) await before(request.RequestUri!.AbsolutePath);
+        // A request held by a test's gate ends as a real one would when its caller gives up on it.
+        if (BeforeRequest is { } before) await before(request.RequestUri!.AbsolutePath).WaitAsync(cancellationToken);
         return Respond(request);
     }
+
+    /// <summary>A test's own answer to an Engine API call (a registry's sign-in, say), before the containers'; null lets it through.</summary>
+    public Func<HttpRequestMessage, HttpResponseMessage?>? Answers { get; set; }
 
     private HttpResponseMessage Respond(HttpRequestMessage request)
     {
         var path = request.RequestUri!.AbsolutePath;
         lock (_gate) Requests.Add($"{request.Method} {path}");
+        if (Answers?.Invoke(request) is { } answered) return answered;
+        if (Joins && request.Method == HttpMethod.Post && Joined(request, path) is { } joined) return joined;
         if (request.Method != HttpMethod.Get)
         {
             lock (_gate) Writes.Add($"engine {request.Method} {path}");
@@ -429,8 +454,9 @@ internal sealed class HostEngine : HttpMessageHandler
             return rest switch
             {
                 "version" => Answer(DockerFixtures.Text("version.json")),
+                "info" when Info is { } info => Answer(info),
                 "containers/json" => Answer(new JsonArray([.. _listed.Select(l => (JsonNode?)l.DeepClone())]).ToJsonString()),
-                "networks" => Answer(DockerFixtures.Text("networks-json.json")),
+                "networks" => Answer(new JsonArray([.. Networks.Select(n => (JsonNode?)n.DeepClone())]).ToJsonString()),
                 _ when rest.StartsWith("containers/", StringComparison.Ordinal) && rest.EndsWith("/json", StringComparison.Ordinal)
                     => _inspects.TryGetValue(Uri.UnescapeDataString(rest["containers/".Length..^"/json".Length]), out var inspect)
                         ? Answer(inspect.ToJsonString()) : Answer("""{"message":"No such container"}""", HttpStatusCode.NotFound),
@@ -438,12 +464,56 @@ internal sealed class HostEngine : HttpMessageHandler
                     => Images.TryGetValue(Uri.UnescapeDataString(rest["images/".Length..^"/json".Length]), out var image)
                         ? Answer(image.ToJsonString()) : Answer("""{"message":"No such image"}""", HttpStatusCode.NotFound),
                 _ when rest.StartsWith("networks/", StringComparison.Ordinal)
-                    => DockerFixtures.Json("networks-json.json").AsArray().OfType<JsonObject>().FirstOrDefault(n => (string)n["Name"]! == Uri.UnescapeDataString(rest["networks/".Length..])) is { } network
+                    => Networks.FirstOrDefault(n => (string)n["Name"]! == Uri.UnescapeDataString(rest["networks/".Length..])) is { } network
                         ? Answer(network.ToJsonString()) : Answer("""{"message":"network not found"}""", HttpStatusCode.NotFound),
                 _ => Answer("""{"message":"not here"}""", HttpStatusCode.NotFound),
             };
         }
     }
+
+    /// <summary>
+    /// POST /networks/{name}/connect and /disconnect carried out on the container's endpoints (its inspect and its line in
+    /// the list), with the aliases and address asked for, as Docker would. Off by default: refused like every change.
+    /// </summary>
+    public bool Joins { get; set; }
+
+    private HttpResponseMessage? Joined(HttpRequestMessage request, string path)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(path, "/networks/([^/]+)/(connect|disconnect)$");
+        if (!match.Success) return null;
+        var network = Uri.UnescapeDataString(match.Groups[1].Value);
+        var body = JsonNode.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult())!;
+        var container = (string)body["Container"]!;
+        lock (_gate)
+        {
+            Writes.Add($"engine POST {path}");
+            if (!_inspects.TryGetValue(container, out var inspect)) return Answer("""{"message":"No such container"}""", HttpStatusCode.NotFound);
+            var listed = _listed.Single(l => (string)l["Id"]! == (string)inspect["Id"]!);
+            var name = ((string)inspect["Name"]!).TrimStart('/');
+            var config = body["EndpointConfig"] as JsonObject;
+            var aliases = (config?["Aliases"] as JsonArray ?? []).Select(a => (string)a!).ToList();
+            foreach (var endpoints in new[] { Endpoints(inspect), Endpoints(listed) })
+            {
+                if (match.Groups[2].Value == "disconnect")
+                {
+                    endpoints.Remove(network);
+                    continue;
+                }
+                endpoints[network] = new JsonObject
+                {
+                    ["Aliases"] = new JsonArray([.. aliases.Select(a => (JsonNode?)a)]),
+                    ["DNSNames"] = new JsonArray([name, .. aliases.Select(a => (JsonNode?)a)]),
+                    ["NetworkID"] = Networks.FirstOrDefault(n => (string)n["Name"]! == network)?["Id"]?.DeepClone(),
+                    ["IPAMConfig"] = config?["IPAMConfig"]?.DeepClone(),
+                    ["IPAddress"] = ContainerPorts.Running(inspect) ? "172.21.0.99" : "",
+                };
+            }
+        }
+        return Answer("");
+    }
+
+    private static JsonObject Endpoints(JsonObject container) =>
+        (JsonObject)(((JsonObject)(container["NetworkSettings"] ??= new JsonObject()))["Networks"] ??= new JsonObject());
 
     /// <summary>Awaited before each docker command runs, with its line: a test holds one while something else happens.</summary>
     public Func<string, Task>? BeforeCommand { get; set; }

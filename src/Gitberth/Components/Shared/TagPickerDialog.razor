@@ -64,14 +64,14 @@
             name = Image.Trim();
         }
         tag = current;
-        try
-        {
-            if (!string.IsNullOrWhiteSpace(RunningImage)) running = await Images.DigestsOfAsync(RunningImage);
-        }
-        catch (Exception)
-        {
-            // Without them no row says Running now; the list is the same.
-        }
+        // DigestsOfAsync never fails here: it catches every exception but a cancellation of its own
+        // token, and none is given. When Docker can't say, it answers none: then no row says Running
+        // now, and the list is the same.
+        if (!string.IsNullOrWhiteSpace(RunningImage)) running = await Images.DigestsOfAsync(RunningImage);
+        // The host's own tags of the image, for the rows that say On this host. Docker's list of
+        // images can fail (ListLocalAsync doesn't catch it), and then no row says it: what the
+        // registry lists is the same either way, so the picker shows it all the same, without
+        // those marks.
         try
         {
             var prefix = name + ":";

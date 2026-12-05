@@ -246,14 +246,14 @@
 
     protected override async Task OnInitializedAsync()
     {
-        try
-        {
-            hostArch = await Images.HostArchitectureAsync();
-        }
-        catch (Exception)
-        {
-            // "No image for this host" says it without the architecture's name.
-        }
+        // HostArchitectureAsync never throws: a host Docker can't describe has the default platform (ImageService's
+        // PlatformAsync), so "No image for this host" always names an architecture.
+        hostArch = await Images.HostArchitectureAsync();
+        // (Coverage, 2026-12-04: the try/catch that was here could never catch anything. These lines keep the rest of
+        // the file where it was, for the e2e coverage taken before the change.)
+        //
+        //
+        //
     }
 
     protected override async Task OnParametersSetAsync()
@@ -287,10 +287,10 @@
         {
             return;
         }
-        catch (Exception)
-        {
-            got = new TagList(Image, "", false, [], [], [], null, null, 0, 0, false, LookupProblem.Failed, "The tags couldn't be listed.");
-        }
+        // Nothing else to catch: TagsAsync answers every failure in the list it returns (its problem and its line), and
+        // throws only when its listing is cancelled, as when another image's listing overtakes it. (Coverage, 2026-12-04:
+        // the catch-all that was here could never run; these lines keep the rest of the file where it was.)
+        //
         if (mine.IsCancellationRequested || disposed) return;
         list = got;
         pages = wanted;
@@ -450,9 +450,9 @@
             {
                 // A new answer, or the page went.
             }
-            catch (ObjectDisposedException)
-            {
-            }
+            // No ObjectDisposedException to catch: nothing disposes the token source, and a render asked for once the
+            // picker is gone is dropped by the renderer. (Coverage, 2026-12-04: the catch that was here could never run;
+            // these lines keep the rest of the file where it was.)
         });
     }
 

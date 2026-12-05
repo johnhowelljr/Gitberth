@@ -13,7 +13,7 @@ public readonly record struct RestartInterval(int Amount, RestartUnit Unit)
 
     public int TotalMinutes => (int)Minutes(Amount, Unit);
 
-    public TimeSpan Span => TimeSpan.FromMinutes(TotalMinutes);
+    // As a length of time it's RestartScheduler's MinuteLength times its minutes, so the test rig's short minute applies.
 
     /// <summary>The interval in the largest unit it fills exactly: 1440 minutes is 1 day, 90 minutes stays 90 minutes.</summary>
     public static RestartInterval FromMinutes(int minutes) =>

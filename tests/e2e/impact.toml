@@ -1279,14 +1279,14 @@ groups = ["34"]
 globs = ["src/Gitberth/Components/App.razor", "src/Gitberth/Components/_Imports.razor",
          "src/Gitberth/Components/Layout/DockerStatus.razor",
          "src/Gitberth/Components/Shared/Field.razor", "src/Gitberth/Components/Shared/SwitchRow.razor",
-         "src/Gitberth/Components/Shared/Section.razor", "src/Gitberth/Components/Shared/SectionCard.razor",
+         "src/Gitberth/Components/Shared/SectionCard.razor",
          "src/Gitberth/Components/Shared/SettingsSection.razor", "src/Gitberth/Components/Shared/PageHead.razor",
-         "src/Gitberth/Components/Shared/PageHeader.razor", "src/Gitberth/Components/Shared/Btn.razor",
+         "src/Gitberth/Components/Shared/Btn.razor",
          "src/Gitberth/Components/Shared/TabBar.razor", "src/Gitberth/Components/Shared/TabItem.cs",
          "src/Gitberth/Components/Shared/Seg.razor", "src/Gitberth/Components/Shared/SegOption.cs",
          "src/Gitberth/Components/Shared/StatusLabel.razor", "src/Gitberth/Components/Shared/StatusDot.razor",
          "src/Gitberth/Components/Shared/AccessTag.razor", "src/Gitberth/Components/Shared/SourceBadge.razor",
-         "src/Gitberth/Components/Shared/WatchBadge.razor", "src/Gitberth/Components/Shared/DeployPill.razor"]
+         "src/Gitberth/Components/Shared/DeployPill.razor"]
 groups = ["01", "20", "34"]
 
 [[rule]]

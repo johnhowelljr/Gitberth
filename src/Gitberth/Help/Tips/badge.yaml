@@ -1,6 +1,6 @@
-# Tips for the badges (Components/Shared): who reaches an address (AccessTag, badge.access.<kind>), where an app comes
-# from (SourceBadge, badge.source.<source>) and a Git app's auto-deploy (WatchBadge, badge.watch.*). The keys come from
-# Components/Shared/TipKeys.cs. See Help/TipCatalog.cs.
+# Tips for the badges (Components/Shared): who reaches an address (AccessTag, badge.access.<kind>) and where an app
+# comes from (SourceBadge, badge.source.<source>). The keys come from Components/Shared/TipKeys.cs. See
+# Help/TipCatalog.cs.
 
 # ---- Who reaches an address ----
 
@@ -91,29 +91,3 @@ badge.source.upload:
     Built by Gitberth from a folder or an archive someone uploaded, with no repository. Each new upload is a new
     version, deployed at once.
   more: guides/deploy-a-folder
-
-# ---- A Git app's auto-deploy ----
-
-badge.watch.on:
-  title: Auto-deploy on
-  text: >-
-    Gitberth checks the app's branch for new commits and deploys each one. **Check now** looks at once.
-  more: guides/deploys-and-rollbacks#automatic-deploys
-
-badge.watch.off:
-  title: Auto-deploy off
-  text: >-
-    **Deploy on push** is off in this app's **Settings**, so a new commit waits until you click **Deploy**.
-  more: guides/deploys-and-rollbacks#automatic-deploys
-
-badge.watch.paused:
-  title: Auto-deploy paused
-  text: >-
-    The app is stopped, and Gitberth doesn't watch the branch of a stopped app. Starting it watches again.
-  more: guides/deploys-and-rollbacks#automatic-deploys
-
-badge.watch.error:
-  title: Can't check the repo
-  text: >-
-    The last look at the repository failed; the line below says why. Gitberth tries again later by itself.
-  more: guides/troubleshooting#github-and-deploys

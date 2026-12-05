@@ -628,8 +628,8 @@
     // A section's tip, as its link in the list has it.
     private static string TocTip(string id) => Toc.First(t => t.Id == id).Tip;
 
-    private static string PolicyName(UpdatePolicy policy) => PolicyOptions.FirstOrDefault(o => o.Value == policy)?.Text ?? policy.ToString();
-
+    // The policies a new app from an image may have, as Settings › Updates offers them; UpdateSettingsSave.PolicyName has
+    // their words for the audit log and the AI agents' tool.
     private static readonly List<SegOption<UpdatePolicy>> PolicyOptions =
     [
         new(UpdatePolicy.Off, "When I ask", Icons.Material.Outlined.TouchApp, Tip: "settings.updates.policy.off"),
@@ -722,8 +722,8 @@
         (GitHubFeature.Statuses, { } repo) => $"Commit statuses aren't set on {repo}",
         (GitHubFeature.Comments, null) => "Pull request comments aren't made: GitHub refused the token",
         (GitHubFeature.Comments, { } repo) => $"Pull request comments aren't made on {repo}",
-        (_, null) => "The webhook isn't added to your repos: GitHub refused the token",
-        (_, { } repo) => $"The webhook isn't added to {repo}",
+        _ => "The webhook isn't added to your repos: GitHub refused the token",
+        // A webhook refused on one repo isn't among the problems: the list of repos under Instant deploys says it.
     };
 
     private static string ProtectedCount(int count) => count switch
@@ -1068,11 +1068,11 @@
         busy = true;
         try
         {
-            if (await UpdateSettingsSave.SaveAsync(Settings, Audit, checkHours, windowFrom, windowTo, defaultPolicy) is { } problem)
-            {
-                Snackbar.Add(problem, Severity.Error);
-                return;
-            }
+            // UpdateSettingsSave refuses only what HoursProblem and WindowProblem find, and the page checked both just above,
+            // with Save disabled while either finds something: what gets here is always saved, so its answer (that same
+            // problem, or none) has nothing to add here. The AI agents' tool, which doesn't check first, says what it finds.
+            // The save still records what changed in the audit log.
+            await UpdateSettingsSave.SaveAsync(Settings, Audit, checkHours, windowFrom, windowTo, defaultPolicy);
             Snackbar.Add("Saved", Severity.Success);
         }
         catch (Exception ex)

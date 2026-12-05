@@ -582,4 +582,36 @@ public sealed class CronSchedulerTests : IDisposable
         Assert.Equal(expected, CronScheduler.SecretFrom(output));
 
     private static ContainerSummary Container(string state, string ports) => new("gb-web", state, "", "gitberth/web:abc1234", ports, new Dictionary<string, string>());
+
+    [Fact]
+    public async Task A_run_Gitberth_stops_in_the_middle_of_or_that_gets_no_answer_says_so_and_a_page_that_fails_to_hear_of_it_stops_nothing()
+    {
+        var scheduler = Scheduler();
+        scheduler.Changed += _ => throw new InvalidOperationException("The page's connection dropped.");
+        _app.Respond = _ => throw new OperationCanceledException();
+        var silent = await scheduler.RunNowAsync(_appId, "/api/hello", "* * * * *");
+        Assert.Equal((CronOutcome.NoAnswer, "No answer within 5 minutes."), (silent.Outcome, silent.Detail));
+
+        _app.Respond = _ => new HttpResponseMessage(HttpStatusCode.OK);
+        _app.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var running = scheduler.RunNowAsync(_appId, "/api/hello", "* * * * *");
+        await Eventually.UntilAsync(() => _app.Requests.Count == 2, "the second run to reach the app");
+        await scheduler.StopAsync(default);
+        var stopped = await running.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal((CronOutcome.NoAnswer, "Gitberth stopped before the job finished."), (stopped.Outcome, stopped.Detail));
+    }
+
+    [Fact]
+    public async Task A_minute_whose_jobs_cant_be_started_is_logged_and_the_next_minute_comes_all_the_same()
+    {
+        await using (var db = _db.CreateDbContext())
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE Apps RENAME TO AppsGone");
+        var options = new GitberthOptions { DataDir = _dir, DockerPath = WriteFakeDocker(_dir, Hello, null) };
+        var log = new LogLines<CronScheduler>();
+        var scheduler = new CronScheduler(_db, new DockerCli(options), new Factory(_app), options, log) { Time = new FakeClock() };
+
+        await scheduler.StartAsync(default);
+        await Eventually.UntilAsync(() => log.All.Count(l => l.Contains("Starting the cron jobs due at", StringComparison.Ordinal)) >= 2, "two minutes to fail");
+        await scheduler.StopAsync(default);
+    }
 }

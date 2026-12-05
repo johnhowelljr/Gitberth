@@ -629,6 +629,15 @@ internal sealed class MemoryDestination : IBackupDestination
     public Dictionary<string, byte[]> Files { get; } = new(StringComparer.Ordinal);
     public string? Failure { get; set; }
 
+    /// <summary>Run once a backup was read to its end, before it's kept: a test throws from it (the share went away then).</summary>
+    public Func<Task>? AfterRead { get; set; }
+
+    /// <summary>What listing throws instead of answering.</summary>
+    public Exception? ListFails { get; set; }
+
+    /// <summary>A read holds here after its first half, until the test lets it go.</summary>
+    public Task? ReadHold { get; set; }
+
     public string Where => "the folder /mnt/backups on this host";
 
     public async Task WriteAsync(string name, Stream content, CancellationToken ct)
@@ -636,15 +645,29 @@ internal sealed class MemoryDestination : IBackupDestination
         AutoDestinations.CheckName(name);
         var bytes = new MemoryStream();
         await content.CopyToAsync(bytes, ct);
+        if (AfterRead is { } after) await after();
         if (Failure is { } failure) throw new DestinationException(failure);
         Files[name] = bytes.ToArray();
     }
 
     public Task<IReadOnlyList<DestinationFile>> ListAsync(bool headers, CancellationToken ct) =>
-        Task.FromResult<IReadOnlyList<DestinationFile>>([.. Files.Where(f => AutoDestinations.Ours(f.Key))
+        ListFails is { } fails ? Task.FromException<IReadOnlyList<DestinationFile>>(fails)
+        : Task.FromResult<IReadOnlyList<DestinationFile>>([.. Files.Where(f => AutoDestinations.Ours(f.Key))
             .Select(f => new DestinationFile(f.Key, f.Value.Length, null, headers ? f.Value.Take(64).ToArray() : null))]);
 
-    public async Task ReadAsync(string name, Stream into, CancellationToken ct) => await into.WriteAsync(Files[name], ct);
+    public async Task ReadAsync(string name, Stream into, CancellationToken ct)
+    {
+        var file = Files[name];
+        if (ReadHold is not { } hold)
+        {
+            await into.WriteAsync(file, ct);
+            return;
+        }
+        await into.WriteAsync(file.AsMemory(0, file.Length / 2), ct);
+        await into.FlushAsync(ct);
+        await hold.WaitAsync(ct);
+        await into.WriteAsync(file.AsMemory(file.Length / 2), ct);
+    }
 
     public Task DeleteAsync(string name, CancellationToken ct)
     {
@@ -660,7 +683,8 @@ internal sealed class AutoRig : IDisposable
 {
     private readonly bool _owns;
 
-    public AutoRig()
+    /// <param name="logger">What the service logs (none kept by default).</param>
+    public AutoRig(Microsoft.Extensions.Logging.ILogger<AutoBackups>? logger = null)
     {
         _owns = true;
         Host = new BackupHost();
@@ -669,23 +693,23 @@ internal sealed class AutoRig : IDisposable
         Settings = new SettingsService(Host.Db, Host.Protector);
         Backup = Host.Backup();
         Restore = Host.Restore();
-        Auto = Make();
+        Auto = Make(logger);
     }
 
     /// <summary>Gitberth started again on the same host, destination and clock.</summary>
-    public AutoRig(AutoRig before)
+    public AutoRig(AutoRig before, Microsoft.Extensions.Logging.ILogger<AutoBackups>? logger = null)
     {
         (Host, Clock, Destination, Settings, Backup, Restore) = (before.Host, before.Clock, before.Destination, before.Settings, before.Host.Backup(), before.Host.Restore());
-        Auto = Make();
+        Auto = Make(logger);
     }
 
-    private AutoBackups Make()
+    private AutoBackups Make(Microsoft.Extensions.Logging.ILogger<AutoBackups>? logger)
     {
         Notify = new NotificationSettings(Settings);
         Notifier = new Notifier(Notify, new NotificationSender(new ImageKit.NoHttp(), new SmtpMailer()), Settings, NullLogger<Notifier>.Instance);
         var destinations = new AutoDestinations(Host.Engine, new DockerCli(Host.Options), Host.Protector, new ImageKit.NoHttp(), Host.Options) { Open = _ => Destination };
         return new AutoBackups(Backup, Restore, Host.Gate, Settings, Host.Protector, destinations, Host.Engine, Notifier, Board,
-            NullLogger<AutoBackups>.Instance, Audit, Clock) { Iterations = 1000 };
+            logger ?? NullLogger<AutoBackups>.Instance, Audit, Clock) { Iterations = 1000 };
     }
 
     public BackupHost Host { get; }

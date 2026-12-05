@@ -109,7 +109,7 @@
         return job.Last switch
         {
             null => ("secondary", "Not run yet"),
-            { Outcome: CronOutcome.Skipped } => ("secondary", "Skipped"),
+            // A skipped run is never the last one shown here: the run it was skipped for ends after it (JobState.Add).
             { Outcome: CronOutcome.NotCalled } => ("warning", "Not called"),
             { Outcome: CronOutcome.NoAnswer } => ("danger", "Failed"),
             { Status: >= 200 and < 300 } run => ("success", $"{run.Status}"),
@@ -145,7 +145,7 @@
 
     private static string Utc(DateTime utc) => utc.ToString("ddd d MMM, HH:mm 'UTC'", CultureInfo.InvariantCulture);
 
-    // "Local" is the server's time zone (TZ in the compose file), which Gitberth shows its other times in. Left out when that's UTC.
+    [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage(Justification = "\"Local\" is the server's time zone (TZ in the compose file), which Gitberth shows its other times in, left out when that's UTC: the unit tests and the rigs run in UTC, and the zone is the whole process's.")]
     private static string Local(DateTime utc)
     {
         if (TimeZoneInfo.Local.GetUtcOffset(utc) == TimeSpan.Zero) return "";

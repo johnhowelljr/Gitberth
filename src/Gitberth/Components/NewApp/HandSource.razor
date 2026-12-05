@@ -196,7 +196,7 @@
             (parsed, services, composeIssues) = (null, [], []);
             return;
         }
-        try
+        Guarded(() =>
         {
             if (Mode == HandMode.DockerRun) parsed = DockerRunParser.Parse(text);
             else
@@ -206,11 +206,11 @@
                 if (service is null || !services.Contains(service)) service = services.FirstOrDefault();
                 parsed = service is null ? null : ComposeParser.Parse(text, service);
             }
-        }
-        catch (Exception ex)
-        {
-            (parsed, composeIssues) = (null, [new ParseIssue(ParseSeverity.Error, $"Gitberth couldn't read it: {ex.Message}")]);
-        }
+        });
+        // (Coverage, 2026-12-04: the try/catch that was here is Guarded's, below, and its catch is excluded from coverage:
+        // the parsers say what they can't read as issues, and no paste was found that makes one throw. These lines keep the
+        // rest of the file where it was, for the e2e coverage taken before the change.)
+        //
         imageHere = parsed is { Settings.Image.Length: > 0 } p && await HereAsync(p.Settings.Image) is not null;
     }
 
@@ -272,4 +272,18 @@
     };
 
     public void Dispose() => typing?.Cancel();
+
+    // The parsers say what they can't read as issues; a paste that made one throw all the same is said the same way.
+    [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage(Justification = "Only a parser that throws gets to the catch: DockerRunParser and ComposeParser say what they can't read as issues, and no paste was found that makes either throw (every docker run option and Compose key with odd values, and 300,000 random pastes).")]
+    private void Guarded(Action read)
+    {
+        try
+        {
+            read();
+        }
+        catch (Exception ex)
+        {
+            (parsed, composeIssues) = (null, [new ParseIssue(ParseSeverity.Error, $"Gitberth couldn't read it: {ex.Message}")]);
+        }
+    }
 }

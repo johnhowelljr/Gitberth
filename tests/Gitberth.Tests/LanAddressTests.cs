@@ -289,15 +289,25 @@ public sealed class LanAddressTests : IDisposable
             db.Apps.Add(new AppDefinition { Name = "Kanban", Slug = "kanban", Owner = "acme", Repo = "kanban" });
             db.SaveChanges();
         }
-        _engine = new FakeEngine(_clock) { OnCreate = b => b.Listens = [80] };
-        _lan = new Lan(_engine);
-        _engine.OnCreate = b =>
+        (_engine, _lan) = NewLan(_clock);
+    }
+
+    /// <summary>
+    /// CT 101's LAN kept in memory, for these tests and the Settings page's: the engine with sample-index and gb-kanban
+    /// running, gitberth and cloudflare-tunnel, Gitberth's image (gitberth:local) for its helpers, and the Engine API over
+    /// it (<see cref="Lan"/>), whose lan-check helpers answer for the LAN's devices.
+    /// </summary>
+    internal static (FakeEngine Engine, Lan Lan) NewLan(FakeClock clock)
+    {
+        var engine = new FakeEngine(clock) { OnCreate = b => b.Listens = [80] };
+        var lan = new Lan(engine);
+        engine.OnCreate = b =>
         {
             b.Listens = [80];
-            _lan.Answer(b);
+            lan.Answer(b);
         };
-        _engine.Images["gitberth:local"] = new JsonObject { ["Id"] = GitberthImage, ["Config"] = new JsonObject { ["Volumes"] = new JsonObject { ["/data"] = new JsonObject() } } };
-        _engine.Images["nginx:stable-alpine"] = new JsonObject { ["Id"] = "sha256:0e52bd054126cdc040b1276c0af347aeb02a41b9cfe305d6094767ac30e97949" };
+        engine.Images["gitberth:local"] = new JsonObject { ["Id"] = GitberthImage, ["Config"] = new JsonObject { ["Volumes"] = new JsonObject { ["/data"] = new JsonObject() } } };
+        engine.Images["nginx:stable-alpine"] = new JsonObject { ["Id"] = "sha256:0e52bd054126cdc040b1276c0af347aeb02a41b9cfe305d6094767ac30e97949" };
         foreach (var name in new[] { "sample-index", "gb-kanban", "gitberth", "cloudflare-tunnel" })
         {
             var inspect = DockerFixtures.Inspect(name);
@@ -307,8 +317,9 @@ public sealed class LanAddressTests : IDisposable
                 inspect["State"]!["Status"] = "running";
                 inspect["State"]!["StartedAt"] = "2026-11-01T10:00:00Z";
             }
-            _engine.Add(inspect).Listens = name == "gb-kanban" ? [3000] : [80];
+            engine.Add(inspect).Listens = name == "gb-kanban" ? [3000] : [80];
         }
+        return (engine, lan);
     }
 
     public void Dispose()
@@ -590,7 +601,7 @@ public sealed class LanAddressTests : IDisposable
     /// another running container holds. The lan-check helpers the engine runs answer for the LAN's <see cref="Devices"/>,
     /// the router, and the containers with an own address there (ipvlan L2 children reach each other).
     /// </summary>
-    private sealed class Lan(FakeEngine engine) : HttpMessageHandler
+    internal sealed class Lan(FakeEngine engine) : HttpMessageHandler
     {
         public Dictionary<string, int[]> Devices { get; } = new(StringComparer.Ordinal);
 

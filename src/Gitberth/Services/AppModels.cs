@@ -304,17 +304,4 @@ public static class Format
         d.Trigger == DeployTrigger.Hook && d.HookName is { Length: > 0 } name ? $"deploy hook \"{name}\"" : LowerFirst(Trigger(d));
 
     private static string LowerFirst(string text) => text.Length > 0 && char.IsUpper(text[0]) ? char.ToLowerInvariant(text[0]) + text[1..] : text;
-
-    /// <summary>Up to two initials for an app avatar.</summary>
-    public static string Initials(string name)
-    {
-        var parts = name.Split([' ', '-', '_', '.'], StringSplitOptions.RemoveEmptyEntries);
-        var initials = parts.Length switch
-        {
-            0 => "?",
-            1 => parts[0][..Math.Min(2, parts[0].Length)],
-            _ => $"{parts[0][0]}{parts[1][0]}",
-        };
-        return initials.ToUpperInvariant();
-    }
 }

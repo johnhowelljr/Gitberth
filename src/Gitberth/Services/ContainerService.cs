@@ -40,12 +40,12 @@ public sealed partial record ContainerRow(ContainerSummary Container, string Tit
 {
     public bool Running => Container.State == "running";
 
-    public bool NeedsAttention => ContainerService.NeedsAttention(Container);
+    // Whether it needs attention is ContainerService.NeedsAttention(Container), asked where it's shown.
 }
 
 public sealed record ContainerList(IReadOnlyList<ContainerRow> Rows, string? Error)
 {
-    public static readonly ContainerList Empty = new([], null);
+    // A list is always read (ContainerService.ListAsync): an empty one says why in Error.
 }
 
 /// <summary>
@@ -125,8 +125,8 @@ public sealed partial class ContainerService(
     public async Task<ContainerRow?> FindAsync(string name, CancellationToken ct = default) =>
         (await ListAsync(ct)).Rows.FirstOrDefault(r => r.Container.Name == name);
 
-    public async Task<ContainerDetails?> InspectAsync(string name, CancellationToken ct = default) =>
-        (await docker.InspectContainersAsync([name], ct)).FirstOrDefault();
+    // A container's details are DockerCli.InspectContainersAsync's, which every caller asks with the names it needs at
+    // once.
 
     /// <summary>
     /// Does it; null when it worked, else what went wrong. An app's own container goes through the app. Any other

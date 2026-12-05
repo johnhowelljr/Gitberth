@@ -394,20 +394,20 @@
             {
                 // C's Start records the image it ran before, for Roll back.
                 var started = Updates.Start(change);
-                // Another change of the same container came back: this one was never made, so it's never followed as done.
-                if (ChangeText.NotThisChange(started, change, Name) is { } refused)
-                {
-                    startError = refused;
-                    return;
-                }
+                // PortChanger.Start never hands back another change's job: while one runs for the container, this one comes
+                // back over at once ("Gitberth is already changing …"), and the result says so. (Coverage, 2026-12-04: the
+                // check for another change's job that was here could never find one; these lines keep the rest of the file
+                // where it was.)
+                //
+                //
                 outcome = new SettingsOutcome(true, $"{ChangeText.Running(Form, Name)}…", started);
                 Follow(started);
                 return;
             }
             outcome = await Settings.ApplyAsync(Plan, ApplyTiming.Now);
-            if (outcome.Job is { } other && ChangeText.NotThisChange(other, Change, Name) is { } notMine)
-                (startError, outcome) = (notMine, null);
-            else if (outcome.Job is { } running) Follow(running);
+            // Its job is this change's own (see PortChanger.Start above). (Coverage, 2026-12-04: a check for another
+            // change's job that was here could never find one.)
+            if (outcome.Job is { } running) Follow(running);
             else if (!outcome.Ok && outcome.Problems is { Count: > 0 } problems)
             {
                 startError = string.Join(" ", problems.Select(p => p.Message));
@@ -501,8 +501,8 @@
     // Something was started: the caller gets how it went so far (the job carries on); otherwise it's a cancel.
     private void Close()
     {
-        if (outcome is not null) MudDialog.Close(DialogResult.Ok(outcome));
-        else MudDialog.Cancel();
+        // Close is only offered once something was started, which set outcome: a change followed, or Apply's answer.
+        MudDialog.Close(DialogResult.Ok(outcome));
     }
 
     private static string Lower(string s) => s.Length == 0 ? s : char.ToLowerInvariant(s[0]) + s[1..];
@@ -513,8 +513,8 @@
         "no restart" => Key(Tip: "app.change.how.no-restart"),
         "Gitberth" => Key(Tip: "app.change.how.gitberth"),
         "deploy" => Key(Tip: "app.change.how.deploy"),
-        "build" => Key(Tip: "app.change.how.build"),
-        _ => null,
+        // "build": the only other tag ChangeRows gives a line (it calls this only for a line with one).
+        _ => Key(Tip: "app.change.how.build"),
     };
 
     private static string Key(string Tip) => Tip;

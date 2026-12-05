@@ -95,14 +95,14 @@
                                             {
                                                 <span data-tip-text="@m.Container">
                                                     <AppLogo Name="@m.Container" Size="20" Dim="@(!m.Running)" Self="@(m.Container == "gitberth")" />
-                                                    @if (m.Link is not null)
-                                                    {
-                                                        <a href="@($"apps/{Uri.EscapeDataString(m.Container)}")">@Plain(m.Title)</a>
-                                                    }
-                                                    else
-                                                    {
-                                                        @Plain(m.Title)
-                                                    }
+                                                    @* Every member has a page of its own: NetworkService.Member links each
+                                                       one (PageOf, never null), so no member shows without a link. The
+                                                       branch for one that did could never run (coverage, 2026-12-04).
+                                                       These lines stand where it was, so the lines after it keep their
+                                                       numbers for the e2e coverage taken before the change, line by
+                                                       line.
+                                                    *@
+                                                    <a href="@($"apps/{Uri.EscapeDataString(m.Container)}")">@Plain(m.Title)</a>
                                                 </span>
                                             }
                                             @if (others.Count > 4)

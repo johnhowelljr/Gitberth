@@ -30,7 +30,7 @@ public sealed class ToolError(string message, int status = StatusCodes.Status400
 
     public static ToolError Conflict(string message) => new(message, StatusCodes.Status409Conflict);
 
-    public static ToolError Forbidden(string message) => new(message, StatusCodes.Status403Forbidden);
+    // A token without the access a tool needs is refused before the tool runs (AgentEndpoints.Refusal), never by the tool.
 }
 
 /// <summary>How tools read their arguments and write their results: snake_case, enums as snake_case words, nulls left out.</summary>
@@ -95,8 +95,8 @@ public static class ToolCatalog
 
     public static AgentTool? Find(string? name) => name is not null && byName.Value.TryGetValue(name, out var tool) ? tool : null;
 
-    /// <summary>The tools a token with <paramref name="access"/> may call.</summary>
-    public static IEnumerable<AgentTool> For(ApiAccess access) => All.Where(t => access >= t.Access);
+    // Which tools a token may call is ApiCaller.May, asked per tool as it's called (AgentEndpoints.Refusal) or listed
+    // (ListTools' allowed).
 
     /// <summary>The methods that are tools, with their class, for the tests that check every one has an access level.</summary>
     public static IEnumerable<(Type Type, MethodInfo Method, McpServerToolAttribute Tool)> Methods() =>

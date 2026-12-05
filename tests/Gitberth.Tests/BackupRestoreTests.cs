@@ -134,7 +134,8 @@ public sealed class BackupRestoreTests
         Assert.DoesNotContain("s3cr3t-api-key", log);
         Assert.DoesNotContain("tok-9f8e7d6c5b4a", log);
 
-        // At the next start, before the database is opened: the staged data replaces the fresh install's.
+        // At the next start, before the database is opened (the fresh install's is closed): the staged data replaces it.
+        host.CloseDatabase();
         Assert.NotNull(RestoreBoot.SwapStaged(host.Options));
         Assert.Equal("<key id=\"old-machine\"/>", File.ReadAllText(Path.Combine(host.Options.KeysDir, "key-1.xml")));
         Assert.False(File.Exists(Path.Combine(host.Options.KeysDir, "key-fresh.xml")));
@@ -326,6 +327,8 @@ public sealed class BackupRestoreTests
         using var host = Fresh();
         var data = host.Options.DataDir;
         var paths = host.Paths;
+        // The swap runs before anything opens the database: the fresh install's is closed (see CloseDatabase).
+        host.CloseDatabase();
         // A crash in the middle of the swap: gitberth.db was moved aside and the restored one moved in; keys are still staged.
         Directory.CreateDirectory(paths.Before);
         File.WriteAllText(Path.Combine(paths.Before, "gitberth.db"), "the fresh install's database");

@@ -36,10 +36,8 @@ all = [
   "src/Gitberth/Components/Shared/LogoCatalog*.cs",
   "src/Gitberth/Components/Shared/Meter.razor",
   "src/Gitberth/Components/Shared/PageHead.razor",
-  "src/Gitberth/Components/Shared/PageHeader.razor",
   "src/Gitberth/Components/Shared/PageHelpLink.razor",
   "src/Gitberth/Components/Shared/PortChip.razor",
-  "src/Gitberth/Components/Shared/Section.razor",
   "src/Gitberth/Components/Shared/SectionCard.razor",
   "src/Gitberth/Components/Shared/Seg.razor",
   "src/Gitberth/Components/Shared/SegOption.cs",
@@ -56,7 +54,6 @@ all = [
   "src/Gitberth/Components/Shared/TimeChart.razor",
   "src/Gitberth/Components/Shared/Tip.razor",
   "src/Gitberth/Components/Shared/Waffle.razor",
-  "src/Gitberth/Components/Shared/WatchBadge.razor",
   "tests/e2e/shots/frame.py",
 ]
 

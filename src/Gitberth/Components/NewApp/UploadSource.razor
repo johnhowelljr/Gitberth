@@ -192,17 +192,17 @@
                                Sub="@(gitberthDetection?.Kind == ProjectKind.Dockerfile ? RailpackText.SwitchSubRepoDockerfile : RailpackText.SwitchSub)"
                                Value="railpackOn" ValueChanged="SetRailpackAsync" />
                 }
-                @if (detection.ProjectCandidates.Count > 1 && candidates.Count <= 1)
-                {
-                    <Field Label="Project to run" For="upl-proj" Tip="newapp.git.project">
-                        <select id="upl-proj" class="gb-input gb-input--mono" value="@projectHint" @onchange="e => OnProjectChanged(e.Value?.ToString() ?? string.Empty)">
-                            @foreach (var p in detection.ProjectCandidates)
-                            {
-                                <option value="@p">@p</option>
-                            }
-                        </select>
-                    </Field>
-                }
+                @* (Coverage, 2026-12-04: a "Project to run" picker was here, for an app with two or more .NET projects in an
+                   upload offering at most one app. That never happens: an upload is looked at from the finder's first app (its
+                   root when there's none), and the finder lists each .NET project of a root that has two or more as an app of its
+                   own, so the upload offers them as apps (the choices above) instead. Unlike the Git source, an upload has no
+                   Subfolder field to look elsewhere with. These lines keep the rest of the file where it was, for the e2e coverage
+                   taken before the change.)
+
+
+
+
+                *@
                 <SwitchRow Title="Customize the Dockerfile" Tip="newapp.git.customize" Sub="Stored with the app and used as it is on every deploy." Value="customize" ValueChanged="SetCustomize" />
                 @if (customize)
                 {
@@ -522,11 +522,11 @@
         await AnalyzeAsync(keepHint: true);
     }
 
-    private async Task OnProjectChanged(string value)
-    {
-        projectHint = value;
-        await AnalyzeAsync(keepHint: true);
-    }
+    // (Coverage, 2026-12-04: OnProjectChanged was here, for the "Project to run" picker above, which can never show.)
+    //
+    //
+    //
+    //
 
     private async Task AnalyzeAsync(bool pickBest = false, bool keepHint = false)
     {

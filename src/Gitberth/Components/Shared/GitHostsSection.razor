@@ -393,8 +393,8 @@
         (GitHubFeature.Statuses, { } repo) => $"Commit statuses aren't set on {repo}",
         (GitHubFeature.Comments, null) => "Pull request comments aren't made: the token was refused",
         (GitHubFeature.Comments, { } repo) => $"Pull request comments aren't made on {repo}",
-        (_, null) => "The webhook isn't added to your repositories: the token was refused",
-        (_, { } repo) => $"The webhook isn't added to {repo}",
+        // A webhook refused on one repo is never among the problems (GitHubIntegrationState.Problems): its row below says so.
+        _ => "The webhook isn't added to your repositories: the token was refused",
     };
 
     // ---- What the buttons do ----
