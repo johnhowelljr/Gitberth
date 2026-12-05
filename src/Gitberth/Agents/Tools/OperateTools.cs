@@ -107,7 +107,7 @@ public sealed class OperateTools(AgentContext ctx, AppActions actions, AppServic
         }
         if (deployment_id is not null) throw new ToolError($"{view.Summary.Title} isn't deployed from a repo: leave deployment_id out to go back to the image it ran before its last update.");
         var prepared = await updates.PrepareRollbackAsync(view.Summary.Key, ct);
-        return await StartChangeAsync(view.Summary, prepared, "roll back", "There's nothing to roll back to.", wait, ct);
+        return await StartChangeAsync(view.Summary, prepared, "roll back", wait, ct);
     }
 
     [McpServerTool(Name = "cancel_deploy", Title = "Cancel a deploy", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
@@ -180,7 +180,7 @@ public sealed class OperateTools(AgentContext ctx, AppActions actions, AppServic
             throw new ToolError($"{view.Summary.Title} is built or deployed by Gitberth: deploy_app brings it up to date.");
         if (AppCommands.Refusal(view.Summary, ContainerAction.Restart) is { } refusal) throw ToolError.Conflict(refusal);
         var prepared = await updates.PrepareAsync(view.Summary.Key, ct: ct);
-        return await StartChangeAsync(view.Summary, prepared, "update", "There's nothing to update: it runs the newest image its tag names.", wait, ct);
+        return await StartChangeAsync(view.Summary, prepared, "update", wait, ct);
     }
 
     [McpServerTool(Name = "run_cron_now", Title = "Run a cron job now", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
@@ -271,12 +271,12 @@ public sealed class OperateTools(AgentContext ctx, AppActions actions, AppServic
     }
 
     // An update or an image rollback: the plan the page's dialog shows, started as its Start does, and followed when asked.
-    private async Task<object> StartChangeAsync(AppSummary app, UpdatePrepared prepared, string verb, string nothing, bool wait, CancellationToken ct)
+    private async Task<object> StartChangeAsync(AppSummary app, UpdatePrepared prepared, string verb, bool wait, CancellationToken ct)
     {
         if (prepared.Blocked is { } blocked) throw ToolError.Conflict(blocked);
-        if (prepared.Plan is not { } plan)
-            return new { app = app.Title, changed = false, message = prepared.UpToDate ? "It's up to date: it runs the newest image its tag names." : nothing };
-        if (plan.Blocked is { } planBlocked) throw ToolError.Conflict(planBlocked);
+        // UpdateService gives a plan whenever it doesn't say why not (Blocked, an up-to-date image included), and a plan
+        // that's blocked says so there too: the plan is ready to start.
+        var plan = prepared.Plan!;
         var job = updates.Start(plan);
         if (ChangeText.NotThisChange(job, plan, app.Title) is { } notMine) throw ToolError.Conflict(notMine);
         if (!wait)
@@ -285,7 +285,7 @@ public sealed class OperateTools(AgentContext ctx, AppActions actions, AppServic
             return new { app = app.Title, still_running = true, container = job.Container, message = $"It's still going after 10 minutes: get_app shows how {app.Title} ends up." };
         try
         {
-            await updates.FollowUpOf(plan.Container).WaitAsync(TimeSpan.FromSeconds(30), ct);
+            await updates.FollowUpOf(plan.Container).WaitAsync(AgentContext.ShorterWaits.Value ?? TimeSpan.FromSeconds(30), ct);
         }
         catch (TimeoutException)
         {

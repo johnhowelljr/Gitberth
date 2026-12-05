@@ -55,10 +55,10 @@ public static class WebhookEvents
     internal static byte[]? FormPayload(ReadOnlySpan<byte> body)
     {
         if (!body.StartsWith("payload="u8)) return null;
-        foreach (var part in Encoding.UTF8.GetString(body).Split('&'))
-            if (part.StartsWith("payload=", StringComparison.Ordinal))
-                return Encoding.UTF8.GetBytes(System.Net.WebUtility.UrlDecode(part["payload=".Length..]));
-        return null;
+        // The body starts with payload=, so its first field (up to the first &) is the payload; a form's other fields
+        // follow it.
+        var first = Encoding.UTF8.GetString(body).Split('&')[0];
+        return Encoding.UTF8.GetBytes(System.Net.WebUtility.UrlDecode(first["payload=".Length..]));
     }
 
     private static (string Owner, string Repo)? RepoOfJson(ReadOnlySpan<byte> body)

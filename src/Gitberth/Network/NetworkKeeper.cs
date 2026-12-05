@@ -38,8 +38,8 @@ public sealed class NetworkKeeper(NetworkService network, DockerApi api, Contain
 
     /// <summary>How long a start waits for Gitberth to finish changing the container before it's looked at anyway.</summary>
     internal TimeSpan BusyWait { get; init; } = TimeSpan.FromMinutes(2);
-
     internal TimeSpan BusyPoll { get; init; } = TimeSpan.FromSeconds(1);
+    internal TimeSpan LookEvery { get; init; } = Every;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -49,9 +49,9 @@ public sealed class NetworkKeeper(NetworkService network, DockerApi api, Contain
         events.Started += OnStarted;
         try
         {
-            while (!stoppingToken.IsCancellationRequested)
+            while (true)
             {
-                await Task.Delay(Every, stoppingToken);
+                await Task.Delay(LookEvery, stoppingToken);
                 try
                 {
                     // Not while a restore runs: the containers it hasn't brought back yet aren't gone.

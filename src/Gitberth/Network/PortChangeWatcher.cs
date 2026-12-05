@@ -12,7 +12,7 @@ namespace Gitberth.Network;
 public sealed class PortChangeWatcher(PortChanger changer, ContainerEventWatcher events, ILogger<PortChangeWatcher> logger) : BackgroundService
 {
     public static readonly TimeSpan Every = TimeSpan.FromMinutes(5);
-
+    internal TimeSpan LookEvery { get; init; } = Every;
     private CancellationToken _stopping;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -21,9 +21,9 @@ public sealed class PortChangeWatcher(PortChanger changer, ContainerEventWatcher
         events.Started += OnStarted;
         try
         {
-            while (!stoppingToken.IsCancellationRequested)
+            while (true)
             {
-                await Task.Delay(Every, stoppingToken);
+                await Task.Delay(LookEvery, stoppingToken);
                 try
                 {
                     await changer.CheckWaitingAsync(stoppingToken);

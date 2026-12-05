@@ -341,8 +341,11 @@ internal static class ImageKit
         {
             lock (Calls) Calls.Add($"start {plan.Kind} {plan.Container}");
             if (Result.Ok && Containers.TryGetValue(plan.Container, out var c) && plan.Request?.ExpectedImageId is { } id) c["Image"] = id;
-            return new PortChangeJob(plan) { Completion = Task.FromResult(Result) };
+            return new PortChangeJob(plan) { Completion = Pending ?? Task.FromResult(Result) };
         }
+
+        /// <summary>The job's end as a test holds it; null: it ends at once with <see cref="Result"/>.</summary>
+        public Task<PortChangeResult>? Pending { get; set; }
 
         public Task<string?> BusyWithAsync(string container, CancellationToken ct) => Task.FromResult(Busy);
 

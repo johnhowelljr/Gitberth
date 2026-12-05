@@ -411,8 +411,8 @@ public sealed partial class PortChanger(
             var line = new SettingLine(SettingField.Image, "Image", $"{live.Image} ({Short(Str(inspect, "Image"))})",
                 // A rollback's image was pulled long ago: on the containerd store its LastTagTime is when it lost its tag.
                 $"{target.Image} ({(newImage is null ? "not on this host" : Short(Str(newImage, "Id")) + (kind == ChangeKind.Rollback ? "" : Pulled(newImage)))})", ApplyKind.Recreate);
-            if (at >= 0) lines[at] = line;
-            else lines.Insert(0, line);
+            // SettingsDiff.Lines gives every field it's asked for a line, the image's too: this one takes its place.
+            lines[at] = line;
         }
 
         var compose = look.Verdict.Compose;
@@ -853,13 +853,13 @@ public sealed partial class PortChanger(
     private static IEnumerable<HostBinding> Held(IReadOnlyList<CurrentPort> current, NewBinding b) =>
         current.Where(p => p.Protocol == b.Protocol).SelectMany(p => p.Bindings).Where(h => h.HostPort == b.HostPort);
 
-    /// <summary>The KEEPS line.</summary>
+    /// <summary>The KEEPS line, less what the change changes (those are CHANGE lines).</summary>
+    /// <param name="inspect">The container as Docker has it now.</param>
     /// <param name="image">The image its tag names now.</param>
     /// <param name="runs">The image it runs, by its ID.</param>
-    internal static string Keeps(JsonObject inspect, JsonObject? image, JsonObject? runs, JsonArray networks, string name) =>
-        Keeps(inspect, image, runs, networks, name, new HashSet<SettingField>());
-
-    /// <summary>The KEEPS line, less what the change changes (those are CHANGE lines).</summary>
+    /// <param name="networks">Docker's networks.</param>
+    /// <param name="name">The container's name, as the line says it.</param>
+    /// <param name="fields">What the change changes; an empty set for the whole line.</param>
     internal static string Keeps(JsonObject inspect, JsonObject? image, JsonObject? runs, JsonArray networks, string name, IReadOnlySet<SettingField> fields)
     {
         var parts = new List<string> { "Its name" };

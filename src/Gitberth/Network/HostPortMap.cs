@@ -235,12 +235,12 @@ public sealed class HostPortMap(
         return Spare(view.Uses, view.Scan.Random, await settings.GetIntAsync(SettingKeys.PortRangeStart, 8100, ct), alsoTaken);
     }
 
-    /// <summary>Drops the kept map and the host's sockets, after Gitberth changed a port itself.</summary>
-    public void Forget()
-    {
-        _last = null;
-        scanner.Forget();
-    }
+    // Nothing drops the whole map and the host's sockets at once: a port Gitberth changes is a container started or
+    // stopped, and that container's event makes the kept map out of date (Fresh compares the newest event) and the host's
+    // scan with it (ReadAsync passes LastStartOrStop). A saved port changes without any event: ForgetSaved below is for
+    // that, and keeps the sockets, since nothing changed on the host.
+    //
+    // (HostScanner.Forget drops only the scan.)
 
     /// <summary>Drops the kept map after an app's saved ports changed. Nothing changed on the host, so its sockets are kept.</summary>
     public void ForgetSaved() => _last = null;

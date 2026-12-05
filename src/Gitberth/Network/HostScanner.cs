@@ -15,13 +15,13 @@ public sealed partial class HostScanner(DockerCli docker, GitberthOptions option
 
     // Where a container's own mounts are listed: Docker mounts its hostname, hosts and resolv.conf from its own folder.
     private const string MountInfo = "/proc/self/mountinfo";
-
     // Gitberth's own container's ID, read once: it doesn't change while Gitberth runs.
-    private static readonly Lazy<string?> OwnId = new(() =>
+    private static readonly Lazy<string?> OwnId = new(() => ContainerIdIn(ReadText(MountInfo)));
+    private static string? ReadText(string path)
     {
-        try { return ContainerIdIn(File.ReadAllText(MountInfo)); }
+        try { return File.ReadAllText(path); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
-    });
+    }
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private HostScan? _last;
@@ -37,11 +37,11 @@ public sealed partial class HostScanner(DockerCli docker, GitberthOptions option
     private int _refreshing;
 
     /// <summary>Reads a file of the host's /proc outside a container; tests read fixtures instead.</summary>
-    internal Func<string, string?> ReadFile { get; init; } = path =>
-    {
-        try { return File.ReadAllText(path); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
-    };
+    /// <remarks>
+    /// <see cref="ReadText"/> by default, as Gitberth's own container's ID is read: null where the file can't be read (no
+    /// such file, as outside Linux, or no access to it).
+    /// </remarks>
+    internal Func<string, string?> ReadFile { get; init; } = ReadText;
 
     /// <summary>Whether to read the host through the helper; outside a container, /proc is the host's own.</summary>
     internal bool InContainer { get; init; } = options.RunningInContainer;

@@ -71,9 +71,9 @@ public sealed class AgentContext(AppCatalog catalog, AppService apps, AddressBoo
         throw ToolError.NotFound($"There's no app called {app}. list_apps lists them.");
     }
 
-    /// <summary>The app's row; an app that has none yet (a container Gitberth hasn't stored anything about) is refused with why.</summary>
-    public static AppDefinition RowOf(AppView view, string doing) =>
-        view.Row ?? throw ToolError.Conflict($"{view.Summary.Title} has nothing stored in Gitberth yet, so it can't {doing}.");
+    // A tool that needs an app's row takes a Git or Compose app's (DeployedRow, below), or the app's id from its summary,
+    // adopting a container Gitberth keeps nothing for yet (AppCatalog.AdoptAsync) as update_app_settings and add_domain
+    // do.
 
     /// <summary>A Git or Compose app's row (deployed by Gitberth); anything else is refused with what to do instead.</summary>
     public static AppDefinition DeployedRow(AppView view, string doing) =>
@@ -164,11 +164,18 @@ public sealed class AgentContext(AppCatalog catalog, AppService apps, AddressBoo
     {
         try
         {
-            return await completion.WaitAsync(limit ?? WaitLimit, ct);
+            return await completion.WaitAsync(limit ?? ShorterWaits.Value ?? WaitLimit, ct);
         }
         catch (TimeoutException)
         {
             return null;
         }
     }
+
+    /// <summary>
+    /// Tests only: a shorter limit for the waits of the calls made in this async flow (<see cref="WaitAsync"/>'s, and
+    /// OperateTools' wait for an update's follow-up), so a "still running" answer can be seen without waiting 10 minutes.
+    /// Null, as it always is in Gitberth: the waits' own limits.
+    /// </summary>
+    internal static readonly AsyncLocal<TimeSpan?> ShorterWaits = new();
 }
