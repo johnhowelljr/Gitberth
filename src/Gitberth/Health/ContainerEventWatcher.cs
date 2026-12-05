@@ -82,7 +82,7 @@ public sealed class ContainerEventWatcher(DockerApi docker, StatsStore store, IL
             }
             try
             {
-                await Task.Delay(Retry, stoppingToken);
+                await Task.Delay(RetryAfter, stoppingToken);
             }
             catch (OperationCanceledException)
             {
@@ -140,4 +140,7 @@ public sealed class ContainerEventWatcher(DockerApi docker, StatsStore store, IL
         _events = list.Insert(at, e);
         return true;
     }
+
+    /// <summary>The wait before following Docker's events again (<see cref="Retry"/>); shorter in tests.</summary>
+    internal TimeSpan RetryAfter { get; init; } = Retry;
 }

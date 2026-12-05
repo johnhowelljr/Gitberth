@@ -216,13 +216,13 @@ public class AuditLog : IHostedService, IDisposable
     private void Hurry()
     {
         _stopping = true;
-        try
-        {
-            _hurry.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-        }
+        // _hurry is never disposed (it lives as long as the log), so Cancel can't throw ObjectDisposedException,
+        // which a catch here used to wait for.
+        _hurry.Cancel();
+        // The only callback it runs is the writer's linked wait (PauseAsync), whose cancellation just ends a delay:
+        // nothing of the writer's comes back to the caller through Cancel. Dispose calls this too, before it waits
+        // for the writer, so a log that's closing is hurried the same way StopAsync hurries it.
+        // (Line count kept.)
     }
 
     public void Dispose()

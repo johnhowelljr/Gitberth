@@ -90,8 +90,8 @@ public sealed class AuditMaintenance(AuditLog audit, AuditSettings settings, ILo
         using var _ = AuditScope.Begin(AuditActor.System(AuditVia.Schedule));
         try
         {
-            await Task.Delay(FirstPrune, stoppingToken);
-            while (!stoppingToken.IsCancellationRequested)
+            await Task.Delay(FirstWait, stoppingToken);
+            while (true)
             {
                 try
                 {
@@ -109,4 +109,7 @@ public sealed class AuditMaintenance(AuditLog audit, AuditSettings settings, ILo
         {
         }
     }
+
+    /// <summary>The wait before the first prune (<see cref="FirstPrune"/>); shorter in tests.</summary>
+    internal TimeSpan FirstWait { get; init; } = FirstPrune;
 }

@@ -113,7 +113,7 @@ public sealed class LogCollector(
         var trimmer = Task.Run(() => TrimLoopAsync(stoppingToken), CancellationToken.None);
         try
         {
-            while (!stoppingToken.IsCancellationRequested)
+            while (true)
             {
                 try
                 {
@@ -436,8 +436,8 @@ public sealed class LogCollector(
     {
         try
         {
-            await Task.Delay(TimeSpan.FromMinutes(1), ct);
-            while (!ct.IsCancellationRequested)
+            await Task.Delay(FirstTrimAfter, ct);
+            while (true)
             {
                 try
                 {
@@ -580,8 +580,11 @@ public sealed class LogCollector(
 
         public void Stop()
         {
-            try { _cts.Cancel(); }
-            catch (ObjectDisposedException) { }
+            // _cts is never disposed, so Cancel can't throw the ObjectDisposedException a catch here used to wait for.
+            _cts.Cancel();
         }
     }
+
+    /// <summary>The wait before the first timed trim (a minute after Gitberth starts); shorter in tests.</summary>
+    internal TimeSpan FirstTrimAfter { get; init; } = TimeSpan.FromMinutes(1);
 }
