@@ -185,8 +185,8 @@ internal sealed partial class RustLanguage : ILanguage
         {
             "pq-sys" => c.HasFeature("diesel", "postgres"),
             "libsqlite3-sys" => c.HasFeature("diesel", "sqlite") || (c.Dependencies.Contains("rusqlite") && !c.HasFeature("rusqlite", "bundled")),
-            "mysqlclient-sys" => c.HasFeature("diesel", "mysql"),
-            _ => false,
+            // "mysqlclient-sys", the last of RustSources.NativeLibraries, the only crates Uses is asked about.
+            _ => c.HasFeature("diesel", "mysql"),
         });
         var packages = new List<string>();
         foreach (var (sys, package, library) in RustSources.NativeLibraries)

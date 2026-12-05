@@ -11,7 +11,7 @@ namespace Gitberth.Tests;
 /// answer is late is checked on: made, started, renamed, updated, removed or joined all the same counts as done, and only
 /// one that still hasn't happened once the settle wait is over is a timeout. Docker's own refusals are never waited on.
 /// </summary>
-public sealed class DockerLateChangeTests
+public sealed partial class DockerLateChangeTests
 {
     private const string Id = "4f3c2b1a0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b";
 
@@ -25,6 +25,9 @@ public sealed class DockerLateChangeTests
         public List<string> Calls { get; } = [];
         public bool AnswerChanges { get; set; }
         public Func<HttpRequestMessage, HttpResponseMessage?>? Refuse { get; set; }
+
+        /// <summary>How many of the next reads Docker is too busy to answer (they throw, as a broken connection does).</summary>
+        public int BusyReads;
 
         /// <summary>How many changes were asked for so far.</summary>
         public int Changes => Volatile.Read(ref _changes);
@@ -46,6 +49,7 @@ public sealed class DockerLateChangeTests
             if (request.Method == HttpMethod.Get)
             {
                 Volatile.Write(ref _checkedAfter, Changes);
+                if (Interlocked.Decrement(ref BusyReads) >= 0) throw new HttpRequestException("Docker is too busy to answer.");
                 lock (Gate)
                 {
                     if (path.StartsWith("/v1.56/networks/", StringComparison.Ordinal))

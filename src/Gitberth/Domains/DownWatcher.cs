@@ -122,7 +122,7 @@ public sealed class DownWatcher(DownStates states, DomainService domains, Docker
         var syncing = SyncLoopAsync(stoppingToken);
         try
         {
-            while (!stoppingToken.IsCancellationRequested)
+            while (true) // until Gitberth stops: then EvaluateAsync, or the wait below, throws
             {
                 try
                 {
@@ -237,9 +237,6 @@ public sealed class DownWatcher(DownStates states, DomainService domains, Docker
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-        }
-        catch (ChannelClosedException)
         {
         }
     }

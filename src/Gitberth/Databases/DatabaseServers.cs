@@ -108,9 +108,6 @@ public sealed class DatabaseServers(DockerCli docker, SettingsService settings, 
         return usable.Count == 1 ? usable[0] : null;
     }
 
-    /// <summary>The server Settings › Databases chose, as saved (its container's name); null when none was.</summary>
-    public Task<string?> ChosenAsync(CancellationToken ct = default) => settings.GetAsync(SettingKeys.DatabasesDefaultServer, ct);
-
     /// <summary>Makes a server the default for new databases. Null when it's saved, else why not.</summary>
     public async Task<string?> SetDefaultAsync(string container, CancellationToken ct = default)
     {
@@ -127,10 +124,6 @@ public sealed class DatabaseServers(DockerCli docker, SettingsService settings, 
         });
         return null;
     }
-
-    /// <summary>The server a URL's host names, by any name it's reached by; null when no Postgres container on this host answers to it.</summary>
-    public async Task<PostgresServer?> FindByHostAsync(string host, CancellationToken ct = default) =>
-        (await ListAsync(ct)).FirstOrDefault(s => s.Names.Contains(host, StringComparer.OrdinalIgnoreCase));
 
     /// <summary>How Gitberth signs in to the server; null when there's no such server or Gitberth can't use it.</summary>
     internal async Task<(PostgresServer? Server, ServerLogin? Login)> LoginAsync(string container, CancellationToken ct = default)

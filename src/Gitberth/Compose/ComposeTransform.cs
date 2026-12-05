@@ -660,7 +660,7 @@ public static class ComposeTransform
         "userns_mode" => "the host's user namespace",
         "runtime" => "its runtime",
         "logging" => "its log driver",
-        "provider" => "a provider",
+        // (A provider service never gets here: Apply refuses it before a preview's keys are looked at.)
         _ => key,
     };
 
