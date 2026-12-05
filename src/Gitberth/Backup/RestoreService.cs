@@ -248,12 +248,12 @@ public sealed partial class RestoreService : IRestoreService
 
     private FileStream OpenUpload() => new(_paths.Upload, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, useAsync: true);
 
-    private async Task<BackupManifest> ReadManifestAsync(string passphrase, CancellationToken ct)
-    {
-        await using var file = OpenUpload();
-        using var reader = await BackupReader.OpenAsync(file, passphrase, ct);
-        return await ManifestOfAsync(reader, ct);
-    }
+    // The manifest is read with the file's key (the overload below), made once from the passphrase for every pass over
+    // the file: CheckAsync and both StartAsync make the key first, then read the manifest, the saved apps and the parts
+    // with it, so the passphrase is stretched (PBKDF2) once per check or start, and never kept.
+    // A reading of the manifest straight from the passphrase was here, called by nothing.
+    //
+    // (BackupReader.OpenAsync takes either: a passphrase, or a key made before.)
 
     private async Task<BackupManifest> ReadManifestAsync(BackupKey key, CancellationToken ct)
     {

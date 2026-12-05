@@ -146,10 +146,25 @@ internal sealed class BackupTestEngine : IBackupEngine
     /// <summary>A call that fails, by its line's start, with Docker's message.</summary>
     public Dictionary<string, string> Failing { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>The HTTP status a <see cref="Failing"/> call fails with, by the same key (500 when it isn't here).</summary>
+    public Dictionary<string, int> FailingStatus { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>What GET /info throws instead of answering (Docker away).</summary>
+    public Exception? InfoFails { get; set; }
+
+    /// <summary>What an inspect of a container throws instead of answering, by its name or ID; null answers.</summary>
+    public Func<string, Exception?>? InspectFails { get; set; }
+
     public string Architecture { get; set; } = "x86_64";
 
     /// <summary>Told each call as it's made (a test stops Gitberth in the middle of one).</summary>
     public Action<string>? OnCall { get; set; }
+
+    /// <summary>
+    /// Answers an exec itself (a destination's helper, a database that refuses) when it returns a result; null leaves it to
+    /// the usual answers. Given the container, the command, its standard input and output.
+    /// </summary>
+    public Func<string, IReadOnlyList<string>, Stream?, Stream?, Task<ExecResult?>>? Exec { get; set; }
 
     private void Call(string line)
     {
@@ -159,7 +174,7 @@ internal sealed class BackupTestEngine : IBackupEngine
             if (Failing.FirstOrDefault(f => line.StartsWith(f.Key, StringComparison.Ordinal)) is { Key: not null } failing)
             {
                 Failing.Remove(failing.Key);
-                throw new DockerApiException(500, failing.Value);
+                throw new DockerApiException(FailingStatus.Remove(failing.Key, out var status) ? status : 500, failing.Value);
             }
         }
         OnCall?.Invoke(line);
@@ -268,11 +283,21 @@ internal sealed class BackupTestEngine : IBackupEngine
 
     // ---- IBackupEngine ----
 
-    public Task<Version> ApiVersionAsync(CancellationToken ct = default) => Task.FromResult(new Version(1, 51));
-    public Task<string> EngineVersionAsync(CancellationToken ct = default) => Task.FromResult("29.0.1");
+    /// <summary>The Engine API version it answers, and its own version.</summary>
+    public Version Api { get; set; } = new(1, 51);
+
+    public string DockerVersion { get; set; } = "29.0.1";
+
+    /// <summary>What asking for the API version throws instead of answering (Docker not up yet); null answers.</summary>
+    public Func<Exception?>? ApiFails { get; set; }
+
+    public Task<Version> ApiVersionAsync(CancellationToken ct = default) =>
+        ApiFails?.Invoke() is { } fails ? Task.FromException<Version>(fails) : Task.FromResult(Api);
+
+    public Task<string> EngineVersionAsync(CancellationToken ct = default) => Task.FromResult(DockerVersion);
 
     public Task<JsonObject> InfoAsync(CancellationToken ct = default) =>
-        Task.FromResult(new JsonObject { ["Name"] = "homelab", ["Architecture"] = Architecture });
+        InfoFails is { } fails ? Task.FromException<JsonObject>(fails) : Task.FromResult(new JsonObject { ["Name"] = "homelab", ["Architecture"] = Architecture });
 
     public Task<List<RunningContainer>> ListAllAsync(CancellationToken ct = default)
     {
@@ -284,6 +309,7 @@ internal sealed class BackupTestEngine : IBackupEngine
 
     public Task<JsonObject?> InspectContainerAsync(string idOrName, CancellationToken ct = default)
     {
+        if (InspectFails?.Invoke(idOrName) is { } fails) return Task.FromException<JsonObject?>(fails);
         lock (_gate)
         {
             try
@@ -499,6 +525,7 @@ internal sealed class BackupTestEngine : IBackupEngine
         Call($"exec {container} {command[0]}" + (command[0] == "sh" ? " " + command[2][..Math.Min(40, command[2].Length)] : ""));
         if (env is not null && env.Values.Any(v => command.Any(c => c.Contains(v, StringComparison.Ordinal))))
             throw new InvalidOperationException("A secret went on a command line.");
+        if (Exec is { } exec && await exec(container, command, stdin, stdout) is { } answered) return answered;
         switch (command[0])
         {
             case "pg_dumpall":

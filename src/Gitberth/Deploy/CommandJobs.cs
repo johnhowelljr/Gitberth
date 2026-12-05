@@ -415,7 +415,7 @@ public sealed class CommandScheduler(CommandJobs jobs, ILogger<CommandScheduler>
             logger.LogWarning(ex, "Settling the scheduled commands' runs cut short by a restart failed");
         }
         var last = DateTime.UtcNow;
-        using var timer = new PeriodicTimer(Tick);
+        using var timer = new PeriodicTimer(Every);
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
             var now = DateTime.UtcNow;
@@ -435,4 +435,7 @@ public sealed class CommandScheduler(CommandJobs jobs, ILogger<CommandScheduler>
             last = now;
         }
     }
+
+    /// <summary>How often it looks: <see cref="Tick"/> (shorter in tests).</summary>
+    internal TimeSpan Every { get; init; } = Tick;
 }

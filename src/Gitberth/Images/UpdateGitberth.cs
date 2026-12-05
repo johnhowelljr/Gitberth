@@ -116,7 +116,7 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
         {
             await AwaitResultAsync(stoppingToken);
             await Task.Delay(FirstLook, _time, stoppingToken);
-            while (!stoppingToken.IsCancellationRequested)
+            while (true)
             {
                 try
                 {

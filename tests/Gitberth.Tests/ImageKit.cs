@@ -282,8 +282,19 @@ internal static class ImageKit
         public string? Busy { get; set; }
         public Action? OnPlan { get; set; }
 
+        /// <summary>A step that fails, by name (inspect, sync, busy, activity).</summary>
+        public Dictionary<string, Exception> Fails { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>When set, the engine hands back a job of another plan (one already under way for the container).</summary>
+        public PortChangePlan? Other { get; set; }
+
+        private void Throw(string step)
+        {
+            if (Fails.TryGetValue(step, out var e)) throw e;
+        }
+
         public Task<JsonObject?> InspectContainerAsync(string container, CancellationToken ct) =>
-            Task.FromResult(Containers.TryGetValue(container, out var c) ? c.DeepClone() as JsonObject : null);
+            Fails.TryGetValue("inspect", out var e) ? Task.FromException<JsonObject?>(e) : Task.FromResult(Containers.TryGetValue(container, out var c) ? c.DeepClone() as JsonObject : null);
 
         public async Task<AppDefinition> AdoptAsync(string key, CancellationToken ct)
         {
@@ -304,6 +315,7 @@ internal static class ImageKit
 
         public Task SyncAsync(int appId, CancellationToken ct)
         {
+            Throw("sync");
             lock (Calls) Calls.Add($"sync {appId}");
             return Task.CompletedTask;
         }
@@ -341,16 +353,17 @@ internal static class ImageKit
         {
             lock (Calls) Calls.Add($"start {plan.Kind} {plan.Container}");
             if (Result.Ok && Containers.TryGetValue(plan.Container, out var c) && plan.Request?.ExpectedImageId is { } id) c["Image"] = id;
-            return new PortChangeJob(plan) { Completion = Pending ?? Task.FromResult(Result) };
+            return new PortChangeJob(Other ?? plan) { Completion = Pending ?? Task.FromResult(Result) };
         }
 
         /// <summary>The job's end as a test holds it; null: it ends at once with <see cref="Result"/>.</summary>
         public Task<PortChangeResult>? Pending { get; set; }
 
-        public Task<string?> BusyWithAsync(string container, CancellationToken ct) => Task.FromResult(Busy);
+        public Task<string?> BusyWithAsync(string container, CancellationToken ct) => Fails.TryGetValue("busy", out var e) ? Task.FromException<string?>(e) : Task.FromResult(Busy);
 
         public Task ActivityAsync(string container, int? appId, ActivityKind kind, string text, ActivityTone tone, CancellationToken ct)
         {
+            Throw("activity");
             lock (Activity) Activity.Add((container, kind, text, tone));
             return Task.CompletedTask;
         }
@@ -371,23 +384,25 @@ internal static class ImageKit
 
         public Task<NetworkName> ChooseSlugAsync(string name, CancellationToken ct)
         {
+            Throw("slug");
             var slug = AppService.Slugify(name);
             var unique = slug;
             for (var i = 2; Taken.Contains(unique); i++) unique = $"{slug}-{i}";
             return Task.FromResult(new NetworkName(unique, Taken.Contains(slug) ? $"{slug} is taken on gitberth" : null));
         }
 
-        public Task<string> LanHostAsync(CancellationToken ct) => Task.FromResult("10.1.1.80");
+        public Task<string> LanHostAsync(CancellationToken ct) => Fails.TryGetValue("lan", out var e) ? Task.FromException<string>(e) : Task.FromResult("10.1.1.80");
 
-        public Task<IReadOnlyList<HostPortUse>> HostPortsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<HostPortUse>>(Uses);
+        public Task<IReadOnlyList<HostPortUse>> HostPortsAsync(CancellationToken ct) => Fails.TryGetValue("ports", out var e) ? Task.FromException<IReadOnlyList<HostPortUse>>(e) : Task.FromResult<IReadOnlyList<HostPortUse>>(Uses);
 
         public Task<int> SuggestAsync(int containerPort, string protocol, IEnumerable<int> alsoTaken, CancellationToken ct) =>
-            Task.FromResult(HostPortMap.Suggest(Uses, (32768, 60999), containerPort, protocol, null, alsoTaken));
+            Fails.TryGetValue("suggest", out var e) ? Task.FromException<int>(e) : Task.FromResult(HostPortMap.Suggest(Uses, (32768, 60999), containerPort, protocol, null, alsoTaken));
 
         public Task<IReadOnlySet<string>> NetworksAsync(CancellationToken ct) => Task.FromResult<IReadOnlySet<string>>(Networks);
 
         public Task<AppDefinition> AddAsync(NewAppRow row, CancellationToken ct)
         {
+            Throw("add");
             lock (Timeline) Timeline.Add($"row {row.Slug}");
             Rows.Add(row);
             return Task.FromResult(new AppDefinition { Id = Rows.Count, Name = row.Name, Slug = row.Slug, Source = row.Source, ImageRef = row.ImageRef });
@@ -395,6 +410,7 @@ internal static class ImageKit
 
         public Task SyncAsync(int appId, CancellationToken ct)
         {
+            Throw("sync");
             lock (Timeline) Timeline.Add($"sync {appId}");
             return Task.CompletedTask;
         }
@@ -412,17 +428,30 @@ internal static class ImageKit
         public PortChangeJob Start(PortChangePlan plan)
         {
             lock (Timeline) Timeline.Add($"engine {plan.Container}");
-            return new PortChangeJob(plan) { Completion = Task.FromResult(Result) };
+            return new PortChangeJob(plan) { Completion = Held?.Task ?? Task.FromResult(Result) };
+        }
+
+        /// <summary>When set, the engine's create waits for the test to give its result.</summary>
+        public TaskCompletionSource<PortChangeResult>? Held { get; set; }
+
+        /// <summary>A step that fails, by name (slug, lan, ports, suggest, add, sync, remember, activity, discard, exists, policy).</summary>
+        public Dictionary<string, Exception> Fails { get; } = new(StringComparer.Ordinal);
+
+        private void Throw(string step)
+        {
+            if (Fails.TryGetValue(step, out var e)) throw e;
         }
 
         public Task RememberAsync(string container, string network, string? alias, string? ipv4, CancellationToken ct)
         {
+            Throw("remember");
             lock (Timeline) Timeline.Add($"remember {network}{(ipv4 is null ? "" : " " + ipv4)}");
             return Task.CompletedTask;
         }
 
         public Task ActivityAsync(string container, int? appId, ActivityKind kind, string text, ActivityTone tone, CancellationToken ct)
         {
+            Throw("activity");
             lock (Timeline) Timeline.Add($"activity {kind}");
             Activity.Add((container, kind, text, tone));
             return Task.CompletedTask;
@@ -436,16 +465,17 @@ internal static class ImageKit
 
         public Task DiscardAsync(int appId, CancellationToken ct)
         {
+            Throw("discard");
             lock (Timeline) Timeline.Add($"discard {appId}");
             Discarded.Add(appId);
             return Task.CompletedTask;
         }
 
-        public Task<bool> ExistsAsync(string container, CancellationToken ct) => Task.FromResult(LeftBehind);
+        public Task<bool> ExistsAsync(string container, CancellationToken ct) => Fails.TryGetValue("exists", out var e) ? Task.FromException<bool>(e) : Task.FromResult(LeftBehind);
 
         /// <summary>Settings › Updates › New apps from an image, as the test sets it.</summary>
         public UpdatePolicy DefaultPolicy { get; set; } = UpdatePolicy.Notify;
 
-        public Task<UpdatePolicy> DefaultPolicyAsync(CancellationToken ct) => Task.FromResult(DefaultPolicy);
+        public Task<UpdatePolicy> DefaultPolicyAsync(CancellationToken ct) => Fails.TryGetValue("policy", out var e) ? Task.FromException<UpdatePolicy>(e) : Task.FromResult(DefaultPolicy);
     }
 }

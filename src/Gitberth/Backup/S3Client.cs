@@ -68,11 +68,11 @@ public sealed class S3Client(HttpClient http, S3Target target, string accessKey,
 
     // ---- objects ----
 
-    public async Task PutAsync(string key, byte[] body, CancellationToken ct)
-    {
-        using var response = await SendAsync(HttpMethod.Put, key, [], body, ct);
-        await EnsureAsync(response, ct);
-    }
+    // No single-request put: every file Gitberth writes to a bucket (a test file's too) goes up as a multipart upload
+    // (StartUploadAsync, UploadPartAsync, CompleteUploadAsync below), one part in memory at a time, and is aborted when
+    // anything fails, so nothing half-written stays. A put of a whole object in one request was here, called by nothing.
+    // What's read back is read whole (GetAsync) or in a range (a backup's header, its first 64 bytes); listing and
+    // removing are one request each.
 
     /// <summary>The object's bytes into <paramref name="into"/>; with <paramref name="range"/>, only those ("bytes=0-63").</summary>
     public async Task GetAsync(string key, Stream into, CancellationToken ct, string? range = null)

@@ -223,7 +223,7 @@ public sealed class AutoBackups(BackupService backup, RestoreService restore, Re
         {
             await Task.Delay(FirstLook, _time, stoppingToken);
             await StartedAsync(started, stoppingToken);
-            while (!stoppingToken.IsCancellationRequested)
+            while (true)
             {
                 try
                 {

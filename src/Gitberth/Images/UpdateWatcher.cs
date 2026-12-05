@@ -87,7 +87,7 @@ public sealed class UpdateWatcher(UpdateService updates, SettingsService setting
         try
         {
             await Task.Delay(StartDelay, _time, stoppingToken);
-            while (!stoppingToken.IsCancellationRequested)
+            while (true)
             {
                 try
                 {
