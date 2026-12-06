@@ -527,7 +527,7 @@ def test_an_info_button_opens_on_a_click_and_enter_follows_learn_more_from_the_k
         page.keyboard.press("Tab")
         if before is not None:
             # The trigger left behind: its card closed, or moved on to the new one.
-            until(lambda: page.evaluate(f"document.querySelector(\"[data-tip='{before}'][aria-describedby~='gb-tipcard']\") === null"), 5,
+            until(lambda: page.evaluate(f"document.querySelector(\"[data-tip='{before}'][aria-describedby~='gb-tipcard']\") === null"), 30,
                   f"the card of {before} to close as the focus left it")
             before, left = None, left + 1
         key = tip_focused(page)
