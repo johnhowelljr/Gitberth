@@ -158,18 +158,12 @@ def test_an_app_and_its_previews_get_databases_of_their_own(page, gitberth, gith
     assert "POSTGRES_PASSWORD" in json.loads(row["SecretKeys"] or "[]"), row["SecretKeys"]
     secrets_seen.add(engine.env(SERVER)["POSTGRES_PASSWORD"])
     until(lambda: gitberth.db.setting("databases.defaultServer") == SERVER, 30, "the server to be the default")
-
-    # Settings › Databases reads the servers as it opens (a sign-in it couldn't make is checked again 5 s later): each look
-    # opens it again.
-    def servers_said():
-        gitberth.open(page, "/settings")
-        section = page.locator("#databases")
-        section.wait_for()
-        until(lambda: section.locator(".gb-skel").count() == 0, 60, "Settings › Databases to load", seen=section.inner_text)
-        return flat(section.inner_text())
-
-    until(lambda: (lambda said: "Gitberth uses it" in said and "Default" in said)(servers_said()), 120,
-          "the server to show as used and the default", interval=3, seen=servers_said)
+    gitberth.open(page, "/settings")
+    servers = page.locator("#databases")
+    # Opened once, not again: the section reads the servers as it opens, and the server is said to be ready only once it
+    # takes connections, so that first read finds it usable.
+    until(lambda: "Gitberth uses it" in flat(servers.inner_text()) and "Default" in flat(servers.inner_text()), 120,
+          "the server to show as used and the default", seen=servers.inner_text)
 
     # ---- A Git app gets a Postgres database of its own.
     repo = github.create_repo(uniq("db"), files={"marker.txt": "databases v1"})
