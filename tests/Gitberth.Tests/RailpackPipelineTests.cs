@@ -25,7 +25,7 @@ namespace Gitberth.Tests;
 /// PORT), PORT for the container, a Command through Railpack's bash -c, the build cache and the tools' versions, each way
 /// it can fail with the running container untouched, and the web port that follows the one other port an app opens (D4).
 /// </summary>
-public sealed class RailpackPipelineTests : IDisposable
+public sealed partial class RailpackPipelineTests : IDisposable
 {
     private const string Sha = "3333333333333333333333333333333333333333";
     private const string Tag = "gitberth/shop:3333333";
@@ -130,8 +130,12 @@ public sealed class RailpackPipelineTests : IDisposable
         /// <summary>The app containers each name was run as, in order.</summary>
         public Dictionary<string, List<Box>> Ran { get; } = [];
 
+        /// <summary>Takes a command's place, with its token, when it gives a task: one that runs until it's cancelled, say.</summary>
+        public Func<IReadOnlyList<string>, CancellationToken, Task<ProcessResult>?>? Held { get; set; }
+
         public Task<ProcessResult> RunAsync(IReadOnlyList<string> a, ProcessOptions? options, CancellationToken ct)
         {
+            if (Held?.Invoke(a, ct) is { } held) return held;
             lock (this) return Task.FromResult(Run([.. a], options));
         }
 
@@ -271,6 +275,7 @@ public sealed class RailpackPipelineTests : IDisposable
     private readonly World _docker = new();
     private readonly FakePlanner _planner = new();
     private readonly AuditLog _audit = new();
+    private readonly LiveLogHub _hub = new();
     private readonly DeployPipeline _pipeline;
 
     /// <summary>The repo's files: the shell sample (design 7.3) unless a test says otherwise.</summary>
@@ -285,7 +290,7 @@ public sealed class RailpackPipelineTests : IDisposable
         var http = new ImageKit.NoHttp();
         var domains = new DomainService(_db, settings, new CloudflareApi(http), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
         _pipeline = new DeployPipeline(_db, new GitClient(_options, settings) { Runner = new FakeGit(this).RunAsync }, cli, new Detection.ProjectAnalyzer(), new AppLocks(),
-            new LiveLogHub(), _protector, _options, http, new RepoVariables(new GitHubApi(http), settings), domains, new WatchState(), new Lifetime(),
+            _hub, _protector, _options, http, new RepoVariables(new GitHubApi(http), settings), domains, new WatchState(), new Lifetime(),
             NullLogger<DeployPipeline>.Instance, audit: _audit, railpack: _planner)
         {
             StableFor = TimeSpan.Zero,

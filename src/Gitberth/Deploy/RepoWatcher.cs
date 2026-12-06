@@ -152,8 +152,8 @@ public sealed class RepoWatcher(
         using var actor = Audit.AuditScope.Begin(Audit.AuditActor.System(Audit.AuditVia.Watcher));
         try
         {
-            await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
-            while (!stoppingToken.IsCancellationRequested)
+            await Task.Delay(FirstLook, stoppingToken);
+            while (true) // each pass ends waiting on stoppingToken, which throws once it's cancelled: the loop ends in the catch below
             {
                 try
                 {
@@ -303,4 +303,7 @@ public sealed class RepoWatcher(
             d => d.AppId == appId && d.CommitSha == sha && d.GitberthBuild == BuildStamp.Current && d.Status == DeployStatus.Failed, ct);
         return new LastAttempt(last.CommitSha, last.Status, last.Trigger, last.GitberthBuild, last.FinishedAt, failures);
     }
+
+    /// <summary>How long the watcher waits after Gitberth starts before its first look; shorter in tests.</summary>
+    internal TimeSpan FirstLook { get; init; } = TimeSpan.FromSeconds(5);
 }

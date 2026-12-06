@@ -99,15 +99,17 @@ public sealed partial class ZeroDowntimeTests : IAsyncLifetime
         public Func<Container, bool> Crashes { get; set; } = _ => false;
         /// <summary>Called with each command that changes a container (as the timeline writes it), before it runs.</summary>
         public Action<string>? OnChange { get; set; }
+        /// <summary>Sees every command first: an answer of its own takes the command's place, null lets it run.</summary>
+        public Func<IReadOnlyList<string>, ProcessResult?>? Before { get; set; }
 
         public Task<ProcessResult> RunAsync(IReadOnlyList<string> a, ProcessOptions? options, CancellationToken ct)
         {
-            lock (this) return Task.FromResult(Run(a, options));
+            lock (this) return Task.FromResult(Before?.Invoke(a) ?? Run(a, options));
         }
 
         private static ProcessResult Ok(string output = "") => new(0, output, "");
         private static ProcessResult Fail(string error) => new(1, "", error);
-        private Container? Find(string name) => Containers.FirstOrDefault(c => c.Name == name);
+        public Container? Find(string name) => Containers.FirstOrDefault(c => c.Name == name);
 
         private ProcessResult Run(IReadOnlyList<string> a, ProcessOptions? options)
         {
@@ -251,9 +253,13 @@ public sealed partial class ZeroDowntimeTests : IAsyncLifetime
     /// </summary>
     private sealed class MemoryEngine(MemoryDocker docker) : HttpMessageHandler
     {
+        /// <summary>Sees every request's path first: an answer of its own takes the request's place, null lets it through.</summary>
+        public Func<string, HttpResponseMessage?>? Before { get; set; }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (Before?.Invoke(path) is { } answered) return Task.FromResult(answered);
             string? body;
             lock (docker)
             {
@@ -316,12 +322,19 @@ public sealed partial class ZeroDowntimeTests : IAsyncLifetime
         public int Version { get; private set; } = 10;
         public bool FailPuts { get; set; }
         public TimeSpan ConfirmAfter { get; set; }
+        /// <summary>Called after each read of the tunnel's configuration is answered, with how many there have been.</summary>
+        public Action<int>? AfterGet { get; set; }
+        private int _gets;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
             if (path.EndsWith("/configurations", StringComparison.Ordinal) && request.Method == HttpMethod.Get)
-                return Ok(new JsonObject { ["config"] = new JsonObject { ["ingress"] = Ingress.DeepClone() } }.ToJsonString());
+            {
+                var read = Ok(new JsonObject { ["config"] = new JsonObject { ["ingress"] = Ingress.DeepClone() } }.ToJsonString());
+                AfterGet?.Invoke(Interlocked.Increment(ref _gets));
+                return read;
+            }
             if (path.EndsWith("/configurations", StringComparison.Ordinal) && request.Method == HttpMethod.Put)
             {
                 var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!;
@@ -366,6 +379,8 @@ public sealed partial class ZeroDowntimeTests : IAsyncLifetime
     private readonly Cloudflare _cloudflare;
     private readonly DomainService _domains;
     private readonly DockerApi _api;
+    private readonly MemoryEngine _engine;
+    private readonly HostPortMap _hostPorts;
     private readonly DeployPipeline _pipeline;
     private readonly RestartSchedules _restarts;
     private readonly RestartScheduler _restarter;
@@ -397,8 +412,9 @@ public sealed partial class ZeroDowntimeTests : IAsyncLifetime
         var repoVariables = new RepoVariables(new GitHubApi(http), _settings);
         // The spare port comes from the host-port map, which reads the same containers through the Engine API. The host's
         // sockets aren't read here.
-        _api = new DockerApi("unix:///var/run/docker.sock", new MemoryEngine(_docker));
-        var hostPorts = new HostPortMap(new NetworkService(_api, _db, _options), _db, _domains,
+        _engine = new MemoryEngine(_docker);
+        _api = new DockerApi("unix:///var/run/docker.sock", _engine);
+        var hostPorts = _hostPorts = new HostPortMap(new NetworkService(_api, _db, _options), _db, _domains,
             new HostScanner(docker, _options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = false }, _settings,
             new ContainerEventWatcher(_api, new StatsStore(_options), NullLogger<ContainerEventWatcher>.Instance), NullLogger<HostPortMap>.Instance);
         _pipeline = new DeployPipeline(_db, new GitClient(_options, _settings), docker, new ProjectAnalyzer(), locks, hub, _protector,
