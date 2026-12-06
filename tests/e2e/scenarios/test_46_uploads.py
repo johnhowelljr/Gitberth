@@ -10,13 +10,20 @@
   waited for: it's a deploy of its own (trigger Upload) and the app answers with the new version. A Read token is refused.
 - A zip-slip archive (an entry ../../evil.txt) is refused on New app with a sentence, and by the API with 400: nothing of it
   is unpacked anywhere.
+- New app's drop zone and its buttons: Choose a file and Choose a folder open the browser's pickers; a file that isn't an
+  archive, a folder with nothing but what Gitberth leaves out, two files dropped at once and a folder the browser can't
+  read (it went as it was dropped) are each refused with a sentence; a drag lights the zone up until it leaves; an
+  archive dropped and held on its way is cancelled; and a folder dropped from the system's file manager is walked by the
+  browser (node_modules left out) and looked at.
 """
+import base64
 import hashlib
 import io
 import json
 import os
 import re
 import secrets
+import shutil
 import tarfile
 import tempfile
 import zipfile
@@ -97,6 +104,41 @@ def open_upload(gitberth, page):
     gitberth.open(page, "/apps/new")
     page.locator(".gb-srccard", has_text="Upload a folder").click()
     page.locator("#gb-upload-zone").wait_for()
+
+
+def choose_files(page, button, paths, timeout=30_000):
+    """A button that opens the browser's file picker, and what's chosen in it (files, or a folder for a folder picker)."""
+    with page.expect_file_chooser(timeout=timeout) as chooser:
+        button.click(timeout=timeout)
+    chooser.value.set_files(paths)
+
+
+def drag(page, target, files, events=("dragenter", "dragover", "drop")):
+    """Files dragged onto the target as the browser hands them to the page ([(name, text or bytes)]): the drag's events,
+    in order."""
+    payload = [[name, base64.b64encode(data if isinstance(data, bytes) else data.encode()).decode()] for name, data in files]
+    handle = page.evaluate_handle("""files => {
+        const d = new DataTransfer();
+        for (const [name, b64] of files) d.items.add(new File([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], name));
+        return d;
+    }""", payload)
+    for event in events:
+        target.dispatch_event(event, {"dataTransfer": handle})
+
+
+def drop_folder(page, target, folder):
+    """A folder on the runner's disk dropped on the target as a system's file manager drops one: the browser reads it
+    through its own entries for the folder and its files."""
+    target.scroll_into_view_if_needed()
+    box = target.bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    cdp = page.context.new_cdp_session(page)
+    try:
+        data = {"items": [], "files": [folder], "dragOperationsMask": 1}
+        for kind in ("dragEnter", "dragOver", "drop"):
+            cdp.send("Input.dispatchDragEvent", {"type": kind, "x": x, "y": y, "data": data})
+    finally:
+        cdp.detach()
 
 
 def deploy_from_new_app(gitberth, page, what):
@@ -245,3 +287,66 @@ class TestDeployAFolder:
         for root, _, files in os.walk(os.path.join(config.GBDATA, "work", "uploads")):
             staged += [os.path.join(root, f) for f in files if f == "upload.zip" and os.path.getsize(os.path.join(root, f)) == len(data)]
         assert staged == [], staged
+
+
+def test_new_apps_drop_zone_takes_a_dropped_folder_and_says_what_it_cant_take(page, gitberth, uniq):
+    work = tempfile.mkdtemp(prefix="gbe2e-drop-")
+    open_upload(gitberth, page)
+    zone = page.locator("#gb-upload-zone")
+    banner = page.locator(".gb-banner", has_text="Gitberth didn't take it")
+
+    def refused(sentence):
+        until(lambda: banner.count() and sentence in flat(banner.inner_text()), 30, f"the drop zone to refuse it: {sentence}",
+              seen=lambda: flat(banner.inner_text()) if banner.count() else flat(zone.inner_text()))
+
+    # Its buttons open the browser's pickers: a file that isn't an archive, a folder with only what Gitberth leaves out.
+    notes = os.path.join(work, "notes.txt")
+    write(work, [("notes.txt", "not an archive\n")])
+    choose_files(page, zone.get_by_role("button", name="Choose a file"), notes)
+    refused("Upload a .zip, .tar, .tar.gz or .tgz file, or choose a folder.")
+    modules = os.path.join(work, uniq("mods"))
+    write(modules, [("node_modules/leftpad/index.js", "module.exports = 1;\n")])
+    choose_files(page, zone.get_by_role("button", name="Choose a folder"), modules)
+    refused("Every file of the folder is one Gitberth leaves out (.git, node_modules and the like): there's nothing to deploy.")
+
+    # A drag over the zone lights it up, and it goes back as the drag leaves.
+    drag(page, zone, [("site.zip", b"PK")], events=("dragenter", "dragover"))
+    until(lambda: "gb-dropzone--over" in (zone.get_attribute("class") or ""), 5, "the zone to light up under the drag")
+    drag(page, zone, [("site.zip", b"PK")], events=("dragleave",))
+    until(lambda: "gb-dropzone--over" not in (zone.get_attribute("class") or ""), 5, "the zone to go back as the drag leaves")
+
+    # Two files at once: refused.
+    drag(page, zone, [("one.zip", b"PK"), ("two.zip", b"PK")])
+    refused("Drop one folder, or one .zip, .tar, .tar.gz or .tgz file.")
+
+    # A folder that goes as it's dropped (moved away, a share that dropped out): the browser can't read all of it, and
+    # it's refused with what to do instead. Its 400 files take the browser far longer to walk than the runner to delete.
+    unreadable = os.path.join(work, uniq("gone"))
+    write(unreadable, [(f"part-{i:02d}/file-{j:02d}.txt", f"{i}.{j}\n") for i in range(20) for j in range(20)])
+    drop_folder(page, zone, unreadable)
+    shutil.rmtree(unreadable)
+    refused("The browser couldn't read that folder. Choose it with Choose a folder instead.")
+
+    # An archive dropped, held on its way: Cancel stops it, and the zone is back as it was.
+    name = uniq("held")
+    held, browser_uploads = [], re.compile(r"/uploads(\?|$)")
+    page.route(browser_uploads, lambda route: route.continue_() if held else held.append(route))
+    drag(page, zone, [(f"{name}.zip", zip_bytes([(f"{name}/index.html", "<h1>held</h1>")]))])
+    uploading = zone.get_by_text(f"Uploading {name}.zip")
+    uploading.wait_for(timeout=30_000)
+    zone.get_by_role("button", name="Cancel", exact=True).click()
+    zone.get_by_role("button", name="Choose a file").wait_for(timeout=30_000)
+    assert banner.count() == 0, f"a cancelled upload says it failed: {flat(banner.inner_text())}"
+
+    # A folder dropped from the system's file manager: the browser walks it, leaving node_modules out, and it's looked at.
+    site = os.path.join(work, uniq("site"))
+    write(site, [("index.html", f"<h1>{os.path.basename(site)}</h1>\n"), ("css/app.css", "h1{color:red}\n"),
+                 ("node_modules/leftpad/index.js", "module.exports = 1;\n")])
+    drop_folder(page, zone, site)
+    detected = page.locator("#upload-detected")
+    detected.wait_for(timeout=120_000)
+    assert "Static website" in flat(detected.locator(".gb-h3").inner_text()), flat(detected.inner_text())
+    made = flat(page.locator("#upload-made").inner_text())
+    assert os.path.basename(site) in made and "a folder" in made and "2 files" in made, made
+    assert not [e for e in gitberth.errors(page) if e.startswith("page:")], gitberth.errors(page)
+    page.unroute(browser_uploads)

@@ -2,15 +2,19 @@
 
 - An uploaded app (nginx with a VOLUME), made through the API. Its terminal's WebSocket refuses a browser that isn't
   signed in, a socket without a ticket (or with a made-up one), and one from another site's page (Origin). Its Terminal
-  tab connects and runs a command typed into it, and the app's Activity has the terminal opened and closed.
-- Its Files tab uploads a file into the volume (owned like the folder; nginx then serves it), makes a folder, renames,
-  downloads and deletes a file; a folder swapped for a link out of the volume meanwhile is refused.
+  tab connects and runs a command typed into it; a click reaches a program that asked for the mouse (as the terminal's
+  own bytes); and the app's Activity has the terminal opened and closed. A shell that ends says its exit code, and a page
+  that can't load the terminal's script says so.
+- Its Files tab uploads a file chosen with its button into the volume (owned like the folder; nginx then serves it), and
+  files dropped while an upload runs once it's done; makes a folder, renames, downloads and deletes a file; a folder
+  swapped for a link out of the volume meanwhile is refused. Leaving the tab lets go of its drop zone.
 - Its Settings tab's Config files: one added is mounted at the app's next deploy and served; its contents changed are seen
   by the app at once, with no deploy.
 """
 import base64
 import http.client
 import os
+import re
 import tempfile
 from urllib.parse import urlsplit
 
@@ -18,7 +22,7 @@ from e2e.gitberth import App
 from e2e.net import get
 from e2e.wait import until
 from test_29_mcp import make_token
-from test_46_uploads import flat, upload_api, zip_bytes
+from test_46_uploads import choose_files, drag, flat, upload_api, zip_bytes
 
 DOCKERFILE = """FROM nginx:alpine
 COPY index.html /usr/share/nginx/html/index.html
@@ -27,6 +31,9 @@ EXPOSE 80
 """
 DATA = "/usr/share/nginx/html/data"
 CONFIG = "/usr/share/nginx/html/conf.txt"
+# The Files tab lists, and changes, a volume through a helper container of Gitberth's own image, which a busy host can be
+# slow to start: its answers are waited for up to two minutes (ms). Each wait ends as soon as the answer is there.
+FILES = 120_000
 
 
 def site(name):
@@ -62,7 +69,7 @@ def answer_dialog(page, value):
     dialog.wait_for(state="detached")
 
 
-def test_terminal_files_and_config_files(page, gitberth, apps, uniq, engine):
+def test_terminal_files_and_config_files(page, new_page, gitberth, apps, uniq, engine):
     name = uniq("wb")
     token, _ = make_token(gitberth, page, uniq("wbt"), "Admin")
     status, answer = upload_api(gitberth, token, name, f"{name}.zip", site(name), wait=True)
@@ -82,6 +89,17 @@ def test_terminal_files_and_config_files(page, gitberth, apps, uniq, engine):
     status, said = handshake(gitberth, page, "/terminal?ticket=made-up", "http://evil.example")
     assert status == 403 and "Gitberth's own pages" in said, (status, said)
 
+    # ---- A page that can't load the terminal's script (xterm.js): Connect says so, and the page can be reloaded.
+    broken = new_page()
+    broken.route(re.compile(r"/lib/xterm/xterm\.js"), lambda route: route.abort())
+    gitberth.open(broken, f"/apps/{app.key}/terminal")
+    broken_card = broken.locator("#gb-terminal-card")
+    broken_card.get_by_role("button", name="Connect", exact=True).click()
+    until(lambda: "The terminal's script didn't load: reload the page." in flat(broken_card.inner_text()), 30,
+          "the terminal to say its script didn't load", seen=lambda: flat(broken_card.inner_text()))
+    assert broken_card.get_by_role("button", name="Connect again").count() == 1
+    broken.context.close()
+
     # ---- The Terminal tab: a command typed in runs in the app's container.
     gitberth.open(page, f"/apps/{app.key}/terminal")
     card = page.locator("#gb-terminal-card")
@@ -93,11 +111,32 @@ def test_terminal_files_and_config_files(page, gitberth, apps, uniq, engine):
     page.keyboard.press("Enter")
     rows = page.locator("#gb-term .xterm-rows")
     until(lambda: "hi-42" in rows.inner_text(), 30, "the command's output in the terminal", seen=lambda: rows.inner_text())
+    # A program that asks for the mouse (X10 reports, as mc or htop do; cat -v shows what it gets): a click reaches it.
+    page.keyboard.type("printf '\\033[?1000h'; cat -v")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(1000)
+    box = page.locator("#gb-term").bounding_box()
+    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    until(lambda: "^[[M" in rows.inner_text(), 30, "the click to reach the program as a mouse report", seen=lambda: rows.inner_text()[-400:])
+    page.keyboard.press("Control+c")
+    page.keyboard.type("printf '\\033[?1000l'")
+    page.keyboard.press("Enter")
     card.get_by_role("button", name="Disconnect").click()
     until(lambda: "Connect again" in flat(card.inner_text()), 30, "the terminal to close", seen=lambda: flat(card.inner_text()))
     notes = lambda: [a["Text"] for a in gitberth.db.activity(app.id) if a["Kind"] == "Terminal"]
     until(lambda: any(t.startswith("Terminal closed after") for t in notes()), 30, "the terminal's closing on the Activity", seen=notes)
     assert any(t.startswith("Terminal opened by admin") and "/bin/sh" in t for t in notes()), notes()
+
+    # A shell that ends by itself: the terminal says how it ended.
+    card.get_by_role("button", name="Connect again").click()
+    until(lambda: "connected" in flat(card.locator(".gb-card-sub").inner_text()), 30, "the terminal to connect again",
+          seen=lambda: flat(card.inner_text()))
+    page.locator("#gb-term").click()
+    page.keyboard.type("exit 3")
+    page.keyboard.press("Enter")
+    until(lambda: "The shell ended (exit code 3)." in flat(card.inner_text()), 30, "the terminal to say the shell's exit code",
+          seen=lambda: flat(card.inner_text()))
+    assert card.get_by_role("button", name="Connect again").count() == 1
 
     # ---- The Files tab: the volume, an upload owned like its folder (and served), a folder, rename, download, delete.
     engine.exec(app.container, "chown", "101:101", DATA)
@@ -107,39 +146,66 @@ def test_terminal_files_and_config_files(page, gitberth, apps, uniq, engine):
     upload = os.path.join(tempfile.mkdtemp(prefix="gbe2e-files-"), "hello.txt")
     with open(upload, "w", encoding="utf-8") as f:
         f.write(f"hello from {name}\n")
-    page.set_input_files("#gb-files-input", upload)
-    row(page, "hello.txt").wait_for(timeout=30_000)
+    zone = page.locator("#gb-files-zone")
+    choose_files(page, zone.get_by_role("button", name="Choose files"), upload, timeout=FILES)
+    row(page, "hello.txt").wait_for(timeout=FILES)
     assert "101:101" in flat(row(page, "hello.txt").inner_text()), flat(row(page, "hello.txt").inner_text())
     until(lambda: get(url + "/data/hello.txt")[1] == f"hello from {name}\n", 20, "nginx to serve the uploaded file", seen=lambda: get(url + "/data/hello.txt"))
 
-    page.locator("#gb-files-card").get_by_role("button", name="New folder").click()
-    answer_dialog(page, "docs")
-    row(page, "docs").wait_for(timeout=20_000)
+    # A drag over the zone that leaves again: it lights up, then not.
+    drag(page, zone, [("passing.txt", "passing by\n")], events=("dragenter", "dragover"))
+    until(lambda: "gb-dropzone--over" in (zone.get_attribute("class") or ""), 5, "the zone to light up under the drag")
+    drag(page, zone, [("passing.txt", "passing by\n")], events=("dragleave",))
+    until(lambda: "gb-dropzone--over" not in (zone.get_attribute("class") or ""), 5, "the zone to go back as the drag leaves")
+    assert row(page, "passing.txt").count() == 0
 
-    page.get_by_role("button", name="Rename hello.txt", exact=True).click()
+    # Files dropped while an upload runs wait for it, then go. The first upload is held on its way (the ones after go).
+    gate, uploads = [], re.compile(r"/files/upload\?")
+    page.route(uploads, lambda route: route.continue_() if gate else gate.append(route))
+    first = os.path.join(os.path.dirname(upload), "first.txt")
+    with open(first, "w", encoding="utf-8") as f:
+        f.write("first\n")
+    choose_files(page, zone.get_by_role("button", name="Choose files"), first, timeout=FILES)
+    until(lambda: (page.wait_for_timeout(200), gate)[1], 30, "the first upload to be on its way")
+    drag(page, zone, [("second.txt", "second\n")])
+    page.wait_for_timeout(500)
+    assert len(gate) == 1, "the dropped file didn't wait for the upload under way"
+    gate[0].continue_()
+    row(page, "first.txt").wait_for(timeout=FILES)
+    row(page, "second.txt").wait_for(timeout=FILES)
+    until(lambda: get(url + "/data/second.txt")[1] == "second\n", 20, "nginx to serve the dropped file", seen=lambda: get(url + "/data/second.txt"))
+    page.unroute(uploads)
+
+    page.locator("#gb-files-card").get_by_role("button", name="New folder").click(timeout=FILES)
+    answer_dialog(page, "docs")
+    row(page, "docs").wait_for(timeout=FILES)
+
+    page.get_by_role("button", name="Rename hello.txt", exact=True).click(timeout=FILES)
     answer_dialog(page, "hi.txt")
-    row(page, "hi.txt").wait_for(timeout=20_000)
+    row(page, "hi.txt").wait_for(timeout=FILES)
     assert row(page, "hello.txt").count() == 0
 
-    with page.expect_download() as download:
-        page.get_by_role("button", name="Download hi.txt", exact=True).click()
+    with page.expect_download(timeout=FILES) as download:
+        page.get_by_role("button", name="Download hi.txt", exact=True).click(timeout=FILES)
     with open(download.value.path(), encoding="utf-8") as f:
         assert f.read() == f"hello from {name}\n"
 
-    page.get_by_role("button", name="Delete hi.txt", exact=True).click()
+    page.get_by_role("button", name="Delete hi.txt", exact=True).click(timeout=FILES)
     gitberth.confirm(page, "Delete")
-    until(lambda: row(page, "hi.txt").count() == 0, 20, "hi.txt to go")
+    until(lambda: row(page, "hi.txt").count() == 0, FILES / 1000, "hi.txt to go")
     assert get(url + "/data/hi.txt")[0] == 404
 
     # A folder swapped for a link out of the volume, while the page still shows it: refused.
     engine.exec(app.container, "sh", "-c", f"rm -r {DATA}/docs && ln -s /etc {DATA}/docs")
     row(page, "docs").get_by_role("button", name="docs", exact=True).click()
     banner = page.locator("#gb-files-card .gb-banner", has_text="It couldn't be read")
-    banner.wait_for(timeout=20_000)
+    banner.wait_for(timeout=FILES)
     assert "leads outside the volume" in flat(banner.inner_text()), flat(banner.inner_text())
 
-    # ---- A config file: mounted at the next deploy, and its contents changed in place.
-    gitberth.open(page, f"/apps/{app.key}/settings")
+    # ---- A config file: mounted at the next deploy, and its contents changed in place. The Settings tab is opened from
+    # the tab bar, as someone does: the Files tab lets go of its drop zone as it goes.
+    page.locator(".gb-tabbar .gb-tabbar-item", has_text="Settings").click()
+    page.wait_for_url(re.compile(r"/settings$"))
     section = page.locator("#sec-configs")
     section.wait_for()
     section.get_by_role("button", name="Add config file").click()

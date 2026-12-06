@@ -68,7 +68,8 @@ public sealed class DockerMoreLeftoversTests
     [Fact]
     public async Task A_stop_that_outlasts_its_wait_says_docker_is_still_stopping_it()
     {
-        // Its own stop timeout is 0, so the call waits 15 s for Docker's answer, which never comes.
+        // Its own stop timeout is 0, so the call waits the grace or the change timeout, whichever is longer (15 s and a
+        // minute; short here), for Docker's answer, which never comes.
         var cli = new DockerCli(new GitberthOptions { DataDir = Path.GetTempPath() })
         {
             Runner = async (args, _, ct) =>
@@ -77,11 +78,38 @@ public sealed class DockerMoreLeftoversTests
                 await Task.Delay(Timeout.Infinite, ct);
                 return Unexpected;
             },
+            StopGrace = TimeSpan.FromMilliseconds(50),
+            ChangeTimeout = TimeSpan.FromMilliseconds(200),
         };
 
         var r = await cli.StopStandaloneAsync("web", _ => false);
 
         Assert.Equal((-1, "Docker is still stopping web: it waits for the program to end, as its stop timeout asks."), (r.ExitCode, r.StdErr));
+    }
+
+    [Fact]
+    public async Task A_restart_a_busy_engine_answers_after_its_stop_timeout_and_the_grace_is_waited_for_as_long_as_any_change()
+    {
+        // Its own stop timeout is 0 and the grace short, but Docker answers later, within the change timeout: a restart
+        // that worked, as it would be through the API, not one cut short and counted as failed.
+        var said = new List<string>();
+        var cli = new DockerCli(new GitberthOptions { DataDir = Path.GetTempPath() })
+        {
+            Runner = async (args, _, ct) =>
+            {
+                if (args is ["container", "inspect", "--format", ..]) return Ok("0 \"alpine:3.21\"\n");
+                said.Add(string.Join(' ', args));
+                await Task.Delay(TimeSpan.FromMilliseconds(300), ct);
+                return Ok("web\n");
+            },
+            StopGrace = TimeSpan.FromMilliseconds(20),
+            ChangeTimeout = TimeSpan.FromSeconds(20),
+        };
+
+        var r = await cli.RestartStandaloneAsync("web", _ => false);
+
+        Assert.True(r.Ok, r.StdErr);
+        Assert.Equal(["restart -t 0 web"], said);
     }
 
     [Fact]

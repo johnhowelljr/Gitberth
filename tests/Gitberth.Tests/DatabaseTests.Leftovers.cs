@@ -158,6 +158,48 @@ public sealed partial class DatabaseServiceTests
     }
 
     [Fact]
+    public async Task A_server_just_set_up_is_said_to_be_ready_once_it_takes_connections_over_tcp_or_once_the_wait_is_over()
+    {
+        // Its first start: Docker can't be asked once, then nothing listens on TCP yet (its own set-up server is on its
+        // socket alone), then it takes connections.
+        var answers = new Queue<Func<ProcessResult>>(
+        [
+            () => throw new InvalidOperationException("Docker isn't answering."),
+            () => new ProcessResult(2, "", "127.0.0.1:5432 - no response"),
+            () => new ProcessResult(0, "", ""),
+        ]);
+        var asked = new List<string>();
+        var docker = new DockerCli(_options)
+        {
+            Runner = (args, options, ct) =>
+            {
+                if (args is not ["exec", "postgres", "pg_isready", ..]) return _host.RunAsync(args, options, ct);
+                asked.Add(string.Join(' ', args));
+                return Task.FromResult(answers.Dequeue()());
+            },
+        };
+        var servers = new DatabaseServers(docker, new SettingsService(_db, _protector), _options, NullLogger<DatabaseServers>.Instance)
+        {
+            ReadyPoll = TimeSpan.FromMilliseconds(1),
+        };
+
+        await servers.ReadyAsync("postgres");
+
+        Assert.Equal(3, asked.Count);
+        Assert.Equal("exec postgres pg_isready -h 127.0.0.1 -U postgres -q", asked[0]);
+
+        // One that never takes connections is waited for a bounded while only.
+        answers = new Queue<Func<ProcessResult>>(Enumerable.Repeat(() => new ProcessResult(2, "", "no response"), 5));
+        asked.Clear();
+        var impatient = new DatabaseServers(docker, new SettingsService(_db, _protector), _options, NullLogger<DatabaseServers>.Instance)
+        {
+            ReadyWait = TimeSpan.Zero,
+        };
+        await impatient.ReadyAsync("postgres");
+        Assert.Single(asked);
+    }
+
+    [Fact]
     public async Task A_server_that_cant_be_set_up_says_why_and_a_verifier_that_isnt_base64_is_none()
     {
         var servers = new DatabaseServers(new DockerCli(_options) { Runner = _host.RunAsync }, new SettingsService(_db, _protector), _options,

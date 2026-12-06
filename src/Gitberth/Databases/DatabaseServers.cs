@@ -226,7 +226,7 @@ public sealed class DatabaseServers(DockerCli docker, SettingsService settings, 
         var result = await job.Completion;
         if (result.Ok)
         {
-            Forget();
+            await ReadyAsync(plan.Container);
             // The first server Gitberth sets up is where new databases go, unless one was chosen.
             if (await settings.GetAsync(SettingKeys.DatabasesDefaultServer) is null)
                 await settings.SetAsync(SettingKeys.DatabasesDefaultServer, plan.Container);
@@ -249,4 +249,36 @@ public sealed class DatabaseServers(DockerCli docker, SettingsService settings, 
         },
         Options = draft.Options with { Name = "Postgres", WebPort = null, Updates = UpdatePolicy.Notify, Pinned = true },
     };
+
+    /// <summary>How long a server just set up is waited for to take connections before it's said to be ready (shorter in tests).</summary>
+    internal TimeSpan ReadyWait { get; init; } = TimeSpan.FromMinutes(3);
+
+    /// <summary>How often a server just set up is asked whether it takes connections (shorter in tests).</summary>
+    internal TimeSpan ReadyPoll { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// A server just made sets itself up on its first start (initdb, then a server of its own on its socket alone, stopped
+    /// again) before it takes connections, and on a busy host that outlasts the create's check that it stays up. So it's
+    /// ready once it takes connections over TCP, as apps reach it (as a restore waits for one): asked every
+    /// <see cref="ReadyPoll"/>, for <see cref="ReadyWait"/> at most. Then what Gitberth knew of its sign-in goes, so the next
+    /// look (Settings › Databases right after it's said to be ready) checks it again.
+    /// </summary>
+    internal async Task ReadyAsync(string container)
+    {
+        var until = Now() + ReadyWait;
+        while (true)
+        {
+            try
+            {
+                if ((await docker.ExecAsync(container, ["pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-q"])).Ok) break;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogDebug(ex, "Couldn't ask {Container} whether it takes connections yet", container);
+            }
+            if (Now() >= until) break;
+            await Task.Delay(ReadyPoll);
+        }
+        Forget();
+    }
 }

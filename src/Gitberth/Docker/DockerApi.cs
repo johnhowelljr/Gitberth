@@ -363,9 +363,9 @@ public sealed partial class DockerApi : IDisposable
         }
     }
 
-    /// <summary>How long a stop is waited for: its timeout and 15 s; for one that's never killed, or would wait longer, <see cref="LongestStop"/>.</summary>
-    internal static TimeSpan StopWait(int timeoutSeconds) =>
-        timeoutSeconds < 0 || TimeSpan.FromSeconds(timeoutSeconds + 15) > LongestStop ? LongestStop : TimeSpan.FromSeconds(timeoutSeconds + 15);
+    /// <summary>How long a stop is waited for: its timeout and 15 s (the grace); for one that's never killed, or would wait longer, <see cref="LongestStop"/>.</summary>
+    internal static TimeSpan StopWait(int timeoutSeconds, double graceSeconds = 15) =>
+        timeoutSeconds < 0 || TimeSpan.FromSeconds(timeoutSeconds + graceSeconds) > LongestStop ? LongestStop : TimeSpan.FromSeconds(timeoutSeconds + graceSeconds);
 
     /// <summary>How long past a stop's own timeout Docker's answer is waited for (15 s, as <see cref="StopWait"/>; shorter in tests).</summary>
     internal TimeSpan StopGrace { get; init; } = TimeSpan.FromSeconds(15);

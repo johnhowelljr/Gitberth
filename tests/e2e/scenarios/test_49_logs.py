@@ -250,11 +250,13 @@ def loki_lines(query, since):
 
 
 def add_destination(gitberth, page, kind, fields, apps=None):
-    """Settings › Logs › Add a destination, its dialog filled in as someone does it, then Add and send a test."""
+    """Settings › Logs › Add a destination, its dialog filled in as someone does it, then Add and send a test. The dialog
+    opens and closes over the page's connection, which a busy host has held up for more than 30 s: each is waited for up
+    to two minutes (it returns as soon as it's done)."""
     section = page.locator("#logs")
     section.get_by_role("button", name="Add a destination").click()
     dialog = page.get_by_role("dialog")
-    dialog.wait_for()
+    dialog.wait_for(timeout=120_000)
     dialog.locator(".gb-seg[aria-label='Kind of destination'] .gb-seg-btn", has_text=kind).click()
     for selector, value in fields.items():
         if selector.startswith("seg:"):
@@ -267,8 +269,8 @@ def add_destination(gitberth, page, kind, fields, apps=None):
         for title in apps:
             dialog.locator(".gb-drain-apps label", has_text=title).locator("input").check()
     dialog.get_by_role("button", name="Add and send a test").click()
-    dialog.wait_for(state="detached")
-    return flat(gitberth.snackbar(page, r"^Added "))
+    dialog.wait_for(state="detached", timeout=120_000)
+    return flat(gitberth.snackbar(page, r"^Added ", timeout=120_000))
 
 
 def remove_destinations(gitberth, page):

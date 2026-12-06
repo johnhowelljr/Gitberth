@@ -9,6 +9,9 @@ HealthRules.cs, StatsStore.cs's roll-ups, ChartRange.cs; src/Gitberth/Keeper/Unh
 - A container whose own health check a file makes fail (its restarts keep the file): Gitberth restarts it 3 times, then
   stops, says so on the dashboard and restarts it no more; the file gone, it's healthy and the banner goes.
 - Hourly roll-ups seeded into stats.db show on the Health page's 7-day range, in its readings as a table.
+- A chart reads out the reading under the pointer (its time and values), stays on it while new readings come in, and
+  goes with the pointer; from the keyboard it reads out the newest, and the arrow keys, Home and End step through the
+  readings (Esc puts it away). Gitberth's own container's CPU chart, on the Health page.
 
 About 3 minutes: no app is built; two containers of the scenario's own, which go at the end with what it seeded.
 """
@@ -24,6 +27,7 @@ import pytest
 from e2e import config
 from e2e.engine import docker
 from e2e.wait import until
+from test_34_help import focus_on_title
 
 ALPINE = "alpine:3.21"
 # .NET's ticks, as stats.db keeps its times: 100 ns since 0001-01-01.
@@ -116,7 +120,8 @@ def test_an_unhealthy_container_is_restarted_three_times_then_left(page, gitbert
         starts.add(started_at(engine, world.sick))
         return dashboard_says(gitberth, page, banner)
 
-    until(gave_up, 150, "Gitberth to stop restarting it", interval=2, seen=lambda: len(starts))
+    # Each restart waits for Docker as long as any change (a minute on a busy host): a generous wait, over as it gives up.
+    until(gave_up, 300, "Gitberth to stop restarting it", interval=2, seen=lambda: len(starts))
     # Its first start and 3 restarts; none after it gave up.
     starts.add(started_at(engine, world.sick))
     assert len(starts) == 4, starts
@@ -125,9 +130,11 @@ def test_an_unhealthy_container_is_restarted_three_times_then_left(page, gitbert
     assert started_at(engine, world.sick) == last, "restarted again after Gitberth gave up"
 
     engine.exec(world.sick, "rm", "-f", "/tmp/sick")
-    until(lambda: not dashboard_says(gitberth, page, banner), 60, "the banner to go once it's healthy", interval=3)
+    until(lambda: not dashboard_says(gitberth, page, banner), 120, "the banner to go once it's healthy", interval=3)
     gitberth.open(page, f"/apps/{world.sick}/activity")
-    assert "Restarted by Gitberth: Docker said it was unhealthy (3 of at most 3 in an hour)." in flat(page.locator("main").inner_text())
+    third = "Restarted by Gitberth: Docker said it was unhealthy (3 of at most 3 in an hour)."
+    until(lambda: third in flat(page.locator("main").inner_text()), 60, "its Activity to say it was restarted 3 times",
+          seen=lambda: flat(page.locator("main").inner_text())[:1500])
 
 
 def test_the_7_day_range_shows_the_hourly_roll_ups(page, gitberth, engine, world):
@@ -148,3 +155,75 @@ def test_the_7_day_range_shows_the_hourly_roll_ups(page, gitberth, engine, world
     until(lambda: sum(1 for t in table.locator("tbody tr").all_inner_texts() if "42%" in t) == 12, 30, "the 12 seeded hours in the table",
           seen=lambda: table.locator("tbody tr").all_inner_texts()[:4])
     assert "averaged over an hour" in table.locator("caption").inner_text()
+
+
+def test_a_chart_reads_out_the_reading_under_the_pointer_and_steps_through_them_with_the_keys(page, gitberth):
+    name = config.GITBERTH_CONTAINER
+    gitberth.open(page, f"/health#hc-title-{name}")
+    # The router puts the focus on the page's title once it's drawn: the chart is used after that.
+    focus_on_title(page)
+    # A to Z: busiest first moves the rows as their readings change, and a row that moves is drawn anew, charts and all.
+    page.locator(".gb-seg[aria-label='Order'] .gb-seg-btn", has_text="A to Z").click()
+    row = page.locator(".gb-hitem", has=page.locator(f"#hc-title-{name}"))
+    row.wait_for()
+    if row.locator(f"#hc-body-{name}").count() == 0:
+        row.locator(f"button[aria-controls='hc-body-{name}']").click()
+    chart = row.locator(".gb-chart").first
+    plot = chart.locator(".gb-chart-plot")
+    until(lambda: plot.get_attribute("aria-valuenow") is not None and int(plot.get_attribute("aria-valuemax")) >= 2, 90,
+          "the CPU chart to have a few readings", seen=lambda: plot.get_attribute("aria-valuetext"))
+    hover = plot.locator(".gb-chart-hover")
+
+    def shown():
+        return hover.count() == 1 and hover.evaluate("e => e.style.visibility") == "visible"
+
+    # The pointer: the newest reading, at the right edge, with its time and values.
+    box = plot.bounding_box()
+    page.mouse.move(box["x"] + box["width"] - 2, box["y"] + box["height"] / 2)
+    until(shown, 10, "the reading under the pointer to be read out")
+    when = hover.locator(".gb-tip-time").inner_text().strip()
+    assert when and hover.locator(".gb-tip-row").count() >= 1, flat(hover.inner_text())
+    # New readings come in (every 5 seconds) while it's open: it stays on the same one.
+    newest = lambda: plot.evaluate("p => { const points = p.gbChart.points; return points[points.length - 1][0]; }")  # noqa: E731
+    before = newest()
+    until(lambda: newest() != before, 60, "a new reading to come in while the reading is read out")
+    assert shown() and hover.locator(".gb-tip-time").inner_text().strip() == when, flat(hover.inner_text())
+    page.mouse.move(2, 2)
+    until(lambda: not shown(), 10, "the reading to go with the pointer")
+
+    # The keyboard: Tab from the chart's title to the chart reads out the newest; the keys step through them.
+    chart.locator(".gb-chart-title .gb-tipped").focus()
+    page.keyboard.press("Tab")
+    until(lambda: plot.evaluate("p => p === document.activeElement"), 10, "Tab to reach the chart")
+    until(lambda: shown() and int(plot.get_attribute("aria-valuenow")) >= int(plot.get_attribute("aria-valuemax")) - 1, 10,
+          "the newest reading to be read out as the chart takes the focus", seen=lambda: plot.get_attribute("aria-valuetext"))
+    # Each key's step is read at once (the keys are handled as they're pressed); a reading that came in between moves the
+    # chart under it, so a step is pressed again until it reads right.
+    now = lambda: int(plot.get_attribute("aria-valuenow"))  # noqa: E731
+
+    def stepped(keys, wanted):
+        def press():
+            for key in keys:
+                page.keyboard.press(key)
+            return now() == wanted() and shown()
+        return press
+
+    until(stepped(["End", "ArrowLeft"], lambda: int(plot.get_attribute("aria-valuemax")) - 1), 15, "the left arrow to step back one reading",
+          seen=lambda: plot.get_attribute("aria-valuetext"))
+    until(stepped(["Home"], lambda: 0), 15, "Home to go to the first reading", seen=lambda: plot.get_attribute("aria-valuetext"))
+    until(stepped(["Home", "ArrowRight"], lambda: 1), 15, "the right arrow to step on", seen=lambda: plot.get_attribute("aria-valuetext"))
+    until(stepped(["End"], lambda: int(plot.get_attribute("aria-valuemax"))), 15, "End to go to the newest",
+          seen=lambda: plot.get_attribute("aria-valuetext"))
+    # Every reading in turn, from the first: one by a mark (Gitberth recreated, a restart) also says what happened then.
+    marks = plot.evaluate("p => { const c = p.gbChart, m = c.meta; return (c.marks || []).filter(k => k[0] > m.end - m.window && k[0] <= m.end).length; }")
+    page.keyboard.press("Home")
+    noted = 0
+    for _ in range(int(plot.get_attribute("aria-valuemax")) + 1):
+        noted += hover.locator(".gb-tip-note").count()
+        page.keyboard.press("ArrowRight")
+    print(f"[e2e] the chart's marks in its window: {marks}; readings that said what happened by one: {noted}")
+    if marks:
+        assert noted, f"{marks} mark(s) on the chart, and no reading said what happened by one"
+    page.keyboard.press("Escape")
+    until(lambda: not shown(), 10, "Esc to put the reading away")
+    assert not gitberth.errors(page), gitberth.errors(page)

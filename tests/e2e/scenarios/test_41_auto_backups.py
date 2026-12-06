@@ -144,11 +144,20 @@ def folder_files(path):
 
 
 def listed(gitberth, page):
-    """Settings › Save and restore's list of the automatic backups at the destination: (name, its line) each."""
+    """Settings › Save and restore's list of the automatic backups at the destination: (name, its line) each. A file left
+    uploaded there hides that list (a restore of picked items keeps its file, to bring more back from it: group 40's and
+    50's do), so it's removed first, as someone would."""
     gitberth.open(page, "/settings#backup")
     section = page.locator("#backup")
-    section.locator("#ab-restore").wait_for(timeout=30_000)
-    section.locator("#ab-restore").get_by_role("button", name="List them").click()
+    restore = section.locator("#ab-restore")
+    left = section.get_by_role("button", name="Remove the file")
+    until(lambda: restore.count() or left.count(), 60, "the automatic backups' restore, or a file left uploaded",
+          seen=lambda: flat(section.inner_text())[-500:])
+    if not restore.count() and left.count():
+        left.first.click()
+        gitberth.snackbar(page, r"^The uploaded file was removed")
+    restore.wait_for(timeout=60_000)
+    restore.get_by_role("button", name="List them").click()
     until(lambda: section.locator("#ab-files li, #ab-none").count(), 120, "the automatic backups to be listed", seen=lambda: flat(section.inner_text())[-500:])
     items = section.locator("#ab-files li")
     return [(items.nth(i).get_attribute("data-file"), flat(items.nth(i).inner_text())) for i in range(items.count())]

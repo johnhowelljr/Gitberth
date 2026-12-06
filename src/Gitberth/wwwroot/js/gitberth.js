@@ -60,15 +60,15 @@
             document.getElementById(id)?.submit();
         },
 
-        // Puts the focus in a field by its id (the search, a field that needs fixing).
-        focusIn(id) {
-            const el = document.getElementById(id);
-            if (!el) return false;
-            el.focus();
-            if (typeof el.select === 'function' && el.value) el.select();
-            return true;
-        },
+        // Puts the focus in a field by its id (the search, a field that needs fixing): focusIn(id), set at the end of this
+        // script (window.gitberth.focusIn), after the charts. It focuses the element itself when it's a control (an input,
+        // a text area, a select, a button or a link), selecting what's typed in a field, else the first control inside it,
+        // and says whether there was one to focus. Blazor moves some controls by drawing them again (the browser then loses
+        // track of the old element), so what it re-creates is found by its id each time. A copy of it in this object, which
+        // took only the element itself, was replaced by that one before anything could call it: the script sets the later
+        // one while it first runs, before any page code or event can reach window.gitberth.
 
+        // Takes the focus out of a field by its id (the top bar's search, on Esc).
         blur(id) {
             document.getElementById(id)?.blur();
         },
@@ -113,10 +113,10 @@
         backupUpload(inputId, url, dotnet) {
             const input = document.getElementById(inputId);
             const file = input?.files?.[0];
-            if (!file) {
-                dotnet.invokeMethodAsync('Uploaded', false, true, 0, '').catch(() => { });
-                return;
-            }
+            // No file by the time Gitberth asks for it (the picker emptied between its change and this call: another choice
+            // cancelled meanwhile, or the picker gone with a restore started elsewhere): the page hears it as cancelled.
+            // coverage-exclude-next-line: only that race reaches its body (one round trip after the choice), which no step can time
+            if (!file) { dotnet.invokeMethodAsync('Uploaded', false, true, 0, '').catch(() => { }); return; }
             const form = new FormData();
             form.append('__RequestVerificationToken', document.querySelector('#gb-logout input[name="__RequestVerificationToken"]')?.value ?? '');
             form.append('file', file, file.name);
