@@ -1,0 +1,51 @@
+{
+ "schema": 1,
+ "runs": [
+  {
+   "started": 1796584122,
+   "when": "2026-12-06 19:08",
+   "seconds": 2815,
+   "version": "1.12.3",
+   "suites": [
+    {
+     "key": "unit",
+     "name": "Unit tests (xUnit and bUnit)",
+     "short": "unit",
+     "total": 5454,
+     "passed": 5423,
+     "failed": 0,
+     "skipped": 31,
+     "flaky": 0,
+     "seconds": 181
+    },
+    {
+     "key": "e2e",
+     "name": "End-to-end scenarios",
+     "short": "scenarios",
+     "total": 320,
+     "passed": 320,
+     "failed": 0,
+     "skipped": 0,
+     "flaky": 0,
+     "seconds": 2364
+    }
+   ],
+   "tests": {
+    "total": 5774,
+    "passed": 5743,
+    "failed": 0,
+    "skipped": 31,
+    "flaky": 0
+   },
+   "coverage": {
+    "all": 99.84,
+    "csharp": 99.82,
+    "ui": 99.92,
+    "js": 99.75,
+    "branches": 88.5,
+    "lines": 73874,
+    "covered": 73757
+   }
+  }
+ ]
+}
