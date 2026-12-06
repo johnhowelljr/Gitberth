@@ -24,6 +24,8 @@
 #                          the unit tests (dotnet test tests/Gitberth.Tests) in mcr.microsoft.com/dotnet/sdk:10.0;
 #                          --coverage: in Release, measured, and the report (--filter: dotnet test's; --merge DIR: an
 #                          earlier coverage run's server.xml and js.xml files merged in, e.g. a copy of its tests/e2e/out)
+#   run.sh report DIR      the merged coverage report of every coverage.xml, server.xml and js.xml under DIR (an earlier
+#                          run's tests/e2e/out copied aside, or a regression run's raw/), in tests/e2e/out/coverage
 #   run.sh test [args]     one rig: up, a fresh Gitberth (no apps, empty stand-ins), then the scenarios; args go to pytest,
 #                          e.g. run.sh test -k branch_previews (no args: every group but the template smoke). Its
 #                          junit.xml, report.txt and screenshots are copied to tests/e2e/out/<a|b|c>
@@ -210,7 +212,8 @@ COPY_TREE='mkdir /src && tar -C /repo --exclude=./.git --exclude=./tests/e2e/out
   -cf - . | tar -C /src -xf - && cd /src'
 
 # With coverage (E2E_COVERAGE=1): in Release, as the image is built, with coverlet's collector and the pinned SDK, and
-# UNIT_FILTER as dotnet test's --filter; its Cobertura goes to tests/e2e/out/unit/coverage.xml.
+# UNIT_FILTER as dotnet test's --filter; its Cobertura goes to tests/e2e/out/unit/coverage.xml, and each test's result
+# (a TRX file: its outcome and time, and a failure's message and stack) to unit.trx beside it.
 unit_tests() {
   if [ "${E2E_COVERAGE:-}" = 1 ]; then
     say "unit tests with coverage: dotnet test tests/Gitberth.Tests -c Release${UNIT_FILTER:+ --filter $UNIT_FILTER} ($E2E_COV_SDK)"
@@ -218,12 +221,14 @@ unit_tests() {
     # The script's own $ are the container's.
     # shellcheck disable=SC2016
     set -- -v "$HERE/out/unit:/out" -e "FILTER=${UNIT_FILTER:-}" -e "OWNER=$(id -u):$(id -g)" "$E2E_COV_SDK" sh -c "$COPY_TREE"'
-      set -- tests/Gitberth.Tests -c Release --nologo --collect "XPlat Code Coverage" --results-directory /tmp/cov
+      set -- tests/Gitberth.Tests -c Release --nologo --collect "XPlat Code Coverage" --results-directory /tmp/cov \
+        --logger "trx;LogFileName=unit.trx"
       [ -z "$FILTER" ] || set -- "$@" --filter "$FILTER"
       rc=0
       dotnet test "$@" || rc=$?
       f=$(find /tmp/cov -name coverage.cobertura.xml | head -n 1)
       if [ -n "$f" ]; then cp "$f" /out/coverage.xml; else echo "[e2e] the unit run left no coverage file" >&2; [ "$rc" != 0 ] || rc=1; fi
+      [ ! -f /tmp/cov/unit.trx ] || cp /tmp/cov/unit.trx /out/unit.trx
       chown -R "$OWNER" /out
       exit "$rc"'
   else
@@ -641,6 +646,15 @@ case "${1:-}" in
       [ -z "$MERGE" ] || find "$MERGE" \( -name server.xml -o -name js.xml \) -type f | sort; } >"$W/cov-inputs"
     coverage_report "" "$W/cov-inputs" || unit_rc=1
     exit "$unit_rc"
+    ;;
+  report)
+    shift
+    { [ $# = 1 ] && [ -d "$1" ]; } || refuse "report takes one folder with Cobertura files (coverage.xml, server.xml, js.xml) under it"
+    MERGE=$(cd "$1" && pwd)
+    workdir
+    coverage_on
+    find "$MERGE" \( -name coverage.xml -o -name server.xml -o -name js.xml \) -type f | sort >"$W/cov-inputs"
+    coverage_report "" "$W/cov-inputs"
     ;;
   busy)
     shift

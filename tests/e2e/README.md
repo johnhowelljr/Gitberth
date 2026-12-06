@@ -20,6 +20,10 @@ scenario deploys mustn't either.
 Everything here runs on your own machines: a Linux Docker host that allows privileged containers, or a Windows PC that
 reaches one over SSH (`remote.ps1`, below). Nothing runs on GitHub.
 
+**A regression run** is all of it in one command, with coverage and a report to hand to Claude:
+`tests\regression\Run-Regression.cmd` on a Windows PC with Docker Desktop (it runs in WSL's Ubuntu), or `sh
+tests/regression/regression.sh` on a Linux Docker host. See "Regression runs" below.
+
 **Testing a change takes 10 minutes in all**: the unit tests, the rigs' setup, and the scenario tests the change
 touches. **The whole suite is on demand**, before a release: about an hour on two lanes (`run.sh full --lanes 2`; with
 every template's smoke, `release`). Coverage is on demand too (see "Coverage" below).
@@ -37,6 +41,7 @@ sh tests/e2e/run.sh run-plan plan.tsv                     # a plan made elsewher
 sh tests/e2e/run.sh coverage --lanes 2                    # the whole suite measured, the floors checked (see Coverage)
 sh tests/e2e/run.sh groups 40 44 --coverage               # any command above, measured
 sh tests/e2e/run.sh unit [--coverage [--filter EXPR] [--merge DIR]]   # the unit tests, in mcr.microsoft.com/dotnet/sdk:10.0
+sh tests/e2e/run.sh report DIR                            # the merged coverage report of the Cobertura files under DIR
 sh tests/e2e/run.sh test [pytest args]                    # one rig, pytest as given (no args: every group but 31)
 sh tests/e2e/run.sh up | down | status                    # start or update the rig; remove everything it made
 sh tests/e2e/run.sh logs [gitberth|standin|cloudflared|<container>] [lines]
@@ -221,6 +226,7 @@ report comes back into `tests/e2e/out/coverage` and opens.
   large: a page per class, a couple of hundred MB);
 - `coverage/summary.txt`: the headline by kind (C#, UI, JS, all counted), by area (top folder), the 30 files with the
   most uncovered lines, and every exclusion; the run prints its headline;
+- each unit test's result: `unit/unit.trx` (its outcome and time, and a failure's message and stack);
 - the inputs, for merging later: `unit/coverage.xml` and each lane's `<lane>/coverage/server.xml`, `js.xml` and
   `lifetimes.txt` (Gitberth's starts and what each left).
 
@@ -260,6 +266,27 @@ every run from a fresh Gitberth with no apps and empty stand-ins.
 
 Everything the rig makes on the host is named `gitberth-e2e` or `gbe2e-*`. It never touches anything else, and `down`
 removes only those names. (The `docker:29-dind` image stays, since other things may use it.)
+
+## Regression runs
+
+`tests/regression` runs the tests with coverage and writes a report another Claude instance can act on, with no AI
+involved while it runs (tests/regression/README.md has all of it):
+
+```bat
+tests\regression\Run-Regression.cmd                            :: Windows: the unit tests and every scenario group
+tests\regression\Run-Regression.cmd -Quick                     :: the unit tests alone
+tests\regression\Run-Regression.cmd -Groups "00 25" -Lanes 2   :: those groups and the unit tests
+```
+
+On a Windows PC it copies the tree into WSL's Ubuntu (only what changed since the last run) and runs there against
+Docker Desktop, in Ubuntu's own filesystem; `-Target user@host` runs on a Linux Docker host over SSH instead, and `sh
+tests/regression/regression.sh` runs it on one directly. Each failed scenario runs once more, alone on one lane: the
+report marks it flaky (it passed then) or real (it failed twice). The report's folder, `~/gitberth-reports/<stamp>/` in
+Ubuntu (`\\wsl.localhost\Ubuntu\home\<user>\gitberth-reports\<stamp>\` from Windows), holds `report.md` (results,
+every failure with its error and Gitberth's log, coverage by kind, area and file, every uncovered line with its code,
+the lines known to be unreachable apart, from `tests/coverage/known-uncovered.json`, the comparison with the previous
+run, and how to add tests), `summary.md`, `index.html` (line by line) and the raw inputs. Reports are never committed.
+The rigs are taken down at the end unless `-Keep`.
 
 ## The docs' screenshots
 
