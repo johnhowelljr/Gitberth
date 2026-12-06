@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using Gitberth.Apps;
 using Gitberth.Docker;
 using Gitberth.Images;
@@ -35,7 +36,10 @@ public sealed class ServerCreation
 {
     private string _phase = "Pulling";
 
-    /// <summary>"Pulling", "Creating", "Starting", "Checking", "Done", "Failed".</summary>
+    /// <summary>
+    /// "Pulling", "Creating", "Starting", "Checking", "Initializing" (its app is made, and the server sets itself up until it
+    /// takes connections), "Done", "Failed".
+    /// </summary>
     public string Phase => Volatile.Read(ref _phase);
 
     public Task<CreateResult> Completion { get; internal set; } = Task.FromResult(new CreateResult(false, "", null, null, null));
@@ -162,7 +166,21 @@ public sealed class DatabaseServers(DockerCli docker, SettingsService settings, 
 
     private async Task<(DateTime At, int? Version, string? Problem)> ProbeAsync(string container, string user, string? password, CancellationToken ct)
     {
-        var r = await PostgresAdmin.RunAsync(docker, container, user, password, "postgres", PostgresSql.Probe, ct);
+        ProcessResult r;
+        // For AskWait at most: psql has no time limit of its own, and a server that took the connection and hangs would hold
+        // up every page that lists the servers.
+        using (var ask = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            ask.CancelAfter(AskWait);
+            try
+            {
+                r = await PostgresAdmin.RunAsync(docker, container, user, password, "postgres", PostgresSql.Probe, ask.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return (Now(), null, $"Gitberth couldn't sign in to it as {user} (it didn't answer within {AskWait.TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture)} seconds).");
+            }
+        }
         if (!r.Ok) return (Now(), null, $"Gitberth couldn't sign in to it as {user} ({PostgresAdmin.FirstLine(r.ErrorText) ?? "psql failed"}).");
         if (PostgresSql.ParseProbe(r.StdOut) is not { } answer) return (Now(), null, $"Gitberth couldn't read its version as {user}.");
         return answer.Superuser
@@ -222,7 +240,8 @@ public sealed class DatabaseServers(DockerCli docker, SettingsService settings, 
         var plan = await creator.Value.PlanAsync(draft, CancellationToken.None);
         if (!plan.CanCreate) return new CreateResult(false, plan.Problems.FirstOrDefault()?.Message ?? plan.Disk.Problem ?? "It can't be created as it is.", null, null, null);
         var job = creator.Value.Start(plan);
-        job.Changed += () => creation.Enter(job.Phase);
+        // The app's Done isn't the server's: it then sets itself up until it takes connections (ReadyAsync), its own phase.
+        job.Changed += () => creation.Enter(job.Phase == "Done" ? "Initializing" : job.Phase);
         var result = await job.Completion;
         if (result.Ok)
         {
@@ -260,17 +279,28 @@ public sealed class DatabaseServers(DockerCli docker, SettingsService settings, 
     /// A server just made sets itself up on its first start (initdb, then a server of its own on its socket alone, stopped
     /// again) before it takes connections, and on a busy host that outlasts the create's check that it stays up. So it's
     /// ready once it takes connections over TCP, as apps reach it (as a restore waits for one): asked every
-    /// <see cref="ReadyPoll"/>, for <see cref="ReadyWait"/> at most. Then what Gitberth knew of its sign-in goes, so the next
-    /// look (Settings › Databases right after it's said to be ready) checks it again.
+    /// <see cref="ReadyPoll"/>, each question waited for <see cref="AskWait"/> at most, for <see cref="ReadyWait"/> at most,
+    /// and not at all once its container isn't running any more (it stopped while it set itself up). Then what Gitberth knew
+    /// of its sign-in goes, so the next look (Settings › Databases right after it's said to be ready) checks it again.
     /// </summary>
     internal async Task ReadyAsync(string container)
     {
         var until = Now() + ReadyWait;
         while (true)
         {
+            using var ask = new CancellationTokenSource(AskWait);
             try
             {
-                if ((await docker.ExecAsync(container, ["pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-q"])).Ok) break;
+                if ((await docker.ExecAsync(container, ["pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-q"], ct: ask.Token)).Ok) break;
+                if (await docker.InspectStateAsync(container, ask.Token) is { Running: false })
+                {
+                    logger.LogWarning("{Container} stopped while it set itself up: see its logs", container);
+                    break;
+                }
+            }
+            catch (OperationCanceledException) when (ask.IsCancellationRequested)
+            {
+                logger.LogDebug("Docker didn't answer within {Wait} whether {Container} takes connections yet", AskWait, container);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -281,4 +311,10 @@ public sealed class DatabaseServers(DockerCli docker, SettingsService settings, 
         }
         Forget();
     }
+
+    /// <summary>
+    /// How long one docker exec that asks a server something (its sign-in, or whether it takes connections) is waited for:
+    /// an engine or a server that hangs never holds up a creation or a page for good (shorter in tests).
+    /// </summary>
+    internal TimeSpan AskWait { get; init; } = TimeSpan.FromSeconds(30);
 }

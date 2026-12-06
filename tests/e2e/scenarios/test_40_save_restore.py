@@ -518,7 +518,11 @@ def picked_world(gitberth, github, engine, baseline):
             try:
                 # The file the picked restores used stays uploaded, to bring more back from it: it goes too (it hides
                 # Settings › Save and restore's picker, and the restore of an automatic backup, from the groups after).
-                remove_uploaded(gitberth, cleanup)
+                # In a try of its own: when it can't go, the apps and the server below go all the same.
+                try:
+                    remove_uploaded(gitberth, cleanup)
+                except Exception as e:  # noqa: BLE001 - cleaning up never hides a scenario's own failure
+                    print(f"[e2e] couldn't remove the file group 40's picked restores uploaded: {e}")
                 for slug in reversed(w.slugs):
                     if (row := gitberth.db.app(slug)) is not None:
                         gitberth.wait_idle(row["Id"], timeout=300)

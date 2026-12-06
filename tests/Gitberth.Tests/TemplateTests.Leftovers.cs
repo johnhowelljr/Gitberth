@@ -36,6 +36,9 @@ public sealed partial class TemplateTests
     [InlineData("compose: |\n  services:\n", "compose: |\n  - services\n  - more\n  services:\n", "Its Compose file: ")]
     [InlineData("        PUBLIC_URL: ${APP_URL}", "        PUBLIC_URL: ${APP_URL}\n        ${ADMIN_EMAIL}: one\n        ${SIGNUPS}: two", "Its Compose file isn't valid YAML: ")]
     [InlineData("  volumes:\n    data:", "  volumes:\n    data: [x]", "Its Compose file's volume data isn't a mapping.")]
+    // A service that's only a value: Compose refuses the file at the deploy, so the gallery does at once.
+    [InlineData("        - data:/data\n", "        - data:/data\n    worker: just-text\n", "Its Compose file's service worker isn't a mapping.")]
+    [InlineData("        - data:/data\n", "        - data:/data\n    worker:\n      - image: example/notes:1.2.3\n", "Its Compose file's service worker isn't a mapping.")]
     [InlineData("        - data:/data\n", "        - ./data:/data\n", "isn't a named volume")]
     [InlineData("      image: example/notes:1.2.3", "      image: example/notes:1.2.3\n      deploy: x", "Its Compose file couldn't be checked as a preview's: ")]
     [InlineData("      image: example/notes:1.2.3", "      image: example/notes:1.2.3\n      build:\n        context: /data/compose/template/release", "web has build, which a template doesn't use.")]

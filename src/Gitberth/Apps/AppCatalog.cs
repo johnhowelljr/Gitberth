@@ -305,7 +305,7 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
         var current = await OptionsAsync(key, ct);
         var row = await RowOfAsync(key, ct);
         var name = options.Name.Trim();
-        if (name != current.Name && (AppService.NameProblem(name) ?? ContainerTitles.Problem(name)) is { } problem) throw new ArgumentException(problem, nameof(options));
+        if (name != current.Name && (AppService.NameProblem(name) ?? ContainerTitles.Problem(name)) is { } problem) throw new ArgumentException(problem);
         // A title, stats and a scheduled restart are kept by the container's name; the rest is the row's.
         var rowData = options.HealthCheckPath != current.HealthCheckPath || options.Updates != current.Updates || options.TrackedImage != current.TrackedImage
             || options.RegistryId != current.RegistryId || !options.SecretKeys.SequenceEqual(current.SecretKeys) || options.Pinned != current.Pinned

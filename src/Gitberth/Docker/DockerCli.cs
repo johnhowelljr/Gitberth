@@ -512,8 +512,8 @@ public sealed partial class DockerCli(GitberthOptions options, Audit.ExpectedCha
 
     /// <summary>
     /// `docker stop` for a container Gitberth didn't deploy, which waits as long as the container asks (see
-    /// <see cref="StandaloneStopSeconds"/>). The call itself waits that long and 15 s more, or ten minutes for one that's
-    /// never killed; Docker goes on stopping it after that.
+    /// <see cref="StandaloneStopSeconds"/>). The call itself waits that long and 15 s more, but never less than a minute
+    /// (as any change over the API), or ten minutes for one that's never killed; Docker goes on stopping it after that.
     /// </summary>
     /// <param name="isDatabase">Whether its image (Config.Image) is a database, cache or queue, which gets 60 s when it doesn't say.</param>
     public async Task<ProcessResult> StopStandaloneAsync(string name, Func<string, bool> isDatabase, CancellationToken ct = default) =>

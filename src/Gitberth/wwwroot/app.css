@@ -657,60 +657,9 @@ h1:focus { outline: none; }
 
 /* ---------- Page header ---------- */
 
-.gb-page-header {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 16px 24px;
-    flex-wrap: wrap;
-    margin-bottom: 24px;
-}
-
-.gb-page-header-text {
-    min-width: 0;
-}
-
-.gb-breadcrumb {
-    font-size: 12.5px;
-    color: var(--gb-text-3);
-    margin-bottom: 8px;
-}
-
-    .gb-breadcrumb a {
-        color: var(--gb-text-2);
-    }
-
 .gb-breadcrumb-sep {
     margin: 0 7px;
     color: #3d4654;
-}
-
-.gb-page-title {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-}
-
-.gb-h1 {
-    font-size: 28px;
-    font-weight: 650;
-    letter-spacing: -.025em;
-    margin: 0;
-    line-height: 1.2;
-}
-
-.gb-page-subtitle {
-    color: var(--gb-text-2);
-    margin: 6px 0 0;
-    font-size: 14px;
-}
-
-.gb-page-header-actions {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-    align-items: center;
 }
 
 .gb-meta {
@@ -866,17 +815,6 @@ h1:focus { outline: none; }
     .gb-linkbtn:hover {
         text-decoration: underline;
     }
-
-.gb-watch {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-}
-
-.gb-watch--on .mud-icon-root { color: var(--gb-success) !important; }
-.gb-watch--error { color: #e3b341; }
-.gb-watch--error .mud-icon-root { color: #e3b341 !important; }
-.gb-watch--off { color: var(--gb-text-3); }
 
 /* ---------- KPI tiles ---------- */
 
@@ -1766,52 +1704,6 @@ h1:focus { outline: none; }
 }
 
 /* ---------- Settings sections ---------- */
-
-.gb-sections {
-    display: flex;
-    flex-direction: column;
-}
-
-.gb-section {
-    display: grid;
-    grid-template-columns: 300px minmax(0, 1fr);
-    gap: 28px;
-    padding: 26px 0;
-    border-bottom: 1px solid var(--gb-border);
-}
-
-    .gb-section:first-child {
-        padding-top: 4px;
-    }
-
-.gb-section-head h3 {
-    font-size: 15px;
-    font-weight: 600;
-    margin: 2px 0 6px;
-    letter-spacing: -.01em;
-}
-
-.gb-section-head p {
-    color: var(--gb-text-2);
-    font-size: 13px;
-    line-height: 1.6;
-    margin: 0;
-}
-
-.gb-section-body {
-    min-width: 0;
-}
-
-.gb-sections-foot {
-    display: flex;
-    justify-content: flex-end;
-    padding: 18px 0 8px;
-    border-bottom: 1px solid var(--gb-border);
-}
-
-@media (max-width: 960px) {
-    .gb-section { grid-template-columns: 1fr; gap: 14px; }
-}
 
 .gb-danger {
     display: flex;

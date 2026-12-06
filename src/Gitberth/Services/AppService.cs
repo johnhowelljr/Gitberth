@@ -95,7 +95,7 @@ public sealed partial class AppService(
     /// </summary>
     public async Task RenameAsync(int appId, string name, CancellationToken ct = default)
     {
-        if (NameProblem(name) is { } problem) throw new ArgumentException(problem, nameof(name));
+        if (NameProblem(name) is { } problem) throw new ArgumentException(problem);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var app = await db.Apps.FirstOrDefaultAsync(a => a.Id == appId, ct) ?? throw new InvalidOperationException("That app no longer exists.");
         var before = app.Name;

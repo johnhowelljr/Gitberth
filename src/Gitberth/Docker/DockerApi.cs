@@ -345,7 +345,7 @@ public sealed partial class DockerApi : IDisposable
     /// <summary>
     /// POST containers/{id}/stop?t=: its own stop signal, then a kill once <paramref name="timeoutSeconds"/> have passed;
     /// 0 kills it at once, and a negative one (sent as -1) never does. Docker answers once it's down, so the call waits
-    /// that long and 15 s more, or up to <see cref="LongestStop"/>. One that isn't running counts as stopped (Docker's 304).
+    /// that long and 15 s more (a minute at least), or up to <see cref="LongestStop"/>. One not running counts as stopped (304).
     /// </summary>
     public async Task StopContainerAsync(string idOrName, int timeoutSeconds, CancellationToken ct = default)
     {
