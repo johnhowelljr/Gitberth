@@ -121,8 +121,8 @@ public sealed class LogShipper(LogSettings settings, IHttpClientFactory http, IL
 
     public override void Dispose()
     {
-        try { _life.Cancel(); }
-        catch (ObjectDisposedException) { }
+        // _life is never disposed, so Cancel can't throw the ObjectDisposedException a catch here used to wait for.
+        _life.Cancel();
         base.Dispose();
     }
 
@@ -216,8 +216,8 @@ public sealed class LogShipper(LogSettings settings, IHttpClientFactory http, IL
 
         public void Stop()
         {
-            try { _cts?.Cancel(); }
-            catch (ObjectDisposedException) { }
+            // _cts is never disposed, so Cancel can't throw the ObjectDisposedException a catch here used to wait for.
+            _cts?.Cancel();
         }
 
         private async Task RunAsync(CancellationToken ct)
@@ -227,7 +227,7 @@ public sealed class LogShipper(LogSettings settings, IHttpClientFactory http, IL
             using var sender = new DrainSender(owner._http, await owner.HostAsync(ct));
             try
             {
-                while (!ct.IsCancellationRequested)
+                while (true)
                 {
                     if (batch.Count == 0)
                     {

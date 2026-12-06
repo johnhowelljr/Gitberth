@@ -886,8 +886,8 @@ public sealed class PreviewService(
     private async Task<string> GitLabInstanceAsync(AppDefinition parent, CancellationToken ct) =>
         RepoRef.IsGitLab(parent.Owner) && gitLab is not null ? await gitLab.InstanceAsync(ct) : GitLabRepoRef.DefaultInstance;
 
-    /// <summary>The pull request on GitHub, or the branch's code.</summary>
-    public static string UrlOf(AppDefinition parent, PreviewInfo info) => UrlOf(parent, info, GitLabRepoRef.DefaultInstance);
+    // The pull request on GitHub, or the branch's code: UrlOf below, with Gitberth's GitLab's address for a GitLab
+    // project (GitLabInstanceAsync).
 
     /// <summary>
     /// The pull request on its host (a merge request on Gitberth's GitLab, at <paramref name="gitLabInstance"/>), or the
@@ -903,12 +903,12 @@ public sealed class PreviewService(
         return await db.Apps.AsNoTracking().CountAsync(a => a.ParentAppId == parentId, ct);
     }
 
-    /// <summary>
-    /// The variables that would give the app's previews production's database (<see cref="PreviewDatabases"/>): its Previews
-    /// section says so before a preview is refused for it. Its GitHub variables as last read when GitHub can't be asked.
-    /// </summary>
-    public async Task<IReadOnlyList<PreviewDatabases.Shared>> SharedDatabasesAsync(int appId, CancellationToken ct = default) =>
-        (await DatabasesAsync(appId, null, ct)).Shared;
+    // The variables that would give the app's previews production's database (PreviewDatabases) are DatabasesAsync's
+    // Shared: the Previews section reads them with the rest, before a preview is refused for one. Its GitHub variables as
+    // last read when GitHub can't be asked.
+    //
+    //
+    //
 
     /// <summary>
     /// What the app's previews get for their databases with <paramref name="mode"/> (its saved one when null): the variables

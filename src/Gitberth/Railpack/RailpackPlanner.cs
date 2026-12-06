@@ -266,12 +266,12 @@ public sealed partial class RailpackPlanner(DockerCli docker, SelfContainer self
     // Outside a container: mise where Railpack looks for it, when this machine has Gitberth's copy (as the image does).
     private void SeedMise()
     {
-        if (OperatingSystem.IsWindows() || !File.Exists(RailpackRelease.MisePath)) return;
+        if (OperatingSystem.IsWindows() || !File.Exists(MisePath)) return;
         try
         {
-            var link = $"/tmp/railpack/mise/mise-{RailpackRelease.MiseVersion}";
-            Directory.CreateDirectory("/tmp/railpack/mise");
-            if (!File.Exists(link)) File.CreateSymbolicLink(link, RailpackRelease.MisePath);
+            var link = $"{MiseLinks}/mise-{RailpackRelease.MiseVersion}";
+            Directory.CreateDirectory(MiseLinks);
+            if (!File.Exists(link)) File.CreateSymbolicLink(link, MisePath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -314,4 +314,8 @@ public sealed partial class RailpackPlanner(DockerCli docker, SelfContainer self
 
     [GeneratedRegex(@"\d+\.\d+\.\d+")]
     private static partial Regex VersionNumber();
+
+    /// <summary>Gitberth's own copy of mise, and the folder Railpack looks for it in (<see cref="SeedMise"/>); tests give their own.</summary>
+    internal string MisePath { get; init; } = RailpackRelease.MisePath;
+    internal string MiseLinks { get; init; } = "/tmp/railpack/mise";
 }

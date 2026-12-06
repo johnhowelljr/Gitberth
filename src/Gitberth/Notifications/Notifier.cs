@@ -41,9 +41,9 @@ public sealed class Notifier(NotificationSettings settings, NotificationSender s
     {
         if (!Wanted(notice)) return false;
         Interlocked.Increment(ref _pending);
-        if (_queue.Writer.TryWrite(notice)) return true;
-        Interlocked.Decrement(ref _pending);
-        return false;
+        // Never refused: a full queue drops its oldest notice (DropOldest) and nothing completes it, so TryWrite is always true.
+        _queue.Writer.TryWrite(notice);
+        return true;
     }
 
     /// <summary>Whether Settings wants this notice sent at all: a destination, its kind on, its app not left out, previews if they're on.</summary>

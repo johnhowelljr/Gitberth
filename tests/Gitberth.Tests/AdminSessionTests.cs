@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -158,5 +159,36 @@ public sealed class AdminSessionTests : IDisposable
         Assert.StartsWith("gitberth.auth=;", after.SetCookie);
         var renewed = auth.RedeemRenewal(change.Renewal)!;
         Assert.Same(renewed, (await CheckAsync(renewed)).Principal);
+    }
+
+    [Fact]
+    public async Task The_renewal_address_signs_the_browser_that_changed_the_password_back_in_once()
+    {
+        var auth = await AuthAsync();
+        var services = new ServiceCollection().AddLogging().AddSingleton(auth);
+        services.AddDataProtection().UseEphemeralDataProtectionProvider();
+        services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(o => o.Cookie.Name = "gitberth.auth");
+        await using var provider = services.BuildServiceProvider();
+        var audit = new Gitberth.Audit.AuditLog();
+        var change = await auth.ChangePasswordAsync(First, Second);
+
+        // /account/renew?renewal=…, as the endpoint runs it: where it sends the browser, and the cookie it sets.
+        async Task<(string Location, string SetCookie)> OpenAsync(string? renewal)
+        {
+            var http = new DefaultHttpContext { RequestServices = provider };
+            var result = await AdminAuthService.RenewAsync(http, auth, audit, renewal);
+            return (Assert.IsType<RedirectHttpResult>(result).Url, http.Response.Headers.SetCookie.ToString());
+        }
+
+        var (location, cookie) = await OpenAsync(change.Renewal);
+        Assert.Equal("/settings?password=changed#password", location);
+        // A sign-in that lasts past closing the browser, under the new password.
+        Assert.StartsWith("gitberth.auth=", cookie, StringComparison.Ordinal);
+        Assert.Contains("expires=", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(audit.Entries, e => e.Action == "auth.renewed" && e.Summary.StartsWith("admin was signed in again after changing the password", StringComparison.Ordinal));
+        // Once: again, or with no renewal, it only leads to the sign-in page.
+        Assert.Equal(("/login", ""), await OpenAsync(change.Renewal));
+        Assert.Equal(("/login", ""), await OpenAsync(null));
+        Assert.Single(audit.Entries, e => e.Action == "auth.renewed");
     }
 }

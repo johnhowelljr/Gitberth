@@ -24,7 +24,7 @@ public sealed class SharedStore(IDbContextFactory<GitberthDb> dbFactory, SecretP
 
     internal void RaiseChanged() => Changed?.Invoke();
 
-    internal SecretProtector Protector => protector;
+    // (Its values are encrypted, and read, with the protector it was made with.)
 
     /// <summary>Every shared variable with the apps that picked it, by name.</summary>
     public async Task<List<SharedVariable>> ListAsync(CancellationToken ct = default)

@@ -96,8 +96,8 @@ internal static partial class PythonVersions
             "<=" => v.CompareTo(target) <= 0,
             "~=" => patchText is not null && !patchWild ? sameMinor : v.Major == major && v.Minor >= minor,
             "^" => v.Major == major && v.Minor >= minor,
-            "~" => minorText is null ? v.Major == major : sameMinor,
-            _ => false,
+            // "~", the last operator Clause() reads.
+            _ => minorText is null ? v.Major == major : sameMinor,
         };
     }
 

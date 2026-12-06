@@ -28,7 +28,7 @@ namespace Gitberth.Tests;
 /// the status page is off until it's turned on, escapes everything, and never shows an address or a container's name.
 /// An in-memory server runs the same first middleware in front of stand-ins for Gitberth's own endpoints.
 /// </summary>
-public sealed class PublicPagesTests : IAsyncLifetime
+public sealed partial class PublicPagesTests : IAsyncLifetime
 {
     private sealed class Db(DbContextOptions<GitberthDb> options) : IDbContextFactory<GitberthDb>
     {

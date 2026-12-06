@@ -12,16 +12,34 @@
   button and a button, the element under the pointer carries the tip and its card opens. (A checkbox, in the Delete
   dialog of a Git or Compose app, carries its tip on its words, a Tip like any other.)
 - No browser errors on any of these pages.
+- Keys: Ctrl K puts the cursor in the top bar's search from anywhere, and Esc takes it out (after closing the search's
+  own tip); / goes to the page's own search (the Apps list's, the Help's), else the top bar's.
+- A code block's Copy copies its code: through a hidden text box on plain http (as the rig is), and through the browser's
+  clipboard on a page the browser treats as secure (HTTPS or localhost; here a browser told to treat the rig's address
+  so). Its button says so for a moment.
+- A flow chart that can't be drawn keeps its source with a note: when Gitberth's copy of mermaid doesn't load (every
+  chart), and when mermaid can't read a chart. A drawn chart opens larger with Enter as with a click.
+- Tips: a click on an info button opens its card at once; Tab moves the card along and Enter on a tip's own trigger
+  follows its Learn more (one without just does what the control does); on a touch screen a tap opens a tip and a second
+  tap on an info button closes it. A tip whose control went (hidden by the page) while the tips were still loading never
+  shows; and an upload can be cancelled.
 """
 import os
 import re
+import socket
+import tempfile
+import threading
 from urllib.parse import urlsplit
 
-from e2e import config
+from e2e import config, jscov
 from e2e.net import call
 from e2e.wait import until
+from test_14_instant_deploys import COPY_SPY
 
 TIP = "#gb-tipcard"
+# How long an answer drawn over the page's connection is waited for (ms): a host busy with two rigs and a unit run has
+# held one up for more than 30 s. It returns as soon as the answer is there.
+SLOW_ANSWER = 120_000
 
 
 def shot(page, name):
@@ -37,6 +55,13 @@ def shot(page, name):
 
 def card(page):
     return page.locator(TIP)
+
+
+def focus_on_title(page):
+    """Waits for the router to put the focus on the page's title (its h1), as it does once a page it navigated to is drawn."""
+    until(lambda: page.evaluate("(() => { const h = document.querySelector('h1'); return !!h && document.activeElement === h; })()"), 60,
+          "the page to be drawn and its title to take the focus",
+          seen=lambda: page.evaluate("document.activeElement ? document.activeElement.outerHTML.slice(0, 200) : '(nothing)'"))
 
 
 def card_open(page):
@@ -124,21 +149,26 @@ def test_search_finds_page_titles_first_and_the_top_bar_has_a_help_group(page, g
     hits.first.wait_for()
     hits.first.click()
     page.wait_for_url(re.compile(r"/help/guides/troubleshooting$"))
+    # The address changes first; once the page is drawn, the router puts the focus on its title (FocusOnNavigate). On a
+    # busy host that comes seconds later, and would take the focus out of a search already typed into.
+    focus_on_title(page)
 
-    # The top bar's search: a Help group after the apps, whose Enter opens the highlighted page.
+    # The top bar's search: a Help group after the apps, whose Enter opens the highlighted page. Its answer is drawn by
+    # Gitberth over the page's connection, which a busy host can hold up for well over half a minute.
     search = page.locator("#gb-search-input")
     search.click()
     search.fill("troubleshooting")
     group = page.locator("#gb-search-results .gb-search-group", has_text="Help")
-    group.wait_for()
+    group.wait_for(timeout=SLOW_ANSWER)
     docs = page.locator("#gb-search-results .gb-search-hit--doc .gb-search-doc-t")
     assert "Troubleshooting" in docs.all_inner_texts(), docs.all_inner_texts()
     assert page.locator("#gb-search-results .gb-search-hit-t").count() == 0, "an app matched: the next check needs another word"
     shot(page, "top-search")
     gitberth.open(page, "/")
+    focus_on_title(page)
     search.click()
     search.fill("troubleshooting")
-    group.wait_for()
+    group.wait_for(timeout=SLOW_ANSWER)
     page.keyboard.press("Enter")
     page.wait_for_url(re.compile(r"/help/guides/troubleshooting$"))
     assert not gitberth.errors(page), f"the browser reported errors: {gitberth.errors(page)}"
@@ -167,6 +197,13 @@ def test_a_page_draws_its_flow_chart_and_loads_its_pictures(page, gitberth):
     page.keyboard.press("Escape")
     page.locator(".gb-lightbox").wait_for(state="detached")
     assert drawn.locator(".gb-mermaid-svg svg").count() == 1, "the chart didn't come back to the page"
+    # From the keyboard: the chart takes the focus, and Enter opens it larger as a click does.
+    drawn.focus()
+    page.keyboard.press("Enter")
+    page.locator(".gb-lightbox .gb-lightbox-chart svg").wait_for()
+    page.keyboard.press("Escape")
+    page.locator(".gb-lightbox").wait_for(state="detached")
+    assert drawn.locator(".gb-mermaid-svg svg").count() == 1, "the chart didn't come back to the page after Enter"
 
     # Every picture loads, from Gitberth (they load lazily, so each is brought into view first).
     pictures = page.locator(".gb-doc img")
@@ -289,3 +326,300 @@ def test_mudblazors_controls_carry_their_tips_where_the_pointer_is(page, gitbert
     page.keyboard.press("Escape")
     until(lambda: not card(page).is_visible(), 5, "Esc to close the card")
     assert not gitberth.errors(page), f"the browser reported errors: {gitberth.errors(page)}"
+
+
+def focused(page):
+    """The id of the element that has the focus ("" for none)."""
+    return page.evaluate("(document.activeElement && document.activeElement.id) || ''")
+
+
+def test_ctrl_k_and_slash_go_to_the_searches_and_esc_leaves_the_top_bars(page, gitberth):
+    # Ctrl K: the top bar's search, from any page; the search's own tip opens with the keyboard's focus. (Each page is used
+    # once the router has put the focus on its title, as it does when a page is drawn.)
+    gitberth.open(page, "/settings")
+    focus_on_title(page)
+    page.keyboard.press("Control+k")
+    until(lambda: focused(page) == "gb-search-input", 15, "Ctrl K to put the cursor in the top bar's search", seen=lambda: focused(page))
+    card_open(page)
+    # Esc: the card first (only the card), then the search itself.
+    page.keyboard.press("Escape")
+    until(lambda: not card(page).is_visible(), 5, "the first Esc to close the search's tip")
+    assert focused(page) == "gb-search-input", "the first Esc left the search too"
+    page.keyboard.press("Escape")
+    until(lambda: focused(page) != "gb-search-input", SLOW_ANSWER / 1000, "Esc to take the cursor out of the top bar's search", seen=lambda: focused(page))
+
+    # /: the page's own search when it has one, else the top bar's; nothing typed in it.
+    for path, wanted in (("/apps", "gb-apps-search"), ("/help", "gb-help-search"), ("/settings", "gb-search-input")):
+        gitberth.open(page, path)
+        page.locator(f"#{wanted}").wait_for()
+        focus_on_title(page)
+        page.keyboard.press("/")
+        until(lambda: focused(page) == wanted, 15, f"/ on {path} to put the cursor in #{wanted}", seen=lambda: focused(page))
+        assert page.locator(f"#{wanted}").input_value() == "", f"/ was typed into #{wanted}"
+        page.keyboard.press("Escape")
+    assert not gitberth.errors(page), f"the browser reported errors: {gitberth.errors(page)}"
+
+
+# The page's clipboard, watched: what each writeText was given (on a secure page, where there is one).
+CLIPBOARD_SPY = """() => {
+    window.__gbClip = [];
+    const write = navigator.clipboard.writeText.bind(navigator.clipboard);
+    navigator.clipboard.writeText = text => { window.__gbClip.push(text); return write(text); };
+}"""
+
+
+def copied_once(button):
+    """A doc code block's Copy pressed: it says so for a moment, then goes back."""
+    button.click()
+    until(lambda: "gb-copybtn--done" in (button.get_attribute("class") or ""), 15, "the button to say it copied")
+    until(lambda: "gb-copybtn--done" not in (button.get_attribute("class") or ""), 15, "the button to go back")
+
+
+class Localhost:
+    """A port on the runner's own localhost forwarded to Gitberth: a page there is on localhost, which a browser treats as
+    secure, as it does HTTPS (the rig serves plain http)."""
+
+    def __init__(self, url):
+        target = urlsplit(url)
+        self.target = (target.hostname, target.port or 80)
+        self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(64)
+        self.base = f"http://localhost:{self.server.getsockname()[1]}"
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                client, _ = self.server.accept()
+            except OSError:
+                return
+            try:
+                upstream = socket.create_connection(self.target, timeout=15)
+                upstream.settimeout(None)
+            except OSError:
+                client.close()
+                continue
+            for a, b in ((client, upstream), (upstream, client)):
+                threading.Thread(target=self._pump, args=(a, b), daemon=True).start()
+
+    @staticmethod
+    def _pump(source, sink):
+        try:
+            while data := source.recv(65536):
+                sink.sendall(data)
+        except OSError:
+            pass
+        finally:
+            for s in (source, sink):
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                s.close()
+
+    def close(self):
+        self.server.close()
+
+
+def test_a_code_blocks_copy_copies_its_code_on_plain_http_and_on_a_secure_page(page, gitberth, scenario):
+    doc = "/help/guides/troubleshooting"
+    gitberth.open(page, doc)
+    block = page.locator(".gb-doc .gb-doc-code").first
+    block.wait_for()
+    code = block.locator("pre").inner_text()
+    assert code.strip(), "the code block is empty"
+    # Plain http, as the rig is: no clipboard API, so a hidden text box and the browser's copy command.
+    page.evaluate(COPY_SPY)
+    copied_once(block.locator("[data-doc-copy]"))
+    assert page.evaluate("() => window.__gbCopied") == [code]
+
+    # A page the browser treats as secure (HTTPS or localhost; here Gitberth through a port of the runner's localhost):
+    # the browser's clipboard.
+    local = Localhost(gitberth.url("/"))
+    context = gitberth.browser.new_context(viewport={"width": 1440, "height": 1000}, color_scheme="dark",
+                                           permissions=["clipboard-read", "clipboard-write"])
+    context.set_default_timeout(30_000)
+    try:
+        other = context.new_page()
+        jscov.track(other)
+        scenario.pages.append(other)
+        other.goto(local.base + "/login")
+        other.fill("#username", "admin")
+        other.fill("#password", gitberth.password)
+        with other.expect_navigation(timeout=30_000):
+            other.click("button[type=submit]")
+        other.goto(local.base + doc)
+        gitberth.wait_ready(other)
+        assert other.evaluate("window.isSecureContext") is True, f"{other.url} isn't a secure page"
+        other.evaluate(COPY_SPY)
+        other.evaluate(CLIPBOARD_SPY)
+        other.bring_to_front()
+        copied_once(other.locator(".gb-doc .gb-doc-code").first.locator("[data-doc-copy]"))
+        assert other.evaluate("() => window.__gbClip") == [code]
+        assert other.evaluate("() => window.__gbCopied") == [], "it copied through the text box on a secure page"
+    finally:
+        context.close()
+        local.close()
+    assert not gitberth.errors(page), f"the browser reported errors: {gitberth.errors(page)}"
+
+
+# Each chart's source, changed to something mermaid can't read as it lands on the page (before the help draws it).
+SPOIL_CHARTS = """new MutationObserver(() => {
+    for (const src of document.querySelectorAll('.gb-mermaid:not([data-spoiled]) .gb-mermaid-src')) {
+        src.closest('.gb-mermaid').setAttribute('data-spoiled', '');
+        src.textContent = 'this is not a flow chart';
+    }
+}).observe(document, { childList: true, subtree: true });"""
+
+NOT_DRAWN = "This flow chart couldn’t be drawn here, so its source is shown instead."
+
+
+def all_kept_their_source(page):
+    """Every chart on the page says it couldn't be drawn, with its source, and none is drawn."""
+    charts, failed = page.locator(".gb-doc .gb-mermaid"), page.locator(".gb-doc .gb-mermaid[data-failed]")
+    until(lambda: charts.count() > 0 and failed.count() == charts.count(), 60, "every chart to say it couldn't be drawn",
+          seen=lambda: charts.first.evaluate("e => e.outerHTML.slice(0, 400)") if charts.count() else "(no chart)")
+    assert all(NOT_DRAWN in t for t in failed.all_inner_texts()), failed.all_inner_texts()
+    assert page.locator(".gb-doc .gb-mermaid-svg").count() == 0, "a chart was drawn"
+    assert failed.first.locator(".gb-mermaid-src").inner_text().strip(), "its source isn't shown"
+
+
+def test_a_flow_chart_that_cant_be_drawn_keeps_its_source_with_a_note(new_page, gitberth):
+    # Gitberth's copy of mermaid doesn't load: every chart keeps its source.
+    page = new_page()
+    page.route(re.compile(r"/lib/mermaid/"), lambda route: route.abort())
+    gitberth.open(page, DRAWN_PAGE)
+    all_kept_their_source(page)
+
+    # Mermaid loads, but can't read the charts: each keeps its source, and mermaid's half-made pieces go.
+    page = new_page()
+    page.add_init_script(SPOIL_CHARTS)
+    gitberth.open(page, DRAWN_PAGE)
+    all_kept_their_source(page)
+    assert page.evaluate("typeof window.mermaid") == "object", "mermaid didn't load"
+    assert page.locator("[id^='gb-mermaid-'], [id^='dgb-mermaid-']").count() == 0, "mermaid's half-made pieces stayed"
+
+
+def tip_focused(page):
+    """The tip of the trigger that has the focus, when it's a tip's own trigger (dotted words or an info button)."""
+    return page.evaluate("(() => { const a = document.activeElement; return a && a.matches('.gb-tipped, .gb-tipicon') ? a.getAttribute('data-tip') : null; })()")
+
+
+def test_an_info_button_opens_on_a_click_and_enter_follows_learn_more_from_the_keyboard(page, gitberth):
+    gitberth.open(page, "/settings")
+    focus_on_title(page)
+    icon = page.locator("main button.gb-tipicon[data-tip]").first
+    icon.click()
+    card_open(page)
+    assert icon.get_attribute("aria-describedby") == "gb-tipcard"
+    page.keyboard.press("Escape")
+    until(lambda: not card(page).is_visible(), 5, "Esc to close the card")
+
+    # Tab through the page: each control with a tip opens its card as it takes the focus, and closes it as it leaves (the
+    # first one is left by Tab). Enter on a tip's own trigger whose card has Learn more follows it; on one without, the
+    # control does what it does.
+    gitberth.open(page, "/settings")
+    focus_on_title(page)
+    href, before, left = None, None, 0
+    for _ in range(80):
+        page.keyboard.press("Tab")
+        if before is not None:
+            # The trigger left behind: its card closed, or moved on to the new one.
+            until(lambda: page.evaluate(f"document.querySelector(\"[data-tip='{before}'][aria-describedby~='gb-tipcard']\") === null"), 5,
+                  f"the card of {before} to close as the focus left it")
+            before, left = None, left + 1
+        key = tip_focused(page)
+        if not key:
+            continue
+        shown = card_open(page)
+        more = shown.locator("a.gb-tipcard-more")
+        if more.count() == 0 or not left:
+            if more.count() == 0:
+                page.keyboard.press("Enter")
+                assert urlsplit(page.url).path == "/settings", f"Enter on {key}, which has no Learn more, left the page"
+            before = key
+            continue
+        href = more.get_attribute("href")
+        page.keyboard.press("Enter")
+        break
+    assert left, "Tab left no tip's own trigger with its card open"
+    assert href, "Tab found no tip's own trigger with Learn more on Settings"
+    page.wait_for_url(lambda u: urlsplit(u).path == "/" + href.partition("#")[0], timeout=30_000)
+    until(lambda: not card(page).is_visible(), 5, "the card to close with the navigation")
+    assert not gitberth.errors(page), f"the browser reported errors: {gitberth.errors(page)}"
+
+
+def test_on_a_touch_screen_a_tap_opens_a_tip_and_a_second_tap_on_an_info_button_closes_it(gitberth, scenario):
+    context = gitberth.browser.new_context(storage_state=gitberth.signed_in_state(), viewport={"width": 1440, "height": 1000},
+                                           color_scheme="dark", has_touch=True)
+    context.set_default_timeout(30_000)
+    try:
+        page = context.new_page()
+        jscov.track(page)
+        scenario.pages.append(page)
+        gitberth.open(page, "/settings")
+        focus_on_title(page)
+        icon = page.locator("main button.gb-tipicon[data-tip]").first
+        icon.tap()
+        card_open(page)
+        icon.tap()
+        until(lambda: not card(page).is_visible(), 5, "a second tap on the info button to close its card")
+        # Dotted words of their own (a field's label would put the cursor in its field, and the page scroll to it).
+        words = page.locator("main dt .gb-tipped[data-tip]").first
+        words.scroll_into_view_if_needed()
+        page.wait_for_timeout(500)
+        words.tap()
+        shown = card_open(page)
+        assert words.get_attribute("aria-describedby") == "gb-tipcard", shown.inner_text()
+    finally:
+        context.close()
+
+
+def test_a_tip_whose_control_goes_while_the_tips_load_never_shows_and_an_upload_can_be_cancelled(new_page, gitberth):
+    """Tips load once per page: a slow one leaves a card waiting. The backup's file picker is focused from the keyboard
+    (its tip waits for the tips), a file is chosen (the picker is hidden while it uploads), then the tips arrive: the
+    card has nothing to stand by and never shows. The upload, held on its way, is cancelled."""
+    page = new_page()
+    held = []
+    page.route(re.compile(r"/help-tips\.json"), lambda route: held.append(route))
+    page.route(re.compile(r"/backup/upload$"), lambda route: None)
+    gitberth.open(page, "/settings#backup")
+    focus_on_title(page)
+    section = page.locator("#backup")
+    section.locator("#bk-pass-again").wait_for(timeout=60_000)
+
+    # From the passphrase, Tab to the file picker (past the restore's own info button): the tips are asked for by then (by
+    # the page as it came, or by the first tip the focus reached), and held.
+    section.locator("#bk-pass-again").focus()
+    for _ in range(10):
+        page.keyboard.press("Tab")
+        if focused(page) == "gb-restore-file":
+            break
+    assert focused(page) == "gb-restore-file", f"Tab didn't reach the backup file picker: {focused(page)}"
+    # (Playwright hands the page's requests over while it waits on the page.)
+    until(lambda: (page.wait_for_timeout(100), held)[1], 30, "the page to ask for the tips")
+    junk = os.path.join(tempfile.mkdtemp(prefix="gbe2e-tip-"), "not-a-backup.gbak")
+    with open(junk, "wb") as f:
+        f.write(b"not a backup" * 100)
+    with page.expect_file_chooser() as chooser:
+        page.keyboard.press("Space")
+    chooser.value.set_files(junk)
+    cancel = section.get_by_role("button", name="Cancel", exact=True)
+    cancel.wait_for(timeout=60_000)
+    assert section.locator(".gb-bk-picker").is_hidden(), "the picker shows while the file uploads"
+
+    # The tips arrive: the card is made, but its control is hidden, so it never shows.
+    for route in held:
+        route.continue_()
+    tipcard = page.locator(TIP)
+    until(lambda: tipcard.count() == 1, 30, "the tips to arrive and the card to be made")
+    page.wait_for_timeout(500)
+    assert not tipcard.is_visible(), f"the card showed for a control the page hid: {tipcard.inner_text()}"
+
+    # The upload, held on its way, is cancelled: the picker is back.
+    cancel.click()
+    gitberth.snackbar(page, r"^The upload was cancelled\.")
+    section.locator(".gb-bk-picker").wait_for(state="visible", timeout=30_000)
+    assert section.locator("#bk-uploaded").count() == 0

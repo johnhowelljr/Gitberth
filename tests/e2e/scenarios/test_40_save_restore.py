@@ -442,6 +442,18 @@ def restore_picked(gitberth, page, path, item, copy=False):
     return name
 
 
+def remove_uploaded(gitberth, page):
+    """Settings › Save and restore's Remove the file, when a file is left uploaded."""
+    gitberth.open(page, "/settings#backup")
+    section = page.locator("#backup")
+    # The restore's half is drawn with the section's first read: the file's line and its Remove the file, or the picker.
+    section.locator("#restore-from-file").wait_for(timeout=60_000)
+    left = section.get_by_role("button", name="Remove the file")
+    if left.count():
+        left.first.click()
+        gitberth.snackbar(page, r"^The uploaded file was removed")
+
+
 def wait_server(gitberth, page, engine):
     """Settings › Databases says Gitberth uses the Postgres server, so an app's Add database is offered (else it says why
     not)."""
@@ -504,6 +516,9 @@ def picked_world(gitberth, github, engine, baseline):
         if not config.KEEP:
             cleanup = gitberth.new_page()
             try:
+                # The file the picked restores used stays uploaded, to bring more back from it: it goes too (it hides
+                # Settings › Save and restore's picker, and the restore of an automatic backup, from the groups after).
+                remove_uploaded(gitberth, cleanup)
                 for slug in reversed(w.slugs):
                     if (row := gitberth.db.app(slug)) is not None:
                         gitberth.wait_idle(row["Id"], timeout=300)

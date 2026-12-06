@@ -19,7 +19,7 @@ namespace Gitberth.Tests;
 /// why; the gallery's search and categories; an install's plan (its variables, secrets, built-ins and name); a database's
 /// connection string in parts for Compose apps; and an install end to end against the test rig.
 /// </summary>
-public sealed class TemplateTests
+public sealed partial class TemplateTests
 {
     // ---- The catalog Gitberth ships ----
 

@@ -83,17 +83,9 @@ public static partial class DatabaseUrls
 
     private static string Esc(string part) => Uri.EscapeDataString(part);
 
-    private static string Unesc(string part)
-    {
-        try
-        {
-            return Uri.UnescapeDataString(part);
-        }
-        catch (UriFormatException)
-        {
-            return part;
-        }
-    }
+    // Uri.UnescapeDataString throws only for null (a Regex group's value never is): an escape it can't read (a lone %, %zz,
+    // bytes that aren't UTF-8) is left as it is, which is what a password with such a part in it is taken as.
+    private static string Unesc(string part) => Uri.UnescapeDataString(part);
 
     // An IPv6 address in a URL is bracketed.
     private static string UrlHost(string host) => host.Contains(':') && !host.StartsWith('[') ? $"[{host}]" : host;

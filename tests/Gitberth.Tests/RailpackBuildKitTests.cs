@@ -13,7 +13,7 @@ namespace Gitberth.Tests;
 /// started when it's stopped, its buildx builder made once a process and again when a build lost it, stopped when no build
 /// needs it, and its size and cache for Settings and the cleanup. The docker CLI and the clock are stand-ins.
 /// </summary>
-public sealed class RailpackBuildKitTests : IDisposable
+public sealed partial class RailpackBuildKitTests : IDisposable
 {
     private const string Image = RailpackRelease.BuildKitImage;
 

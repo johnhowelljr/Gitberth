@@ -323,8 +323,8 @@ public static class GitHostWords
     /// <summary>What the host calls a change asked to be merged: a merge request on GitLab, a pull request everywhere else.</summary>
     public static string PullWord(GitHost host) => host == GitHost.GitLab ? "merge request" : "pull request";
 
-    /// <summary>Whether the host has pull requests Gitberth can read (and so previews of them): all but plain Git.</summary>
-    public static bool HasPulls(GitHost host) => host != GitHost.Plain;
+    // Every host but plain Git has pull requests Gitberth can read (and so previews of them): the previews' own checks say
+    // so where they're made (PreviewService lists none for a plain Git repo).
 
     /// <summary>A link to the repo's page, or null for plain Git (its clone URL needn't be a page).</summary>
     public static string? WebUrl(string owner, string repo, string gitLabInstance) => RepoRef.Of(owner, repo) switch

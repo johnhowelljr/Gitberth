@@ -32,7 +32,7 @@ public sealed partial class DockerApi : IImageEngine
     /// refused, its 404 that there's no such tag.
     /// </summary>
     public async Task<JsonObject> DistributionAsync(string reference, string? registryAuth = null, CancellationToken ct = default) =>
-        JsonNode.Parse(await SendWithAuthAsync(HttpMethod.Get, $"distribution/{reference}/json", registryAuth, null, RegistryTimeout, ct)) as JsonObject
+        JsonNode.Parse(await SendWithAuthAsync(HttpMethod.Get, $"distribution/{reference}/json", registryAuth, null, RegistryWait, ct)) as JsonObject
             ?? throw new DockerApiException(0, $"Docker's answer about {reference} wasn't readable.");
 
     /// <summary>
@@ -48,7 +48,7 @@ public sealed partial class DockerApi : IImageEngine
         // The pull is Gitberth's own for as long as it streams.
         using var expected = Expected?.ForApi(HttpMethod.Post, path);
         using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        idle.CancelAfter(PullIdle);
+        idle.CancelAfter(PullIdleFor);
         using var request = new HttpRequestMessage(HttpMethod.Post, await VersionedAsync(path, ct));
         if (registryAuth is not null) request.Headers.TryAddWithoutValidation(RegistryAuthHeader, registryAuth);
         HttpResponseMessage response;
@@ -68,7 +68,7 @@ public sealed partial class DockerApi : IImageEngine
             using var reader = new StreamReader(body);
             while (true)
             {
-                idle.CancelAfter(PullIdle);
+                idle.CancelAfter(PullIdleFor);
                 string? line;
                 try
                 {
@@ -134,8 +134,8 @@ public sealed partial class DockerApi : IImageEngine
         }
     }
 
-    private static TimeoutException PullStalled() =>
-        new($"Docker sent nothing about the pull for {PullIdle.TotalSeconds.ToString("0", CultureInfo.InvariantCulture)} seconds, so Gitberth stopped waiting.");
+    private TimeoutException PullStalled() =>
+        new($"Docker sent nothing about the pull for {PullIdleFor.TotalSeconds.ToString("0", CultureInfo.InvariantCulture)} seconds, so Gitberth stopped waiting.");
 
     // As SendCoreAsync, with the registry's credentials in X-Registry-Auth.
     private async Task<string> SendWithAuthAsync(HttpMethod method, string path, string? registryAuth, JsonNode? body, TimeSpan timeout, CancellationToken ct)
@@ -157,4 +157,10 @@ public sealed partial class DockerApi : IImageEngine
             throw new TimeoutException($"Docker didn't answer within {timeout.TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture)} seconds.");
         }
     }
+
+    /// <summary>How long a pull may go without a line from Docker (<see cref="PullIdle"/>; shorter in tests).</summary>
+    internal TimeSpan PullIdleFor { get; init; } = PullIdle;
+
+    /// <summary>How long a registry's answer through Docker is waited for (<see cref="RegistryTimeout"/>; shorter in tests).</summary>
+    internal TimeSpan RegistryWait { get; init; } = RegistryTimeout;
 }

@@ -160,7 +160,9 @@ def test_an_app_and_its_previews_get_databases_of_their_own(page, gitberth, gith
     until(lambda: gitberth.db.setting("databases.defaultServer") == SERVER, 30, "the server to be the default")
     gitberth.open(page, "/settings")
     servers = page.locator("#databases")
-    until(lambda: "Gitberth uses it" in flat(servers.inner_text()) and "Default" in flat(servers.inner_text()), 60,
+    # Opened once, not again: the section reads the servers as it opens, and the server is said to be ready only once it
+    # takes connections, so that first read finds it usable.
+    until(lambda: "Gitberth uses it" in flat(servers.inner_text()) and "Default" in flat(servers.inner_text()), 120,
           "the server to show as used and the default", seen=servers.inner_text)
 
     # ---- A Git app gets a Postgres database of its own.

@@ -224,8 +224,8 @@ public partial class AppDefinition
     /// <summary>owner/repo, or a GitLab project's group/subgroup/project, as people read it.</summary>
     public string RepoFullName => Git.RepoRef.FullNameOf(Owner, Repo);
 
-    /// <summary>A GitHub app's repo on github.com. A GitLab app's project is on Gitberth's GitLab: <see cref="RepoWebUrlOn"/>.</summary>
-    public string RepoWebUrl => RepoWebUrlOn(Git.GitLabRepoRef.DefaultInstance);
+    // The repo's page is RepoWebUrlOn's: a GitLab app's project is on Gitberth's GitLab, whose address the caller
+    // knows (Settings › GitLab).
 
     // ---- (builder A) any Git host: the repo's page and its host, for every kind of Git host ----
     /// <summary>

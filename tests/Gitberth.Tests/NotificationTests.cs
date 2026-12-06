@@ -21,7 +21,7 @@ namespace Gitberth.Tests;
 /// deploys and container events are told, and that a crash loop says so once and then counts. Nothing leaves the test: a
 /// stand-in answers every request and a fake takes the mail.
 /// </summary>
-public sealed class NotificationTests : IDisposable
+public sealed partial class NotificationTests : IDisposable
 {
     private sealed class Endpoint : HttpMessageHandler
     {

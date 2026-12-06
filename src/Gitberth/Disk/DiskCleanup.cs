@@ -98,7 +98,7 @@ public sealed class DiskCleanup(
         try
         {
             await Task.Delay(DiskRules.FirstLook, _time, stoppingToken);
-            while (!stoppingToken.IsCancellationRequested)
+            while (true) // ends when stopping: the delay below, or the next look's wait for its turn, throws then
             {
                 try
                 {

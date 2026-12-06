@@ -21,7 +21,7 @@ namespace Gitberth.Tests;
 /// "Not reachable"), where each app is checked, two failures in a row opening an incident that one good check closes,
 /// the down and back-up notices (muted apps left out), the certificate warnings, and what the history keeps.
 /// </summary>
-public sealed class UptimeTests : IDisposable
+public sealed partial class UptimeTests : IDisposable
 {
     private sealed class Db(DbContextOptions<GitberthDb> options) : IDbContextFactory<GitberthDb>
     {

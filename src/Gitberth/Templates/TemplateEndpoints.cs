@@ -9,8 +9,8 @@ public static class TemplateEndpoints
     public static void Map(WebApplication app)
     {
         // A template that didn't pass its checks is left out of the gallery: said once, at start.
-        foreach (var problem in TemplateCatalog.Bundled.LoadProblems)
-            app.Logger.LogWarning("App template left out: {Problem}", problem);
+        WarnLeftOut(app.Logger, TemplateCatalog.Bundled);
+        // (The templates Gitberth ships pass them all, as TemplateTests makes sure.)
 
         app.MapGet("/templates/{id}/icon", (string id, TemplateCatalog catalog, HttpContext context) =>
         {
@@ -21,5 +21,12 @@ public static class TemplateEndpoints
             context.Response.Headers.XContentTypeOptions = "nosniff";
             return Results.Bytes(icon.Bytes, icon.ContentType);
         }).RequireAuthorization();
+    }
+
+    /// <summary>Says in the log, once each, why a template of the catalog was left out of the gallery.</summary>
+    internal static void WarnLeftOut(ILogger logger, TemplateCatalog catalog)
+    {
+        foreach (var problem in catalog.LoadProblems)
+            logger.LogWarning("App template left out: {Problem}", problem);
     }
 }

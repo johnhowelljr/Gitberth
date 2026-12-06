@@ -455,7 +455,7 @@ public sealed class OutsideChanges(DockerApi docker, ExpectedChanges expected, A
             }
             try
             {
-                await Task.Delay(Retry, stoppingToken);
+                await Task.Delay(RetryAfter, stoppingToken);
             }
             catch (OperationCanceledException)
             {
@@ -529,4 +529,7 @@ public sealed class OutsideChanges(DockerApi docker, ExpectedChanges expected, A
         return change.Attributes.TryGetValue("com.docker.compose.project", out var project) && project == "gitberth"
             && change.Attributes.TryGetValue("com.docker.compose.service", out var service) && service == "gitberth";
     }
+
+    /// <summary>The wait before following Docker's events again (<see cref="Retry"/>); shorter in tests.</summary>
+    internal TimeSpan RetryAfter { get; init; } = Retry;
 }

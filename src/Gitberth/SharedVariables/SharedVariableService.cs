@@ -458,7 +458,7 @@ public sealed class SharedVariableService(
         var shared = await ForAppAsync(view.App, row, view.Container.Env, view.Access, ct);
         if (shared.CantTake is { } why) return new SharedApplied(false, why);
         if (!shared.Pending.Any) return new SharedApplied(true, $"{view.App.Title} has them already.");
-
+        if (BeforeSecondRead is { } between) await between();
         // The new values, what's taken out (the image's own value of that name comes back), the rest as it is.
         var rows = await store.ListAsync(ct);
         var applied = row is null ? new Dictionary<string, string>(StringComparer.Ordinal) : store.Applied(row);
@@ -509,7 +509,7 @@ public sealed class SharedVariableService(
     }
 
     // What a recreate applied is kept once it worked; one that was rolled back leaves what was applied before.
-    private async Task KeepWhenDoneAsync(PortChangeJob job, int appId, IReadOnlyDictionary<string, string> wanted)
+    internal async Task KeepWhenDoneAsync(PortChangeJob job, int appId, IReadOnlyDictionary<string, string> wanted)
     {
         try
         {
@@ -580,4 +580,10 @@ public sealed class SharedVariableService(
         return await db.Apps.AsNoTracking().Include(a => a.EnvVars)
             .FirstOrDefaultAsync(a => a.Container == key || (a.Container == null && slug != null && a.Slug == slug), ct);
     }
+
+    /// <summary>
+    /// Run between Apply's two reads of the shared variables (what's pending, then the values it sets), in tests: a change
+    /// someone saves in between, which leaves the second read with nothing to change in the container.
+    /// </summary>
+    internal Func<Task>? BeforeSecondRead { get; init; }
 }

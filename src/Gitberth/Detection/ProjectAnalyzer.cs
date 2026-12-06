@@ -562,8 +562,8 @@ public sealed partial class ProjectAnalyzer
                 : pkg.Has("solid-js") ? " + Solid" : pkg.Has("preact") ? " + Preact" : "";
             return (outDir.TrimEnd('/'), $"Vite{flavor}");
         }
-        if (pkg.Has("@vue/cli-service")) return ("dist", "Vue CLI");
-        return ("dist", "Static front end");
+        // Only @vue/cli-service is left: the one caller comes here only with one of SpaMarkers.
+        return ("dist", "Vue CLI");
     }
 
     private static string AngularOutDir(string root)

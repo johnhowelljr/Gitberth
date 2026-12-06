@@ -355,10 +355,10 @@
             if (state) state.dotnet = dotnet;
             else filesZones.set(zoneId, { dotnet, busy: false });
             const waiting = pendingFiles.get(zoneId);
-            if (waiting?.length && !filesZones.get(zoneId).busy) {
-                pendingFiles.delete(zoneId);
-                uploadFiles(waiting, zoneId);
-            }
+            // What was chosen or dropped before the tab was bound goes now: uploadFiles kept it, as nothing on the page could
+            // take it yet.
+            // coverage-exclude-next-line: only a race reaches its body (files chosen in the one round trip between the tab drawn and this call), which no step can time
+            if (waiting?.length && !filesZones.get(zoneId).busy) { pendingFiles.delete(zoneId); uploadFiles(waiting, zoneId); }
         },
 
         unbind(zoneId) {

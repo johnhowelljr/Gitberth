@@ -155,7 +155,7 @@ public sealed class AppKeeper(
                 await Quietly(startup.Settled, stoppingToken);
             }
             await Task.Delay(FirstPassAfter, _time, stoppingToken);
-            while (!stoppingToken.IsCancellationRequested)
+            while (true) // ends when stopping: the delay below, or the next pass's wait for its turn, throws then
             {
                 try
                 {
@@ -663,11 +663,11 @@ public sealed class AppKeeper(
         logger.LogInformation("Bringing {Container} back: {Why} (try {Try} of {Tries}){Error}", app.ContainerName, why.Words, n, KeepRules.Tries,
             r.Error is null ? "" : $"; it didn't start: {r.Error}");
         pass.Did.Add($"{app.ContainerName}: try {n} ({r.How})");
-        if (r.Error is not null && r.How == KeepHow.Built)
-        {
-            await GiveUpAsync(s, new KeepReason(KeepCause.BuildFailed, Error: r.Error), pass, ct);
-            return GaveUpStatus(track);
-        }
+        // A build's try never comes back with an error: AppActions queues it (KeepHow.Built, no error) or throws, and the
+        // look's own catch takes that. A build that didn't work is its deploy's to say (DeployEndedAsync gives up at once).
+        // An error here is a start's or a make-again's, tried again after its backoff.
+        //
+        //
         return r.Error is null ? null : Soon(track, why, now, KeepRules.NextTry(track.Tries, now));
     }
 

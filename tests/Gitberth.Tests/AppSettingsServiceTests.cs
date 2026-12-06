@@ -15,7 +15,7 @@ namespace Gitberth.Tests;
 /// through the engine (adopted first), Compose gets its YAML, Gitberth itself is left to its file, and an app without a
 /// container changes its snapshot.
 /// </summary>
-public sealed class AppSettingsServiceTests
+public sealed partial class AppSettingsServiceTests
 {
     private readonly FakeClock _clock = new();
     private readonly FakeEngine _engine;
@@ -132,8 +132,12 @@ public sealed class AppSettingsServiceTests
             return Task.FromResult<SyncReport?>(null);
         }
 
+        /// <summary>Activity can't be written (its table is gone, say).</summary>
+        public bool ActivityFails { get; set; }
+
         public Task ActivityAsync(string container, int? appId, ActivityKind kind, string text, ActivityTone tone, CancellationToken ct)
         {
+            if (ActivityFails) throw new InvalidOperationException("Activity can't be written now.");
             Note($"activity {kind}: {text}");
             return Task.CompletedTask;
         }

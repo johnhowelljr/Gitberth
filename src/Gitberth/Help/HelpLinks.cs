@@ -34,8 +34,8 @@ public sealed partial class HelpLinks(IReadOnlySet<string> pages, IReadOnlyDicti
     [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9+.-]*:")]
     private static partial Regex Scheme();
 
-    /// <summary>The ids of the docs' pages (guides/networking; README for the index).</summary>
-    public IReadOnlySet<string> Pages => pages;
+    // pages: the ids of the docs' pages (guides/networking; README for the index), which a link to a page is checked
+    // against (Resolve).
 
     public HelpMedia? Media(string path) => media.GetValueOrDefault(path);
 
@@ -59,8 +59,8 @@ public sealed partial class HelpLinks(IReadOnlySet<string> pages, IReadOnlyDicti
         var query = pathPart.IndexOf('?');
         if (query >= 0) pathPart = pathPart[..query];
         string decoded;
-        try { decoded = Uri.UnescapeDataString(pathPart); }
-        catch (UriFormatException) { decoded = pathPart; }
+        decoded = Uri.UnescapeDataString(pathPart);
+        // (UnescapeDataString never throws for a string: an escape it can't read is kept as it is.)
 
         // In the repo's terms: a path that starts with / is from the repo's root, any other from the page's folder.
         var folder = fromPath.Contains('/') ? fromPath[..(fromPath.LastIndexOf('/') + 1)] : "";

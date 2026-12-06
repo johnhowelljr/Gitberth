@@ -371,17 +371,17 @@ public sealed partial class TemplateCatalog
     {
         var problems = new List<string>();
         YamlMappingNode root;
-        try
+        // The file as one mapping (why this load can't fail here is below).
         {
             var stream = new YamlStream();
             stream.Load(new StringReader(t.Compose));
             if (stream.Documents.Count == 0 || stream.Documents[0].RootNode is not YamlMappingNode map) return ["Its Compose file isn't one YAML mapping."];
             root = map;
         }
-        catch (YamlException ex)
-        {
-            return [$"Its Compose file isn't valid YAML: {ex.Message}"];
-        }
+        // Validate read this same file before this, through ComposeFiles.Read: ComposeYaml.Load runs this same load after
+        // stricter limits and needs one mapping, and a template whose file it can't read never gets here. So the load above
+        // neither throws nor finds anything else, and no YamlException is caught.
+
         // Compose applies anchors and merge keys (x-defaults: &d … <<: *d); what they'd bring into a service is never seen here.
         if (UsesAnchors(root)) return [AnchorsProblem];
         var declaredVolumes = root.Children.TryGetValue(new YamlScalarNode("volumes"), out var v) && v is YamlMappingNode vm
@@ -523,8 +523,8 @@ public sealed partial class TemplateCatalog
     {
         YamlMappingNode m => new JsonObject(m.Children.Select(kv => KeyValuePair.Create((kv.Key as YamlScalarNode)?.Value ?? "", ToJson(kv.Value)))),
         YamlSequenceNode s => new JsonArray(s.Children.Select(ToJson).ToArray()),
-        YamlScalarNode { Value: null or "" } plain when plain.Style == YamlDotNet.Core.ScalarStyle.Plain => null,
-        YamlScalarNode scalar => JsonValue.Create(scalar.Value),
+        YamlScalarNode scalar when scalar.Value is { Length: > 0 } || scalar.Style != YamlDotNet.Core.ScalarStyle.Plain => JsonValue.Create(scalar.Value),
+        // What's left is a plain empty scalar (data: with nothing after it), null as Compose reads it: a loaded file has no other node.
         _ => null,
     };
 

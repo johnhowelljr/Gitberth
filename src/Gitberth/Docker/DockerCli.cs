@@ -561,7 +561,7 @@ public sealed partial class DockerCli(GitberthOptions options, Audit.ExpectedCha
         var (own, image) = await StopSettingsAsync(name, ct);
         var seconds = StandaloneStopSeconds(own, isDatabase(image));
         using var cap = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cap.CancelAfter(DockerApi.StopWait(seconds));
+        cap.CancelAfter(StopWaitFor(seconds));
         try
         {
             return await RunAsync([command, "-t", seconds.ToString(CultureInfo.InvariantCulture), name], null, cap.Token);
@@ -739,4 +739,19 @@ public sealed partial class DockerCli(GitberthOptions options, Audit.ExpectedCha
 
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
     private static partial Regex HostName();
+
+    /// <summary>How long past a stop's own timeout `docker stop` and `docker restart` are waited for (15 s, as <see cref="DockerApi.StopWait"/>; shorter in tests).</summary>
+    internal TimeSpan StopGrace { get; init; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>The least a timed stop or restart is waited for: as long as a change over the API (<see cref="DockerApi.DefaultChangeTimeout"/>; shorter in tests).</summary>
+    internal TimeSpan ChangeTimeout { get; init; } = DockerApi.DefaultChangeTimeout;
+
+    // As a stop over the API (DockerApi.StopWaitFor): its own timeout and the grace (or LongestStop), and never less than any
+    // other change, since a busy engine is as slow to answer a stop as anything else. A restart cut short at its own
+    // timeout and the grace alone was counted as failed while Docker carried it out.
+    private TimeSpan StopWaitFor(int timeoutSeconds)
+    {
+        var wait = DockerApi.StopWait(timeoutSeconds, StopGrace.TotalSeconds);
+        return wait > ChangeTimeout ? wait : ChangeTimeout;
+    }
 }

@@ -160,10 +160,10 @@ for (const type of ['wheel', 'touchmove', 'keydown']) {
     window.addEventListener(type, () => { userScrolled = true; }, { passive: true });
 }
 
-// After an enhanced navigation (a page rendered on the server), the same.
-window.Blazor?.addEventListener?.('enhancedload', () => {
-    if (document.querySelector('.gb-doc')) show();
-});
+// No enhanced navigation to follow: every page but the sign-in and the error page is interactive (App.razor), and the
+// router reaches those two by loading them afresh, which leaves this module behind; so show() runs from the help page's
+// own render alone (HelpPage.razor's OnAfterRenderAsync). A listener for Blazor's enhancedload that was here never fired,
+// and is gone.
 
 // ---- The viewer: a picture or a flow chart larger, over the page; a click, Esc or the close button puts it away ----
 

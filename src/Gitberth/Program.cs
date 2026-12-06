@@ -413,10 +413,10 @@ await app.Services.GetRequiredService<Gitberth.Logs.LogSettings>().LoadAsync(); 
 {
     var help = app.Services.GetRequiredService<Gitberth.Help.HelpDocs>();
     var problems = help.Problems.Concat(app.Services.GetRequiredService<Gitberth.Help.TipCatalog>().Check(help)).ToList();
-    if (problems.Count > 0 && app.Environment.IsDevelopment())
-        throw new InvalidOperationException("The help or the tips have problems:\n" + string.Join("\n", problems));
-    foreach (var problem in problems)
-        app.Logger.LogWarning("Help: {Problem}", problem);
+    Gitberth.Help.HelpProblems.Report(problems, app.Environment.IsDevelopment(), app.Logger);
+    // Report stops a Development Gitberth with every problem, and otherwise logs each one as a warning. The help and the
+    // tips Gitberth ships have none (the unit tests hold them to that), so neither happens with them: Report's own tests
+    // give it some.
 }
 
 // The end-to-end rig's shorter waits, before any background job starts. An install never sets them: see TestTimings.
@@ -486,13 +486,13 @@ app.MapPost("/logout", async (HttpContext context, IAntiforgery antiforgery, Git
 
 // Right after the admin password changed: the browser that changed it swaps its sign-in for one under the new password,
 // with the one-time renewal it was given. Every other browser's sign-in no longer counts.
-app.MapGet("/account/renew", async (HttpContext context, AdminAuthService auth, Gitberth.Audit.AuditLog audit, string? renewal) =>
-{
-    if (auth.RedeemRenewal(renewal) is not { } user) return Results.Redirect("/login");
-    await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, user, new AuthenticationProperties { IsPersistent = true });
-    Gitberth.Audit.AuditEndpoints.Renewed(audit, user.Identity?.Name ?? AdminAuthService.UserName, context);
-    return Results.Redirect("/settings?password=changed#password");
-});
+app.MapGet("/account/renew", AdminAuthService.RenewAsync);
+// A renewal counts once and for two minutes: a used, late or unknown one only leads back to the sign-in page. A good
+// one signs this browser in under the new password, with a sign-in that lasts past closing the browser, says so in the
+// audit log, and opens Settings › Password, which says the password changed. It's a GET because the Settings page
+// sends the browser there by navigating, and the renewal in its address is worth nothing once it's been used. The
+// handler (AdminAuthService.RenewAsync) is kept with the renewals it redeems, where its tests run it as this endpoint
+// does.
 
 // The audit log's export: the page's filtered view as CSV or JSON Lines, for signed-in people.
 Gitberth.Audit.AuditEndpoints.Map(app);

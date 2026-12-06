@@ -265,7 +265,7 @@ public sealed class DatabasePartsTests
 /// the SQL it's given on standard input): what's made, how it's named, what the app gets, a preview's own, and what goes
 /// when it's removed.
 /// </summary>
-public sealed class DatabaseServiceTests : IDisposable
+public sealed partial class DatabaseServiceTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "gitberth-db-" + Guid.NewGuid().ToString("N")[..8]);
     private readonly Factory _db;
@@ -871,6 +871,10 @@ internal sealed class PostgresHost
     public List<Exec> Execs { get; } = [];
     public List<Run> Runs { get; } = [];
     public bool CopyFails { get; set; }
+    /// <summary>What a copy of production's data answers instead (pg_restore going on past some errors, say).</summary>
+    public ProcessResult? CopyAnswer { get; set; }
+    /// <summary>psql refuses every DROP: a database that can't be taken back.</summary>
+    public bool DropFails { get; set; }
     /// <summary>A role (or with <see cref="MadeMeanwhileIsDatabase"/>, a database) someone else makes just before Gitberth's create of it.</summary>
     public string? MadeMeanwhile { get; set; }
     public bool MadeMeanwhileIsDatabase { get; set; }
@@ -949,7 +953,7 @@ internal sealed class PostgresHost
         {
             ["Image"] = c.Image,
             ["Env"] = new System.Text.Json.Nodes.JsonArray($"POSTGRES_USER={c.User}", $"POSTGRES_PASSWORD={c.Password}", "PGDATA=/var/lib/postgresql/18/docker"),
-            ["Labels"] = new System.Text.Json.Nodes.JsonObject(),
+            ["Labels"] = new System.Text.Json.Nodes.JsonObject(c.Labels.Select(l => KeyValuePair.Create(l.Key, (System.Text.Json.Nodes.JsonNode?)l.Value))),
             ["ExposedPorts"] = new System.Text.Json.Nodes.JsonObject { ["5432/tcp"] = new System.Text.Json.Nodes.JsonObject() },
         },
         ["State"] = new System.Text.Json.Nodes.JsonObject { ["Status"] = c.Running ? "running" : "exited", ["Running"] = c.Running, ["ExitCode"] = 0 },
@@ -986,6 +990,7 @@ internal sealed class PostgresHost
             OnCopy?.Invoke();
             // The docker CLI is killed when its deploy is cancelled (the copy inside the container isn't).
             ct.ThrowIfCancellationRequested();
+            if (CopyAnswer is { } answer) return answer;
             return CopyFails ? Fail("pg_dump: error: connection to server failed") : Ok();
         }
         var server = Containers.First(c => c.Name == container);
@@ -1015,6 +1020,7 @@ internal sealed class PostgresHost
         }
         if (sql.Contains("DROP DATABASE", StringComparison.Ordinal) || sql.StartsWith("DROP ROLE", StringComparison.Ordinal))
         {
+            if (DropFails) return Fail("ERROR:  database is being accessed by other users");
             foreach (Match m in Regex.Matches(sql, "DROP DATABASE IF EXISTS \"([^\"]+)\"")) Databases.Remove(m.Groups[1].Value);
             foreach (Match m in Regex.Matches(sql, "DROP ROLE IF EXISTS \"([^\"]+)\"")) Roles.Remove(m.Groups[1].Value);
             return Ok();
