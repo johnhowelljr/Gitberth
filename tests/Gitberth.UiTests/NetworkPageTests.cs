@@ -67,11 +67,17 @@ public sealed class NetworkPageTests(GitberthBrowser gitberth)
         var filter = page.Locator(".gb-np-card .gb-seg");
         Assert.Equal(["All", "Containers", "The host"], (await filter.Locator(".gb-seg-btn").AllInnerTextsAsync()).Select(t => new string(t.TakeWhile(c => !char.IsDigit(c)).ToArray()).Trim()));
 
-        await filter.Locator(".gb-seg-btn", new() { HasTextString = "The host" }).ClickAsync();
+        // Each choice is counted once the page has it on: its button and the list change in one render, and the row waited
+        // for is listed before that too (SSH and kanban are both in All), so it alone would count the list it came from.
+        var host = filter.Locator(".gb-seg-btn", new() { HasTextString = "The host" });
+        await host.ClickAsync();
+        await Assertions.Expect(host).ToHaveAttributeAsync("aria-checked", "true");
         await page.Locator(PortRows, new() { HasTextString = "SSH" }).WaitForAsync();
         Assert.Equal(0, await page.Locator(PortRows, new() { HasTextString = "kanban" }).CountAsync());
 
-        await filter.Locator(".gb-seg-btn", new() { HasTextString = "Containers" }).ClickAsync();
+        var containers = filter.Locator(".gb-seg-btn", new() { HasTextString = "Containers" });
+        await containers.ClickAsync();
+        await Assertions.Expect(containers).ToHaveAttributeAsync("aria-checked", "true");
         await page.Locator(PortRows, new() { HasTextString = "kanban" }).WaitForAsync();
         Assert.Equal(0, await page.Locator(PortRows, new() { HasTextString = "SSH" }).CountAsync());
         Assert.Empty(errors);

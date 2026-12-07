@@ -142,6 +142,9 @@ builder.Services.AddSingleton<TunnelLocator>();
 builder.Services.AddSingleton<EdgeService>();
 builder.Services.AddSingleton<DomainService>();
 builder.Services.AddSingleton<GitClient>();
+// Every call to Docker counted, by what was called and who called (Settings › System; the log at Debug, every 10 minutes).
+builder.Services.AddSingleton<DockerCalls>();
+builder.Services.AddHostedService<DockerCallLog>();
 builder.Services.AddSingleton<DockerCli>();
 // Gitberth's own container, as its helpers need it: its image, and where its data folder is on the Docker host.
 builder.Services.AddSingleton<SelfContainer>();
@@ -204,6 +207,10 @@ builder.Services.AddSingleton<AppService>();
 builder.Services.AddSingleton<AppActions>();
 builder.Services.AddSingleton<WatchState>();
 builder.Services.AddSingleton<DockerApi>();
+// Every container's list, shared by the background loops and kept while Docker's events are followed (the event watcher's
+// stream): the down watcher and the keep-running check take it as it is; Health's stats, the logs and unhealthy restarts
+// through DockerApi.
+builder.Services.AddSingleton(sp => sp.GetRequiredService<DockerApi>().Containers);
 builder.Services.AddSingleton<HealthSettings>();
 builder.Services.AddSingleton<ContainerTitles>();
 builder.Services.AddSingleton<StatsStore>();
@@ -433,6 +440,8 @@ if (options.TestTimings is { } testTimings)
 // answered with a public page (a domain's down page, the status page) or a bare 404, and goes no further. Nothing else of
 // Gitberth's (sign-in, Blazor, the hooks, static files, the "not found" page) ever answers one.
 app.Use(Gitberth.Public.PublicPages.Middleware);
+// The Docker calls a request makes (a page's, the API's) count as the web's.
+app.Use(DockerCalls.Middleware);
 
 if (!app.Environment.IsDevelopment())
 {

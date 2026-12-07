@@ -60,7 +60,8 @@ public sealed record DockerInfo(string? ServerVersion, string? ClientVersion, st
 /// so Gitberth keeps working across Docker upgrades (a pinned old API version is what broke Watchtower on Docker 29).
 /// </summary>
 /// <param name="expected">Where every change a command makes is registered first, so the audit log knows the events as Gitberth's own.</param>
-public sealed partial class DockerCli(GitberthOptions options, Audit.ExpectedChanges? expected = null)
+/// <param name="calls">Where each command it runs is counted (Settings › System's Docker calls).</param>
+public sealed partial class DockerCli(GitberthOptions options, Audit.ExpectedChanges? expected = null, DockerCalls? calls = null)
 {
     private IReadOnlyList<string>? _logOptions;
 
@@ -85,6 +86,7 @@ public sealed partial class DockerCli(GitberthOptions options, Audit.ExpectedCha
     public async Task<ProcessResult> RunAsync(IEnumerable<string> args, ProcessOptions? processOptions = null, CancellationToken ct = default)
     {
         IReadOnlyList<string> list = args as IReadOnlyList<string> ?? [.. args];
+        calls?.Count(DockerCalls.Command(list));
         // A command's changes are Gitberth's own from just before it runs until a little after it ended.
         using var lease = expected?.ForCli(list);
         if (Runner is not null) return await Runner([.. list], processOptions, ct);

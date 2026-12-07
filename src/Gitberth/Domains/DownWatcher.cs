@@ -15,9 +15,23 @@ namespace Gitberth.Domains;
 /// that keeps going down and up (<see cref="FlapChanges"/> changes within <see cref="FlapWindow"/>) only goes back once it
 /// has run steadily for <see cref="SteadyFor"/>.
 /// </summary>
+/// <param name="containers">
+/// The containers' list the background loops share (<see cref="DockerApi.Containers"/>); in tests, one of its own over the
+/// docker CLI (<paramref name="docker"/>), which keeps nothing.
+/// </param>
 public sealed class DownWatcher(DownStates states, DomainService domains, DockerCli docker, ContainerEventWatcher events,
-    IDbContextFactory<GitberthDb> dbFactory, ILogger<DownWatcher> logger, TimeProvider? time = null) : BackgroundService
+    IDbContextFactory<GitberthDb> dbFactory, ILogger<DownWatcher> logger, TimeProvider? time = null, ContainerSnapshot? containers = null) : BackgroundService
 {
+    private readonly ContainerSnapshot _containers = containers ?? new ContainerSnapshot(ct => ListWithCliAsync(docker, ct));
+
+    // `docker ps -a`'s containers as the Engine API lists them; what the CLI says when it can't is Docker's failure.
+    private static async Task<List<RunningContainer>> ListWithCliAsync(DockerCli docker, CancellationToken ct)
+    {
+        var (listed, error) = await docker.ListContainersAsync(managedOnly: false, ct);
+        if (error is not null) throw new DockerApiException(0, error);
+        return listed.Select(c => new RunningContainer(c.Id, c.Name, c.Image, c.State, c.Status, null, c.Labels)).ToList();
+    }
+
     /// <summary>How long a container may be down before its domains show the down page: a restart takes less.</summary>
     public static readonly TimeSpan Grace = TimeSpan.FromSeconds(20);
 
@@ -155,6 +169,7 @@ public sealed class DownWatcher(DownStates states, DomainService domains, Docker
     /// <summary>Looks at every app with domains once, and asks for a sync when what any of them should show changed.</summary>
     internal async Task EvaluateAsync(CancellationToken ct)
     {
+        using var caller = DockerCalls.As("down-page");
         await _evaluating.WaitAsync(ct);
         try
         {
@@ -173,10 +188,18 @@ public sealed class DownWatcher(DownStates states, DomainService domains, Docker
                         .Select(a => new { a.Id, a.Slug, a.Container, a.DesiredState, a.DownPage, HasWeb = a.Ports.Any(p => p.IsWeb && p.Protocol == "tcp") })
                         .ToListAsync(ct))
                     .Select(a => (a.Id, a.Container ?? AppDefinition.ContainerNameFor(a.Slug), a.DesiredState, a.DownPage, a.HasWeb)).ToList();
-            var (containers, error) = await docker.ListContainersAsync(managedOnly: false, ct);
-            // Docker can't be read: nothing is known, so nothing changes.
-            if (error is not null) return;
-            var running = containers.Where(c => c.State == "running").Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
+            IReadOnlyList<RunningContainer> listed;
+            try
+            {
+                // The shared list, read no longer than a sweep ago and since the last change (an event wakes the look at once).
+                listed = await _containers.ListAsync(Sweep, ct);
+            }
+            catch (Exception ex) when (ex is DockerApiException or TimeoutException or HttpRequestException or IOException or System.Text.Json.JsonException)
+            {
+                // Docker can't be read: nothing is known, so nothing changes.
+                return;
+            }
+            var running = listed.Where(c => c.State == "running").Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
             var now = _time.GetUtcNow().UtcDateTime;
             var changed = !states.Ready && apps.Count > 0;
             DateTime? nextDue = null;

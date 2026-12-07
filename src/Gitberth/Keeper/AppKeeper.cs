@@ -8,6 +8,7 @@ using Gitberth.Audit;
 using Gitberth.Compose;
 using Gitberth.Data;
 using Gitberth.Deploy;
+using Gitberth.Docker;
 using Gitberth.Domains;
 using Gitberth.Health;
 using Gitberth.Network;
@@ -67,6 +68,10 @@ internal sealed class KeepPass
 /// What Gitberth itself is changing in Docker: a death it hears is its own stop (a deploy's swap) or someone else's. None in
 /// older tests.
 /// </param>
+/// <param name="containers">
+/// The containers' list the background loops share (<see cref="DockerApi.Containers"/>), and the inspects kept with it; in
+/// tests, one of its own over <paramref name="engine"/>, which keeps nothing.
+/// </param>
 public sealed class AppKeeper(
     IDbContextFactory<GitberthDb> dbFactory,
     IContainerEngine engine,
@@ -86,8 +91,12 @@ public sealed class AppKeeper(
     StartupTasks? startup = null,
     TimeProvider? time = null,
     ExpectedChanges? expected = null,
-    Backup.RestoreGate? restoreGate = null) : BackgroundService
+    Backup.RestoreGate? restoreGate = null,
+    ContainerSnapshot? containers = null) : BackgroundService
 {
+    private readonly ContainerSnapshot _containers = containers
+        ?? new ContainerSnapshot(async ct => DockerApi.ParseContainers((await engine.ListContainersAsync(ct)).ToJsonString()));
+
     /// <summary>Its items on the attention board.</summary>
     public const string Source = "keep-running";
 
@@ -217,6 +226,7 @@ public sealed class AppKeeper(
     /// <summary>One look at every app that's meant to run, as at <paramref name="now"/>; one at a time.</summary>
     internal async Task<KeepPass> PassAsync(DateTime now, CancellationToken ct = default)
     {
+        using var caller = DockerCalls.As("keep-running");
         await _one.WaitAsync(ct);
         try
         {
@@ -257,7 +267,8 @@ public sealed class AppKeeper(
         Own own;
         try
         {
-            boxes = Boxes(await engine.ListContainersAsync(ct));
+            // The shared list, read no longer than a pass ago and since the last change.
+            boxes = Boxes(await _containers.ListAsync(PassEvery, ct));
             own = await OwnAsync(boxes, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -526,13 +537,15 @@ public sealed class AppKeeper(
             _left.Remove(box.Id);
             // When it started matters only to tell whose start it was after a give-up or a cancel, or that a try has worked.
             if (!own || s.Track is { GaveUpAt: null, LeftAt: null, Tries: 0 }) return new Look(new KeepVerdict(KeepAction.None, Rule: 1), box.Id, Own: own);
-            var current = await engine.InspectContainerAsync(box.Id, ct);
+            var current = await InspectAsync(box.Id, ct);
             return new Look(new KeepVerdict(KeepAction.None, Rule: 1), box.Id, Time(current?["State"], "StartedAt"), Own: own, Restarts: Int(current, "RestartCount"));
         }
         Look? known;
         lock (_readGate) known = _read.GetValueOrDefault(box.Id);
         if (known is not null) return known with { Own = own };
 
+        // Read afresh, never as kept: whether it's brought back is decided on it, and a kept one could still say it runs
+        // if its stop's event never came.
         var inspect = await engine.InspectContainerAsync(box.Id, ct);
         if (inspect is null) return Missing(s.App.ContainerName, s.Now);
         var state = inspect["State"];
@@ -933,13 +946,12 @@ public sealed class AppKeeper(
 
     private sealed record Box(string Id, string Name, string State, IReadOnlyDictionary<string, string> Labels);
 
-    private static List<Box> Boxes(JsonArray listed) => listed.OfType<JsonObject>().Select(c => new Box(
-            Str(c, "Id") ?? "",
-            ((c["Names"] as JsonArray)?.FirstOrDefault()?.GetValue<string>() ?? "").TrimStart('/'),
-            Str(c, "State") ?? "",
-            (c["Labels"] as JsonObject ?? []).Where(l => l.Value is JsonValue).ToDictionary(l => l.Key, l => l.Value!.GetValue<string>(), StringComparer.Ordinal)))
-        .Where(b => b.Id.Length > 0 && b.Name.Length > 0)
-        .ToList();
+    private static List<Box> Boxes(IReadOnlyList<RunningContainer> listed) =>
+        listed.Select(c => new Box(c.Id, c.Name, c.State, c.Labels)).Where(b => b.Id.Length > 0 && b.Name.Length > 0).ToList();
+
+    // A running container's inspect, as kept since its last event and no older than a pass; read with the engine (its
+    // failures are the engine's) when not. A stopped one's is always read afresh: what's done about it comes from it.
+    private Task<JsonObject?> InspectAsync(string id, CancellationToken ct) => _containers.InspectAsync(id, PassEvery, engine.InspectContainerAsync, ct);
 
     private sealed record Own(string? Name, DateTime? StartedAt, DateTime? StoppedAt);
 

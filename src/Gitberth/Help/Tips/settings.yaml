@@ -1405,7 +1405,9 @@ settings.deploys.interval:
   title: Check for new commits every
   text: >-
     How many seconds apart Gitberth asks each repository for new commits (one `git ls-remote` per repo), from 10 to
-    3600. Saving checks at once. Each app's **Deploy on push** switch still decides whether a new commit deploys.
+    3600. A repository whose webhook works is asked only every 10 minutes, in case a delivery was lost: its pushes come
+    in at once by the webhook. Saving checks every repository at once. Each app's **Deploy on push** switch still
+    decides whether a new commit deploys.
   default: 30 seconds
   more: guides/deploys-and-rollbacks#automatic-deploys
 

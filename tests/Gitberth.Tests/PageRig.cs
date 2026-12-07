@@ -201,6 +201,8 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton(rig.Settings);
         services.AddSingleton(rig.Api);
         services.AddSingleton(rig.Cli);
+        // Settings › System's Docker calls: none counted unless a test counts some.
+        services.AddSingleton(new Gitberth.Docker.DockerCalls());
         services.AddSingleton(rig.Domains);
         services.AddSingleton(rig.Health);
         services.AddSingleton(rig.Titles);

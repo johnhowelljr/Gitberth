@@ -245,6 +245,8 @@ public sealed class DatabaseServers(DockerCli docker, SettingsService settings, 
         var result = await job.Completion;
         if (result.Ok)
         {
+            // Its own phase from here, even when the job ended before its last change could be heard (a quick one).
+            creation.Enter("Initializing");
             await ReadyAsync(plan.Container);
             // The first server Gitberth sets up is where new databases go, unless one was chosen.
             if (await settings.GetAsync(SettingKeys.DatabasesDefaultServer) is null)

@@ -39,6 +39,7 @@ public sealed class ContainerEventWatcher(DockerApi docker, StatsStore store, IL
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        using var caller = DockerCalls.As("events");
         try
         {
             foreach (var e in await store.LoadEventsAsync(DateTime.UtcNow - Kept, stoppingToken)) Remember(e, DateTime.UtcNow);

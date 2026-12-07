@@ -20,6 +20,11 @@
 # Options:
 #   --lanes N            rigs side by side, 1 to 3 (default: 3 on a host with 12 CPUs and 24 GB for Docker, else 2)
 #   --keep               leave the rigs up, and the images the run pulled; by default they're taken down at the end
+#   --no-cache           keep nothing for the next run: the rigs' engines go whole, and the images this run pulled; by
+#                        default each rig's engine keeps its images and build cache (its volume, emptied of containers
+#                        and volumes) and the framework's images stay, so the next run pulls and builds only what
+#                        changed (the cache; --cache-gb caps it, in GB as Windows counts them)
+#   --cache-gb N         the most the rigs' kept engines may take in all (60): over it, the largest go whole at the end
 #   --no-rerun           don't run the failed tests again
 #   --reports DIR        where the report folders go (default ~/gitberth-reports): DIR/<yyyy-MM-dd_HHmm>, DIR/latest
 #   --keep-reports N     the newest N report folders stay there (5): at the end the older ones are deleted (not with
@@ -63,6 +68,7 @@ usage() { sed -n '2,/^# Most functions run/p' "$SELF" | sed -e '$d' -e 's/^# \{0
 # ---- options
 
 MODE=full; GROUPS_SEL=""; TEMPLATES=""; NO_UNIT=""; LANES=""; KEEP=""; RERUN=1; REPORTS=${GBR_REPORTS:-$HOME/gitberth-reports}
+NO_CACHE=""; CACHE_GB=60
 COPY_TO=""; TARGET=local; SSH=ssh; KEY=""; ACTION=run; REMOTE_PART=""; KEEP_REPORTS=5
 NO_PUBLISH=""; PUBLISH_RUN=""
 UI=""; SHOTS=""; TOOLING=""; SKIP=""; SUITES=""
@@ -85,6 +91,8 @@ options() {
       --no-unit) NO_UNIT=1; shift ;;
       --lanes) [ $# -ge 2 ] || refuse "--lanes needs 1, 2 or 3"; LANES=$2; shift 2 ;;
       --keep) KEEP=1; shift ;;
+      --no-cache) NO_CACHE=1; shift ;;
+      --cache-gb) [ $# -ge 2 ] || refuse "--cache-gb needs a number of GB"; CACHE_GB=$2; shift 2 ;;
       --no-rerun) RERUN=""; shift ;;
       --reports) [ $# -ge 2 ] || refuse "--reports needs a folder"; REPORTS=$2; shift 2 ;;
       --keep-reports) [ $# -ge 2 ] || refuse "--keep-reports needs a number"; KEEP_REPORTS=$2; shift 2 ;;
@@ -103,6 +111,8 @@ options() {
     esac
   done
   case ${LANES:-auto} in auto|1|2|3) ;; *) refuse "--lanes is 1, 2 or 3" ;; esac
+  case $CACHE_GB in ''|*[!0-9]*) refuse "--cache-gb takes a number of GB from 1 up, not $CACHE_GB" ;; esac
+  [ "$CACHE_GB" -ge 1 ] 2>/dev/null || refuse "--cache-gb takes a number of GB from 1 up, not $CACHE_GB"
   case $KEEP_REPORTS in ''|*[!0-9]*) refuse "--keep-reports takes a number from 1 up, not $KEEP_REPORTS" ;; esac
   [ "$KEEP_REPORTS" -ge 1 ] 2>/dev/null || refuse "--keep-reports takes a number from 1 up, not $KEEP_REPORTS"
   case $TEMPLATES in ''|all) ;; *) echo "$TEMPLATES" | grep -Eq '^[a-z0-9-]+(,[a-z0-9-]+)*$' || refuse "--templates takes a,b (template ids)" ;; esac
@@ -177,6 +187,8 @@ remote_options() {
   [ -z "$LANES" ] || o="$o --lanes $LANES"
   [ -z "$KEEP" ] || o="$o --keep"
   [ -n "$RERUN" ] || o="$o --no-rerun"
+  # The rigs' cache is the remote host's: kept there as here, or not at all.
+  if [ -n "$NO_CACHE" ]; then o="$o --no-cache"; else o="$o --cache-gb $CACHE_GB"; fi
   echo "$o"
 }
 
@@ -457,9 +469,11 @@ rerun() {
 }
 
 # teardown [force]: the rigs this run used (and the first, which the rerun uses) taken down (run.sh down), the caches
-# given back to this user, the images the run pulled removed. force, after a stop: what the stopped run.sh started and
-# that carries on without it goes first (the unit tests' or the report's container), and each rig is removed as run.sh
-# down removes it, even while its scenarios still run.
+# given back to this user. By default each rig's engine keeps its images and build cache for the next run (run.sh down
+# --keep-images: its volume stays, emptied of containers and volumes), as do the framework's images, within
+# --cache-gb (keep_cache); with --no-cache the volumes go, and the images the run pulled are removed. force, after a
+# stop: what the stopped run.sh started and that carries on without it goes first (the unit tests' or the report's
+# container), and each rig is removed whole as run.sh down removes it, even while its scenarios still run.
 teardown() {
   case $MODE in quick) rigs="" ;; *) rigs=$(case ${LANES:-2} in 1) echo a ;; 2) echo "a b" ;; *) echo "a b c" ;; esac) ;; esac
   if [ "${1:-}" = force ]; then
@@ -470,6 +484,7 @@ teardown() {
     # shellcheck disable=SC2086
     [ -z "$ids" ] || docker rm -fv $ids >/dev/null 2>&1 || true
   fi
+  cached=""
   for l in $rigs; do
     i=$([ "$l" = a ] || echo "$l")
     if [ "${1:-}" = force ]; then
@@ -478,14 +493,24 @@ teardown() {
       docker volume rm "gitberth-e2e$s" >/dev/null 2>&1 || true
       docker network rm "gbe2e-lan$s" >/dev/null 2>&1 || true
       say "removed gitberth-e2e$s, its volume and its network gbe2e-lan$s"
-    else
+    elif [ -n "$NO_CACHE" ]; then
       E2E_INSTANCE=$i sh "$RUNSH" down </dev/null || say "rig $l couldn't be taken down (above)"
+    else
+      out=$(E2E_INSTANCE=$i sh "$RUNSH" down --keep-images </dev/null) || say "rig $l couldn't be taken down (above)"
+      printf '%s\n' "$out" | grep -v '^kept=' || true
+      # A rig this run didn't start says nothing kept: its volume (an earlier run's cache) stays, as capped then.
+      b=$(printf '%s\n' "$out" | sed -n 's/^kept=//p' | tail -n 1)
+      [ -z "$b" ] || cached="$cached gitberth-e2e${i:+-$i}:$b"
     fi
   done
   give_back_caches
+  images_of >"$RAW/images-after.txt"
+  if [ "${1:-}" != force ] && [ -z "$NO_CACHE" ]; then
+    keep_cache "$cached"
+    return 0
+  fi
   sdk_repo=${E2E_SDK_IMAGE:-mcr.microsoft.com/dotnet/sdk:10.0}
   ui_repo=${E2E_UI_IMAGE:-mcr.microsoft.com/playwright/dotnet:x}
-  images_of >"$RAW/images-after.txt"
   # Images the run pulled: in the list now, not before, and one of run.sh's own (the UI tests' Playwright too). An
   # empty list before (no images at all, after a -Clean) counts; no list (the run stopped before it) removes nothing.
   [ -f "$RAW/images-before.txt" ] || return 0
@@ -496,6 +521,29 @@ teardown() {
             docker image rm "$id" >/dev/null 2>&1 && say "removed the image $name (this run pulled it)" || true ;;
         esac
       done
+}
+
+# keep_cache "VOLUME:BYTES ...": the rigs' engines this run kept for the next one, each with what its images and build
+# cache take. Each may take a third of --cache-gb (three rigs at most), so all of them together stay within it: one over
+# its share goes whole (the next run on that rig pulls and builds afresh). GB as Windows and the report count them
+# (powers of 1024), so a share and what's kept read in the same unit. What stays, and what went, recorded in
+# raw/space.txt for the report's Space rows (rigcache.*).
+keep_cache() {
+  share=$((CACHE_GB * 1073741824 / 3))
+  for k in $1; do
+    v=${k%%:*}
+    b=${k#*:}
+    case $b in ''|*[!0-9]*) b=0 ;; esac
+    if [ "$b" -gt "$share" ]; then
+      docker volume rm "$v" >/dev/null 2>&1 || true
+      say "the cache: $v took $((b / 1048576)) MB, over its share of $((share / 1048576)) MB, so it went whole"
+      echo "rigcache.dropped.$v=$b" >>"$RAW/space.txt"
+    else
+      say "the cache: $v keeps $((b / 1048576)) MB of images and build cache for the next run"
+      echo "rigcache.kept.$v=$b" >>"$RAW/space.txt"
+    fi
+  done
+  echo "rigcache.cap_gb=$CACHE_GB" >>"$RAW/space.txt"
 }
 
 # Files the containers wrote into the caches are root's: given back to this user, so they can be deleted.
@@ -704,6 +752,7 @@ fact no_unit "${NO_UNIT:-0}"
 fact mirror "${E2E_DIND_ARGS:-none (Docker Hub itself)}"
 fact hub_before "$(hub_left)"
 fact keep "${KEEP:-0}"
+fact cache "$([ -n "$NO_CACHE" ] && echo "off (--no-cache)" || echo "on, $CACHE_GB GB at most")"
 fact rerun "${RERUN:-0}"
 fact target "$TARGET"
 fact tree "$ROOT"

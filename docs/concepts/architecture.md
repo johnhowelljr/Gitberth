@@ -47,8 +47,8 @@ Besides answering the UI, Gitberth runs these in its own process:
 
 | Task | What it does |
 |---|---|
-| Repo watcher | Runs one `git ls-remote` per repo, every 30 seconds by default (or at once when a webhook from GitHub or GitLab says something changed), and queues a deploy when a branch moves. Retries a failed build a bounded number of times. Makes, deploys and removes [previews](../guides/previews.md) as pull requests and branches come and go. |
-| Webhook keeper | Adds Gitberth's webhook to each GitHub repo and GitLab project it deploys while instant deploys are on, and moves it when the host name changes. |
+| Repo watcher | Runs one `git ls-remote` per repo, every 30 seconds by default (or at once when a webhook from GitHub or GitLab says something changed; a repo whose webhook works only every 10 minutes, in case a delivery was lost), and queues a deploy when a branch moves. Retries a failed build a bounded number of times. Makes, deploys and removes [previews](../guides/previews.md) as pull requests and branches come and go. |
+| Webhook keeper | Adds Gitberth's webhook to each GitHub repo and GitLab project it deploys while instant deploys are on, and moves it when the host name changes. Every 10 minutes it looks at each one: one deleted or turned off is added again, and the repo watcher hears which ones work. |
 | Uptime monitor | Checks every app from outside every minute by default, keeps the history in `uptime.db`, and says when an app goes down and comes back. |
 | Down watcher | Sends a domain to the down page while its app can't be served, and back to the app once it runs. |
 | Notifier | Sends [notifications](../guides/notifications.md) of failed deploys, crashes, failing health checks, apps going down or brought back, certificates and tokens about to expire, and Docker's disk getting full. |

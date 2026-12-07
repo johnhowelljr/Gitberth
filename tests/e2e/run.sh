@@ -41,6 +41,10 @@
 #                          Cloudflare, the fake cloudflared, and Gitberth built from this tree (only what changed is
 #                          rebuilt or restarted; the engine's volume keeps base images and build caches between runs)
 #   run.sh down            remove everything the rig made on this host: its engine container, volume and network
+#   run.sh down --keep-images
+#                          the same but its engine's volume, emptied of containers, volumes and networks: its images
+#                          and build cache stay for the next run (the regression run's cache); prints
+#                          kept=<bytes>, what they take as the engine counts them
 #   run.sh logs [what] [n] the last n lines of gitberth (default), standin, cloudflared, or any container in the rig
 #   run.sh password        the admin password of the rig's Gitberth (its UI is on this host's port 18092)
 #   run.sh status | busy [--lanes N] | help
@@ -200,6 +204,17 @@ sync_tree() {
     -cf - Dockerfile .dockerignore LICENSE.md THIRD-PARTY-NOTICES.md docker-compose.yml docs src/Gitberth tests/e2e \
     tests/coverage) \
     | docker exec -i "$RIG" sh -c 'rm -rf /e2e/src.new && mkdir -p /e2e/src.new && tar -xf - -C /e2e/src.new && rm -rf /e2e/src && mv /e2e/src.new /e2e/src'
+}
+
+# engine_up: the rig running (started if it had stopped) and its own engine answering, within a minute; false if not.
+engine_up() {
+  [ "$(docker container inspect -f '{{.State.Running}}' "$RIG" 2>/dev/null)" = true ] || docker start "$RIG" >/dev/null 2>&1 || return 1
+  engine_tries=0
+  until docker exec "$RIG" docker info >/dev/null 2>&1; do
+    engine_tries=$((engine_tries + 1))
+    [ "$engine_tries" -lt 30 ] || return 1
+    sleep 2
+  done
 }
 
 # inner <command>: rig/inner.sh in the rig. The timings: E2E_TIMINGS=production passes an empty E2E_TEST_TIMINGS (the
@@ -878,10 +893,40 @@ case "${1:-}" in
     hold "$(label "$INSTANCE")"
     # The UI tests' container, which a stopped run may leave on the rig's network.
     docker rm -f "gbe2e-ui$SUFFIX" >/dev/null 2>&1 || true
-    docker rm -f "$RIG" >/dev/null 2>&1 || true
-    docker volume rm "$VOLUME" >/dev/null 2>&1 || true
-    docker network rm "$LAN" >/dev/null 2>&1 || true
-    say "removed $RIG, its volume $VOLUME and the network $LAN"
+    if [ "${2:-}" = --keep-images ] && ! docker container inspect "$RIG" >/dev/null 2>&1; then
+      # Not up (this run didn't use it): its volume, an earlier run's cache if there is one, stays as it is.
+      docker network rm "$LAN" >/dev/null 2>&1 || true
+      say "$RIG isn't up: its volume $VOLUME, if any, stays as it is"
+    elif [ "${2:-}" = --keep-images ] && engine_up; then
+      # Its own engine emptied of what the run made (containers, their volumes, networks); its images and build cache stay
+      # in its volume, so the next run pulls and builds only what changed. What they take, as the engine counts them.
+      docker exec "$RIG" sh -c 'docker ps -aq | xargs -r docker rm -fv; docker volume ls -q | xargs -r docker volume rm -f;
+        docker network prune -f' >/dev/null 2>&1 || true
+      df=$(docker exec "$RIG" docker system df --format '{{.Type}}|{{.Size}}' 2>/dev/null) || df=""
+      docker rm -f "$RIG" >/dev/null 2>&1 || true
+      docker network rm "$LAN" >/dev/null 2>&1 || true
+      if [ -n "$df" ]; then
+        kept=$(printf '%s\n' "$df" | awk -F'|' '
+          $1 == "Images" || $1 == "Build Cache" {
+            v = $2; u = v; sub(/[0-9.]+/, "", u); sub(/[A-Za-z]+$/, "", v)
+            m = 1; if (u == "kB" || u == "KB") m = 1000; else if (u == "MB") m = 1000000; else if (u == "GB") m = 1000000000; else if (u == "TB") m = 1000000000000
+            total += v * m
+          }
+          END { printf "%.0f", total }')
+        say "removed $RIG and the network $LAN; its volume $VOLUME keeps its images and build cache for the next run"
+        echo "kept=${kept:-0}"
+      else
+        # What it keeps couldn't be counted, so it can't be held to its share of the cache: it goes.
+        docker volume rm "$VOLUME" >/dev/null 2>&1 || true
+        say "removed $RIG, its volume $VOLUME (what it kept couldn't be counted) and the network $LAN"
+      fi
+    else
+      # Without --keep-images, or a rig whose engine didn't answer within a minute (a cache it can't empty isn't kept).
+      docker rm -f "$RIG" >/dev/null 2>&1 || true
+      docker volume rm "$VOLUME" >/dev/null 2>&1 || true
+      docker network rm "$LAN" >/dev/null 2>&1 || true
+      say "removed $RIG, its volume $VOLUME and the network $LAN"
+    fi
     ;;
   logs)
     shift

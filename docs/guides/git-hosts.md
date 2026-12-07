@@ -99,7 +99,7 @@ When a host has a token, **Browse** next to **Check** lists the repositories it 
 
 | | Forgejo and Gitea | Bitbucket | Any other Git server |
 |---|---|---|---|
-| Deploy on push | Webhook, and `git ls-remote` every 30 seconds | Webhook, and `git ls-remote` | Its own webhook from a post-receive hook, and `git ls-remote` every 30 seconds |
+| Deploy on push | Webhook, and `git ls-remote` every 10 minutes while it works (every 30 seconds without it) | Webhook, and `git ls-remote` every 10 minutes while it works (every 30 seconds without it) | Its own webhook from a post-receive hook, and `git ls-remote` every 30 seconds |
 | Previews | Pull requests (from forks too, when the app allows them) and branches | Pull requests (from forks too, when the app allows them) and branches | Branches |
 | Commit statuses | Yes | Build statuses | No: it has no API |
 | Comment on a pull request | Yes | Yes | No: it has no API |
@@ -167,7 +167,10 @@ fixed time against the secret of the repository the delivery names. So whoever c
 sign deliveries for another. A wrong or missing signature gets `401`, and after 10 in 10 minutes from one address `429`;
 a delivery over 1 MB gets `413`. A push or a pull request on a repository Gitberth deploys gets `202` and makes Gitberth
 look at it at once (the deploy shows **Push on Forgejo**, or **Push on Bitbucket**); anything else gets `204`. Polling
-carries on as well, so nothing is missed if a delivery is.
+carries on as well, every 10 minutes for a repository whose webhook works, as with
+[GitHub](github-integration.md#how-often-gitberth-still-checks), so nothing is missed if a delivery is. Forgejo, Gitea and
+Bitbucket don't say when deliveries fail, so a push Gitberth finds without a delivery is what puts a repository back on
+the usual interval, until its webhook delivers again.
 
 The repositories' secrets are made from a key of the host's that no webhook ever carried, so a secret read off an older
 webhook can't make them.

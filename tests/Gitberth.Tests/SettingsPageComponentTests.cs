@@ -74,6 +74,24 @@ public sealed class SettingsPageComponentTests
         Assert.Equal("Couldn't be read: the railpack container wouldn't start.", cut.Find("#system-railpack").TextContent);
     }
 
+    [Fact]
+    public async Task System_says_the_docker_calls_counted_since_gitberth_started_and_then_the_last_10_minutes()
+    {
+        await using var page = new PageRig();
+        var clock = new HeldClock();
+        var calls = new DockerCalls(clock);
+        page.Services.AddSingleton(calls);
+        using (DockerCalls.As("stats")) for (var i = 0; i < 12; i++) calls.Count("GET containers/{id}/stats");
+        calls.Count("docker ps");
+        clock.Advance(TimeSpan.FromMinutes(2));
+
+        Assert.Equal("Since Gitberth started: 6.5 a minute (stats 6, other 0.5)", Open(page).Find("#system-docker-calls").TextContent);
+
+        clock.Advance(TimeSpan.FromMinutes(8));
+        calls.Roll();
+        Assert.Equal("Last 10 minutes: 1.3 a minute (stats 1.2, other 0.1)", Read(page.Show<SettingsPage>()).Find("#system-docker-calls").TextContent);
+    }
+
     // ---- Registries ----
 
     [Fact]

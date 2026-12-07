@@ -57,7 +57,9 @@ names no one.
 ## Automatic deploys
 
 Gitberth checks every watched repository for new commits every 30 seconds, with one `git ls-remote` per repository, however
-many apps use it. When an app's branch has a commit it hasn't run or tried yet, it deploys it.
+many apps use it. When an app's branch has a commit it hasn't run or tried yet, it deploys it. A repository whose webhook
+works ([instant deploys](github-integration.md#instant-deploys)) tells Gitberth about a push at once, so Gitberth asks it
+only every 10 minutes, in case a delivery was lost ([how often Gitberth still checks](github-integration.md#how-often-gitberth-still-checks)).
 
 - **Change how often.** Go to **Settings** › **Deploys** and set **Check for new commits every**, from 10 to 3600 seconds.
   Saving it also checks right away.

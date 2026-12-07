@@ -18,8 +18,11 @@ namespace Gitberth.Services;
 /// fails), its ID is forgotten and it stays where it is, since the old name may be another Gitberth's by the next run,
 /// and so may the webhook; a new one is added once GitHub lets Gitberth. A repo's ID is forgotten too once no app deploys
 /// it, and all of them while instant deploys are off: the webhook stays where it was on GitHub, so it may be another
-/// Gitberth's by the time it would be moved. Each repo is done once per host name while Gitberth runs; then every 10
-/// minutes it only looks for new repos. A repo GitHub refuses (403 or 404) says so in Settings' list and rests on its
+/// Gitberth's by the time it would be moved. Each repo is set up once per host name while Gitberth runs; then every 10
+/// minutes the keeper looks for new repos, and at each repo's webhook: one gone or turned off on the host is set up again,
+/// and the watcher hears whether its pushes come in by it (<see cref="Deploy.WatchState.WebhookWorks"/>): not while the
+/// host says its deliveries fail, nor for one just added or moved until the next look finds it there, so the watcher
+/// polls those repos at its own interval. A repo GitHub refuses (403 or 404) says so in Settings' list and rests on its
 /// own; a token GitHub refuses (401) is said once in Settings and stops them all for a while. One GitHub failed for a
 /// moment (no answer in time, no connection, a 5xx, a 201 that didn't say which webhook it made) is tried again soon: 15
 /// and 30 seconds, then 1, 2 and 5 minutes after, before the 10-minute look takes over. Such a quick try looks at the repos
@@ -43,7 +46,8 @@ namespace Gitberth.Services;
 /// </param>
 public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, SettingsService settings, GitHubWrites github, GitHubIntegrationState state,
     ILogger<WebhookKeeper> logger, DomainService? domains = null, Audit.AuditLog? audit = null, GitLabApi? gitLab = null, GitLabIntegrationState? gitLabState = null,
-    GitHostStore? gitHosts = null, GiteaApi? gitea = null, BitbucketApi? bitbucket = null, GitHostStates? gitHostStates = null)
+    GitHostStore? gitHosts = null, GiteaApi? gitea = null, BitbucketApi? bitbucket = null, GitHostStates? gitHostStates = null,
+    Deploy.WatchState? watch = null)
     : BackgroundService
 {
     public static readonly TimeSpan Every = TimeSpan.FromMinutes(10);
@@ -146,6 +150,17 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
     // Repos Gitberth POSTed its webhook to without hearing back, by host: found at the next try by the payload URL, the
     // webhook was added, not set up.
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, Posted>> _posted = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// When a repo's webhook was last set up or looked at on its host, and whether its pushes come in by it then: there, on,
+    /// and not delivering in vain as far as the host says (<see cref="RepoHook.DeliveriesFail"/>). One just added or moved
+    /// to a new host name doesn't yet: its first delivery there is still to come.
+    /// </summary>
+    private sealed record Looked(DateTime At, bool Works);
+
+    // By host and repo (owner/repo in lower case): a repo set up for this host name is looked at again once this is Every
+    // old, whatever pokes the keeper meanwhile, so its webhook is checked every 10 minutes.
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, Looked>> _looked = new(StringComparer.Ordinal);
 
     private Func<DateTime>? _now;
 
@@ -315,7 +330,8 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
             if (!conn.HasToken) return null;
             return new HookCalls(
                 async (owner, repo, c) => (await gitLab.ListHooksAsync(conn, (GitLabRepoRef)RepoRef.Of(owner, repo), c))
-                    .Select(h => new RepoHook(h.Id, h.Url, Active: true, [.. h.PushEvents ? new[] { "push" } : [], .. h.MergeRequestsEvents ? new[] { "merge_requests" } : []]))
+                    .Select(h => new RepoHook(h.Id, h.Url, Active: true, [.. h.PushEvents ? new[] { "push" } : [], .. h.MergeRequestsEvents ? new[] { "merge_requests" } : []],
+                        DeliveriesFail: h.Disabled))
                     .ToList(),
                 (owner, repo, id, url, secret, c) => gitLab.SaveHookAsync(conn, (GitLabRepoRef)RepoRef.Of(owner, repo), id, url, secret, c),
                 (owner, repo, id, c) => gitLab.DeleteHookAsync(conn, (GitLabRepoRef)RepoRef.Of(owner, repo), id, c));
@@ -397,6 +413,9 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
             kept.Clear();
             _retries[hookHost.Name] = NoRetries;
             _posted.TryRemove(hookHost.Name, out _);
+            _looked.TryRemove(hookHost.Name, out _);
+            // No push comes in by a webhook now, however they were turned off (Settings tells the watcher at once too).
+            watch?.ForgetWebhooks();
             await SaveAsync();
             return;
         }
@@ -423,8 +442,14 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
             && await hookHost.ConnectAsync(ct) is { } calls)
             await SetUpAsync(hookHost, repos, url, secret, calls, kept, SaveAsync, due, ct);
         else
-            // Nothing can be set up now: a saved token or domains turned on again pokes the keeper.
+        {
+            // Nothing can be set up or looked at now (domains off, no secret or no token): no word that its repos' webhooks
+            // work, so the watcher polls them. A saved token or domains turned on again pokes the keeper.
             _retries[hookHost.Name] = NoRetries;
+            // Looked at afresh once it can be.
+            _looked.TryRemove(hookHost.Name, out _);
+            foreach (var (owner, repo) in repos) watch?.WebhookWorks(owner, repo, false);
+        }
         // One still on an earlier host name was Gitberth's to move in this run only. One it couldn't move stays where
         // it is: that name may be another Gitberth's from now on, and so may the webhook. A new one is added instead.
         foreach (var left in kept.Where(k => !SameUrl(k.Value.Url, url)).Select(k => k.Key).ToList()) kept.Remove(left);
@@ -474,16 +499,21 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
         var hostState = hookHost.State;
         var before = _retries.GetValueOrDefault(hookHost.Name) ?? NoRetries;
         var posted = _posted.GetOrAdd(hookHost.Name, _ => new(StringComparer.OrdinalIgnoreCase));
+        var looked = _looked.GetOrAdd(hookHost.Name, _ => new(StringComparer.OrdinalIgnoreCase));
         if (done.Values.Any(u => u != url))
         {
             done.Clear();
             hostState.ForgetHooks();
+            // No repo's webhook is known to work on the new host name until it's set up there: the watcher polls them meanwhile.
+            watch?.ForgetWebhooks();
             // A new host name: every repo starts afresh.
             before = NoRetries;
             posted.Clear();
+            looked.Clear();
         }
         var deployed = repos.Select(r => KeyOf(r.Owner, r.Repo).ToLowerInvariant()).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var gone in posted.Keys.Where(k => !deployed.Contains(k)).ToList()) posted.TryRemove(gone, out _);
+        foreach (var gone in looked.Keys.Where(k => !deployed.Contains(k)).ToList()) looked.TryRemove(gone, out _);
         // This look's quick tries: a repo that fails for a moment now is tried again soon, and no other is (a quick look
         // keeps those of the repos it doesn't try).
         var next = new Dictionary<string, Retry>(StringComparer.OrdinalIgnoreCase);
@@ -513,21 +543,49 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
                 if (due is not null && !due.ContainsKey(key)) continue;
                 var known = kept.GetValueOrDefault(key);
                 var perRepo = hookHost.DeliveryName is not null;
-                // One still on the host's one secret is moved over to the repo's own, whatever else is done.
-                if (done.TryGetValue(name, out var doneFor) && doneFor == url && known is not null && SameUrl(known.Url, url) && (known.Own || !perRepo)) continue;
+                // Set up already, on this host name. One still on the host's one secret is moved over to the repo's own,
+                // whatever else is done.
+                var setUp = done.TryGetValue(name, out var doneFor) && doneFor == url && known is not null && SameUrl(known.Url, url) && (known.Own || !perRepo);
+                // Set up or looked at on the host less than 10 minutes ago: as it was then (said again at each look, so the
+                // word holds while the webhooks are on).
+                if (setUp && looked.TryGetValue(key, out var last) && Now() - last.At < Every)
+                {
+                    watch?.WebhookWorks(owner, repo, last.Works);
+                    continue;
+                }
                 // A refused token stops every repo; a refused repo rests on its own, and the others carry on.
                 if (hostState.Paused(GitHubFeature.Webhooks, Now())) return;
                 if (hostState.Paused(GitHubFeature.Webhooks, name, Now())) continue;
-                if (!routed)
-                {
-                    await RouteRunsAsync(ct);
-                    routed = true;
-                }
                 var posting = false;
                 try
                 {
                     var hooks = await calls.List(owner, repo, ct);
                     var existing = Ours(hooks, url, known);
+                    if (setUp)
+                    {
+                        // Still there as Gitberth set it up: its pushes come in by it unless the host says its deliveries fail
+                        // (the repo is polled at the watcher's interval meanwhile). Gone, turned off or changed on the host
+                        // (someone deleted it, say): set up again now, as one missing would be.
+                        if (existing is { Active: true } && existing.Id == known!.Id && SameUrl(existing.Url, url))
+                        {
+                            looked[key] = new Looked(Now(), !existing.DeliveriesFail);
+                            watch?.WebhookWorks(owner, repo, !existing.DeliveriesFail);
+                            // The host answered: a failure an earlier look showed goes (the repo's line in Settings, the token
+                            // refused); a line that said it was added or set up stays as it is.
+                            hostState.Worked(GitHubFeature.Webhooks, name);
+                            if (hostState.Hooks.Any(h => string.Equals(h.Repo, name, StringComparison.OrdinalIgnoreCase) && !h.Ok))
+                                hostState.Hook(new HookResult(name, true, "Webhook set up", Now()));
+                            continue;
+                        }
+                        done.TryRemove(name, out _);
+                        watch?.WebhookWorks(owner, repo, false);
+                    }
+                    // Made or moved only once cloudflared runs the route, so the host's first ping gets through.
+                    if (!routed)
+                    {
+                        await RouteRunsAsync(ct);
+                        routed = true;
+                    }
                     posting = existing is null;
                     // A Forgejo, Gitea or Bitbucket repo's webhook has a secret of its own.
                     var hookSecret = hookHost.DeliveryName is { } named ? GitHostStore.RepoWebhookSecret(secret, named(owner, repo)) : secret;
@@ -559,6 +617,12 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
                     hostState.Worked(GitHubFeature.Webhooks, name);
                     var added = existing is null || lost is not null;
                     hostState.Hook(new HookResult(name, true, added ? "Webhook added" : "Webhook set up", Now()));
+                    // Just added, or moved to this host name: its first delivery here is still to come, so its pushes are
+                    // polled until the next look finds it there (and, where the host says, delivering). Set up again as it
+                    // was (after a restart, say): as the host says its deliveries go.
+                    var works = !added && SameUrl(existing!.Url, url) && !existing.DeliveriesFail;
+                    looked[key] = new Looked(Now(), works);
+                    watch?.WebhookWorks(owner, repo, works);
                     // Added, or moved to a new host name; set up again as it was (after a restart, say) changes nothing.
                     if (added && lost is not { Said: true })
                         audit?.Record(new Audit.AuditEntry($"{hookHost.AuditName}.webhook.added", $"Added Gitberth's webhook to {name} on {hookHost.Name}: pushes reach Gitberth at {url}.")
@@ -580,6 +644,7 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
                 catch (HostWriteException ex) when (ex.BadToken)
                 {
                     hostState.Hook(new HookResult(name, false, ex.Message, Now()));
+                    watch?.WebhookWorks(owner, repo, false);
                     if (hostState.Report(GitHubFeature.Webhooks, ex.Message, Now())) logger.LogWarning("{Host} refused Gitberth's token: {Problem}", hookHost.Name, ex.Message);
                     Refused(hookHost, name, ex.Message);
                     return;
@@ -587,12 +652,14 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
                 catch (HostWriteException ex) when (ex.MissingPermission)
                 {
                     hostState.Hook(new HookResult(name, false, ex.Message, Now()));
+                    watch?.WebhookWorks(owner, repo, false);
                     if (hostState.Refused(GitHubFeature.Webhooks, name, ex.Message, Now())) logger.LogWarning("{Host} refused Gitberth's webhook on {Repo}: {Problem}", hookHost.Name, name, ex.Message);
                     Refused(hookHost, name, ex.Message);
                 }
                 catch (HostWriteException ex) when (ex.RateLimited)
                 {
                     hostState.Hook(new HookResult(name, false, ex.Message, Now()));
+                    watch?.WebhookWorks(owner, repo, false);
                     if (Refused(hookHost, name, ex.Message)) logger.LogWarning("Couldn't set up Gitberth's webhook on {Repo}: {Problem}", name, ex.Message);
                     // The rate limit is the token's, so it's every repo's on this host: none is asked again before the next
                     // full look, quick tries included.
@@ -611,6 +678,7 @@ public sealed class WebhookKeeper(IDbContextFactory<GitberthDb> dbFactory, Setti
                         if (posting && !(posted.TryGetValue(key, out var p) && SameUrl(p.Url, url))) posted[key] = new Posted(url, Said: false);
                     }
                     hostState.Hook(new HookResult(name, false, problem, Now()));
+                    watch?.WebhookWorks(owner, repo, false);
                     if (Refused(hookHost, name, ex.Message)) logger.LogWarning("Couldn't set up Gitberth's webhook on {Repo}: {Problem}", name, problem);
                 }
             }

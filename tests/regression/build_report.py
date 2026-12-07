@@ -791,7 +791,26 @@ def space_rows(s, when="before the run"):
     # Not given back yet: what -Clean would give back with a new disk for Docker Desktop.
     if renew.startswith("pending"):
         rows.append(("Space -Clean can give back", f"a new disk for Docker Desktop: {renew}"))
+    if (cache := cache_text(s)):
+        rows.append(("Kept for the next run", cache))
     return rows
+
+
+def cache_text(s):
+    """What the run kept for the next one (regression.sh keep_cache: rigcache.* in raw/space.txt), or "" when nothing
+    (--no-cache, --keep, a run from before the cache)."""
+    kept = {k[len("rigcache.kept."):]: space_int(s, k) or 0 for k in s if k.startswith("rigcache.kept.")}
+    dropped = {k[len("rigcache.dropped."):]: space_int(s, k) or 0 for k in s if k.startswith("rigcache.dropped.")}
+    if not kept and not dropped:
+        return ""
+    parts = []
+    if kept:
+        parts.append("the rigs' images and build cache, " + ", ".join(f"{v} {size_text(b)}" for v, b in sorted(kept.items()))
+                     + f" ({size_text(sum(kept.values()))} in all), and the framework's images")
+    for v, b in sorted(dropped.items()):
+        parts.append(f"{v} went whole ({size_text(b)}, over its share)")
+    cap = space_int(s, "rigcache.cap_gb")
+    return "; ".join(parts) + (f"; {cap} GB at most" if cap else "") + "; -Clean gives it back (-NoCache keeps none from a run)"
 
 
 def space_line(s, when="before the run"):
@@ -814,6 +833,9 @@ def space_line(s, when="before the run"):
                        if pruned else ")"))
     if space_int(s, "cache.kb") is not None:
         bits.append(f"caches {size_text(space_int(s, 'cache.kb') * 1024)}")
+    kept = sum(space_int(s, k) or 0 for k in s if k.startswith("rigcache.kept."))
+    if kept:
+        bits.append(f"kept for the next run {size_text(kept)} of the rigs' images")
     if s.get("given_back"):
         bits.append(f"nothing given back ({s['given_back']})")
     setup = s.get("setup") or ""

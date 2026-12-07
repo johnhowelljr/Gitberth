@@ -55,17 +55,21 @@ image_id() { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || true; }
 container_image() { docker container inspect -f '{{.Image}}' "$1" 2>/dev/null || true; }
 running() { [ "$(docker container inspect -f '{{.State.Running}}' "$1" 2>/dev/null || true)" = "true" ]; }
 
-# build <tag> <context> [dockerfile [docker build's options...]]: quiet unless it fails. BuildKit's cache makes an
-# unchanged build give the same image, so nothing restarts: without provenance and SBOM attestations, whose timestamps
-# would make every build new.
+# build [--pull] <tag> <context> [dockerfile [docker build's options...]]: quiet unless it fails. BuildKit's cache makes
+# an unchanged build give the same image, so nothing restarts: without provenance and SBOM attestations, whose timestamps
+# would make every build new. --pull, for a build FROM public images only: the rig's engine keeps its images from run to
+# run (the regression framework's cache), so each base image is checked for a newer one, as a new engine would pull it;
+# what didn't change still comes from the cache.
 build() {
+  pull=""
+  if [ "$1" = --pull ]; then pull=--pull; shift; fi
   tag=$1
   ctx=$2
   log="$LOGS/build-$(echo "$tag" | tr '/:' '__').log"
   mkdir -p "$LOGS"
   shift 2
   if [ -n "${1:-}" ]; then file=$1; shift; set -- -f "$file" "$@"; else set --; fi
-  if ! docker build --progress=plain --provenance=false --sbom=false "$@" -t "$tag" "$ctx" >"$log" 2>&1; then
+  if ! docker build --progress=plain --provenance=false --sbom=false ${pull:+"$pull"} "$@" -t "$tag" "$ctx" >"$log" 2>&1; then
     tail -n 80 "$log" >&2
     die "building $tag failed (full log in the rig at $log)"
   fi
@@ -117,7 +121,7 @@ network() {
 }
 
 up_standin() {
-  build gbe2e-standin:latest "$E2E" "$E2E/standins/Dockerfile"
+  build --pull gbe2e-standin:latest "$E2E" "$E2E/standins/Dockerfile"
   if [ "$(container_image "$STANDIN")" != "$(image_id gbe2e-standin:latest)" ] || ! running "$STANDIN" || ! rig_labeled "$STANDIN"; then
     docker rm -f "$STANDIN" >/dev/null 2>&1 || true
     docker run -d --name "$STANDIN" --hostname "$STANDIN" --network "$NET" --ip "$STANDIN_IP" --restart unless-stopped \
@@ -165,12 +169,12 @@ up_gitberth() {
     # FROM it, and its way back): the image as it ships (gitberth:e2e-plain) with its /app compiled by the unit run's SDK
     # and instrumented. gitberth:e2e-covtool makes the report.
     sdk=${E2E_COV_SDK:-mcr.microsoft.com/dotnet/sdk:10.0}
-    build gitberth:e2e-plain "$SRC"
+    build --pull gitberth:e2e-plain "$SRC"
     say "building the coverage build (tests/coverage/Dockerfile, compiled with $sdk)"
     build gitberth:e2e-covtool "$SRC" "$COV/Dockerfile" --target tool --build-arg "SDK=$sdk"
     build gitberth:e2e "$SRC" "$COV/Dockerfile" --build-arg "SDK=$sdk" --build-arg BASE=gitberth:e2e-plain
   else
-    build gitberth:e2e "$SRC"
+    build --pull gitberth:e2e "$SRC"
   fi
   [ "$before" = "$(image_id gitberth:e2e)" ] || say "Gitberth's image changed"
   # The CA bundle Gitberth trusts: its own image's system CAs, plus the rig's test CA.
@@ -189,7 +193,7 @@ standin_home() {
 
 up_cloudflared() {
   # Built from standins/: it reads ingress with the stand-ins' ingress.py.
-  build gbe2e-cloudflared:fake "$E2E/standins" "$E2E/standins/cloudflared/Dockerfile"
+  build --pull gbe2e-cloudflared:fake "$E2E/standins" "$E2E/standins/cloudflared/Dockerfile"
   token=$(wget -q -O - "http://$STANDIN_IP:8099/__control/cloudflare/cloudflared-token")
   # Recreated when its image or the tunnel changed, when a run of the other kind started it (rig_labeled), or when a
   # scenario left it on another network than the host's. On the host's network, like the live install's, its edge port
@@ -220,7 +224,7 @@ up() {
   up_standin
   up_gitberth
   up_cloudflared
-  build gbe2e-runner:latest "$E2E/scenarios"
+  build --pull gbe2e-runner:latest "$E2E/scenarios"
   say "up: Gitberth http://$GITBERTH_IP:8080 (inside), stand-ins $STANDIN ($STANDIN_IP)"
 }
 

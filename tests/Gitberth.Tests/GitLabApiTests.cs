@@ -373,6 +373,20 @@ public sealed class GitLabApiTests : IDisposable
     }
 
     [Fact]
+    public async Task A_project_hook_gitlab_turned_off_for_failing_is_listed_as_such()
+    {
+        var conn = new GitLabConnection("https://gitlab.com", "glpat-x");
+        _gitlab.Respond = _ => Page("""
+            [{"id":7,"url":"https://a.example/hooks/gitlab","push_events":true,"merge_requests_events":true,"alert_status":"executable"},
+             {"id":8,"url":"https://b.example/hooks/gitlab","push_events":true,"merge_requests_events":true,"alert_status":"temporarily_disabled"},
+             {"id":9,"url":"https://c.example/hooks/gitlab","push_events":true,"merge_requests_events":true,"alert_status":"disabled"},
+             {"id":10,"url":"https://d.example/hooks/gitlab","push_events":true,"merge_requests_events":true}]
+            """, "");
+
+        Assert.Equal([false, true, true, false], (await _api.ListHooksAsync(conn, Web)).Select(h => h.Disabled));
+    }
+
+    [Fact]
     public async Task The_project_hook_is_added_or_set_with_its_token_events_and_tls_checked()
     {
         var conn = new GitLabConnection("https://gitlab.com", "glpat-x");

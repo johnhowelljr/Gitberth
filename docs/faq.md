@@ -28,7 +28,7 @@ Click **?** in the top bar, or **Help** at the foot of the sidebar. **Help for t
 GitHub repositories and GitLab projects (gitlab.com, or your own GitLab), public or private. Private ones need a token in **Settings › GitHub access** or **Settings › GitLab**. See [Deploy from GitHub or GitLab](guides/deploy-from-github.md) and [GitLab](guides/gitlab-integration.md).
 
 **Does it use webhooks?**
-It can. By default Gitberth runs one `git ls-remote` per repo every 30 seconds, so a push deploys within about that long; change the interval in **Settings › Deploys**. With domains on, GitHub and GitLab can tell Gitberth about a push the moment it happens, through the tunnel. See [Instant deploys](guides/github-integration.md#instant-deploys).
+It can. By default Gitberth runs one `git ls-remote` per repo every 30 seconds, so a push deploys within about that long; change the interval in **Settings › Deploys**. With domains on, GitHub and GitLab can tell Gitberth about a push the moment it happens, through the tunnel, and Gitberth then asks that repo only every 10 minutes, in case a delivery was lost. See [Instant deploys](guides/github-integration.md#instant-deploys).
 
 **Can it run a Compose file with several services?**
 Yes, as one app with all its services, from a repo or pasted. See [Compose apps](guides/compose-apps.md). [App templates](guides/templates.md) install popular self-hosted apps that way in one click.

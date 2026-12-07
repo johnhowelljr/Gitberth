@@ -1041,6 +1041,12 @@ function Show-Space([hashtable] $F, [switch] $Clean) {
         $t = [string] $F["trim.$id"]
         if ($t -and $t -ne 'ok') { Write-SpaceLine "space: $($F["disk.$id.name"]) not trimmed: $t" 'Yellow' }
     }
+    $kept = 0.0
+    foreach ($k in @($F.Keys | Where-Object { $_ -like 'rigcache.kept.*' })) { $kept += [double] $F[$k] }
+    if ($kept -gt 0) {
+        Write-SpaceLine ("space: kept for the next run: $(Format-SpaceSize $kept) of the rigs' images and build cache, and " +
+            "the framework's images (-Clean gives it back; -NoCache keeps none from a run)")
+    }
     if ($F['given_back']) { Write-SpaceLine "space: nothing given back: $($F['given_back'])" }
     if ([string] $F['setup'] -like 'pending*') { Write-SpaceLine "space: one-time set-up $($F['setup'])" 'Yellow' }
     $renew = [string] $F['renew']

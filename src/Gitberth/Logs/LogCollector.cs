@@ -156,9 +156,12 @@ public sealed class LogCollector(
 
     private async Task MarkRestartAsync(Follower f)
     {
+        // Started from the event watcher's flow: the call is the collector's all the same.
+        using var caller = DockerCalls.As("logs");
         try
         {
-            if (await docker.InspectContainerAsync(f.Id, _stopping) is { } inspect && Time(inspect["State"]?["StartedAt"]) is { } started
+            // Kept since the container's last event (this start made what was kept before it stale), no older than a look.
+            if (await docker.Containers.InspectAsync(f.Id, LookEvery, docker.InspectContainerAsync, _stopping) is { } inspect && Time(inspect["State"]?["StartedAt"]) is { } started
                 && Restarted(f.Id, started, cursor: null))
                 Mark(f, started, "The container started again.");
         }
@@ -197,7 +200,10 @@ public sealed class LogCollector(
     /// <summary>One look at the containers: a follower for each running one that has none, and the skipped lines' markers due.</summary>
     internal async Task LookAsync(CancellationToken ct)
     {
-        var listed = await docker.ListAllAsync(ct);
+        // The followers it starts count as the collector's too.
+        using var caller = DockerCalls.As("logs");
+        // The shared list, read no longer than a look ago and since the last change (a start wakes the look at once).
+        var listed = await docker.Containers.ListAsync(LookEvery, ct);
         var now = DateTime.UtcNow;
         foreach (var c in listed)
         {
@@ -232,7 +238,7 @@ public sealed class LogCollector(
         var token = f.Token;
         try
         {
-            if (await docker.InspectContainerAsync(f.Id, token) is not { } inspect) return;
+            if (await docker.Containers.InspectAsync(f.Id, LookEvery, docker.InspectContainerAsync, token) is not { } inspect) return;
             var tty = inspect["Config"]?["Tty"] is JsonValue t && t.TryGetValue<bool>(out var isTty) && isTty;
             var created = Time(inspect["Created"]);
             var started = Time(inspect["State"]?["StartedAt"]);

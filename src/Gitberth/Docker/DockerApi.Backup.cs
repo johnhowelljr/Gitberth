@@ -293,6 +293,8 @@ public sealed partial class DockerApi : IBackupEngine
     private async Task<Hijacked> HijackAsync(string path, JsonNode body, CancellationToken ct)
     {
         var versioned = await VersionedAsync(path, ct);
+        // Not through the HTTP client, so counted here.
+        _calls?.Count(DockerCalls.Endpoint(HttpMethod.Post, versioned));
         var socket = await ConnectRawAsync(ct);
         var stream = new NetworkStream(socket, ownsSocket: true);
         try

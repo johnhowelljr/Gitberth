@@ -7,6 +7,7 @@
 @inject DomainService Domains
 @inject AdminAuthService Auth
 @inject DockerCli Docker
+@inject DockerCalls Calls
 @inject GitClient Git
 @inject Gitberth.Railpack.IRailpackPlanner RailpackPlanner
 @inject Gitberth.Railpack.IRailpackBuildKit RailpackBuildKit
@@ -512,7 +513,7 @@
             @Head("deploys-t", Icons.Material.Outlined.RocketLaunch, "Deploys", "How often Gitberth looks for new commits.", TocTip("deploys"))
             <div class="gb-sec-body">
                 <div class="gb-setrow">
-                    <Field Label="Check for new commits every" For="watch-interval" Tip="settings.deploys.interval" Help="10 to 3600 seconds.">
+                    <Field Label="Check for new commits every" For="watch-interval" Tip="settings.deploys.interval" Help="10 to 3600 seconds. A repo with a working webhook is checked every 10 minutes instead: its pushes come in at once.">
                         <label class="gb-input"><input id="watch-interval" type="number" min="10" max="3600" value="@interval" @onchange="e => interval = int.TryParse(e.Value?.ToString(), out var s) ? s : interval" /><span class="gb-input-suffix">seconds</span></label>
                     </Field>
                     <div style="padding-bottom:22px"><Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveDeploysAsync" Disabled="busy">Save</Btn></div>
@@ -565,6 +566,8 @@
                             <span>@dockerInfo.ServerVersion <span class="gb-t3">(CLI @dockerInfo.ClientVersion)</span></span>
                         }
                     </dd>
+                    <dt>Docker calls</dt>
+                    <dd id="system-docker-calls">@DockerCallsLine()</dd>
                     <dt><Tip Key="settings.system.git">git</Tip></dt>
                     <dd>@(gitVersion ?? "Not found")</dd>
                     <dt><Tip Key="settings.system.railpack">Railpack</Tip></dt>
@@ -662,6 +665,9 @@
     private string? gitVersion;
     // Settings › System's Railpack line: the version in this image, and gitberth-buildkit's state.
     private string? railpackLine;
+
+    // Settings › System's Docker calls: the last 10 minutes counted, or, before the first 10 are done, since Gitberth started.
+    private string DockerCallsLine() => Calls.Last is { } last ? $"Last 10 minutes: {last.Line()}" : $"Since Gitberth started: {Calls.Current.Line()}";
 
     /// <summary>
     /// The Railpack line: "0.43.0 · builds in gitberth-buildkit (running)", stopped until a build needs it, or made on the
@@ -875,6 +881,8 @@
             hookNotes = report.Notes;
             hookHostInput = null;
             await LoadIntegrationAsync();
+            // Off: no push comes in by a webhook any more, so every repo is back on the interval at once.
+            if (hookHost is null) Watch.ForgetWebhooks();
             Webhooks.Poke();
             var problem = report.Notes.Any(n => n.Problem);
             Snackbar.Add(hookHost is null ? "Instant deploys are off." : problem ? $"Saved. {hookHost} needs attention; see below." : $"GitHub's webhooks reach Gitberth at {hookHost} now.",

@@ -70,7 +70,7 @@ A skipped commit leaves the comment as it is: the preview still runs the commit 
 
 ## Instant deploys
 
-Without them, Gitberth checks every repo for new commits every 30 seconds (**Settings › Deploys**). With them, GitHub sends a webhook to Gitberth on every push, pull request and deleted branch, and Gitberth looks at that repo right away. A deploy it starts that way shows **Push on GitHub** as its trigger. Polling keeps running too, so nothing is missed if a delivery is.
+Without them, Gitberth checks every repo for new commits every 30 seconds (**Settings › Deploys**). With them, GitHub sends a webhook to Gitberth on every push, pull request and deleted branch, and Gitberth looks at that repo right away. A deploy it starts that way shows **Push on GitHub** as its trigger. Polling keeps running too, every 10 minutes for a repo whose webhook works, so nothing is missed if a delivery is (see [How often Gitberth still checks](#how-often-gitberth-still-checks)).
 
 GitHub has to reach Gitberth from the internet, so instant deploys need [domains](domains.md) turned on with a Cloudflare token.
 GitLab's project hooks take the same way in, on the same host name (see [GitLab's instant deploys](gitlab-integration.md#instant-deploys)):
@@ -113,6 +113,21 @@ GitHub checks the host name's certificate, and Cloudflare's free one covers only
 (`hooks.example.com`, not `hooks.gitberth.example.com`). For a deeper name the section says **GitHub's webhooks can't
 reach Gitberth at … yet**, until the zone has Total TLS or an advanced certificate: once a delivery from GitHub gets
 through, Gitberth knows the certificate works and stops saying so.
+
+### How often Gitberth still checks
+
+While a repo's webhook works, Gitberth asks the repo for new commits every 10 minutes rather than at the interval in
+**Settings › Deploys**: its pushes come in by the webhook, and the check is there in case one is lost. Every 10 minutes
+Gitberth also looks at each repo's webhook on GitHub, and adds again one that was deleted or turned off there. A repo is
+checked at the usual interval:
+
+- for its webhook's first 10 minutes after Gitberth adds it or moves it to a new host name, until that look finds it there;
+- while GitHub says the webhook's last delivery failed (no answer, or an error);
+- once a check finds a commit no delivery told Gitberth about, until a delivery about that repo comes;
+- while Gitberth can't look at the webhooks (no token, domains off, or GitHub refusing the token).
+
+Saving **Settings › Deploys** or a token checks every repo at once either way, and a repo whose apps change (one added,
+started, set to deploy on push, or moved to another branch) is checked at the next pass.
 
 ### How deliveries are checked
 

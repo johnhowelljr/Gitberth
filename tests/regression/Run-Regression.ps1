@@ -32,9 +32,11 @@
   Requires Docker Desktop with WSL integration on for the distro, and rsync and python3 in the distro.
 
   Then the space the run used goes back to Windows (README.md, "Disk space"), unless -Keep: what the run left in
-  Docker goes, the report folders but the newest 5 are deleted (-KeepReports), and both virtual disks (the distro's
-  and Docker Desktop's) are trimmed. The window, summary.md and report.md say what was given back and what's left:
-  C:'s free space before the run and after the clean-up, each disk's size on disk, the reports and the caches.
+  Docker goes but the cache (each rig's images and build cache, and the framework's images, for the next run, within
+  -CacheGB; -NoCache gives that back too), the report folders but the newest 5 are deleted (-KeepReports), and both
+  virtual disks (the distro's and Docker Desktop's) are trimmed. The window, summary.md and report.md say what was given
+  back and what's left: C:'s free space before the run and after the clean-up, each disk's size on disk, the reports,
+  the caches and what the cache keeps.
   Once per PC, both disks must be compacted and made sparse, so that from then on a trim gives the space back at once
   (the one-time set-up). Docker Desktop and WSL stop for it (a minute or so; anything open in the distro closes), so a
   run never does it: while it's to do, the run says it's pending. -Clean does it, after asking, when it's safe (no run
@@ -84,6 +86,14 @@
 .PARAMETER Keep
   Leave the rigs up (and the images the run pulled), for a faster next run or to look around. Nothing is given back
   then: no report folder is deleted, no disk trimmed (the figures are still in the report).
+.PARAMETER NoCache
+  Keep nothing for the next run: at the end the rigs' engines go whole, and the images this run pulled. By default each
+  rig's own engine keeps its images and build cache (its volume, emptied of containers and volumes) and the framework's
+  images stay, so the next run pulls and builds only what changed: the cache, within -CacheGB. Images an earlier run
+  kept stay with -NoCache; -Clean removes all of it any time.
+.PARAMETER CacheGB
+  The most the rigs' kept engines may take in all, in GB as Windows counts them (60): each may take a third, and one
+  over it goes whole.
 .PARAMETER NoRerun
   Don't run failed tests again.
 .PARAMETER NoOpen
@@ -158,6 +168,8 @@ param(
     [string] $Key = '',
     [string] $Out = '',
     [switch] $Keep,
+    [switch] $NoCache,
+    [ValidateRange(1, 1000)] [int] $CacheGB = 60,
     [switch] $NoRerun,
     [switch] $NoOpen,
     [switch] $Down,
@@ -183,12 +195,13 @@ function Fail([string] $text) { Write-Host "[regression] $text" -ForegroundColor
 if ($All -and -not $Clean) { Fail '-All goes with -Clean: Run-Regression.cmd -Clean -All' }
 if ($Clean -and ($Quick -or $Groups -or $Skip -or $NoUnit -or $Templates -or $TemplateList -or $Ui -or $Shots -or
         $ShotList -or $Tooling -or $Plan -or $Lanes -or $Key -or $Out -or $Keep -or $NoRerun -or $Down -or
-        $NoPublish -or $PublishStats -or ($Target -and $Target -ne 'local'))) {
+        $NoPublish -or $PublishStats -or $NoCache -or $PSBoundParameters.ContainsKey('CacheGB') -or
+        ($Target -and $Target -ne 'local'))) {
     Fail '-Clean runs nothing: it takes only -All, -KeepReports, -Reports and -Distro'
 }
 if ($PublishStats -and ($Quick -or $Groups -or $Skip -or $NoUnit -or $Templates -or $TemplateList -or $Ui -or $Shots -or
         $ShotList -or $Tooling -or $Plan -or $Lanes -or $Key -or $Out -or $Keep -or $NoRerun -or $Down -or
-        $NoPublish -or ($Target -and $Target -ne 'local'))) {
+        $NoPublish -or $NoCache -or $PSBoundParameters.ContainsKey('CacheGB') -or ($Target -and $Target -ne 'local'))) {
     Fail '-PublishStats runs nothing: it takes only -Reports and -Distro'
 }
 
@@ -258,6 +271,8 @@ if ($Tooling) { $opts += '--tooling' }
 if ($Reports) { $opts += '--reports'; $opts += $reportsDir }
 if ($Lanes -gt 0) { $opts += '--lanes'; $opts += "$Lanes" }
 if ($Keep) { $opts += '--keep' }
+if ($NoCache) { $opts += '--no-cache' }
+if ($PSBoundParameters.ContainsKey('CacheGB')) { $opts += '--cache-gb'; $opts += "$CacheGB" }
 if (-not $Down -and -not $Plan -and -not $PublishStats) { $opts += '--keep-reports'; $opts += "$KeepReports" }
 if ($NoRerun) { $opts += '--no-rerun' }
 if ($NoPublish) { $opts += '--no-publish' }

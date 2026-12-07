@@ -84,7 +84,8 @@ public static class GitLabScopes
 public sealed record GitLabVariable(string Key, string Value, string Scope, bool Masked, bool Protected, string Type);
 
 /// <summary>A project hook, as GitLab lists it (the token is never in it).</summary>
-public sealed record GitLabHook(long Id, string? Url, bool PushEvents, bool MergeRequestsEvents);
+/// <param name="Disabled">GitLab turned it off for failing (its alert_status: disabled, or temporarily_disabled).</param>
+public sealed record GitLabHook(long Id, string? Url, bool PushEvents, bool MergeRequestsEvents, bool Disabled = false);
 
 /// <summary>A note (comment) on a merge request.</summary>
 /// <param name="System">GitLab's own note ("added 1 commit"), never a person's.</param>
@@ -348,7 +349,9 @@ public sealed class GitLabApi(IHttpClientFactory httpFactory, SettingsService se
         try
         {
             await foreach (var h in ListAsync(conn, $"projects/{project.ApiId}/hooks", doing, ct, maxPages: 3))
-                if (Long(h, "id") is long id) all.Add(new GitLabHook(id, Str(h, "url"), Bool(h, "push_events"), Bool(h, "merge_requests_events")));
+                if (Long(h, "id") is long id)
+                    all.Add(new GitLabHook(id, Str(h, "url"), Bool(h, "push_events"), Bool(h, "merge_requests_events"),
+                        Str(h, "alert_status") is "disabled" or "temporarily_disabled"));
         }
         catch (GitLabApiException ex)
         {

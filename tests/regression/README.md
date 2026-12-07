@@ -48,6 +48,8 @@ A double-click on `Run-Regression.cmd` runs everything, and its window stays ope
 | `-KeepReports N` | how many report folders stay, the newest (5): at the end of a run (not with `-Keep`) and in `-Clean` the older ones are deleted ("Disk space", below) |
 | `-Out DIR` | a copy of the report's folder in DIR (a Windows folder, say) |
 | `-Keep` | leave the rigs up, and the images the run pulled; by default the run takes them down. Nothing is given back then: no report folder deleted, no disk trimmed |
+| `-NoCache` | keep nothing for the next run: at the end the rigs' engines go whole, and the images this run pulled; by default each rig's engine keeps its images and build cache, and the framework's images stay ("Disk space", "The cache", below). Images an earlier run kept stay: `-Clean` removes those |
+| `-CacheGB N` | the most the rigs' kept engines may take in all, in GB as Windows counts them (60): each may take a third, and one over its share goes whole |
 | `-NoRerun` | don't run failed tests again |
 | `-NoOpen` | don't open report.md at the end |
 | `-NoPublish` | leave the stats page alone: a full run puts its numbers there when it ends ("The stats page", below) |
@@ -70,8 +72,9 @@ ones, such as nextcloud or jellyfin, take longer), and under 2 minutes a share f
 tests 3 seconds; a rerun of failed UI tests about 5 minutes, with their set-up. From those, a whole run takes about
 75 minutes on 3 lanes, and about 55 without the template smoke and the screenshots (an estimate: a whole run hasn't
 been timed yet). `-Plan`'s figure is longer, about 90 minutes: its minutes for the scenario groups are
-`impact.toml`'s, which came out about 1.5 times what the lanes took. Every run pulls the templates' images again
-(the rigs go at the end, and their images with them), through Docker Hub's mirror (below).
+`impact.toml`'s, which came out about 1.5 times what the lanes took. Those figures are a first run's; the next ones
+start from the cache (each rig's images and build cache, kept at the end of a run: "The cache", below), so their
+rigs start sooner and pull only what changed, through Docker Hub's mirror (below).
 
 **Lanes.** Each lane is a rig of its own: a Docker engine, Gitberth, the stand-ins, a browser and the apps it deploys.
 On that PC three lanes ran the same groups in the same time as two (within 10%) and as steady, using 3 CPU cores and
@@ -116,8 +119,9 @@ Everything a run reads and writes is in the distro's own filesystem (ext4), neve
   stay: a run deletes the older ones at its end (`-KeepReports`).
 - Docker Desktop's own disk holds the rigs while they run (their engines' volumes, `gitberth-e2e`, `-b`, `-c`, with
   the images the scenarios and the templates pull inside them), the .NET SDK image and Playwright's .NET image
-  (`mcr.microsoft.com/playwright/dotnet`, for the UI tests). At the end the run takes the rigs down (containers,
-  volumes and networks) and removes the images it pulled, unless `-Keep`; the report says what's left
+  (`mcr.microsoft.com/playwright/dotnet`, for the UI tests). At the end the run takes the rigs down (containers and
+  networks; each engine's volume stays, emptied of all but its images and build cache: the cache, below), unless
+  `-Keep`; with `-NoCache` the volumes go too, and the images the run pulled; the report says what's left
   (`raw/docker-after.txt`) and how much disk the run's folder, the tree's copy and the caches take. A report folder is
   230 to 350 MB, most of it the line-by-line HTML (`html/`, about 190 MB) and the coverage files (one with the UI
   tests, the screenshots and templates is nearer 400 MB). The tree's copy is about 40 MB, the caches about 1.3 GB
@@ -131,7 +135,7 @@ they run). Such a file grows as the disk inside fills, and by itself never shrin
 inside it, for the next run, but Windows doesn't get it back. A whole run pulls many GB (every template's images), so
 Docker Desktop's file would stay at the biggest a run ever made it.
 
-So at the end of each run (not with `-Keep`), besides what it took down in Docker:
+So at the end of each run (not with `-Keep`), besides what it took down in Docker (all of it but the cache, below):
 
 - the report folders but the newest 5 are deleted (`-KeepReports N`: N stay). Never the run's own, never the one
   `latest` points to, never an `-Out` copy, and nothing else in the reports folder: only `<yyyy-MM-dd_HHmm>` folders
@@ -141,6 +145,18 @@ So at the end of each run (not with `-Keep`), besides what it took down in Docke
 - The window, `summary.md` and report.md's run facts say what was given back and what's left: C:'s free space before
   the run and after the clean-up, each disk's size on disk (what the file takes on C:) and how much it holds, the
   report folders and the caches. `raw/space.txt` has the figures.
+
+**The cache.** What a next run would pull and build again stays: each rig's own engine keeps its images and build
+cache (its volume, `gitberth-e2e`, `-b` or `-c`, emptied of the run's containers, volumes and networks; `run.sh down
+--keep-images`), and the framework's images on Docker Desktop stay too (the .NET SDK, Playwright's, python and
+docker:29-dind). The next run's rigs start from them: their pulls only check for newer layers, each build in a rig
+checks its base images for newer ones (`--pull`, as a new engine would pull them), and Gitberth's build only redoes
+what changed. Each rig's engine may keep a third of `-CacheGB` (60 GB in all by default, as Windows counts them); one
+over its share, or one whose engine didn't answer at the end (what it keeps can't be counted), goes whole, and the
+next run on that rig starts afresh. A run stopped part-way takes its rigs down whole, the cache in them too.
+`-NoCache` keeps nothing from this run: the rigs' engines go whole, and the images this run pulled (the framework's
+images an earlier run kept stay); `-Clean` removes all of it any time. The window, `summary.md` and the report's Space
+rows say what it keeps.
 
 **The one-time set-up.** Once per PC, while a disk isn't sparse yet, it must be compacted (what's free in it now goes
 back to Windows) and made sparse (what's freed later goes back at each trim): Ubuntu's with WSL's own `wsl --manage
