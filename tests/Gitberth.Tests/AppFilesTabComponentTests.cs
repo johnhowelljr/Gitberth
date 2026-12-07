@@ -207,6 +207,36 @@ public sealed class AppFilesTabComponentTests
         Assert.Equal("ghost has no container now.", ghost.Find("#gb-files-card .gb-empty p").TextContent.Trim());
     }
 
+    [Fact]
+    public async Task The_tab_starts_one_helper_for_each_volume_it_looks_at_and_they_go_as_it_closes()
+    {
+        await using var page = new PageRig();
+        await using var helper = new FilesHelper(page);
+        helper.Mount("gb-orb");
+        var cut = await ShownAsync(page, "gb-orb");
+
+        // The read-only folder first, then the volume: into a folder and back, a file edited and saved, a download.
+        await cut.Find("#gb-files-mount").ChangeToAsync("1");
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll(".gb-files-row[data-name=logs]")), Wait);
+        await PageRig.Button(cut.Find(".gb-files-row[data-name=logs]"), "logs").PressAsync();
+        cut.WaitForAssertion(() => Assert.Equal(["app.log"], Names(cut)), Wait);
+        await cut.FindAll(".gb-crumb")[0].ClickAsync(new MouseEventArgs());
+        cut.WaitForAssertion(() => Assert.Contains("settings.json", Names(cut)), Wait);
+        await cut.Find("button[aria-label='Edit settings.json']").ClickAsync(new MouseEventArgs());
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("#gb-files-editor")), Wait);
+        await PageRig.Button(cut.Find("#gb-files-editor"), "Save").PressAsync();
+        Assert.Equal((Severity.Success, "Saved settings.json."), page.Said[^1]);
+        await cut.Find("button[aria-label='Download settings.json']").ClickAsync(new MouseEventArgs());
+
+        // One helper each, however many looks and changes: none removed while the tab is open.
+        Assert.Equal(2, helper.Made.Count);
+        Assert.Empty(helper.Removed);
+
+        // The tab closes (the page moved to another tab, or its circuit ended): both go with it.
+        await page.DisposeComponentsAsync();
+        Assert.Equal(helper.Made.Order(StringComparer.Ordinal), helper.Removed.Order(StringComparer.Ordinal));
+    }
+
     // ---- helpers ----
 
     private static List<string> Names(IRenderedComponent<AppFilesTab> cut) =>
@@ -256,6 +286,11 @@ public sealed class AppFilesTabComponentTests
 
         public List<string> Changes { get; } = [];
 
+        /// <summary>The helpers made, and removed, by name.</summary>
+        public ConcurrentQueue<string> Made { get; } = new();
+
+        public ConcurrentQueue<string> Removed { get; } = new();
+
         /// <summary>The next listing has more entries than the tab shows.</summary>
         public bool Many { get; set; }
 
@@ -269,9 +304,17 @@ public sealed class AppFilesTabComponentTests
             var path = request.RequestUri!.AbsolutePath;
             var method = request.Method.Method;
             if (method == "GET" && _mounts.Inspect(path) is { } inspect) return Json(inspect.ToJsonString());
-            if (method == "POST" && path.EndsWith("/containers/create", StringComparison.Ordinal)) return Json("""{"Id":"files-helper","Warnings":[]}""", HttpStatusCode.Created);
+            if (method == "POST" && path.EndsWith("/containers/create", StringComparison.Ordinal))
+            {
+                Made.Enqueue(Uri.UnescapeDataString(request.RequestUri.Query.Split("name=")[1].Split('&')[0]));
+                return Json("""{"Id":"files-helper","Warnings":[]}""", HttpStatusCode.Created);
+            }
             if (method == "POST" && path.Contains("/containers/", StringComparison.Ordinal) && path.EndsWith("/start", StringComparison.Ordinal)) return new HttpResponseMessage(HttpStatusCode.NoContent);
-            if (method == "DELETE" && path.Contains("/containers/", StringComparison.Ordinal)) return new HttpResponseMessage(HttpStatusCode.NoContent);
+            if (method == "DELETE" && path.Contains("/containers/", StringComparison.Ordinal))
+            {
+                Removed.Enqueue(Uri.UnescapeDataString(path.Split('/')[^1]));
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
             if (method == "POST" && path.EndsWith("/exec", StringComparison.Ordinal))
             {
                 var body = JsonNode.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult())!;
@@ -314,7 +357,13 @@ public sealed class AppFilesTabComponentTests
                         _ => (4, [], "not a file"),
                     };
                 var name = string.Join('/', args.Take(2));
-                if (script == AppFiles.WriteScript) Changes.Add($"write {name} {Encoding.UTF8.GetString(input)}");
+                if (script == AppFiles.WriteScript)
+                {
+                    // As the script does: the input ends with the call's marker ($3), which comes off; else it was cut short.
+                    var marker = Encoding.ASCII.GetBytes(args[2]);
+                    if (!input.AsSpan().EndsWith(marker)) return (9, [], "cut short");
+                    Changes.Add($"write {name} {Encoding.UTF8.GetString(input[..^marker.Length])}");
+                }
                 else if (script == AppFiles.FolderScript) Changes.Add($"folder {name}");
                 else if (script == AppFiles.RenameScript) Changes.Add($"rename {name} {args[2]}");
                 else if (script == AppFiles.DeleteScript) Changes.Add($"delete {name}");

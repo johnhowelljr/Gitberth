@@ -488,13 +488,12 @@ public sealed class AppPageMoreComponentTests
         Assert.True(PageRig.Button(cut.Find(".gb-applybar"), "Apply").HasAttribute("disabled"));
         Assert.Equal("sample-index", (await page.Rig.Catalog.OptionsAsync("sample-index")).Name);
 
-        // Typed again: worked out afresh. The database refuses the save: said, and the edit stays.
+        // Typed again: worked out afresh. The database refuses the save: said in plain words (never EF Core's), and the edit stays.
         await page.TypeAsync(() => cut.Find("#set-name"), "Index 2");
         cut.WaitForAssertion(() => Assert.Contains("Saved at once: nothing restarts.", Bar(cut)), Wait);
         await RefuseWritesAsync(page, "Settings");
         await page.PressAsync(() => PageRig.Button(cut.Find(".gb-applybar"), "Apply"));
-        Assert.Equal(Severity.Error, page.Said[^1].Severity);
-        Assert.StartsWith("An error occurred while saving the entity changes.", page.Said[^1].Text);
+        Assert.Equal((Severity.Error, "The database refused the change, so it wasn't saved. Gitberth's log says why."), page.Said[^1]);
         Assert.Equal("Index 2", cut.Find("#set-name").GetAttribute("value"));
         await AllowWritesAsync(page, "Settings");
         await page.PressAsync(() => PageRig.Button(cut.Find(".gb-applybar"), "Apply"));
@@ -515,13 +514,13 @@ public sealed class AppPageMoreComponentTests
         Assert.StartsWith("Saved, not live yet", PageRig.Text(cut.Find(".gb-banner")));
         await RefuseWritesAsync(page, "Deployments");
 
-        // Each is said (EF's words for a save the database refused), and the page stays.
+        // Each is said in plain words (never EF Core's "An error occurred while saving the entity changes"), and the page stays.
         await page.PressAsync(() => PageRig.Button(cut.Find(".gb-banner"), "Apply now"));
         Assert.Equal(Severity.Error, page.Said[^1].Severity);
         await page.PressAsync(() => PageRig.Button(cut, "Deploy"));
         await PickAsync(page, () => cut.Find("button[aria-label='More actions']"), "Deploy without the build cache");
         cut.WaitForAssertion(() => Assert.Equal(3, page.Said.Count), Wait);
-        Assert.All(page.Said, s => Assert.Equal((Severity.Error, true), (s.Severity, s.Text.StartsWith("An error occurred while saving the entity changes.", StringComparison.Ordinal))));
+        Assert.All(page.Said, s => Assert.Equal((Severity.Error, "The database refused the change, so it wasn't saved. Gitberth's log says why."), s));
         Assert.Empty(page.Nav.History);
         Assert.Empty(await DeploymentsAsync(page));
     }
@@ -549,8 +548,8 @@ public sealed class AppPageMoreComponentTests
         await RefuseWritesAsync(page, "Apps");
         await page.PressAsync(() => DialogButton(page, "Delete app"));
         await delete.WaitAsync(Wait);
-        Assert.Equal(Severity.Error, page.Said[^1].Severity);
-        Assert.Contains("disk I/O error", page.Said[^1].Text);
+        // A write that isn't a save (ExecuteUpdate) is said as a save is, never as SQLite's "SQLite Error 19: ...".
+        Assert.Equal((Severity.Error, "The database refused the change, so it wasn't saved. Gitberth's log says why."), page.Said[^1]);
         Assert.NotNull(await page.Rig.RowAsync(a => a.Id == page.Rig.OrbId));
         await AllowWritesAsync(page, "Apps");
 

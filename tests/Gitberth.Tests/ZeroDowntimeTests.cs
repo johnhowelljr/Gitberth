@@ -417,7 +417,7 @@ public sealed partial class ZeroDowntimeTests : IAsyncLifetime
         var hostPorts = _hostPorts = new HostPortMap(new NetworkService(_api, _db, _options), _db, _domains,
             new HostScanner(docker, _options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = false }, _settings,
             new ContainerEventWatcher(_api, new StatsStore(_options), NullLogger<ContainerEventWatcher>.Instance), NullLogger<HostPortMap>.Instance);
-        _pipeline = new DeployPipeline(_db, new GitClient(_options, _settings), docker, new ProjectAnalyzer(), locks, hub, _protector,
+        _pipeline = new DeployPipeline(_db, Git(), docker, new ProjectAnalyzer(), locks, hub, _protector,
             _options, http, repoVariables, _domains, watch, new Lifetime(), NullLogger<DeployPipeline>.Instance, hostPorts)
         {
             StableFor = TimeSpan.FromMilliseconds(40),

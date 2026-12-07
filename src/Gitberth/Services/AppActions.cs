@@ -33,7 +33,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     AppCatalog? catalog = null, Lazy<ContainerService>? containers = null, Lazy<PortChanger>? changer = null, Lazy<AppSettingsService>? settings = null,
     NetworkService? network = null, ContainerTitles? titles = null, HealthSettings? health = null, Previews.PreviewGate? previewGate = null,
     DownStates? downStates = null, Audit.AuditLog? audit = null, Lazy<Databases.DatabaseService>? databases = null,
-    Compose.ComposeRunner? composer = null)
+    Compose.ComposeRunner? composer = null, Workbench.AppFiles? appFiles = null)
 {
     /// <summary>Clone, build and run the branch tip.</summary>
     /// <param name="expectedSha">
@@ -423,7 +423,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
         {
             // One by one, and only while it's still queued: one the queue got to meanwhile ends as a deploy does.
             var cancelled = await db.Deployments.Where(d => d.Id == dep.Id && d.Status == DeployStatus.Queued)
-                .ExecuteUpdateAsync(s => s.SetProperty(d => d.Status, DeployStatus.Cancelled).SetProperty(d => d.Error, why).SetProperty(d => d.FinishedAt, now));
+                .ExecuteUpdateAsync(s => s.SetProperty(d => d.Status, DeployStatus.Cancelled).SetProperty(d => d.Error, why).SetProperty(d => d.FinishedAt, now)).InPlainWords();
             if (cancelled == 0 || app is null) continue;
             audit?.Record(new Audit.AuditEntry("app.deploy.cancelled", Audit.AuditText.CancelledBeforeStart(app.Name, dep, reason))
             {
@@ -515,7 +515,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
             {
                 await db.Apps.Where(a => a.Id == appId).ExecuteUpdateAsync(s => s
                     .SetProperty(a => a.PreviewMode, PreviewMode.Off)
-                    .SetProperty(a => a.DesiredState, DesiredState.Stopped));
+                    .SetProperty(a => a.DesiredState, DesiredState.Stopped)).InPlainWords();
                 try
                 {
                     foreach (var previewId in await db.Apps.AsNoTracking().Where(a => a.ParentAppId == appId).Select(a => a.Id).ToListAsync())
@@ -526,7 +526,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
                     // Its own container wasn't touched yet: it's left as it was, running and previewing as before.
                     await db.Apps.Where(a => a.Id == appId).ExecuteUpdateAsync(s => s
                         .SetProperty(a => a.PreviewMode, app.PreviewMode)
-                        .SetProperty(a => a.DesiredState, app.DesiredState));
+                        .SetProperty(a => a.DesiredState, app.DesiredState)).InPlainWords();
                     throw;
                 }
             }
@@ -536,7 +536,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
             }
         }
         var skips = Previews.PreviewService.SkipsKey(appId);
-        if (app.ParentAppId is null) await db.Settings.Where(s => s.Key == skips).ExecuteDeleteAsync();
+        if (app.ParentAppId is null) await db.Settings.Where(s => s.Key == skips).ExecuteDeleteAsync().InPlainWords();
         if (app.IsCompose)
         {
             using (await locks.AcquireAsync(appId)) await DownComposeAsync(app, removeImages, removeVolumes);
@@ -559,6 +559,9 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
             else await Disk.DiskLeftovers.ForgetAsync(dbFactory, app.Slug);
             if (removeVolumes)
             {
+                // A Files tab's helper holds the app's volumes while the tab is open: it goes first, or they'd stay "in use".
+                if (appFiles is not null)
+                    await appFiles.LetGoOfContainersAsync([app.ContainerName, app.ContainerName + DeployPipeline.PreviousSuffix]);
                 // One another app has too stays: it's that app's data as well (VolumeOwners).
                 var owners = await VolumeOwners.LoadAsync(db);
                 foreach (var name in app.Volumes.Where(v => !VolumeNames.IsBind(v.Source)).Select(v => VolumeNames.Resolve(app.Slug, v.Source)))
@@ -693,6 +696,8 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
                 return new RemoveResult(false, error, null);
         }
         var notes = new List<string>();
+        // A Files tab's helper holds the container's volumes while the tab is open: it goes first, or they'd stay "in use".
+        if (details is not null && options.Volumes && appFiles is not null) await appFiles.LetGoOfContainersAsync([name]);
         if (details is not null && options.Volumes)
             foreach (var volume in details.Mounts.Where(m => m.Type == "volume" && m.Name is { Length: > 0 }).Select(m => m.Name!).Distinct())
             {

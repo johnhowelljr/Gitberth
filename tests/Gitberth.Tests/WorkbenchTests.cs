@@ -165,12 +165,13 @@ public sealed class AppFilesTests
     [Fact]
     public void The_helper_has_only_the_one_mount_no_network_and_few_powers()
     {
-        var body = AppFiles.HelperBody("sha256:abc", new FileMount("gb-orb-data", "/var/lib/docker/volumes/gb-orb-data/_data", "/data", false), write: false, ["/data"]);
+        var body = AppFiles.HelperBody("sha256:abc", new FileMount("gb-orb-data", "/var/lib/docker/volumes/gb-orb-data/_data", "/data", false), ["/data", "/w"]);
         // Gitberth's own image's VOLUME gets a tmpfs: a helper never leaves an anonymous volume behind.
         Assert.Equal(["/data", "/tmp"], body["HostConfig"]!["Tmpfs"]!.AsObject().Select(kv => kv.Key).Order(StringComparer.Ordinal));
         Assert.True((bool)body["HostConfig"]!["AutoRemove"]!);
-        // Never filled from the helper's own /mnt, nor given its owner: nocopy.
-        Assert.Equal("gb-orb-data:/mnt:ro,nocopy", (string)body["HostConfig"]!["Binds"]![0]!);
+        // The one volume: read-only at /mnt, where listings, reads and downloads go; read-write at /w, where changes go,
+        // since the app can write it. Never filled from the helper's own folders, nor given their owner: nocopy.
+        Assert.Equal(["gb-orb-data:/mnt:ro,nocopy", "gb-orb-data:/w:rw,nocopy"], body["HostConfig"]!["Binds"]!.AsArray().Select(n => (string)n!));
         Assert.Equal("none", (string)body["HostConfig"]!["NetworkMode"]!);
         Assert.True((bool)body["NetworkDisabled"]!);
         Assert.Equal(["ALL"], body["HostConfig"]!["CapDrop"]!.AsArray().Select(n => (string)n!));
@@ -178,11 +179,25 @@ public sealed class AppFilesTests
         Assert.Equal(["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID"], body["HostConfig"]!["CapAdd"]!.AsArray().Select(n => (string)n!));
         Assert.True((bool)body["HostConfig"]!["ReadonlyRootfs"]!);
         Assert.Equal("files", (string)body["Labels"]![HostScanHelper.Label]!);
-        var write = AppFiles.HelperBody("sha256:abc", new FileMount(null, "/srv/media", "/media", false), write: true);
-        Assert.Equal("/srv/media:/mnt:rw", (string)write["HostConfig"]!["Binds"]![0]!);
-        // The paths reach the scripts as arguments, never in them, and every script checks where they lead.
+        // A folder the app has read-only: at /mnt read-only, and nowhere it could be written.
+        var readOnly = AppFiles.HelperBody("sha256:abc", new FileMount(null, "/srv/media", "/media", true));
+        Assert.Equal(["/srv/media:/mnt:ro"], readOnly["HostConfig"]!["Binds"]!.AsArray().Select(n => (string)n!));
+        Assert.Equal(["/srv/media:/mnt:ro", "/srv/media:/w:rw"], AppFiles.Binds(new FileMount(null, "/srv/media", "/media", false)));
+        // It waits to be used, and ends by itself once nothing ran in it for OwnIdle: well after Gitberth stops using it.
+        Assert.Equal(AppFiles.Life(AppFiles.OwnIdle), (string)body["Cmd"]![0]!);
+        Assert.Contains("-lt 300 ] || exit 0", AppFiles.Life(AppFiles.OwnIdle));
+        Assert.True(AppFiles.OwnIdle >= 2 * AppFiles.DefaultIdleAfter);
+        // The paths reach the scripts as arguments, never in them, and every script checks where they lead: listings, reads
+        // and downloads under the read-only /mnt, changes under /w; each marks the helper used.
+        Assert.All(new[] { AppFiles.ListScript, AppFiles.ReadScript, AppFiles.ArchiveScript }, s => Assert.StartsWith("r=/mnt; ", s));
+        Assert.All(new[] { AppFiles.WriteScript, AppFiles.FolderScript, AppFiles.RenameScript, AppFiles.DeleteScript }, s => Assert.StartsWith("r=/w; ", s));
         Assert.All(new[] { AppFiles.ListScript, AppFiles.ReadScript, AppFiles.ArchiveScript, AppFiles.WriteScript, AppFiles.FolderScript, AppFiles.RenameScript, AppFiles.DeleteScript },
-            s => Assert.Contains("realpath -m", s));
+            s =>
+            {
+                Assert.Contains("realpath -m", s);
+                Assert.Contains("touch /tmp/.gitberth-used", s);
+                Assert.DoesNotContain("/mnt/$1", s);
+            });
     }
 
     [Fact]

@@ -78,7 +78,7 @@ public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffR
         return await db.CommandRuns.Where(r => r.Status == CommandRunStatus.Running && !running.Contains(r.CommandId))
             .ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, CommandRunStatus.Failed)
                 .SetProperty(r => r.Error, "Gitberth restarted while it ran, so how it ended isn't known.")
-                .SetProperty(r => r.FinishedAt, now), ct);
+                .SetProperty(r => r.FinishedAt, now), ct).InPlainWords();
     }
 
     /// <summary>Why the input can't be saved, or null.</summary>
@@ -306,7 +306,7 @@ public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffR
     private static async Task PruneAsync(GitberthDb db, int commandId)
     {
         var old = await db.CommandRuns.Where(r => r.CommandId == commandId).OrderByDescending(r => r.Id).Skip(KeptRuns).Select(r => r.Id).ToListAsync();
-        if (old.Count > 0) await db.CommandRuns.Where(r => old.Contains(r.Id)).ExecuteDeleteAsync();
+        if (old.Count > 0) await db.CommandRuns.Where(r => old.Contains(r.Id)).ExecuteDeleteAsync().InPlainWords();
     }
 
     // A failed run (and the first that passes after failures) is told: Notifications and the app's Activity.

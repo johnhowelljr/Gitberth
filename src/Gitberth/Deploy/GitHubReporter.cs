@@ -250,12 +250,12 @@ public sealed class GitHubReporter(
                 // Gitberth's comment that it lost track of (its ID wasn't saved): that one is kept up to date, never a second.
                 if (preview.CommentId is null && target.FindComment is { } find && await find(number) is long found && await target.UpdateComment(found, number, body))
                 {
-                    await db.Previews.Where(p => p.AppId == app.Id).ExecuteUpdateAsync(s => s.SetProperty(p => p.CommentId, found), ct);
+                    await db.Previews.Where(p => p.AppId == app.Id).ExecuteUpdateAsync(s => s.SetProperty(p => p.CommentId, found), ct).InPlainWords();
                     return;
                 }
                 // None yet, or someone deleted it: a new one, remembered for next time.
                 var made = await target.CreateComment(number, body);
-                await db.Previews.Where(p => p.AppId == app.Id).ExecuteUpdateAsync(s => s.SetProperty(p => p.CommentId, made), ct);
+                await db.Previews.Where(p => p.AppId == app.Id).ExecuteUpdateAsync(s => s.SetProperty(p => p.CommentId, made), ct).InPlainWords();
             });
         }
     }

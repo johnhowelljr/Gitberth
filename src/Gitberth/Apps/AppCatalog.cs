@@ -279,7 +279,7 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var protectedSnapshot = Protect(snapshot);
-        await db.Apps.Where(a => a.Id == appId).ExecuteUpdateAsync(s => s.SetProperty(a => a.SpecProtected, protectedSnapshot).SetProperty(a => a.UpdatedAt, DateTime.UtcNow), ct);
+        await db.Apps.Where(a => a.Id == appId).ExecuteUpdateAsync(s => s.SetProperty(a => a.SpecProtected, protectedSnapshot).SetProperty(a => a.UpdatedAt, DateTime.UtcNow), ct).InPlainWords();
         Changed?.Invoke();
     }
 

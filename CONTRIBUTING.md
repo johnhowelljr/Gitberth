@@ -14,6 +14,10 @@ Questions about licensing go to business@objectstate.com.
 
 - The tests run on your own machines, not on GitHub: run them before you push. `dotnet test tests/Gitberth.Tests` runs
   the unit tests.
+- A unit test never reaches a real host. The test run sends git and .NET's HTTP clients through a trap that refuses
+  every request (`NetworkGuard`; git over ssh is refused outright), and `NetworkGuardTests`, which runs after the rest,
+  fails when a test tried, saying where it was going. A test that needs a host's answers gets a stand-in: a
+  `GitClient` with a `Runner`, an `HttpClient` on `FakeHttp`.
 - The end-to-end tests run Gitberth in a Docker engine of its own against stand-ins for GitHub and Cloudflare. Testing a
   change takes 10 minutes in all: on a Docker host that allows privileged containers, `sh tests/e2e/run.sh impact`
   runs the unit tests, then the scenario tests your change touches and a short smoke, as many as fit, and lists what

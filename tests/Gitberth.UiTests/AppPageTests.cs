@@ -229,7 +229,68 @@ public sealed class AppPageTests(GitberthBrowser gitberth)
         var bar = page.Locator(".gb-tabbar");
         await bar.WaitForAsync(Slow);
         Assert.True(await bar.EvaluateAsync<bool>("b => b.scrollWidth <= b.clientWidth + 1"), "The tab bar scrolls at 390px.");
-        Assert.True(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth <= innerWidth + 1"));
+        Assert.True(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth <= innerWidth + 1"),
+            "The page scrolls sideways at 390px:\n" + await GitberthBrowser.WiderThanTheScreenAsync(page));
+        Assert.Empty(errors);
+    }
+
+    [UiFact]
+    public async Task On_the_narrowest_phone_with_the_longest_name_on_More_the_tabs_give_way_and_the_page_stays_put()
+    {
+        var (page, errors) = await gitberth.OpenAsync("/apps/postgres/activity", width: 320, height: 640);
+        var more = page.Locator(".gb-tabbar-more > summary");
+        await Assertions.Expect(more).ToHaveTextAsync("Activity", new() { Timeout = 60_000 });
+        Assert.True(await page.Locator(".gb-tabbar").EvaluateAsync<bool>("b => b.scrollWidth <= b.clientWidth + 1"), "The tab bar scrolls at 320px.");
+        Assert.True(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth <= innerWidth + 1"),
+            "The page scrolls sideways at 320px:\n" + await GitberthBrowser.WiderThanTheScreenAsync(page));
+        Assert.Empty(errors);
+    }
+
+    [UiFact]
+    public async Task On_a_phone_the_tabs_that_dont_fit_are_in_the_More_menu_which_closes_as_a_menu_does()
+    {
+        var (page, errors) = await gitberth.OpenAsync("/apps/postgres", width: 390, height: 844);
+        var bar = page.Locator(".gb-tabbar");
+        var more = bar.Locator(".gb-tabbar-more > summary");
+        await more.WaitForAsync(Slow);
+        // The bar shows the first tabs and More: the rest are in its menu, closed.
+        Assert.Equal("More", (await more.InnerTextAsync()).Trim());
+        await Assertions.Expect(bar.Locator(".gb-tabbar-item", new() { HasTextString = "Overview" })).ToBeVisibleAsync();
+        await Assertions.Expect(bar.Locator(".gb-tabbar-item", new() { HasTextString = "Activity" })).ToBeHiddenAsync();
+        var menu = bar.Locator(".gb-tabbar-menu");
+        await Assertions.Expect(menu).ToBeHiddenAsync();
+
+        // Opened, it lists them; a tap outside closes it, and so does Escape, which gives the focus back to its button.
+        await more.ClickAsync();
+        await Assertions.Expect(menu).ToBeVisibleAsync();
+        Assert.Contains("Activity", (await menu.Locator(".gb-tabbar-menu-item").AllInnerTextsAsync()).Select(t => t.Trim()));
+        await page.Locator(".gb-hero").ClickAsync(new() { Position = new() { X = 10, Y = 10 } });
+        await Assertions.Expect(menu).ToBeHiddenAsync();
+        await more.ClickAsync();
+        await Assertions.Expect(menu).ToBeVisibleAsync();
+        await page.Keyboard.PressAsync("Escape");
+        await Assertions.Expect(menu).ToBeHiddenAsync();
+        await Assertions.Expect(more).ToBeFocusedAsync();
+
+        // One of them chosen: its page opens, the menu is gone, and More reads the tab's name, underlined as the page's.
+        await more.ClickAsync();
+        await menu.Locator(".gb-tabbar-menu-item", new() { HasTextString = "Activity" }).ClickAsync();
+        await page.WaitForURLAsync("**/apps/postgres/activity");
+        await Assertions.Expect(more).ToHaveTextAsync("Activity");
+        await Assertions.Expect(more).ToHaveClassAsync(new System.Text.RegularExpressions.Regex(@"\bon\b"));
+        await Assertions.Expect(bar.Locator(".gb-tabbar-menu")).ToBeHiddenAsync();
+        Assert.True(await bar.EvaluateAsync<bool>("b => b.scrollWidth <= b.clientWidth + 1"), "The tab bar scrolls at 390px.");
+        Assert.Empty(errors);
+    }
+
+    [UiFact]
+    public async Task On_a_wide_screen_every_tab_is_in_the_bar_and_there_is_no_More()
+    {
+        var (page, errors) = await gitberth.OpenAsync("/apps/postgres");
+        var bar = page.Locator(".gb-tabbar");
+        await bar.Locator(".gb-tabbar-item").First.WaitForAsync(Slow);
+        await Assertions.Expect(bar.Locator(".gb-tabbar-item", new() { HasTextString = "Activity" })).ToBeVisibleAsync();
+        await Assertions.Expect(bar.Locator(".gb-tabbar-more")).ToBeHiddenAsync();
         Assert.Empty(errors);
     }
 

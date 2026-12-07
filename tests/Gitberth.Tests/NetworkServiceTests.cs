@@ -766,7 +766,8 @@ public sealed class NetworkServiceTests : IDisposable
 
         // Docker joins kanban, then the row can't be saved: it leaves again, or the card would show it on media while its
         // next deploy left it off.
-        Assert.Equal("Couldn't join media: SQLite Error 5: 'database is locked'.", (await locked.JoinAsync("gb-kanban", "media", alias: "db")).Error);
+        // Said in plain words, never as SQLite's "SQLite Error 5: 'database is locked'." (the error inside the save's refusal).
+        Assert.Equal("Couldn't join media: The database was busy, so the change wasn't saved. Try again in a moment.", (await locked.JoinAsync("gb-kanban", "media", alias: "db")).Error);
         Assert.Equal(["/v1.56/networks/media/connect", "/v1.56/networks/media/disconnect"], _engine.Writes.Select(w => w.Path));
         Assert.Empty(await MediaAsync());
         using (var db = _db.CreateDbContext()) Assert.Empty(db.AppNetworks);
@@ -774,7 +775,7 @@ public sealed class NetworkServiceTests : IDisposable
         // Docker takes it off, then the row can't be removed: it joins again as it was, or its next deploy would join it again.
         Assert.True((await Service().JoinAsync("gb-kanban", "media", alias: "db")).Ok);
         _engine.Writes.Clear();
-        Assert.Equal("Couldn't leave media: SQLite Error 5: 'database is locked'.", (await locked.LeaveAsync("gb-kanban", "media")).Error);
+        Assert.Equal("Couldn't leave media: The database was busy, so the change wasn't saved. Try again in a moment.", (await locked.LeaveAsync("gb-kanban", "media")).Error);
         Assert.Equal([
             ("/v1.56/networks/media/disconnect", """{"Container":"gb-kanban","Force":false}"""),
             ("/v1.56/networks/media/connect", """{"Container":"gb-kanban","EndpointConfig":{"GwPriority":-1,"Aliases":["kanban","db"]}}"""),

@@ -98,7 +98,7 @@
                     <SvgIcon Icon="@Icons.Material.Outlined.UploadFile" />Choose a backup file…
                     <input id="gb-restore-file" type="file" accept=".gbak" class="gb-sr-only" @onchange="UploadAsync" />
                 </label>
-                <span class="gb-help">A <code>.gbak</code> file from <strong>Save backup</strong>, on this machine or another. It goes to Gitberth as it is: nothing is restored before you see what it holds.</span>
+                <span class="gb-help">A <code>.gbak</code> file from <strong>Save backup</strong>, on this host or another. It goes to Gitberth as it is: nothing is restored before you see what it holds.</span>
             </div>
             @if (uploadError is { } failed && !uploading && uploadedBytes is null)
             {

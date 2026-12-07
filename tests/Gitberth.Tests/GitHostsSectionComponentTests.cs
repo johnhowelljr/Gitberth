@@ -85,7 +85,7 @@ public sealed class GitHostsSectionComponentTests
         await cut.Find("#gh-address").TypeAsync("https://forge.example.com");
         await cut.Find("#gh-token").TypeAsync("tok-1a2b3c4d5e6f");
         await save().PressAsync();
-        Assert.StartsWith("Not saved An error occurred while saving", Banner(cut));
+        Assert.Equal("Not saved The database refused the change, so it wasn't saved. Gitberth's log says why.", Banner(cut));
         Assert.Equal("https://forge.example.com", cut.Find("#gh-address").GetAttribute("value"));
         Assert.Equal(["Forgejo at git.example.com", "Gitea at gitea.example.net"], Titles(cut));
         Assert.False(save().HasAttribute("disabled"));
@@ -205,8 +205,7 @@ public sealed class GitHostsSectionComponentTests
         // The database can't keep what Test found: said, and Test can be pressed again.
         await RefuseWritesAsync(page, "Settings");
         await PageRig.Button(Row(cut, "Forgejo at git.example.com"), "Test").PressAsync();
-        Assert.Equal(Severity.Error, page.Said[^1].Severity);
-        Assert.StartsWith("An error occurred while saving", page.Said[^1].Text);
+        Assert.Equal((Severity.Error, "The database refused the change, so it wasn't saved. Gitberth's log says why."), page.Said[^1]);
         Assert.False(PageRig.Button(Row(cut, "Forgejo at git.example.com"), "Test").HasAttribute("disabled"));
     }
 
@@ -299,8 +298,7 @@ public sealed class GitHostsSectionComponentTests
         var kept = cut.Find("#gh-public-key").TextContent;
         await RefuseWritesAsync(page, "Settings");
         await AnswerAsync(page, PageRig.Button(panel(), "Make a new key"), "Make a new SSH key?", "Make a new key");
-        Assert.Equal(Severity.Error, page.Said[^1].Severity);
-        Assert.StartsWith("An error occurred while saving", page.Said[^1].Text);
+        Assert.Equal((Severity.Error, "The database refused the change, so it wasn't saved. Gitberth's log says why."), page.Said[^1]);
         Assert.Equal(kept, cut.Find("#gh-public-key").TextContent);
         Assert.False(PageRig.Button(panel(), "Make a new key").HasAttribute("disabled"));
     }

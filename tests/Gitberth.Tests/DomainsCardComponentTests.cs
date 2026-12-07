@@ -230,8 +230,7 @@ public sealed class DomainsCardComponentTests
         // Removing a domain the database won't let go of: said, and it stays.
         await RefuseWritesAsync(page, "Domains");
         await AnswerAsync(page, cut.Find("button[aria-label='Remove example.com']"), "Remove example.com?", "Remove");
-        Assert.Equal(Severity.Error, page.Said[^1].Severity);
-        Assert.StartsWith("An error occurred while saving", page.Said[^1].Text);
+        Assert.Equal((Severity.Error, "The database refused the change, so it wasn't saved. Gitberth's log says why."), page.Said[^1]);
         Assert.Equal(["example.com"], Hosts(cut));
 
         // The app went meanwhile: its down page can't be switched.

@@ -783,8 +783,14 @@ def space_rows(s, when="before the run"):
         back.append(f"images removed: {s['images.removed']}")
     if s.get("setup") and not s["setup"].startswith("not needed"):
         back.append(f"one-time set-up: {s['setup']}")
+    renew = s.get("renew") or ""
+    if renew and not renew.startswith("pending"):
+        back.append(f"a new disk for Docker Desktop: {renew}")
     if back:
         rows.append(("Space given back", "; ".join(back)))
+    # Not given back yet: what -Clean would give back with a new disk for Docker Desktop.
+    if renew.startswith("pending"):
+        rows.append(("Space -Clean can give back", f"a new disk for Docker Desktop: {renew}"))
     return rows
 
 
@@ -813,6 +819,8 @@ def space_line(s, when="before the run"):
     setup = s.get("setup") or ""
     if setup and not setup.startswith("not needed"):
         bits.append(f"one-time set-up {setup}")
+    if s.get("renew"):
+        bits.append(f"a new disk for Docker Desktop {s['renew']}")
     return f"- Space: {'; '.join(bits)} {SPACE_MARK}" if bits else ""
 
 

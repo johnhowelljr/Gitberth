@@ -34,7 +34,7 @@ public sealed partial class ZeroDowntimeTests
         }
         var docker = new DockerCli(_options) { Runner = _docker.RunAsync };
         var store = new SharedStore(_db, _protector);
-        var pipeline = new DeployPipeline(_db, new GitClient(_options, _settings), docker, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector, _options,
+        var pipeline = new DeployPipeline(_db, Git(), docker, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector, _options,
             new Factory(_cloudflare), new RepoVariables(new GitHubApi(new Factory(_cloudflare)), _settings), _domains, new WatchState(), new Lifetime(),
             NullLogger<DeployPipeline>.Instance, sharedVariables: store)
         {

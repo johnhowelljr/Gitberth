@@ -125,7 +125,7 @@ public sealed class DeployHooks(IDbContextFactory<GitberthDb> dbFactory, SecretP
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var hook = await db.DeployHooks.AsNoTracking().FirstOrDefaultAsync(h => h.Id == hookId && h.AppId == appId, ct);
-        var deleted = await db.DeployHooks.Where(h => h.Id == hookId && h.AppId == appId).ExecuteDeleteAsync(ct) > 0;
+        var deleted = await db.DeployHooks.Where(h => h.Id == hookId && h.AppId == appId).ExecuteDeleteAsync(ct).InPlainWords() > 0;
         if (deleted && hook is not null && audit is not null)
         {
             var app = await db.Apps.AsNoTracking().FirstOrDefaultAsync(a => a.Id == appId, ct);
@@ -151,7 +151,7 @@ public sealed class DeployHooks(IDbContextFactory<GitberthDb> dbFactory, SecretP
     public async Task UsedAsync(int hookId, DateTime at, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        await db.DeployHooks.Where(h => h.Id == hookId).ExecuteUpdateAsync(s => s.SetProperty(h => h.LastUsedAt, at), ct);
+        await db.DeployHooks.Where(h => h.Id == hookId).ExecuteUpdateAsync(s => s.SetProperty(h => h.LastUsedAt, at), ct).InPlainWords();
     }
 
     private static HookView View(DeployHook hook, string token) =>

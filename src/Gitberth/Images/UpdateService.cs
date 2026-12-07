@@ -519,7 +519,7 @@ public sealed partial class UpdateService : IHookUpdates
                 continue;
             }
             await using (var db = await _dbFactory.CreateDbContextAsync(ct))
-                await db.Apps.Where(a => a.Id == row.Id).ExecuteUpdateAsync(s => s.SetProperty(a => a.UpdatePolicy, UpdatePolicy.Notify), ct);
+                await db.Apps.Where(a => a.Id == row.Id).ExecuteUpdateAsync(s => s.SetProperty(a => a.UpdatePolicy, UpdatePolicy.Notify), ct).InPlainWords();
             _audit?.Record(new Audit.AuditEntry("app.updates.changed", $"Set {row.Name} back to Tell me: its automatic update failed.")
             {
                 AppId = row.Id, AppName = row.Name, Container = key, Changes = [new("Updates", "Automatically", "Tell me")],

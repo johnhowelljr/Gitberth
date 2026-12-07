@@ -56,6 +56,52 @@ public sealed class SharedBitsComponentTests
     }
 
     [Fact]
+    public async Task A_tab_bars_More_menu_holds_the_tabs_marked_More_and_reads_the_active_ones_name()
+    {
+        await using var page = new PageRig();
+        TabItem[] tabs =
+        [
+            new("overview", "Overview", null, "/apps/x"),
+            new("settings", "Settings", null, "/apps/x/settings", Badge: 2),
+            new("terminal", "Terminal", null, "/apps/x/terminal", Short: "Shell", More: true),
+            new("files", "Files", null, "/apps/x/files", Dot: true, More: true),
+        ];
+        static string[] Links(IEnumerable<IElement> links) => links.Select(a => a.GetAttribute("href") ?? "").ToArray();
+
+        // The bar keeps every tab (a phone hides the More ones); the menu holds only those, with classes of their own, so
+        // what reads the bar's tabs (the e2e tests' tab names) reads the tabs alone.
+        var bar = page.Show<TabBar>(p => p.Add(x => x.Tabs, tabs).Add(x => x.Active, "overview"));
+        Assert.Equal(["/apps/x", "/apps/x/settings", "/apps/x/terminal", "/apps/x/files"], Links(bar.FindAll(".gb-tabbar-item")));
+        Assert.Equal(["/apps/x/terminal", "/apps/x/files"], Links(bar.FindAll(".gb-tabbar-item--more")));
+        Assert.Equal(["/apps/x/terminal", "/apps/x/files"], Links(bar.FindAll(".gb-tabbar-menu-item")));
+        var button = bar.Find(".gb-tabbar-more > summary");
+        Assert.Equal("More", PageRig.Text(button));
+        Assert.DoesNotContain("on", button.ClassList);
+        // A tab in the menu with unsaved changes: a dot on its button too.
+        Assert.Single(button.QuerySelectorAll(".gb-tab-badge--dot"));
+        Assert.Equal("2", PageRig.Text(bar.Find(".gb-tabbar-item[href='/apps/x/settings'] .gb-tab-badge")));
+
+        // The active tab is in the menu: the button reads its phone name, underlined as a tab, and its link is the page's.
+        bar = page.Show<TabBar>(p => p.Add(x => x.Tabs, tabs).Add(x => x.Active, "terminal"));
+        button = bar.Find(".gb-tabbar-more > summary");
+        Assert.Equal("Shell", PageRig.Text(button));
+        Assert.Contains("on", button.ClassList);
+        Assert.Equal(["/apps/x/terminal"], Links(bar.FindAll(".gb-tabbar-menu-item[aria-current='page']")));
+        Assert.Contains("on", bar.Find(".gb-tabbar-menu-item[href='/apps/x/terminal']").ClassList);
+        Assert.Single(button.QuerySelectorAll(".gb-tab-badge--dot"));
+
+        // Only the active one of them has changes (Files): no dot on the button, which reads its name (the page shows them).
+        bar = page.Show<TabBar>(p => p.Add(x => x.Tabs, tabs).Add(x => x.Active, "files"));
+        Assert.Empty(bar.FindAll(".gb-tabbar-more > summary .gb-tab-badge"));
+        Assert.Equal("Files", PageRig.Text(bar.Find(".gb-tabbar-more > summary")));
+        Assert.Single(bar.FindAll(".gb-tabbar-menu-item[href='/apps/x/files'] .gb-tab-badge--dot"));
+
+        // No tab marked More: no menu.
+        bar = page.Show<TabBar>(p => p.Add(x => x.Tabs, tabs.Take(2).ToArray()).Add(x => x.Active, "overview"));
+        Assert.Empty(bar.FindAll(".gb-tabbar-more"));
+    }
+
+    [Fact]
     public async Task A_changes_failed_step_is_crossed_and_the_ones_after_it_keep_their_planned_words()
     {
         await using var page = new PageRig();
@@ -406,8 +452,7 @@ public sealed class SharedBitsComponentTests
         await SelectAsync(page, page.Layer.Find(".mud-dialog"), "Restart", "Never");
         await DialogButton(page, "Save").PressAsync();
         await edit.WaitAsync(Wait);
-        Assert.Equal(Severity.Error, page.Said[^1].Severity);
-        Assert.StartsWith("An error occurred while saving", page.Said[^1].Text);
+        Assert.Equal((Severity.Error, "The database refused the change, so it wasn't saved. Gitberth's log says why."), page.Said[^1]);
         Assert.Equal("Restarts every 6 hours", PageRig.Text(cut.Find("button")));
 
         // Cleared.

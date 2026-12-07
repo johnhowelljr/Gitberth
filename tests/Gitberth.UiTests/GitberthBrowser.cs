@@ -53,10 +53,11 @@ public sealed class GitberthBrowser : IAsyncLifetime
         await page.FillAsync("#password", password);
         await page.ClickAsync("button[type=submit]");
         // Signed in, it goes to the dashboard: as slow as any first page on a busy host. If it doesn't, every test fails
-        // with this, so it says where the page got to.
+        // with this, so it says where the page got to. Its address is enough: the page streams in what it reads, and its
+        // load event can come late on a busy host (with every sample starting), when the dashboard is long there.
         try
         {
-            await page.WaitForURLAsync(url + "/", new() { Timeout = 60_000 });
+            await page.WaitForURLAsync(url + "/", new() { Timeout = 60_000, WaitUntil = WaitUntilState.Commit });
         }
         catch (TimeoutException e)
         {
@@ -91,6 +92,35 @@ public sealed class GitberthBrowser : IAsyncLifetime
         await page.GotoAsync(UiTarget.Url + path);
         return (page, errors);
     }
+
+    /// <summary>
+    /// What makes a page scroll sideways: the outermost elements that end past the screen's right edge (each with its
+    /// classes, its right edge and the start of its words), leaving out what's inside a box that scrolls or clips on its
+    /// own, and what's fixed to the screen (a drawer, a toast). Empty when nothing sticks out.
+    /// </summary>
+    public static Task<string> WiderThanTheScreenAsync(IPage page) => page.EvaluateAsync<string>("""
+        () => {
+          const w = document.documentElement.clientWidth;
+          const clips = e => {
+            if (getComputedStyle(e).position === 'fixed') return true;
+            for (let a = e.parentElement; a && a !== document.body; a = a.parentElement) {
+              const s = getComputedStyle(a);
+              if (s.overflowX !== 'visible' || s.position === 'fixed') return true;
+            }
+            return false;
+          };
+          const out = [];
+          for (const e of document.body.querySelectorAll('*')) {
+            const r = e.getBoundingClientRect();
+            if (r.width === 0 || r.right <= w + 1 || clips(e)) continue;
+            const p = e.parentElement?.getBoundingClientRect();
+            if (p && p.right > w + 1 && e.parentElement !== document.body) continue;
+            const words = (e.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 50);
+            out.push(`<${e.tagName.toLowerCase()} class="${e.getAttribute('class') ?? ''}"> to ${Math.round(r.right)}px: "${words}"`);
+          }
+          return out.join('\n');
+        }
+        """);
 
     public async Task DisposeAsync()
     {

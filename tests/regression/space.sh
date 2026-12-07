@@ -1,7 +1,7 @@
 #!/bin/sh
 # The disk space the regression runs use: measured, and given back (tests/regression/README.md, "Disk space").
 # regression.sh calls it at the end of a run (prune, sizes), the launcher for -Clean (clean) and before its one-time
-# set-up (check). By hand, in the distro:
+# set-up and before it makes Docker Desktop's disk anew (check). By hand, in the distro:
 #   sh tests/regression/space.sh sizes [--record FILE]
 #       the report folders' number and size, the caches', the tree copy's, the distro's used space and Docker's own
 #   sh tests/regression/space.sh prune [--keep-reports N] [--run DIR] [--record FILE] [--dry-run]
@@ -13,7 +13,9 @@
 #   sh tests/regression/space.sh check
 #       for the launcher's one-time set-up, which stops Docker Desktop: docker=ok|unreachable, run=free|held (a
 #       regression run, or a run.sh holding a rig), framework=<the framework's running containers>, others=<every
-#       other container, running or not>, volumes=<every volume that isn't the framework's>, a key=value a line
+#       other container, running or not>, volumes=<every volume that isn't the framework's>, held=<what Docker holds
+#       at all, the framework's included: empty when nothing (for making Docker Desktop's disk anew)>, a key=value a
+#       line
 # Options: --reports DIR (default ~/gitberth-reports, or GBR_REPORTS), --state DIR (~/gitberth-regression, or
 # GBR_STATE), --record FILE (the figures appended to FILE as key=value lines: a run's raw/space.txt), --dry-run (say
 # what would go; nothing changes, nothing is recorded).
@@ -36,7 +38,7 @@
 # The figures (key=value, a later line wins; build_report.py makes the report's Space rows of them): prune writes
 # reports.keep, reports.pruned, reports.pruned_kb and reports.pruned_names; sizes reports.dir, reports.count,
 # reports.kb, cache.kb, tree.kb, distro.used_kb and docker.df; clean images.removed and images.kept. The launcher adds
-# free_before.<drive>, free_after.<drive>, disk.<distro|docker>.*, trim.<distro|docker>, setup and given_back.
+# free_before.<drive>, free_after.<drive>, disk.<distro|docker>.*, trim.<distro|docker>, setup, renew and given_back.
 # Exit 0 when it's done, 1 when something couldn't go (it says what, and "left: PATH" for files of root's it couldn't
 # delete), 2 when it refused (a run holds the lock, or an option is wrong).
 set -eu
@@ -465,11 +467,36 @@ EOF
   done <<EOF
 $vols
 EOF
+  # For making Docker Desktop's disk anew (the launcher's -Clean, after asking): what Docker holds at all, the
+  # framework's included. Empty only when it holds nothing: no container, image, volume, network of its own or build
+  # cache, and no swarm (its state lives in the disk too); a count or a state that can't be read counts as held.
+  held=""
+  for what in "container(s)|docker ps -aq" "image(s)|docker images -aq" "volume(s)|docker volume ls -q" \
+    "network(s) of its own|docker network ls -q --filter type=custom"; do
+    label=${what%%|*}
+    # The command's words split on purpose.
+    # shellcheck disable=SC2086
+    if out=$(${what#*|} 2>/dev/null); then
+      n=$(printf '%s\n' "$out" | sed '/^$/d' | wc -l | tr -d ' ')
+    else
+      n="?"
+    fi
+    [ "$n" = 0 ] || held="$held${held:+, }$n $label"
+  done
+  if out=$(docker system df --format '{{.Type}}|{{.TotalCount}}' 2>/dev/null); then
+    n=$(printf '%s\n' "$out" | sed -n 's/^Build Cache|//p')
+  else
+    n="?"
+  fi
+  [ "${n:-0}" = 0 ] || held="$held${held:+, }build cache ($n)"
+  swarm=$(docker info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null || echo "?")
+  [ "$swarm" = inactive ] || held="$held${held:+, }a swarm (${swarm:-?})"
   echo "docker=ok"
   echo "run=$run"
   echo "framework=$framework"
   echo "others=$others"
   echo "volumes=$volumes"
+  echo "held=$held"
 }
 
 # ---- main

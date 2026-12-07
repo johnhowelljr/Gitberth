@@ -392,7 +392,7 @@ public sealed partial class NetworkService(DockerApi api, IDbContextFactory<Gitb
                 // Docker has it on the network, but Gitberth couldn't write that down: the card would show it there while its
                 // next deploy (or recreate) left it off. It leaves again, so the two agree.
                 if (target.Inspect is not null) await UndoAsync(() => DisconnectAsync(target.Name, name, CancellationToken.None));
-                return new NetworkChange($"Couldn't join {name}: {ex.GetBaseException().Message}");
+                return new NetworkChange($"Couldn't join {name}: {SaveProblem.Say(ex)}");
             }
             var done = $"{target.Title} joined {name}. Containers there reach it as {string.Join(" or ", plan.Names)}.";
             return new NetworkChange(null, lowPriority ? done : done + " Docker before 28 may move its published ports for a moment.", plan.Taken);
@@ -467,7 +467,7 @@ public sealed partial class NetworkService(DockerApi api, IDbContextFactory<Gitb
                 // Docker took it off, but Gitberth still keeps it there: its next deploy (or recreate) would join it again. It
                 // joins again now, as it was, so the two agree.
                 if (target.Networks.Contains(network)) await UndoAsync(() => RejoinAsItWasAsync(target, network));
-                return new NetworkChange($"Couldn't leave {network}: {ex.GetBaseException().Message}");
+                return new NetworkChange($"Couldn't leave {network}: {SaveProblem.Say(ex)}");
             }
             return new NetworkChange(null, $"{target.Title} left {network}.");
         }
@@ -523,8 +523,8 @@ public sealed partial class NetworkService(DockerApi api, IDbContextFactory<Gitb
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         if (await UnsettledChangeOfAsync(db, container, ct)) return false;
-        await db.KeptNetworks.Where(k => k.ContainerName == container).ExecuteDeleteAsync(ct);
-        await db.ContainerPortNotes.Where(n => n.ContainerName == container).ExecuteDeleteAsync(ct);
+        await db.KeptNetworks.Where(k => k.ContainerName == container).ExecuteDeleteAsync(ct).InPlainWords();
+        await db.ContainerPortNotes.Where(n => n.ContainerName == container).ExecuteDeleteAsync(ct).InPlainWords();
         return true;
     }
 
@@ -617,7 +617,7 @@ public sealed partial class NetworkService(DockerApi api, IDbContextFactory<Gitb
                 {
                     // As for a leave: it gets its address back, so the card and its next recreate agree.
                     if (attached) await UndoAsync(() => RejoinAsItWasAsync(t, LanNetwork));
-                    return new NetworkChange($"Couldn't take {t.Title}'s own address away: {ex.GetBaseException().Message}");
+                    return new NetworkChange($"Couldn't take {t.Title}'s own address away: {SaveProblem.Say(ex)}");
                 }
                 return new NetworkChange(null, current is null ? $"{t.Title} has no own address." : $"{t.Title} no longer has its own address {current}.");
             }
@@ -643,7 +643,7 @@ public sealed partial class NetworkService(DockerApi api, IDbContextFactory<Gitb
             {
                 if (t.Inspect is not null) await UndoAsync(() => DisconnectAsync(t.Name, LanNetwork, CancellationToken.None));
                 if (attached) await UndoAsync(() => RejoinAsItWasAsync(t, LanNetwork));
-                return new NetworkChange($"Couldn't give {t.Title} {address}: {ex.GetBaseException().Message}");
+                return new NetworkChange($"Couldn't give {t.Title} {address}: {SaveProblem.Say(ex)}");
             }
             var done = t.Inspect is null ? $"{t.Title} gets its own address {address} with its next deploy." : $"{t.Title} has its own address {address} now.";
             return new NetworkChange(null, lowPriority ? done : done + " Docker before 28 may move its published ports for a moment.");
@@ -898,8 +898,8 @@ public sealed partial class NetworkService(DockerApi api, IDbContextFactory<Gitb
     private async Task ForgetAsync(Target t, string network, CancellationToken ct)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        if (t.App is { } app) await db.AppNetworks.Where(n => n.AppId == app.Id && n.Network == network).ExecuteDeleteAsync(ct);
-        else await db.KeptNetworks.Where(k => k.ContainerName == t.Name && k.Network == network).ExecuteDeleteAsync(ct);
+        if (t.App is { } app) await db.AppNetworks.Where(n => n.AppId == app.Id && n.Network == network).ExecuteDeleteAsync(ct).InPlainWords();
+        else await db.KeptNetworks.Where(k => k.ContainerName == t.Name && k.Network == network).ExecuteDeleteAsync(ct).InPlainWords();
     }
 
     /// <summary>

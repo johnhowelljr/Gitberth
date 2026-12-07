@@ -220,14 +220,17 @@ public sealed class NetworkFailuresTests : IDisposable
         // The database won't forget it: it gets its address back.
         var kept = Table<KeptNetwork>();
         Sql($"CREATE TRIGGER keep_lan BEFORE DELETE ON \"{kept}\" BEGIN SELECT RAISE(ABORT, 'database is locked'); END");
-        Assert.StartsWith("Couldn't take sample-index's own address away: ", (await networks.SetLanAddressAsync("sample-index", null)).Error);
+        // In plain words, never SQLite's own ("SQLite Error 19: ..."): a refusal of a kind of its own (a trigger's) is the general one.
+        Assert.Equal("Couldn't take sample-index's own address away: The database refused the change, so it wasn't saved. Gitberth's log says why.",
+            (await networks.SetLanAddressAsync("sample-index", null)).Error);
         Assert.Equal("10.1.1.230", Address());
         Sql("DROP TRIGGER keep_lan");
 
         // Nor write the new one down: the new one goes and the old one comes back.
         Sql($"CREATE TRIGGER keep_lan BEFORE UPDATE ON \"{kept}\" BEGIN SELECT RAISE(ABORT, 'database is locked'); END");
         Sql($"CREATE TRIGGER keep_lan_new BEFORE INSERT ON \"{kept}\" BEGIN SELECT RAISE(ABORT, 'database is locked'); END");
-        Assert.StartsWith("Couldn't give sample-index 10.1.1.233: ", (await networks.SetLanAddressAsync("sample-index", "10.1.1.233")).Error);
+        Assert.Equal("Couldn't give sample-index 10.1.1.233: The database refused the change, so it wasn't saved. Gitberth's log says why.",
+            (await networks.SetLanAddressAsync("sample-index", "10.1.1.233")).Error);
         Assert.Equal("10.1.1.230", Address());
         Sql("DROP TRIGGER keep_lan");
         Sql("DROP TRIGGER keep_lan_new");

@@ -282,6 +282,8 @@ builder.Services.AddHostedService<Gitberth.Deploy.CommandScheduler>();
 builder.Services.AddSingleton<Gitberth.Workbench.WorkbenchTickets>(_ => new Gitberth.Workbench.WorkbenchTickets());
 builder.Services.AddSingleton<Gitberth.Workbench.TerminalSessions>();
 builder.Services.AddSingleton<Gitberth.Workbench.AppFiles>();
+// The files helpers a Gitberth that stopped left behind go at the start, and this run's at its stop.
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Gitberth.Workbench.AppFiles>());
 builder.Services.AddSingleton<Gitberth.Workbench.ConfigFiles>();
 // ---- end of builder B's registrations.
 // ---- [builder B, logs that last] Every container's output kept by app (/data/logs.db), an app's Logs tab › History,

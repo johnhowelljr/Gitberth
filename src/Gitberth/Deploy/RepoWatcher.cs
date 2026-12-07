@@ -121,7 +121,7 @@ public sealed class RepoWatcher(
                     && (d.Status == DeployStatus.Queued || d.Status == DeployStatus.Cloning || d.Status == DeployStatus.Building
                         || d.Status == DeployStatus.Starting || d.Status == DeployStatus.Succeeded)
                     && !db.Deployments.Any(e => e.AppId == a.Id && e.Trigger == DeployTrigger.Promote && e.Id > d.Id)))
-            .ExecuteUpdateAsync(s => s.SetProperty(a => a.PromotedOverCommit, (string?)null), ct) > 0;
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.PromotedOverCommit, (string?)null), ct).InPlainWords() > 0;
 
     /// <summary>Deploy when the branch tip is neither what's running nor the commit that was last tried.</summary>
     public static bool ShouldDeploy(AppDefinition app, string remoteSha, bool deployInProgress) =>
@@ -272,7 +272,7 @@ public sealed class RepoWatcher(
             await using var db = await dbFactory.CreateDbContextAsync(ct);
             // The branch moved on: production follows it again, unless a newer promote was saved meanwhile.
             if (!StaysPromoted(app, sha))
-                await db.Apps.Where(a => a.Id == app.Id && a.PromotedOverCommit == promoted).ExecuteUpdateAsync(s => s.SetProperty(a => a.PromotedOverCommit, (string?)null), ct);
+                await db.Apps.Where(a => a.Id == app.Id && a.PromotedOverCommit == promoted).ExecuteUpdateAsync(s => s.SetProperty(a => a.PromotedOverCommit, (string?)null), ct).InPlainWords();
             else if (await ForgetUnheldPromotionAsync(db, app.Id, ct))
                 logger.LogInformation("The promote of {App} never ran or failed, so it follows {Branch} again", app.Name, app.Branch);
             else

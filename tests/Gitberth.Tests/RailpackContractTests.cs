@@ -321,5 +321,8 @@ public class RailpackContractTests
         Assert.Contains("10 minutes", RailpackText.BuildKitHelper);
         Assert.Equal(Moment, HostScanHelper.What(Helper(RailpackRelease.HelperKind)));
         Assert.Equal(Moment, HostScanHelper.What(Helper("ports")));
+        // A Files tab's stays while the tab is open, and its idle time is the pool's own.
+        Assert.Equal(HostScanHelper.FilesHelper, HostScanHelper.What(Helper(Gitberth.Workbench.AppFiles.HelperKind)));
+        Assert.Contains($"{Gitberth.Workbench.AppFiles.DefaultIdleAfter.TotalMinutes:0} minutes", HostScanHelper.FilesHelper);
     }
 }

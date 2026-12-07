@@ -214,6 +214,43 @@
         }
     });
 
+    // A tab bar's More menu (Shared/TabBar.razor, a phone's: a <details>) closes as a menu does: on a click or tap
+    // anywhere outside it, and on Escape, which gives the focus back to its button. Blazor never renders its open
+    // attribute, so closing it here is safe; a click on one of its links navigates, and the page draws a new menu.
+    document.addEventListener('click', e => {
+        for (const more of document.querySelectorAll('details.gb-tabbar-more[open]'))
+            if (!(e.target instanceof Node) || !more.contains(e.target)) more.open = false;
+    });
+    document.addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        for (const more of document.querySelectorAll('details.gb-tabbar-more[open]')) {
+            // The focus goes back to its button only from inside it: someone in another field (the top search) keeps it.
+            const inside = more.contains(document.activeElement);
+            more.open = false;
+            if (inside) more.querySelector('summary')?.focus();
+        }
+    });
+
+    // ---------- The focus after a navigation (Routes.razor's FocusPageTitle) ----------
+    // Once a page another one led to is drawn, the focus goes to its title, so a screen reader starts there (as Blazor's
+    // own FocusOnNavigate does), but only while the focus is still where the navigation left it: on the page itself, or
+    // on the link or button that led there. On a slow host the page comes seconds after its address, when someone may be
+    // typing in the top bar's search or another field already: the focus stays theirs. Every navigation goes through the
+    // history (a link Blazor follows, a page's own NavigateTo, Back and Forward), so that's where the focus is noted.
+    let leftAt = null;
+    const navigating = () => { leftAt = document.activeElement; };
+    for (const name of ['pushState', 'replaceState']) {
+        const original = history[name];
+        history[name] = function (...args) {
+            // A replaceState that keeps the address isn't a navigation: Blazor stamps the page's history entry that way as
+            // it starts, by when someone may be in the top bar's search already (Ctrl K works before then), and that field
+            // must never count as where a navigation left the focus.
+            if (name === 'pushState' || (args[2] != null && new URL(String(args[2]), location.href).pathname !== location.pathname)) navigating();
+            return original.apply(this, args);
+        };
+    }
+    window.addEventListener('popstate', navigating);
+
     // ---------- Charts (Shared/TimeChart.razor) ----------
     // Blazor renders each chart's frame (title, keys, ticks, gridlines) and hands its points to set() once, then
     // only the new ones to push(). A point is [time (ms), time label, values[], formatted values[]], one value per
@@ -461,15 +498,20 @@
         if (plot && !plot.contains(e.relatedTarget) && !plot.matches(':focus-visible')) hidePoint(plot);
     });
 
-    // Keyboard: focus a chart, then use the arrow keys, Home and End to step through the samples.
+    // Keyboard: focus a chart, then use the arrow keys, Home and End to step through the samples. It reads out the newest,
+    // or the one it already shows: Blazor moving a chart (a Health row that changed place) takes its focus away for a
+    // moment and gives it back at once, and the reading stays.
     document.addEventListener('focusin', e => {
         const plot = e.target;
         if (plot.classList?.contains('gb-chart-plot') && plot.matches(':focus-visible'))
-            showPoint(plot, (plot.gbChart?.points.length ?? 0) - 1);
+            showPoint(plot, hoveredIndex(plot));
     });
 
+    // Leaving a chart puts its reading away, unless the focus is back on it by the end of the turn (moved by Blazor).
     document.addEventListener('focusout', e => {
-        if (e.target.classList?.contains('gb-chart-plot')) hidePoint(e.target);
+        const plot = e.target;
+        if (plot.classList?.contains('gb-chart-plot'))
+            queueMicrotask(() => { if (document.activeElement !== plot || !document.hasFocus()) hidePoint(plot); });
     });
 
     document.addEventListener('keydown', e => {
@@ -495,6 +537,19 @@
         if (!target) return false;
         target.focus();
         if (target === el && typeof target.select === 'function' && target.value) target.select();
+        return true;
+    };
+
+    // The page's title (the selector's first match) takes the focus after a navigation, unless the focus has moved on
+    // since (see navigating, above); true when it took it. A page still loading may have no title yet: nothing moves.
+    window.gitberth.focusTitle = selector => {
+        const title = document.querySelector(selector);
+        if (!title) return false;
+        // Focusable from a script, as Blazor's router makes it, whether or not it takes the focus now.
+        if (!title.hasAttribute('tabindex')) title.tabIndex = -1;
+        const now = document.activeElement;
+        if (now && now !== document.body && now !== leftAt) return false;
+        title.focus({ preventScroll: true });
         return true;
     };
 })();

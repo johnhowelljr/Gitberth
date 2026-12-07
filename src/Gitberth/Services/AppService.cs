@@ -738,7 +738,7 @@ public sealed partial class AppService(
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         await db.Apps.Where(a => a.Id == appId && a.CurrentImage != null).ExecuteUpdateAsync(s => s
             .SetProperty(a => a.ConfigChangePending, true)
-            .SetProperty(a => a.UpdatedAt, DateTime.UtcNow), ct);
+            .SetProperty(a => a.UpdatedAt, DateTime.UtcNow), ct).InPlainWords();
     }
 
     private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;

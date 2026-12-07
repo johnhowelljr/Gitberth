@@ -52,7 +52,7 @@ A double-click on `Run-Regression.cmd` runs everything, and its window stays ope
 | `-NoOpen` | don't open report.md at the end |
 | `-NoPublish` | leave the stats page alone: a full run puts its numbers there when it ends ("The stats page", below) |
 | `-PublishStats STAMP` | no run: that finished full run onto the stats page again, by its folder's name or its path |
-| `-Clean` | no run: everything of the framework's in Docker Desktop removed, the report folders but the newest `-KeepReports` deleted, the space given back to Windows, with the one-time set-up the first time, after asking ("Disk space", below); it refuses while a run goes |
+| `-Clean` | no run: everything of the framework's in Docker Desktop removed, the report folders but the newest `-KeepReports` deleted, the space given back to Windows, with the one-time set-up the first time and a new disk for Docker Desktop when its filesystem's records take 4 GB or more, each after asking ("Disk space", below); it refuses while a run goes |
 | `-All` | with `-Clean`: the caches and the tree's copy go too, and every report folder but the newest |
 | `-Distro NAME` | another WSL distro than Ubuntu |
 
@@ -163,13 +163,33 @@ sparse, the disk is made whole again (not sparse) and Docker Desktop started onc
 launcher window refuses to start. No administrator rights: the files are the user's own, and Docker Desktop's CLI
 stops and starts it as the user.
 
+**A new disk for Docker Desktop.** A trim gives back what's free in a disk, but not what its filesystem keeps for its
+own records, and a whole run leaves a lot of those on Docker Desktop's disk: its 1 TB ext4 has 16 GB of inode tables,
+the rigs unpack millions of files that are written in them all over the disk, and no trim frees an inode table (nor
+can a compaction; Windows refuses one on a sparse disk anyway). After the first whole run on the PC below, Docker
+Desktop's disk took 14.2 GB on C: while Docker held nothing (its 1.4 GB was Docker Desktop's own ISO cache). Only a new
+disk gives that back, and Docker Desktop makes one as it starts when its file isn't there (what its own Troubleshoot >
+Clean / Purge data does). So when the disk takes at least 4 GB more on C: than it holds, a run's end says how much
+`-Clean` would give back, and `-Clean` offers it, after its own removals: it says why, what stopping closes, and waits
+for a `y`, as the set-up does. It goes ahead only when the set-up's checks pass and, besides, Docker holds nothing at
+all (no container, image, volume, network of its own, build cache or swarm, the framework's included) and the disk's data
+folder holds next to nothing (under 64 MB: something else lives there otherwise, such as a synchronized file share's
+copy). Then it stops Docker Desktop and WSL, moves the disk's file aside (`docker_data.vhdx.gitberth-old`), starts
+Docker Desktop, which makes a new disk, and deletes the old file once `docker info` answers on the new one; if Docker
+Desktop doesn't come back with a new disk, the old one is put back. The new disk isn't sparse, so the one-time set-up
+follows at once (a second stop). A window closed midway: the set-up's watchdog starts Docker Desktop again, and the
+next launch deletes the old file once Docker Desktop runs on a new disk, or puts it back when there's none. On the PC
+below it took 0.6 minutes with Docker Desktop stopped, and the disk went from 14.2 GB on C: to 1.4 GB: C: had 300.9 GB
+free after it, 0.6 GB more than before the whole run.
+
 **`-Clean`.** `Run-Regression.cmd -Clean` runs no test. It refuses while a run holds the lock (exit code 2), then
 takes every rig down and removes every container, volume, network and image of the framework's, deletes the report
-folders but the newest 5 (`-KeepReports`), trims both disks (with the one-time set-up, if it hasn't happened and the
-answer is yes), and says what was given back. `-Clean -All` deletes the caches too (the next run downloads its NuGet
-packages again), the tree's copy (the next run copies the whole tree) and every report folder but the newest:
-everything the framework put on the PC. On a Linux Docker host, `sh tests/regression/space.sh clean [--all]` does the same in Docker and the
-folders (there's no virtual disk to trim there); `--dry-run` says what would go.
+folders but the newest 5 (`-KeepReports`), trims both disks (with a new disk for Docker Desktop, and the one-time
+set-up, when they're to do and the answer is yes), and says what was given back. `-Clean -All` deletes the caches too
+(the next run downloads its NuGet packages again), the tree's copy (the next run copies the whole tree) and every
+report folder but the newest: everything the framework put on the PC. On a Linux Docker host, `sh
+tests/regression/space.sh clean [--all]` does the same in Docker and the folders (there's no virtual disk to trim
+there); `--dry-run` says what would go.
 
 **What's the framework's.** Nothing else is ever removed. `tests/e2e/run.sh` names what it makes in Docker
 `gitberth-e2e*` or `gbe2e-*` and labels it: `gbe2e.rig=1` on a rig's container, volume and network, `gbe2e.tool=1`

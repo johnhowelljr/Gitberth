@@ -102,7 +102,8 @@ public sealed class DatabaseService(
     NetworkService? network = null,
     Audit.AuditLog? audit = null,
     Lazy<PortChanger>? changer = null,
-    ContainerLocks? locks = null)
+    ContainerLocks? locks = null,
+    Workbench.AppFiles? appFiles = null)
 {
     /// <summary>How long a change of an app's environment waits for the change engine's change of it under way.</summary>
     internal TimeSpan ChangeWait { get; init; } = TimeSpan.FromMinutes(5);
@@ -574,7 +575,7 @@ public sealed class DatabaseService(
                 return new DatabaseDone(false, error, appId);
             }
             await using (var db = await dbFactory.CreateDbContextAsync(CancellationToken.None))
-                await db.ManagedDatabases.Where(d => d.Id == row.Id).ExecuteDeleteAsync(CancellationToken.None);
+                await db.ManagedDatabases.Where(d => d.Id == row.Id).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();
             Audited("app.database.removed", app, deleteData
                     ? $"Deleted {Describe(row)} of {app.Name} with its data; {row.Variable} is no longer set."
                     : $"Took {Describe(row)} off {app.Name}: {KeptText(row)}, and {row.Variable} is no longer set.",
@@ -622,6 +623,8 @@ public sealed class DatabaseService(
             if (deleteData)
             {
                 var volume = RedisVolumeOf(row);
+                // A Files tab's helper holds the Redis's volume while the tab is open: it goes first, or it'd stay "in use".
+                if (appFiles is not null) await appFiles.LetGoOfContainersAsync([row.Server]);
                 var v = await docker.RemoveVolumeAsync(volume, ct);
                 if (!v.Ok && !v.ErrorText.Contains("no such volume", StringComparison.OrdinalIgnoreCase)) return $"Docker didn't remove the volume {volume}: {PostgresAdmin.FirstLine(v.ErrorText)}.";
             }
@@ -675,7 +678,7 @@ public sealed class DatabaseService(
         // The rows go with the app's; their marks (a copy that never finished, made empty) go now.
         var marks = rows.SelectMany(r => new[] { CopyingKey(r.Id), EmptyKey(r.Id) }).ToList();
         await using (var db = await dbFactory.CreateDbContextAsync(CancellationToken.None))
-            await db.Settings.Where(s => marks.Contains(s.Key)).ExecuteDeleteAsync(CancellationToken.None);
+            await db.Settings.Where(s => marks.Contains(s.Key)).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();
     }
 
     // ---- How the app takes a change ----
@@ -705,7 +708,7 @@ public sealed class DatabaseService(
         await using var db = await dbFactory.CreateDbContextAsync(CancellationToken.None);
         await db.Apps.Where(a => a.Id == app.Id).ExecuteUpdateAsync(s => s
             .SetProperty(a => a.ConfigChangePending, true)
-            .SetProperty(a => a.UpdatedAt, DateTime.UtcNow), CancellationToken.None);
+            .SetProperty(a => a.UpdatedAt, DateTime.UtcNow), CancellationToken.None).InPlainWords();
         return null;
     }
 
@@ -1112,7 +1115,7 @@ public sealed class DatabaseService(
     {
         var mark = CopyingKey(row.Id);
         await using var db = await dbFactory.CreateDbContextAsync(CancellationToken.None);
-        await db.Settings.Where(s => s.Key == mark).ExecuteDeleteAsync(CancellationToken.None);
+        await db.Settings.Where(s => s.Key == mark).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();
     }
 
     // A row that didn't come to be (or is gone), and its marks.
@@ -1121,8 +1124,8 @@ public sealed class DatabaseService(
         if (row.Id == 0) return;
         string[] marks = [CopyingKey(row.Id), EmptyKey(row.Id)];
         await using var db = await dbFactory.CreateDbContextAsync(CancellationToken.None);
-        await db.ManagedDatabases.Where(d => d.Id == row.Id).ExecuteDeleteAsync(CancellationToken.None);
-        await db.Settings.Where(s => marks.Contains(s.Key)).ExecuteDeleteAsync(CancellationToken.None);
+        await db.ManagedDatabases.Where(d => d.Id == row.Id).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();
+        await db.Settings.Where(s => marks.Contains(s.Key)).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();
     }
 
     /// <summary>The setting that marks a preview's database whose copy of production's data hasn't finished.</summary>

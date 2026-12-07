@@ -99,9 +99,11 @@
 .PARAMETER Clean
   No run: everything the framework keeps in Docker Desktop removed (every rig, and every container, volume, network
   and image of its own: the .NET SDK, docker:29-dind and Playwright's among them), the report folders but the newest
-  -KeepReports deleted, and the space given back to Windows. If the one-time set-up hasn't happened yet, it says what
-  it would close and asks first (y/N; not asked, and not done, when the window takes no input). Nothing that isn't the
-  framework's is touched. It refuses while a run goes (exit code 2). Takes -All, -KeepReports, -Reports and -Distro.
+  -KeepReports deleted, and the space given back to Windows. If the one-time set-up hasn't happened yet, or Docker
+  Desktop's disk takes 4 GB or more beyond what it holds (its filesystem's records of the files runs made, which only
+  a new disk gives back: made when Docker holds nothing at all), it says what it would close and asks first (y/N; not
+  asked, and not done, when the window takes no input). Nothing that isn't the framework's is touched. It refuses
+  while a run goes (exit code 2). Takes -All, -KeepReports, -Reports and -Distro.
 .PARAMETER All
   With -Clean: the caches and the tree's copy go too, and every report folder but the newest: everything the
   framework put on this PC. The next run downloads its NuGet packages again and copies the tree whole.

@@ -100,7 +100,7 @@ else
         </div>
         @foreach (var c in visible)
         {
-            @Row(c, end, window)
+            <div class="gb-hitem @(open.Contains(c.Name) ? "open" : null)" role="listitem" @key="c.Name">@Row(c, end, window)</div>
         }
         @if (!showAll && query.Length == 0 && up.Count > visible.Count)
         {
@@ -126,7 +126,7 @@ else
             {
                 @foreach (var c in down)
                 {
-                    @Row(c, end, window)
+                    <div class="gb-hitem @(open.Contains(c.Name) ? "open" : null)" role="listitem" @key="c.Name">@Row(c, end, window)</div>
                 }
             }
         }
@@ -292,6 +292,9 @@ else
         if (!open.Remove(name)) open.Add(name);
     }
 
+    // What's inside a container's row (its .gb-hitem, keyed by its name, is in the list's own loops): keys in a fragment of
+    // their own aren't siblings, so a row that changed place (Busiest first) was drawn anew, charts, an open reading and a
+    // chart's focus and all; keyed siblings are moved.
     private RenderFragment Row(ContainerHealth c, DateTime end, TimeSpan window)
     {
         var title = Title(c);
@@ -299,7 +302,7 @@ else
         var expanded = open.Contains(c.Name);
         var cpu = c.Recent.Select(p => p.Cpu).ToList();
         var limited = c.MemoryLimit is ulong limit && limit > 0 && snapshot.Host is { } host && limit < host.MemoryBytes;
-        return @<div class="gb-hitem @(expanded ? "open" : null)" role="listitem" @key="c.Name">
+        return @<text>
             <div class="gb-hrow @(c.IsUp ? null : "gb-arow--stopped")">
                 <div class="gb-arow-name">
                     <AppLogo Image="@c.Image" Name="@c.Name" Self="@(c.Name == "gitberth")" Dim="@(!c.IsUp)" />
@@ -338,7 +341,7 @@ else
             {
                 @Charts(c, title, end, window, latest)
             }
-        </div>;
+        </text>;
     }
 
     private RenderFragment Charts(ContainerHealth c, string title, DateTime end, TimeSpan window, StatsPoint? latest)

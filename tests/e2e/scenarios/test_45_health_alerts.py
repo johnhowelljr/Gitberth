@@ -12,8 +12,11 @@ HealthRules.cs, StatsStore.cs's roll-ups, ChartRange.cs; src/Gitberth/Keeper/Unh
 - A chart reads out the reading under the pointer (its time and values), stays on it while new readings come in, and
   goes with the pointer; from the keyboard it reads out the newest, and the arrow keys, Home and End step through the
   readings (Esc puts it away). Gitberth's own container's CPU chart, on the Health page.
+- Busiest first, a row that changes place is moved, not drawn anew: a container of the scenario's own that gets busy
+  overtakes the one whose CPU chart is open and read out under the pointer (it stays read out), then rests and falls
+  back while that chart has the keyboard's focus (it keeps the focus and the reading it was stepped to).
 
-About 3 minutes: no app is built; two containers of the scenario's own, which go at the end with what it seeded.
+About 4 minutes: no app is built; four containers of the scenario's own, which go at its end with what it seeded.
 """
 import secrets
 import sqlite3
@@ -162,7 +165,8 @@ def test_a_chart_reads_out_the_reading_under_the_pointer_and_steps_through_them_
     gitberth.open(page, f"/health#hc-title-{name}")
     # The router puts the focus on the page's title once it's drawn: the chart is used after that.
     focus_on_title(page)
-    # A to Z: busiest first moves the rows as their readings change, and a row that moves is drawn anew, charts and all.
+    # A to Z: the rows stay where they are, so the pointer stays on the chart (Busiest first moves them as their readings
+    # change; the next test has a chart's row move while it's read out).
     page.locator(".gb-seg[aria-label='Order'] .gb-seg-btn", has_text="A to Z").click()
     row = page.locator(".gb-hitem", has=page.locator(f"#hc-title-{name}"))
     row.wait_for()
@@ -227,3 +231,73 @@ def test_a_chart_reads_out_the_reading_under_the_pointer_and_steps_through_them_
     page.keyboard.press("Escape")
     until(lambda: not shown(), 10, "Esc to put the reading away")
     assert not gitberth.errors(page), gitberth.errors(page)
+
+
+def test_a_charts_reading_and_focus_stay_when_its_row_changes_place(page, gitberth, engine):
+    # Two containers of the test's own, at rest, found by what their names share: the list is theirs alone, by name.
+    tag = secrets.token_hex(2)
+    calm, load = f"gbe2e-ro{tag}-calm", f"gbe2e-ro{tag}-load"
+    try:
+        for c in (calm, load):
+            docker("run", "-d", "--name", c, "--cpus", "0.5", "--init", ALPINE, "sleep", "36000")
+            engine.wait_running(c)
+        gitberth.open(page, "/health")
+        assert page.locator(".gb-seg[aria-label='Order'] .gb-seg-btn[aria-checked='true']").inner_text().strip() == "Busiest first"
+        page.locator("input[aria-label='Find a container']").fill(f"gbe2e-ro{tag}")
+
+        def order():
+            return [t.strip() for t in page.locator(".gb-hitem .gb-arow-title").all_inner_texts()]
+
+        until(lambda: order() == [calm, load], 90, "both at rest, so by name", seen=order)
+        row = page.locator(".gb-hitem", has=page.locator(f"#hc-title-{calm}"))
+        row.locator(f"button[aria-controls='hc-body-{calm}']").click()
+        chart = row.locator(".gb-chart").first
+        plot = chart.locator(".gb-chart-plot")
+        until(lambda: plot.get_attribute("aria-valuenow") is not None and int(plot.get_attribute("aria-valuemax")) >= 2, 90,
+              "calm's CPU chart to have a few readings", seen=lambda: plot.get_attribute("aria-valuetext"))
+        hover = plot.locator(".gb-chart-hover")
+
+        def shown():
+            return hover.count() == 1 and hover.evaluate("e => e.style.visibility") == "visible"
+
+        def kept():
+            # The chart and its reading layer are the ones the browser had: moved with the row, not drawn anew.
+            return plot.evaluate("p => !!p.gbKept && !!p.querySelector('.gb-chart-hover')?.gbKept")
+
+        # The pointer on the plot, near its foot: when the row moves down one place, it's still on the chart.
+        box = plot.bounding_box()
+        page.mouse.move(box["x"] + box["width"] - 2, box["y"] + box["height"] - 3)
+        until(shown, 10, "the reading under the pointer to be read out")
+        plot.evaluate("p => { p.gbKept = true; p.querySelector('.gb-chart-hover').gbKept = true; }")
+
+        # load gets busy and overtakes calm: calm's row moves down one place, its reading still read out.
+        docker("exec", "-d", load, "sh", "-c", "while [ ! -f /tmp/rest ]; do :; done")
+        until(lambda: order() == [load, calm], 90, "load to overtake calm", seen=order)
+        assert kept(), "calm's chart was drawn anew when its row moved"
+        assert shown(), "the reading under the pointer went away when its row moved"
+
+        # From the keyboard: Tab to the chart, a reading one step back; load rests and falls back below calm, whose row
+        # moves up one place: the chart keeps the focus, and the reading it was stepped to.
+        page.mouse.move(2, 2)
+        until(lambda: not shown(), 10, "the reading to go with the pointer")
+        chart.locator(".gb-chart-title .gb-tipped").focus()
+        page.keyboard.press("Tab")
+        until(lambda: plot.evaluate("p => p === document.activeElement"), 10, "Tab to reach the chart")
+
+        def stepped_back():
+            page.keyboard.press("End")
+            page.keyboard.press("ArrowLeft")
+            return int(plot.get_attribute("aria-valuenow")) == int(plot.get_attribute("aria-valuemax")) - 1 and shown()
+
+        until(stepped_back, 15, "the left arrow to step back one reading", seen=lambda: plot.get_attribute("aria-valuetext"))
+        when = hover.locator(".gb-tip-time").inner_text().strip()
+        docker("exec", load, "touch", "/tmp/rest")
+        until(lambda: order() == [calm, load], 90, "load to rest and fall back below calm", seen=order)
+        assert kept(), "calm's chart was drawn anew when its row moved"
+        assert plot.evaluate("p => p === document.activeElement"), "the chart lost the focus when its row moved"
+        assert shown() and hover.locator(".gb-tip-time").inner_text().strip() == when, flat(hover.inner_text())
+        page.keyboard.press("Escape")
+        until(lambda: not shown(), 10, "Esc to put the reading away")
+        assert not gitberth.errors(page), gitberth.errors(page)
+    finally:
+        docker("rm", "-fv", calm, load, check=False)

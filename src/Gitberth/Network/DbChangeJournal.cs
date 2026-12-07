@@ -45,7 +45,7 @@ public sealed class DbChangeJournal(IDbContextFactory<GitberthDb> dbFactory) : I
     public async Task DismissNoticeAsync(int id, CancellationToken ct)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        await db.ContainerChanges.Where(c => c.Id == id).ExecuteUpdateAsync(s => s.SetProperty(c => c.Notice, (string?)null), ct);
+        await db.ContainerChanges.Where(c => c.Id == id).ExecuteUpdateAsync(s => s.SetProperty(c => c.Notice, (string?)null), ct).InPlainWords();
     }
 
     public async Task<ContainerChange?> WithContainerAsync(string containerId, CancellationToken ct)

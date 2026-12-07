@@ -110,7 +110,9 @@ public sealed class SharedVariablesLeftoversTests
         await shared.KeepWhenDoneAsync(Recreated(), page.Rig.OrbId, wanted);
         await SqlAsync(page, "PRAGMA foreign_keys=OFF; ALTER TABLE \"AppsGone\" RENAME TO \"Apps\";");
 
-        Assert.True(log.Has($"Warning: Couldn't keep what was applied to app {page.Rig.OrbId} | SQLite Error 1: 'no such table: Apps'"), string.Join("\n", log.All));
+        // A write that isn't a save (ExecuteUpdate) is refused in plain words; EF Core's own log entry keeps SQLite's.
+        Assert.True(log.Has($"Warning: Couldn't keep what was applied to app {page.Rig.OrbId} | The database refused the change, so it wasn't saved. Gitberth's log says why."),
+            string.Join("\n", log.All));
     }
 
     // An app Gitberth didn't make: web-c's container, as docker run made it.

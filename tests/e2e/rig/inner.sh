@@ -87,15 +87,38 @@ wait_http() {
 # short-lived helpers; it finds the fake cloudflared all the same. Otherwise they carry a label of the rig's that nothing
 # reads, and Gitberth shows them as it always has.
 if [ "${E2E_HIDE_RIG:-}" = 1 ]; then RIG_LABEL=gitberth.helper=rig; else RIG_LABEL=gbe2e.hidden=no; fi
+# Whether a container (or, with --network, the network) carries RIG_LABEL. A run of the other kind may have made it (the
+# screenshots after other tests on the same rig, as a regression run's queue does), and Docker can't change a label: so
+# the network, the stand-ins and the fake cloudflared are made again with this run's, else Gitberth would show them in
+# the screenshots (and a backup there would take them along), or hide them from the other tests.
+rig_labeled() {
+  if [ "$1" = --network ]; then
+    got=$(docker network inspect -f "{{index .Labels \"${RIG_LABEL%%=*}\"}}" "$2" 2>/dev/null || true)
+  else
+    got=$(docker container inspect -f "{{index .Config.Labels \"${RIG_LABEL%%=*}\"}}" "$1" 2>/dev/null || true)
+  fi
+  [ "$got" = "${RIG_LABEL#*=}" ]
+}
 
 network() {
+  if docker network inspect "$NET" >/dev/null 2>&1 && ! rig_labeled --network "$NET"; then
+    # Made by a run of the other kind: Gitberth and the stand-ins taken off it (both start again below: up_standin,
+    # up_gitberth), and whatever else is on it, then made anew.
+    say "the rig's network carries the other kind of run's label: making it again"
+    compose down --remove-orphans >"$LOGS/compose-down.log" 2>&1 || true
+    docker rm -f "$STANDIN" >/dev/null 2>&1 || true
+    for c in $(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' "$NET" 2>/dev/null || true); do
+      docker network disconnect -f "$NET" "$c" >/dev/null 2>&1 || true
+    done
+    docker network rm "$NET" >/dev/null || die "the rig's network $NET couldn't be removed"
+  fi
   docker network inspect "$NET" >/dev/null 2>&1 || docker network create --subnet "$SUBNET" --label "$RIG_LABEL" "$NET" >/dev/null
   for v in gbe2e-state gbe2e-trust; do docker volume inspect "$v" >/dev/null 2>&1 || docker volume create "$v" >/dev/null; done
 }
 
 up_standin() {
   build gbe2e-standin:latest "$E2E" "$E2E/standins/Dockerfile"
-  if [ "$(container_image "$STANDIN")" != "$(image_id gbe2e-standin:latest)" ] || ! running "$STANDIN"; then
+  if [ "$(container_image "$STANDIN")" != "$(image_id gbe2e-standin:latest)" ] || ! running "$STANDIN" || ! rig_labeled "$STANDIN"; then
     docker rm -f "$STANDIN" >/dev/null 2>&1 || true
     docker run -d --name "$STANDIN" --hostname "$STANDIN" --network "$NET" --ip "$STANDIN_IP" --restart unless-stopped \
       -v gbe2e-state:/state -v gbe2e-trust:/trust -e E2E_GITBERTH_URL=http://gitberth:8080 \
@@ -168,9 +191,11 @@ up_cloudflared() {
   # Built from standins/: it reads ingress with the stand-ins' ingress.py.
   build gbe2e-cloudflared:fake "$E2E/standins" "$E2E/standins/cloudflared/Dockerfile"
   token=$(wget -q -O - "http://$STANDIN_IP:8099/__control/cloudflare/cloudflared-token")
-  # Recreated when its image or the tunnel changed, or when a scenario left it on another network than the host's. On
-  # the host's network, like the live install's, its edge port (7844) is where the stand-in sends the tunnel's traffic.
+  # Recreated when its image or the tunnel changed, when a run of the other kind started it (rig_labeled), or when a
+  # scenario left it on another network than the host's. On the host's network, like the live install's, its edge port
+  # (7844) is where the stand-in sends the tunnel's traffic.
   if [ "$(container_image cloudflare-tunnel)" != "$(image_id gbe2e-cloudflared:fake)" ] || ! running cloudflare-tunnel \
+     || ! rig_labeled cloudflare-tunnel \
      || [ "$(docker container inspect -f '{{.HostConfig.NetworkMode}}' cloudflare-tunnel 2>/dev/null || true)" != "host" ] \
      || ! docker container inspect -f '{{json .Args}}' cloudflare-tunnel 2>/dev/null | grep -qF "$token"; then
     docker rm -f cloudflare-tunnel >/dev/null 2>&1 || true

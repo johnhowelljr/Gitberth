@@ -372,8 +372,8 @@ public sealed class LanAddresses(SettingsService settings, HostScanner scanner, 
             // What's kept for a container that's gone has nobody to take it from.
             await using (var db = await dbFactory.CreateDbContextAsync(ct))
             {
-                await db.KeptNetworks.Where(k => k.Network == Name).ExecuteDeleteAsync(ct);
-                await db.AppNetworks.Where(n => n.Network == Name).ExecuteDeleteAsync(ct);
+                await db.KeptNetworks.Where(k => k.Network == Name).ExecuteDeleteAsync(ct).InPlainWords();
+                await db.AppNetworks.Where(n => n.Network == Name).ExecuteDeleteAsync(ct).InPlainWords();
             }
             if (await api.InspectNetworkAsync(Name, ct) is not null)
             {

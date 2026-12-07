@@ -93,7 +93,7 @@ public sealed class HealthPageTests(GitberthBrowser gitberth)
     {
         var (page, errors) = await OpenAsync(width: 390);
         Assert.False(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth > document.documentElement.clientWidth"),
-            "The page scrolls sideways at 390px.");
+            "The page scrolls sideways at 390px:\n" + await GitberthBrowser.WiderThanTheScreenAsync(page));
         Assert.Empty(errors);
     }
 

@@ -1,0 +1,38 @@
+@*
+    After a navigation to another page, the focus goes to its title (Selector: its h1), so a screen reader starts there, as
+    Blazor's FocusOnNavigate does; but only while the focus is still where the navigation left it (gitberth.focusTitle).
+    On a slow host a page is drawn seconds after its address changes, and someone may be typing in the top bar's search by
+    then: the focus stays theirs.
+*@
+@inject IJSRuntime JS
+
+@code {
+    // The page type the focus went to last: the same page drawn again with other parameters (a tab, a filter) keeps it.
+    private Type? shown;
+    private bool focus;
+
+    [Parameter, EditorRequired] public RouteData RouteData { get; set; } = default!;
+
+    /// <summary>What takes the focus: the page's title.</summary>
+    [Parameter, EditorRequired] public string Selector { get; set; } = "";
+
+    protected override void OnParametersSet()
+    {
+        if (RouteData.PageType == shown) return;
+        shown = RouteData.PageType;
+        focus = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!focus) return;
+        focus = false;
+        try
+        {
+            await JS.InvokeVoidAsync("gitberth.focusTitle", Selector);
+        }
+        // The page is gone, or its script isn't there: the focus stays where it is, which is never worse.
+        catch (JSException) { }
+        catch (JSDisconnectedException) { }
+    }
+}

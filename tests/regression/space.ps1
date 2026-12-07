@@ -163,9 +163,9 @@ namespace GitberthSpace
 
 # ---- the disks, and measuring them
 
-# Docker Desktop's data disk: its default place, else under its custom location (settings-store.json's
-# CustomWslDistroDir, which Settings > Resources > Advanced sets). $null when it isn't found: then nothing here touches it.
-function Get-SpaceDockerDisk {
+# Where Docker Desktop's data disk may be: its default place, else under its custom location (settings-store.json's
+# CustomWslDistroDir, which Settings > Resources > Advanced sets).
+function Get-SpaceDockerDiskPlaces {
     $places = @(Join-Path $env:LOCALAPPDATA 'Docker\wsl\disk\docker_data.vhdx')
     $store = Join-Path $env:APPDATA 'Docker\settings-store.json'
     if (Test-Path -LiteralPath $store) {
@@ -174,7 +174,12 @@ function Get-SpaceDockerDisk {
             if ($dir) { $places += (Join-Path $dir 'disk\docker_data.vhdx'), (Join-Path $dir 'docker_data.vhdx') }
         } catch { }
     }
-    foreach ($p in $places) { if (Test-Path -LiteralPath $p) { return $p } }
+    return $places
+}
+
+# Docker Desktop's data disk, the first place it's at. $null when it isn't found: then nothing here touches it.
+function Get-SpaceDockerDisk {
+    foreach ($p in @(Get-SpaceDockerDiskPlaces)) { if (Test-Path -LiteralPath $p) { return $p } }
     return $null
 }
 
@@ -449,6 +454,12 @@ function Confirm-SpaceSetup([string] $Distro, [string] $Names) {
     Write-SpaceLine ("one-time set-up: $Names not sparse yet, so Windows doesn't get back what's deleted in them. To " +
         "compact them and make them sparse, Docker Desktop and WSL stop for a minute or so, and everything open in WSL " +
         "closes: terminals and editors on $Distro, and anything running in it.")
+    return (Read-SpaceStopAnswer $Distro)
+}
+
+# Read-SpaceStopAnswer DISTRO: what stopping Docker Desktop and WSL would close (Get-SpaceOpenSessions), then the y/N
+# question: $true for yes, $false for no, $null when this window takes no input (nobody is asked).
+function Read-SpaceStopAnswer([string] $Distro) {
     $open = @(Get-SpaceOpenSessions)
     if ($open.Count) {
         Write-SpaceLine ('open now, and closing with it: ' + ($open -join ', ')) 'Yellow'
@@ -709,17 +720,244 @@ function Test-SpaceSetupElsewhere {
     }
 }
 
-# Resume-SpaceSetup STATE DISTRO: a set-up whose window was closed midway may have left Docker Desktop stopped (its
-# watchdog starts it again, unless it was stopped too): it's started again, and the set-up counts as failed (the next
-# -Clean asks again).
+# Resume-SpaceSetup STATE DISTRO: a set-up (or a new disk for Docker Desktop) whose window was closed midway may have
+# left Docker Desktop stopped (its watchdog starts it again, unless it was stopped too): it's started again, and the
+# set-up counts as failed (the next -Clean asks again). Then Resume-SpaceRenew.
 function Resume-SpaceSetup([string] $State, [string] $Distro) {
+    if (Test-SpaceSetupElsewhere) { return }
     $s = Get-SpaceSetupState $State
-    if ($s['phase'] -ne 'running' -or (Test-SpaceSetupElsewhere)) { return }
-    if ((Get-SpaceDockerStatus) -ne 'running') {
-        Write-SpaceLine 'a one-time set-up that was stopped midway left Docker Desktop stopped: starting it again'
-        [void] (Start-SpaceDocker $Distro)
+    if ($s['phase'] -eq 'running') {
+        if ((Get-SpaceDockerStatus) -ne 'running') {
+            Write-SpaceLine 'a one-time set-up that was stopped midway left Docker Desktop stopped: starting it again'
+            [void] (Start-SpaceDocker $Distro)
+        }
+        Set-SpaceSetupState $State 'failed' 'stopped midway (its window was closed)'
     }
-    Set-SpaceSetupState $State 'failed' 'stopped midway (its window was closed)'
+    Resume-SpaceRenew $Distro
+}
+
+# Resume-SpaceRenew DISTRO: a new disk for Docker Desktop that was stopped midway may have left the old file aside
+# (docker_data.vhdx.gitberth-old). Docker Desktop running on a new disk: the old one is deleted (it held nothing, as was
+# checked before it moved). No disk in its place (Docker Desktop hasn't started since): the old one is put back, and
+# Docker Desktop started.
+function Resume-SpaceRenew([string] $Distro) {
+    foreach ($p in @(Get-SpaceDockerDiskPlaces)) {
+        $old = "$p.gitberth-old"
+        if (-not (Test-Path -LiteralPath $old)) { continue }
+        if (Test-Path -LiteralPath $p) {
+            if ((Get-SpaceDockerStatus) -ne 'running') { continue }
+            try {
+                Remove-Item -LiteralPath $old -Force -ErrorAction Stop
+                Write-SpaceLine "deleted Docker Desktop's old disk ($old), which a new one replaced in a -Clean stopped midway"
+            } catch {
+                Write-SpaceLine "Docker Desktop's old disk ($old) couldn't be deleted: $($_.Exception.Message)" 'Yellow'
+            }
+        } else {
+            try {
+                [IO.File]::Move($old, $p)
+                Write-SpaceLine "put Docker Desktop's disk back ($p): a -Clean making it anew was stopped midway"
+            } catch {
+                Write-SpaceLine "Docker Desktop's disk couldn't be put back from $($old): $($_.Exception.Message)" 'Yellow'
+                continue
+            }
+            if ((Get-SpaceDockerStatus) -ne 'running') { [void] (Start-SpaceDocker $Distro) }
+        }
+    }
+}
+
+# ---- a new disk for Docker Desktop
+
+# A sparse disk keeps, after its trims, what its filesystem still has in use: the files, and the filesystem's own
+# records. A whole run leaves the second big on Docker Desktop's disk: its 1 TB ext4 has 16 GB of inode tables, which
+# the millions of files the rigs unpack are written in all over, and a trim frees free blocks, never an inode table. So
+# the disk keeps 10 GB and more on C: while it holds next to nothing (on the PC in README.md: 14.2 GB for 1.4 GB, its
+# ISO cache). A compaction can't free them either (and Windows refuses one on a sparse disk). Only a new disk does:
+# Docker Desktop makes one as it starts when its file isn't there, as its own Troubleshoot > Clean / Purge data does.
+# -Clean does it, after asking, when the disk takes at least this much more than it holds and Docker holds nothing.
+$script:SpaceRenewMinimum = 4GB
+# What Docker Desktop keeps in its disk's data folder (/mnt/docker-desktop-disk/data) when it holds nothing: under 1 MB
+# on a new disk. More than this, and something lives there that a new disk wouldn't have (a synchronized file share's
+# copy, say): then it isn't made anew.
+$script:SpaceRenewDataMaxKb = 65536
+
+# Get-SpaceDockerDataKb: what Docker Desktop keeps in its disk's data folder (the engine's images, containers, volumes and
+# build cache, containerd's, and its own state; not its ISO cache, which it makes again), in KB as du counts it, or
+# $null when it can't be told (its distro isn't running: wsl.exe -d would start it).
+function Get-SpaceDockerDataKb {
+    if (@(Get-SpaceRunningDistros) -notcontains 'docker-desktop') { return $null }
+    $out = @(& wsl.exe -d docker-desktop -u root --exec du -sxk /mnt/docker-desktop-disk/data 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $out.Count) { return $null }
+    $f = ([string] $out[-1]).Split([char[]] "`t ", [StringSplitOptions]::RemoveEmptyEntries)
+    $kb = [int64] 0
+    if ($f.Count -ge 1 -and [int64]::TryParse($f[0], [ref] $kb)) { return $kb }
+    return $null
+}
+
+# Get-SpaceRenewOffer MEASURED TRIMS: when Docker Desktop's disk takes at least $SpaceRenewMinimum more on its drive than
+# it holds (df's used, after the trim): what it takes (OnDisk), what it holds (Used) and the rest (Residue). Else $null,
+# and when what it holds isn't known (no trim: -Keep, or its distro wasn't running).
+function Get-SpaceRenewOffer([hashtable] $Measured, [hashtable] $Trims) {
+    $d = $Measured.Disks['docker']
+    if (-not $d -or -not $d.Exists -or -not $Trims -or -not $Trims.ContainsKey('docker_used')) { return $null }
+    $used = [int64] $Trims['docker_used'] * 1KB
+    $residue = [int64] $d.OnDisk - $used
+    if ($residue -lt $script:SpaceRenewMinimum) { return $null }
+    return @{ OnDisk = [int64] $d.OnDisk; Used = $used; Residue = $residue }
+}
+
+# Get-SpaceRenewPendingLine OFFER [WHY]: the line a run records (and a -Clean that didn't do it) while the rest waits.
+function Get-SpaceRenewPendingLine([hashtable] $Offer, [string] $Why = '') {
+    return ("pending: Docker Desktop's disk takes $(Format-SpaceSize $Offer.OnDisk) on its drive for the " +
+        "$(Format-SpaceSize $Offer.Used) it holds (the rest is its filesystem's records of the files runs made, which no " +
+        'trim frees)' + $(if ($Why) { " ($Why)" } else { '' }) + '; Run-Regression.cmd -Clean gives ' +
+        "$(Format-SpaceSize $Offer.Residue) back by making the disk anew, after asking, when Docker holds nothing but " +
+        "the framework's (Docker Desktop and WSL stop for a minute or two)")
+}
+
+# Test-SpaceRenewSafe DISTRO LINUX_STATE: $null when Docker Desktop's disk may be made anew now, else why not: when the
+# one-time set-up may stop Docker Desktop (Test-SpaceSetupSafe), and besides, Docker holds nothing at all (space.sh
+# check's held: no container, image, volume, network of its own, build cache or swarm, the framework's included: -Clean's own
+# removals come first) and its disk's data folder next to nothing ($SpaceRenewDataMaxKb).
+function Test-SpaceRenewSafe([string] $Distro, [string] $LinuxState) {
+    $why = Test-SpaceSetupSafe -Distro $Distro -LinuxState $LinuxState
+    if ($why) { return $why }
+    $c = Invoke-SpaceCheck $Distro $LinuxState
+    if (-not $c.ContainsKey('held')) { return "what Docker holds couldn't be told (space.sh check)" }
+    if ($c['held']) { return "Docker Desktop holds $($c['held']), which a new disk wouldn't have" }
+    $kb = Get-SpaceDockerDataKb
+    if ($null -eq $kb) { return "what Docker Desktop keeps in its disk couldn't be measured" }
+    if ($kb -gt $script:SpaceRenewDataMaxKb) {
+        return "Docker Desktop keeps $(Format-SpaceSize ($kb * 1KB)) in its disk's data folder, which a new disk wouldn't have"
+    }
+    return $null
+}
+
+# Confirm-SpaceRenew DISTRO OFFER: -Clean's question before Docker Desktop's disk is made anew, after saying why and
+# what that closes. $true for yes, $false for no, $null when this window takes no input (it isn't asked: nothing stops).
+function Confirm-SpaceRenew([string] $Distro, [hashtable] $Offer) {
+    Write-SpaceLine ("Docker Desktop's disk takes $(Format-SpaceSize $Offer.OnDisk) on its drive for the " +
+        "$(Format-SpaceSize $Offer.Used) it holds: the rest is its filesystem's records of the files runs made, which no " +
+        "trim frees. Docker holds nothing now, so a new disk gives $(Format-SpaceSize $Offer.Residue) back: Docker Desktop " +
+        "makes it as it starts, as its own Clean / Purge data does. Docker Desktop and WSL stop twice for it (the new disk " +
+        "is made sparse too), a minute or two in all, and everything open in WSL closes: terminals and editors on " +
+        "$Distro, and anything running in it.")
+    return (Read-SpaceStopAnswer $Distro)
+}
+
+# Invoke-SpaceRenew DISTRO DISKS STATE LINUX_STATE: Docker Desktop's disk made anew (-Clean, once asked). With Docker
+# Desktop stopped and WSL shut down, its file is moved aside (docker_data.vhdx.gitberth-old), and Docker Desktop,
+# started again, makes a new one; once docker info answers on it, the old file is deleted. If Docker Desktop doesn't
+# come back with a new disk, the old one is put back. The new disk isn't sparse: the one-time set-up follows at once
+# (stopped once more, compacted, made sparse). The set-up's mutex, watchdog and state; only when Test-SpaceRenewSafe
+# finds it safe, checked again here. Returns @{ Renew = "done ...", "skipped: why" or "failed: why"; Setup = the
+# set-up's line, or '' }.
+function Invoke-SpaceRenew {
+    param([string] $Distro, [object[]] $DiskList, [string] $State, [string] $LinuxState)
+    $mutex = New-Object Threading.Mutex($false, $script:SpaceSetupMutexName)
+    try { $mine = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $mine = $true }
+    if (-not $mine) {
+        $mutex.Dispose()
+        return @{ Renew = 'skipped: another window is stopping Docker Desktop now'; Setup = '' }
+    }
+    try {
+        return (Invoke-SpaceRenewHeld -Distro $Distro -DiskList $DiskList -State $State -LinuxState $LinuxState)
+    } finally {
+        $mutex.ReleaseMutex()
+        $mutex.Dispose()
+    }
+}
+
+# Invoke-SpaceRenewHeld: Invoke-SpaceRenew's work, with its mutex held.
+function Invoke-SpaceRenewHeld {
+    param([string] $Distro, [object[]] $DiskList, [string] $State, [string] $LinuxState)
+    $why = Test-SpaceRenewSafe -Distro $Distro -LinuxState $LinuxState
+    $path = [string] (@($DiskList | Where-Object { $_.Id -eq 'docker' }) | Select-Object -First 1).Path
+    $old = "$path.gitberth-old"
+    if (-not $why -and -not $path) { $why = "Docker Desktop's disk wasn't found" }
+    if (-not $why -and (Test-Path -LiteralPath $old)) { $why = "an old disk of Docker Desktop's is still aside ($old)" }
+    $cli = Get-SpaceDockerCli
+    if (-not $why -and -not (Start-SpaceWatchdog $cli)) {
+        $why = "its watchdog, which starts Docker Desktop again if this window is closed midway, didn't start"
+    }
+    # Once more just before Docker Desktop stops: anything put in Docker while the watchdog started (up to a minute) would
+    # go with the old disk. A watchdog started already does nothing once this lets go of the mutex.
+    if (-not $why) { $why = Test-SpaceRenewSafe -Distro $Distro -LinuxState $LinuxState }
+    if ($why) {
+        Write-SpaceLine "Docker Desktop's disk not made anew: $why; the next -Clean tries again" 'Yellow'
+        return @{ Renew = "skipped: $why"; Setup = '' }
+    }
+    $before = Measure-Space $DiskList
+    Write-SpaceLine ("a new disk for Docker Desktop: Docker Desktop and WSL stop (anything open in $Distro closes), its " +
+        'disk is moved aside, and Docker Desktop makes a new one as it starts. Leave this window open until it has ended.')
+    Set-SpaceSetupState $State 'running' "a new disk for Docker Desktop, started $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
+    $started = Get-Date
+    $notes = New-Object Collections.Generic.List[string]
+    $moved = $false
+    try {
+        Write-SpaceLine 'stopping Docker Desktop (docker desktop stop), then WSL (wsl --shutdown)'
+        & $cli desktop stop --timeout 300 | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "docker desktop stop answered $LASTEXITCODE" }
+        Invoke-SpaceWsl @('--shutdown') | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "wsl --shutdown answered $LASTEXITCODE" }
+        Write-SpaceLine "moving Docker Desktop's disk aside ($(Split-Path -Leaf $old))"
+        $last = ''
+        for ($i = 0; $i -lt 15 -and -not $moved; $i++) {
+            try { [IO.File]::Move($path, $old); $moved = $true } catch { $last = $_.Exception.Message; Start-Sleep -Seconds 2 }
+        }
+        if (-not $moved) { throw "its file couldn't be moved aside ($last)" }
+    } catch {
+        $notes.Add([string] $_.Exception.Message)
+    }
+    # Started again either way (the start of a running Docker Desktop returns at once); with its file aside, it makes a
+    # new disk.
+    $back = Start-SpaceDocker $Distro
+    $ok = $false
+    if ($moved) {
+        if ($back -and (Test-Path -LiteralPath $path)) {
+            $ok = $true
+            try {
+                Remove-Item -LiteralPath $old -Force -ErrorAction Stop
+            } catch {
+                $notes.Add("the old disk couldn't be deleted ($($_.Exception.Message)); the next launch tries again")
+            }
+        } else {
+            $notes.Add("Docker Desktop didn't come back with a new disk, so the old one was put back")
+            & $cli desktop stop --timeout 300 | Out-Host
+            Invoke-SpaceWsl @('--shutdown') | Out-Host
+            try {
+                if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
+                [IO.File]::Move($old, $path)
+            } catch {
+                $notes.Add("putting it back failed ($($_.Exception.Message)); the next launch tries again")
+            }
+            $back = Start-SpaceDocker $Distro
+        }
+    }
+    if (-not $back) {
+        $ok = $false
+        $notes.Add("Docker Desktop didn't answer within 10 minutes of starting: start it from the Start menu")
+    }
+    Set-SpaceSetupState $State $(if ($ok) { 'done' } else { 'failed' }) ($notes -join '; ')
+    $took = ((Get-Date) - $started).TotalMinutes
+    $after = Measure-Space $DiskList
+    $sizes = "Docker Desktop's disk {0} -> {1} on disk" -f (Format-SpaceSize $before.Disks['docker'].OnDisk),
+        (Format-SpaceSize $after.Disks['docker'].OnDisk)
+    $when = [string]::Format([Globalization.CultureInfo]::InvariantCulture,
+        '{0:yyyy-MM-dd HH:mm}, {1:F1} min with Docker Desktop and WSL stopped', $started, $took)
+    $line = if ($ok) { "done $($when): $sizes" } else { "failed ($when): $($notes -join '; ') ($sizes)" }
+    if ($ok -and $notes.Count) { $line += " ($($notes -join '; '))" }
+    Write-SpaceLine "a new disk for Docker Desktop: $line" $(if ($ok) { '' } else { 'Yellow' })
+    $setup = ''
+    if ($ok) {
+        # The new disk isn't sparse: the one-time set-up for it (and for the distro's, if that's to do) at once.
+        $now = Measure-Space $DiskList
+        $todo = @(Get-SpaceSetupTodo $DiskList $now)
+        if ($todo.Count) {
+            $setup = Invoke-SpaceSetupHeld -Distro $Distro -DiskList $DiskList -State $State -LinuxState $LinuxState `
+                -Now $now -Todo $todo
+        }
+    }
+    return @{ Renew = $line; Setup = $setup }
 }
 
 # ---- the figures
@@ -727,7 +965,7 @@ function Resume-SpaceSetup([string] $State, [string] $Distro) {
 # Write-SpaceRecord: the launcher's figures, appended to a raw/space.txt (key=value, LF, UTF-8 without a BOM).
 function Write-SpaceRecord {
     param([string] $Path, [hashtable] $Before, [hashtable] $After, [hashtable] $Trims, [string] $Setup,
-        [string] $GivenBack)
+        [string] $GivenBack, [string] $Renew)
     $lines = New-Object Collections.Generic.List[string]
     foreach ($x in @($After.Free.Keys | Sort-Object)) {
         if ($Before -and $Before.Free.ContainsKey($x)) { $lines.Add("free_before.$x=$($Before.Free[$x])") }
@@ -752,6 +990,7 @@ function Write-SpaceRecord {
         if ($Trims.ContainsKey('docker_used')) { $lines.Add("disk.docker.used_kb=$($Trims['docker_used'])") }
     }
     if ($Setup) { $lines.Add("setup=$Setup") }
+    if ($Renew) { $lines.Add("renew=$Renew") }
     if ($GivenBack) { $lines.Add("given_back=$GivenBack") }
     [IO.File]::AppendAllText($Path, (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
 }
@@ -804,6 +1043,8 @@ function Show-Space([hashtable] $F, [switch] $Clean) {
     }
     if ($F['given_back']) { Write-SpaceLine "space: nothing given back: $($F['given_back'])" }
     if ([string] $F['setup'] -like 'pending*') { Write-SpaceLine "space: one-time set-up $($F['setup'])" 'Yellow' }
+    $renew = [string] $F['renew']
+    if ($renew) { Write-SpaceLine "space: a new disk for Docker Desktop: $renew" $(if ($renew -like 'done*') { '' } else { 'Yellow' }) }
 }
 
 # ---- the two flows the launcher runs
@@ -825,13 +1066,18 @@ function Complete-RunSpace {
         $trims = Invoke-SpaceTrim $Distro
     }
     $after = Measure-Space $DiskList
+    $renew = ''
     if (-not $Keep) {
         $todo = @(Get-SpaceSetupTodo $DiskList $after)
         $setup = if ($todo.Count) { Get-SpacePendingLine $todo } else { 'not needed (the disks are sparse)' }
+        # What the trims can't give back (Docker Desktop's filesystem's own records): -Clean's, after asking.
+        $offer = Get-SpaceRenewOffer $after $trims
+        if ($offer) { $renew = Get-SpaceRenewPendingLine $offer }
     }
     $record = Join-Path $WinRun 'raw\space.txt'
     try {
-        Write-SpaceRecord -Path $record -Before $Before -After $after -Trims $trims -Setup $setup -GivenBack $givenBack
+        Write-SpaceRecord -Path $record -Before $Before -After $after -Trims $trims -Setup $setup -GivenBack $givenBack `
+            -Renew $renew
     } catch {
         Write-SpaceLine "the figures couldn't be added to $record ($($_.Exception.Message))" 'Yellow'
         return
@@ -854,9 +1100,11 @@ function Test-SpaceOwnPath([string] $Path, [string] $LinuxHome, [string] $Report
 
 # Invoke-RegressionClean: Run-Regression.cmd -Clean [-All]. space.sh clean in the distro (it refuses while a run holds
 # the lock: exit 2, and nothing else happens); files of root's it couldn't delete ("left: PATH", inside the framework's
-# folders only) deleted as the distro's root; both disks trimmed; the one-time set-up when a disk isn't sparse yet, it's
-# safe (Test-SpaceSetupSafe) and the answer to Confirm-SpaceSetup's question is yes (not asked, and not done, when this
-# window takes no input); the figures shown. Returns the exit code: 0, 1 (something couldn't go) or 2.
+# folders only) deleted as the distro's root; both disks trimmed; a new disk for Docker Desktop when it takes far more
+# than it holds (Get-SpaceRenewOffer), it's safe (Test-SpaceRenewSafe: Docker holds nothing) and the answer to
+# Confirm-SpaceRenew's question is yes; the one-time set-up when a disk isn't sparse yet, it's safe (Test-SpaceSetupSafe)
+# and the answer to Confirm-SpaceSetup's question is yes (neither asked, nor done, when this window takes no input); the
+# figures shown. Returns the exit code: 0, 1 (something couldn't go) or 2.
 function Invoke-RegressionClean {
     param([string] $Distro, [string] $State, [string] $LinuxState, [string] $LinuxHome, [string] $Reports,
         [int] $KeepReports, [switch] $All)
@@ -883,9 +1131,32 @@ function Invoke-RegressionClean {
         if ($LASTEXITCODE -eq 0) { Write-SpaceLine "deleted $p as the distro's root (a container had written files of root's in it)" }
     }
     $trims = Invoke-SpaceTrim $Distro
+    # What the trims can't give back (Docker Desktop's filesystem's own records): a new disk, when Docker holds nothing
+    # (Test-SpaceRenewSafe) and the answer is yes. Its one-time set-up follows at once (Setup).
+    $renew = ''
+    $setup = ''
+    $offer = Get-SpaceRenewOffer (Measure-Space $diskList) $trims
+    if ($offer) {
+        $why = Test-SpaceRenewSafe -Distro $Distro -LinuxState $LinuxState
+        if ($why) {
+            $renew = Get-SpaceRenewPendingLine $offer $why
+            Write-SpaceLine "Docker Desktop's disk not made anew: $why; the next -Clean tries again" 'Yellow'
+        } else {
+            $yes = Confirm-SpaceRenew $Distro $offer
+            if ($yes) {
+                $r = Invoke-SpaceRenew -Distro $Distro -DiskList $diskList -State $State -LinuxState $LinuxState
+                $renew = $r.Renew
+                $setup = $r.Setup
+            } elseif ($null -eq $yes) {
+                $renew = Get-SpaceRenewPendingLine $offer 'not asked: this window takes no input; start -Clean in a console window'
+            } else {
+                $renew = Get-SpaceRenewPendingLine $offer 'the answer was no'
+            }
+        }
+    }
     $todo = @(Get-SpaceSetupTodo $diskList (Measure-Space $diskList))
-    $setup = 'not needed (the disks are sparse)'
-    if ($todo.Count) {
+    if (-not $setup) { $setup = 'not needed (the disks are sparse)' }
+    if ($todo.Count -and $setup -notlike 'done*' -and $setup -notlike 'failed*') {
         $why = Test-SpaceSetupSafe -Distro $Distro -LinuxState $LinuxState
         if ($why) {
             $setup = "skipped: $why"
@@ -901,9 +1172,9 @@ function Invoke-RegressionClean {
             }
         }
     }
-    if ($setup -like 'done*') { $trims = Invoke-SpaceTrim $Distro }
+    if ($setup -like 'done*' -or $renew -like 'done*') { $trims = Invoke-SpaceTrim $Distro }
     $after = Measure-Space $diskList
-    Write-SpaceRecord -Path $record -Before $before -After $after -Trims $trims -Setup $setup
+    Write-SpaceRecord -Path $record -Before $before -After $after -Trims $trims -Setup $setup -Renew $renew
     Show-Space (Read-SpaceRecord $record) -Clean
     return $rc
 }

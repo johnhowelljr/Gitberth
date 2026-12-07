@@ -93,7 +93,7 @@
     {
         if (!focusPending) return;
         focusPending = false;
-        // After a navigation the router puts the focus on the page's h1 (FocusOnNavigate): the box takes it after that.
+        // After a navigation the router may put the focus on the page's h1 (FocusPageTitle): the box takes it after that.
         await Task.Delay(120);
         try { await box.FocusAsync(); }
         catch (JSDisconnectedException) { }
