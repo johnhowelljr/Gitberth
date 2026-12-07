@@ -7,6 +7,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 COPY ingress.py /usr/local/lib/gbe2e/ingress.py
 COPY cloudflared/fake_cloudflared.py /usr/local/bin/cloudflared
 RUN chmod +x /usr/local/bin/cloudflared
-EXPOSE 7844
+# No EXPOSE: the real image declares no port, and Gitberth draws the ports a host-network container declares, so one
+# here would put a port on the tunnel's page that the real tunnel never has.
 ENTRYPOINT ["cloudflared", "--no-autoupdate"]
 CMD ["version"]

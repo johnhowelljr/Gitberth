@@ -85,9 +85,10 @@ public sealed partial record GitHubRepoRef(string Owner, string Repo, string? Tr
     [GeneratedRegex(@"^(?:ssh://)?git@github\.com[:/](?<owner>[^/\s]+)/(?<repo>[^/\s]+?)/?$", RegexOptions.IgnoreCase)]
     private static partial Regex SshUrl();
 
-    [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")]
+    // \z, not $: $ also takes a final newline, and a pasted URL's %0A unescapes to one.
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9-]{0,38}\z")]
     private static partial Regex OwnerName();
 
-    [GeneratedRegex(@"^[A-Za-z0-9._-]{1,100}$")]
+    [GeneratedRegex(@"^[A-Za-z0-9._-]{1,100}\z")]
     private static partial Regex RepoName();
 }

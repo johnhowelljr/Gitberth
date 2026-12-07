@@ -123,7 +123,18 @@ public sealed partial class ContainerChangeTests(GitberthBrowser gitberth)
         await change.First.WaitForAsync(Slow);
         var lan = HostOf().Match((await change.First.InnerTextAsync()).Trim()).Groups[1].Value;
         Assert.NotEqual("", lan);
-        await dialog.Locator(".gb-btn--primary", new() { HasTextString = "Recreate" }).ClickAsync();
+        // Recreate is offered once the whole change is worked out on a fresh look at Docker, which takes longer on a busy
+        // host; if it never is, the dialog says why.
+        var recreate = dialog.Locator(".gb-btn--primary", new() { HasTextString = "Recreate" });
+        try
+        {
+            await Assertions.Expect(recreate).ToBeEnabledAsync(new() { Timeout = 90_000 });
+        }
+        catch (PlaywrightException)
+        {
+            Assert.Fail("Recreate stayed disabled: " + (await dialog.InnerTextAsync()).ReplaceLineEndings(" "));
+        }
+        await recreate.ClickAsync();
 
         // It runs, then says how it ended.
         var result = dialog.Locator(".gb-result");

@@ -283,7 +283,9 @@ groups = ["34"]
 
 [[rule]]
 globs = ["tests/Gitberth.Tests/**", "tests/Gitberth.UiTests/**", "tests/samples/**", "dotnet-tools.json",
-         "Gitberth.slnx", "install.sh"]
+         "Gitberth.slnx", "install.sh",
+         # What the UI tests look at, made in a rig before them (run.sh ui): no scenario uses it.
+         "tests/e2e/scenarios/ui_setup.py"]
 groups = ["@none"]
 
 

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.Playwright;
 
 namespace Gitberth.UiTests;
@@ -22,16 +23,19 @@ public sealed class ConnectTests(GitberthBrowser gitberth)
         await dialog.WaitForAsync();
         Assert.Contains("Connect to postgres", await dialog.Locator(".gb-dialog-title").InnerTextAsync());
 
-        // Inside Docker, apps reach it by its name, on its own port.
+        // Inside Docker, apps reach it by its name, on its own port. Each value by its label (a label with a tip has its
+        // word in a span of its own).
         await dialog.Locator(".mud-tab", new() { HasTextString = "Internal" }).ClickAsync();
         var fields = dialog.Locator("dl.gb-connect");
         await fields.WaitForAsync();
-        Assert.Equal("postgres", (await fields.Locator("dt:text-is('Host') + dd code").InnerTextAsync()).Trim());
-        Assert.Equal("5432", (await fields.Locator("dt:text-is('Port') + dd code").InnerTextAsync()).Trim());
+        ILocator Value(string label) =>
+            fields.Locator("dt", new() { HasTextRegex = new Regex($"^{label}$") }).Locator("xpath=following-sibling::dd[1]//code");
+        Assert.Equal("postgres", (await Value("Host").InnerTextAsync()).Trim());
+        Assert.Equal("5432", (await Value("Port").InnerTextAsync()).Trim());
 
         // The password shows as dots, in its field and in the URL, until Show; copying it is there all the same.
-        Assert.Equal("••••••••", (await fields.Locator("dt:text-is('Password') + dd code").InnerTextAsync()).Trim());
-        var url = (await fields.Locator("dt:text-is('URL') + dd code").InnerTextAsync()).Trim();
+        Assert.Equal("••••••••", (await Value("Password").InnerTextAsync()).Trim());
+        var url = (await Value("URL").InnerTextAsync()).Trim();
         Assert.StartsWith("postgres://", url);
         Assert.Contains(":••••@postgres:5432/", url);
         Assert.Equal("false", await fields.Locator("button[aria-pressed]").GetAttributeAsync("aria-pressed"));
@@ -46,40 +50,55 @@ public sealed class ConnectTests(GitberthBrowser gitberth)
     public async Task Cancelling_publish_changes_nothing()
     {
         var (page, errors) = await gitberth.OpenAsync("/apps/postgres");
-        var card = page.Locator(".gb-addresses");
-        await card.WaitForAsync(Slow);
-        var id = await page.Locator("code.gb-ctr-id").GetAttributeAsync("title");
+        var id = await ContainerIdAsync(page);
         Assert.False(string.IsNullOrEmpty(id));
 
-        // Published already: there's no publish to cancel.
-        var publish = card.Locator("button", new() { HasTextString = "Publish on LAN" });
-        if (await publish.CountAsync() == 0) return;
+        // Publishing starts on the Network tab, from the drawing's LAN path. Published already: there's nothing to cancel.
+        await page.GotoAsync($"{UiTarget.Url}/apps/postgres/network");
+        await page.Locator(".gb-stage .gb-fn--ctr").WaitForAsync(Slow);
+        var lan = page.Locator(".gb-fl.gb-fl--ghost", new() { HasTextString = "Not published" });
+        if (await lan.CountAsync() == 0) return;
+        // The button comes with the recreate verdict, a moment after the drawing.
+        var publish = lan.Locator("button", new() { HasTextString = "Publish on LAN" });
+        await publish.WaitForAsync(Slow);
         await publish.ClickAsync();
-        var dialog = page.Locator(".mud-dialog");
+        var dialog = page.Locator(".gb-cdlg");
         try
         {
             await dialog.WaitForAsync(new() { Timeout = 15_000 });
         }
         catch (TimeoutException)
         {
-            // Compose owns it: publishing is a change to its file, on the Network tab, and nothing here changes anything.
-            Assert.EndsWith("/containers/postgres/network", page.Url);
+            // Compose owns it: publishing is the edit to make in its file, which the page shows, and nothing changed.
+            Assert.Contains("Docker Compose manages postgres", await page.Locator(".gb-stage").InnerTextAsync());
             return;
         }
-        Assert.Contains("Publish postgres on the LAN", await dialog.Locator(".gb-dialog-title").InnerTextAsync());
 
-        // What would change is worked out on a fresh look at Docker, and nothing changes until it's confirmed.
-        await page.WaitForFunctionAsync("() => !(document.querySelector('.mud-dialog .gb-portchange-plan [role=status]')?.textContent ?? '').includes('Working out')",
-            null, new() { Timeout = 60_000 });
-        if (await dialog.Locator(".gb-change-lines").CountAsync() > 0)
-            Assert.Contains("Internal → LAN", await dialog.Locator(".gb-change-lines").InnerTextAsync());
+        // What would change, worked out on a fresh look at Docker: its port goes from Internal onto the LAN. Nothing
+        // changes until it's confirmed.
+        var text = await dialog.InnerTextAsync();
+        Assert.Matches(@"Port 5432/tcp\s+Internal\s+LAN at \S+:\d+", text);
+        Assert.Contains("Nothing changes until you press Recreate.", text);
         await dialog.Locator("button", new() { HasTextString = "Cancel" }).ClickAsync();
-        await dialog.WaitForAsync(new() { State = WaitForSelectorState.Detached });
+        await dialog.WaitForAsync(new() { State = WaitForSelectorState.Detached, Timeout = 10_000 });
+        // The button made a draft of the change, which stays in the bar until it's discarded.
+        var bar = page.Locator(".gb-applybar");
+        await bar.Locator("button", new() { HasTextString = "Discard" }).ClickAsync();
+        await bar.WaitForAsync(new() { State = WaitForSelectorState.Detached, Timeout = 10_000 });
 
+        // The same container, still not on the LAN.
         await page.ReloadAsync();
-        await page.Locator("code.gb-ctr-id").WaitForAsync(Slow);
-        Assert.Equal(id, await page.Locator("code.gb-ctr-id").GetAttributeAsync("title"));
-        Assert.Contains("Not published", await page.Locator(".gb-addresses dd[data-kind='LAN']").InnerTextAsync());
+        await lan.First.WaitForAsync(Slow);
+        await page.GotoAsync($"{UiTarget.Url}/apps/postgres");
+        Assert.Equal(id, await ContainerIdAsync(page));
         Assert.Empty(errors);
+    }
+
+    // The container's full ID, from the Overview's Container card: its short form shows, and the whole of it is its tip.
+    private static async Task<string?> ContainerIdAsync(IPage page)
+    {
+        var id = page.Locator("dt", new() { HasTextRegex = new Regex("^Container ID$") }).Locator("xpath=following-sibling::dd[1]/span[@data-tip-text]");
+        await id.WaitForAsync(Slow);
+        return await id.GetAttributeAsync("data-tip-text");
     }
 }

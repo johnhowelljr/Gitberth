@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.Playwright;
 
 namespace Gitberth.UiTests;
@@ -16,8 +17,20 @@ public sealed class SettingsPageTests(GitberthBrowser gitberth)
     {
         var (page, errors) = await gitberth.OpenAsync("/settings");
         await page.Locator("#system").WaitForAsync(Slow);
-        Assert.Equal(["GitHub access", "Registries", "Updates", "Domains", "Network", "Own LAN addresses", "Deploys", "Admin password", "System"],
-            (await page.Locator(".gb-toc a").AllInnerTextsAsync()).Select(t => t.Trim()).ToList());
+        // The index lists every section the page has, in the page's order, each link leading to its own section; it
+        // grows with the page, so it isn't listed here whole.
+        var links = page.Locator(".gb-toc a");
+        var targets = new List<string>();
+        foreach (var link in await links.AllAsync())
+            targets.Add(((await link.GetAttributeAsync("href")) ?? "").Split('#').Last());
+        var sections = await page.Locator(".gb-settings section.gb-sec").EvaluateAllAsync<string[]>("els => els.map(e => e.id)");
+        Assert.Equal(sections, targets);
+        var texts = (await links.AllInnerTextsAsync()).Select(t => t.Trim()).ToList();
+        Assert.All(texts, t => Assert.False(string.IsNullOrEmpty(t)));
+        Assert.Equal(texts.Count, texts.Distinct().Count());
+        // The sections it began with are still there, in their order.
+        string[] first = ["GitHub access", "Registries", "Updates", "Domains", "Network", "Own LAN addresses", "Deploys", "Admin password", "System"];
+        Assert.Equal(first, texts.Where(t => first.Contains(t)).ToList());
         foreach (var id in new[] { "github", "registries", "updates", "domains", "network", "own-lan", "deploys", "password", "system" })
             Assert.Equal(1, await page.Locator($"section#{id}").CountAsync());
         Assert.Empty(errors);
@@ -30,7 +43,10 @@ public sealed class SettingsPageTests(GitberthBrowser gitberth)
         var network = page.Locator("section#network");
         await network.Locator("code", new() { HasTextString = "gitberth" }).WaitForAsync(Slow);
         Assert.Equal("LAN address of this host", (await network.Locator("label[for=lan-host]").InnerTextAsync()).Trim());
-        Assert.Matches(@"Detected: \d+\.\d+\.\d+\.\d+ on \S+\. Every LAN address", (await network.Locator(".gb-help").First.InnerTextAsync()).Trim());
+        // The line says what the look at the host found once it's back, a moment after the page.
+        var help = network.Locator(".gb-help", new() { HasTextRegex = new Regex("Detected|Not detected") }).First;
+        await help.WaitForAsync(Slow);
+        Assert.Matches(@"Detected: \d+\.\d+\.\d+\.\d+ on \S+\. Every LAN address", (await help.InnerTextAsync()).Trim());
         Assert.Matches(@"bridge · \d+\.\d+\.\d+\.\d+/\d+ · (.+ · )?\d+ containers?", await network.InnerTextAsync());
         Assert.Equal(1, await network.Locator("a[href='network']").CountAsync());
         Assert.Empty(errors);
@@ -69,8 +85,9 @@ public sealed class SettingsPageTests(GitberthBrowser gitberth)
         var updates = page.Locator("section#updates");
         Assert.InRange(int.Parse(await updates.Locator("#upd-hours").InputValueAsync()), 1, 168);
         Assert.Equal(2, await updates.Locator("input[type=time]").CountAsync());
-        // The app's own words for the three policies.
-        Assert.Equal(["When I ask", "Tell me", "Automatically"], (await updates.Locator("[role=radio]").AllInnerTextsAsync()).Select(t => t.Trim()).ToList());
+        // The app's own words for the three policies of new apps (Gitberth's own updates have a choice of their own above).
+        var policies = updates.Locator("[role=radiogroup][aria-label='Update policy for new apps'] [role=radio]");
+        Assert.Equal(["When I ask", "Tell me", "Automatically"], (await policies.AllInnerTextsAsync()).Select(t => t.Trim()).ToList());
         Assert.Empty(errors);
     }
 }

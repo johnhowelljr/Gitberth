@@ -3,7 +3,7 @@ using Microsoft.Playwright;
 namespace Gitberth.UiTests;
 
 /// <summary>
-/// New app: the four sources, a pasted docker run read back with what isn't carried over, the local images, and a
+/// New app: the six sources, a pasted docker run read back with what isn't carried over, the local images, and a
 /// registry image's Configure step with "What will run". Nothing is created: the tests stop before Create.
 /// </summary>
 [Collection(GitberthCollection.Name)]
@@ -12,12 +12,12 @@ public sealed class NewAppTests(GitberthBrowser gitberth)
     private static readonly LocatorWaitForOptions Slow = new() { Timeout = 60_000 };
 
     [UiFact]
-    public async Task Offers_five_sources_as_cards()
+    public async Task Offers_six_sources_as_cards()
     {
         var (page, errors) = await gitberth.OpenAsync("/apps/new");
         var cards = page.Locator(".gb-srccard");
         await cards.First.WaitForAsync(Slow);
-        Assert.Equal(["Git repository", "Registry image", "Local image", "By hand", "Templates"],(await page.Locator(".gb-srccard-t").AllInnerTextsAsync()).Select(t => t.Trim()).ToList());
+        Assert.Equal(["Git repository", "Upload a folder", "Registry image", "Local image", "By hand", "Templates"], (await page.Locator(".gb-srccard-t").AllInnerTextsAsync()).Select(t => t.Trim()).ToList());
         Assert.Equal(1, await page.Locator(".gb-srccard[aria-checked=true]").CountAsync());
         Assert.Equal(["Source", "Configure", "Create"], (await page.Locator(".gb-stp-t").AllInnerTextsAsync()).Select(t => t.Trim()).ToList());
         Assert.Empty(errors);

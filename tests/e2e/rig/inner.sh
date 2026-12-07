@@ -8,6 +8,12 @@
 #                            (pytest args; the results also go to /e2e/out/junit.xml), then print the report
 #   inner.sh logs [what] [n] gitberth, standin, cloudflared, or any container's name
 #   inner.sh password        the rig's admin password, for a person who wants to look at the UI
+#   inner.sh ui-setup        after a reset: what the UI tests (tests/Gitberth.UiTests) look at, as a long-lived install
+#                            has it: the Git apps orb and kanban (scenarios/ui_setup.py, its report in /e2e/out/setup), a
+#                            Postgres started by hand on the shared network, the samples (E2E_UI_SAMPLES names them) on
+#                            ports 9100 and up, and something listening on the host's ports 22 and 2375
+#   inner.sh ui-clean        those taken away again (a reset takes them too)
+#   inner.sh coverage        a coverage run's results so far, into /e2e/out/coverage (after the UI tests)
 # E2E_TEST_TIMINGS (from run.sh, through docker exec) reaches docker compose from this script's environment: unset, the
 # rig's compose file gives Gitberth its shorter waits; empty, none. E2E_TEMPLATES goes on to the scenarios.
 # E2E_COVERAGE=1 (run.sh --coverage): Gitberth is the coverage build (tests/coverage/Dockerfile, compiled with the SDK
@@ -216,6 +222,74 @@ remove_apps() {
   for n in gitberth gitberth-lan; do docker network rm "$n" >/dev/null 2>&1 || true; done
 }
 
+# ---- the UI tests' world (inner.sh ui-setup): what a long-lived install has beside Gitberth's own apps
+
+# Each container started by hand carries the label, so ui-clean and a reset find it. The samples and the listeners run
+# busybox's httpd under a local name (gitberth-sample-*), which Gitberth never asks a registry about, as it never asks
+# about the real samples' images.
+UI_LABEL=gbe2e.ui=1
+UI_BUSYBOX=${E2E_UI_BUSYBOX:-busybox:1.37}
+UI_POSTGRES=${E2E_UI_POSTGRES:-postgres:18}
+UI_SAMPLE_IMAGE=gitberth-sample-ui:1
+
+ui_clean() {
+  ids=$(docker ps -aq --filter "label=$UI_LABEL")
+  # The IDs, one word each.
+  # shellcheck disable=SC2086
+  [ -z "$ids" ] || docker rm -fv $ids >/dev/null 2>&1 || true
+  docker image rm "$UI_SAMPLE_IMAGE" >/dev/null 2>&1 || true
+}
+
+# ui_sample <name> <host port> <memory>: a container that answers HTTP on its port 8080, published on the host's port,
+# with the memory limit check-on-docker.sh gives it.
+ui_sample() {
+  docker run -d --name "$1" --restart unless-stopped --label "$UI_LABEL" --label "gitberth.sample=$1" --memory "$3" \
+    -p "$2:8080" "$UI_SAMPLE_IMAGE" sh -c "mkdir -p /www && echo '<h1>$1</h1>' >/www/index.html && exec httpd -f -p 8080 -h /www" \
+    >/dev/null
+}
+
+ui_setup() {
+  mkdir -p "$OUT"
+  rm -rf "${OUT:?}"/* 2>/dev/null || true
+  ui_clean
+  pw=$(docker exec "$STANDIN" cat /state/admin-password)
+  docker rm -f gbe2e-runner >/dev/null 2>&1 || true
+  # Gitberth's own part, through its pages: the Git apps, pinned, and kanban's variables.
+  rc=0
+  runner --junitxml=/out/junit.xml /e2e/scenarios/ui_setup.py || rc=$?
+  mkdir -p "$OUT/setup"
+  for f in "$OUT"/*; do
+    [ -e "$f" ] || continue
+    case $f in "$OUT/setup"|"$OUT/jscov") ;; *) mv "$f" "$OUT/setup/" ;; esac
+  done
+  cat "$OUT/setup/report.txt" 2>/dev/null || echo "(no report: pytest exited with $rc before writing one)"
+  # The rest by hand, as their owner started them: a Postgres on the shared network (Gitberth makes the network with
+  # its first app; here if it hasn't), not published.
+  docker network inspect gitberth >/dev/null 2>&1 || docker network create gitberth >/dev/null
+  docker image inspect "$UI_POSTGRES" >/dev/null 2>&1 || docker pull -q "$UI_POSTGRES" >/dev/null || say "couldn't pull $UI_POSTGRES"
+  docker run -d --name postgres --restart unless-stopped --network gitberth --label "$UI_LABEL" \
+    -e POSTGRES_PASSWORD="$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')" "$UI_POSTGRES" >/dev/null || rc=1
+  docker image inspect "$UI_BUSYBOX" >/dev/null 2>&1 || docker pull -q "$UI_BUSYBOX" >/dev/null || say "couldn't pull $UI_BUSYBOX"
+  docker tag "$UI_BUSYBOX" "$UI_SAMPLE_IMAGE" || rc=1
+  # The samples (tests/samples), as tests/samples/check-on-docker.sh --keep leaves them: their index on 9100, each one
+  # from 9101 up.
+  ui_sample sample-index 9100 64m || rc=1
+  port=9101
+  n=0
+  for name in ${E2E_UI_SAMPLES:-}; do
+    ui_sample "sample-$name" "$port" 1g || rc=1
+    port=$((port + 1))
+    n=$((n + 1))
+  done
+  # The host's own listeners, which the Network page names by their ports: SSH (22) and Docker's API (2375). On the
+  # host's network, and one of Gitberth's helpers by its label, so the sockets are the host's, not a container's.
+  docker run -d --name gbe2e-ui-hostports --network host --restart unless-stopped --label "$UI_LABEL" \
+    --label gitberth.helper=rig "$UI_SAMPLE_IMAGE" sh -c 'mkdir -p /www && httpd -p 22 -h /www && exec httpd -f -p 2375 -h /www' \
+    >/dev/null || rc=1
+  say "ui-setup: orb and kanban (above), postgres, sample-index and $n sample(s) from port 9101, listeners on 22 and 2375"
+  return "$rc"
+}
+
 reset() {
   say "reset: a fresh Gitberth with no apps, and empty stand-ins"
   compose down -v --remove-orphans >"$LOGS/compose-down.log" 2>&1 || true
@@ -225,6 +299,7 @@ reset() {
   [ "$(docker container inspect -f '{{.HostConfig.NetworkMode}}' cloudflare-tunnel 2>/dev/null || echo host)" = "host" ] \
     || docker rm -f cloudflare-tunnel >/dev/null 2>&1 || true
   remove_apps
+  ui_clean
   wget -q -O /dev/null --post-data='{}' --header='Content-Type: application/json' "http://$STANDIN_IP:8099/__control/reset" \
     || die "the stand-ins didn't reset"
   # Counts start afresh too: those of the Gitberth just stopped, and any an earlier run left.
@@ -340,5 +415,8 @@ case "${1:-}" in
     docker logs --timestamps --tail "${3:-200}" "$what" 2>&1 ;;
   password) docker exec "$STANDIN" cat /state/admin-password; echo ;;
   status) docker ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}' ;;
-  *) die "usage: inner.sh up | reset | test [pytest args] | logs [what] [lines] | password | status" ;;
+  ui-setup) ui_setup ;;
+  ui-clean) ui_clean ;;
+  coverage) collect_coverage ;;
+  *) die "usage: inner.sh up | reset | test [pytest args] | logs [what] [lines] | password | status | ui-setup | ui-clean | coverage" ;;
 esac

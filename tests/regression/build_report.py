@@ -5,12 +5,15 @@ the end of a run; run it again on any run's folder to rebuild them, for example 
 
   build_report.py RUN_DIR [--tree DIR] [--known FILE] [--previous DIR | --no-compare]
   build_report.py known-entry FILE LINE "reason" [--tree DIR]
+  build_report.py space RUN_DIR
 
 RUN_DIR is a run's folder (~/gitberth-reports/<stamp>). It reads RUN_DIR/raw: facts.txt and stages.txt (the run's
-facts and stage times), main/ (the main run's tests/e2e/out: unit/unit.trx and unit/coverage.xml, each lane's
-junit.xml, report.txt and coverage/), rerun/ (the failed scenarios' second run), logs/. The first build (--tree, the
-tree the run tested) keeps what a rebuild needs in raw: the source files with uncovered lines (raw/src), the known
-lines (raw/known-uncovered.json), the exclusions and the tree's facts; a rebuild without --tree reads those.
+facts and stage times), main/ (the main run's tests/e2e/out: unit/unit.trx, unit/coverage.xml and
+unit/RegexGenerator.g.cs; each lane run's junit.xml, report.txt and coverage/, which suite it was (suite.txt:
+scenarios, templates, ui or shots), a template smoke's templates.json, the UI tests' ui.trx and setup/; tooling/),
+rerun/ (the failed tests' second run), logs/. The first build (--tree, the tree the run tested) keeps what a rebuild
+needs in raw: the source files with uncovered lines (raw/src), the known lines (raw/known-uncovered.json), the
+exclusions and the tree's facts; a rebuild without --tree reads those.
 
   --tree DIR      the repo tree the run tested (its sources, tests/coverage/known-uncovered.json and exclusions)
   --known FILE    the known lines to use instead (e.g. a newer tests/coverage/known-uncovered.json)
@@ -20,8 +23,14 @@ lines (raw/known-uncovered.json), the exclusions and the tree's facts; a rebuild
 known-entry prints the known-uncovered.json entry for FILE (a path under src/Gitberth) at LINE, with as much context as
 makes it unique, to paste into tests/coverage/known-uncovered.json.
 
-Exit 0 when every test passed (a scenario that failed and then passed on its rerun is flaky, and counts as passed),
-1 when a test failed or results are missing, 2 when the report couldn't be made. Standard library only (Python 3.8+).
+  build_report.py failed-ids DIR   (for regression.sh: a tests/e2e/out folder's failed tests, to run them again)
+
+space puts the disk space rows in RUN_DIR's report.md (section 1) and summary.md again, from raw/space.txt: regression.sh
+calls it once it has deleted the old report folders, and the launcher (Run-Regression.ps1) once it has given the space
+back and added Windows' figures.
+
+Exit 0 when every test passed (a test that failed and then passed on its rerun is flaky, and counts as passed), 1 when
+a test failed or results are missing, 2 when the report couldn't be made. Standard library only (Python 3.8+).
 """
 import datetime
 import glob
@@ -38,6 +47,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, "tests", "coverage"))
 sys.dont_write_bytecode = True  # nothing written into the tree
 import summary as cov  # noqa: E402  tests/coverage/summary.py: the same counting as the floors
+import regexcov  # noqa: E402  tests/coverage/regexcov.py: the regular expressions, pattern by pattern
 
 CONTEXT = 2          # lines shown around an uncovered range
 MAX_LINE = 220       # a source line is cut after this many characters
@@ -217,9 +227,11 @@ def parse_trx(path):
                       "stack": stack})
     if not tests and root.tag != TRX_NS + "TestRun":
         raise ET.ParseError("not a TRX file")
-    # The run's own errors (a test host that crashed, a run aborted): its RunInfos marked Error.
+    # The run's own errors (a test host that crashed, a run aborted): its RunInfos marked Error, but for xUnit's line for
+    # each failed test ("[xUnit.net 00:00:03.43]     Name [FAIL]"), which the test's own result says better.
     errors = [(x.findtext(TRX_NS + "Text") or "").strip() for x in root.iter(TRX_NS + "RunInfo")
               if (x.get("outcome") or "").lower() == "error"]
+    errors = [e for e in errors if not re.match(r"^\[xUnit\.net [0-9:.]+\]\s+\S.*\[(FAIL|SKIP)\]$", e)]
     summary = root.find(TRX_NS + "ResultSummary")
     if summary is not None and (summary.get("outcome") or "").lower() in ("aborted", "error", "timeout"):
         errors.insert(0, f"the test run ended {summary.get('outcome')}")
@@ -314,14 +326,15 @@ def parse_report_txt(path):
         elif line.startswith("NOTE: "):
             out["notes"].append(line[6:])
         elif line.startswith("FAILED: "):
-            m = re.match(r"FAILED: (.+?) \((setup|call|teardown)\)$", line)
+            # The scenarios' "FAILED: <node ID> (call)", the screenshots' "FAILED: <name> (call): <message>".
+            m = re.match(r"FAILED: (.+?) \((setup|call|teardown)\)(?:: (.*))?$", line)
             tid, phase = (m.group(1), m.group(2)) if m else (line[8:], "")
             block = []
             i += 1
             while i < len(lines) and not lines[i].startswith("FAILED: "):
                 block.append(lines[i])
                 i += 1
-            msg, shots, log, part = [], "", [], "msg"
+            msg, shots, log, part = ([m.group(3)] if m and m.group(3) else []), "", [], "msg"
             for b in block:
                 if b.startswith("  screenshots: "):
                     shots = b[15:]
@@ -342,31 +355,157 @@ def parse_report_txt(path):
 
 
 TEMPLATE_SMOKE = "test_31_template_smoke.py::test_31_template_smoke"
+UI_SETUP = "ui_setup.py"
+# The part of the UI tests' set-up that isn't ui_setup.py's tests: the containers rig/inner.sh ui-setup starts by hand.
+UI_SETUP_REST = UI_SETUP + "::postgres_samples_and_host_listeners"
+
+# The suites besides the unit tests: each run in raw/main (and raw/rerun) is one suite's, as its suite.txt says.
+SUITES = ("scenarios", "templates", "ui", "shots", "tooling")
+TITLES = {"unit": "Unit (tests/Gitberth.Tests)", "scenarios": "Scenarios (tests/e2e/scenarios)",
+          "templates": "Template smoke (test_31, each template)", "ui": "UI tests (tests/Gitberth.UiTests)",
+          "shots": "Docs' screenshots (tests/e2e/shots)", "tooling": "Tooling (impact_test.py, stale_test.py)"}
+WORDS = {"unit": "unit tests", "scenarios": "scenarios", "templates": "template smoke", "ui": "UI tests",
+         "shots": "docs' screenshots", "tooling": "tooling tests"}
+KIND = {"unit": "unit test", "scenarios": "scenario", "templates": "template", "ui": "UI test", "shots": "screenshot test",
+        "tooling": "tooling test"}
+PREFIX = {"unit": "unit::", "scenarios": "e2e::", "templates": "template::", "ui": "ui::", "shots": "shots::",
+          "tooling": "tooling::"}
+
+
+def name_of(s):
+    """A suite's name: Unit, Scenarios, Template smoke, UI tests, Docs' screenshots, Tooling."""
+    return TITLES[s].split(" (")[0]
+
+
+def suite_of_key(key):
+    """The suite of a results.json test key (unit::, e2e::, template:: ...)."""
+    for s, p in PREFIX.items():
+        if key.startswith(p):
+            return s
+    return "?"
+
+
+def count_words(s, c, short=False):
+    """A suite's counts in words."""
+    if s == "unit":
+        return f"{c['passed']} passed, {c['failed']} failed, {c['skipped']} skipped"
+    words = (f"{c['passed']} passed, {c['failed']} failed (real), {c['flaky']} flaky"
+             + ("" if short else " (passed on rerun)"))
+    return words + ("" if s == "templates" else f", {c['skipped']} skipped")
+
+
+def suite_of(d, name, tests):
+    """A run's suite: its suite.txt (run.sh's run_item and regression.sh write it), else what its files say."""
+    said = (read(os.path.join(d, "suite.txt"), "") or "").strip()
+    if said in SUITES:
+        return said
+    if name == "tooling":
+        return "tooling"
+    if name.startswith("rerun-"):
+        return {"rerun-templates": "templates", "rerun-ui": "ui", "rerun-shots": "shots"}.get(name, "scenarios")
+    if os.path.isfile(os.path.join(d, "ui.trx")) or os.path.isdir(os.path.join(d, "setup")):
+        return "ui"
+    if os.path.isfile(os.path.join(d, "templates.json")) or (tests and all(t["id"] == TEMPLATE_SMOKE for t in tests)):
+        return "templates"
+    if tests and all(t["id"].startswith("test_shots.py::") for t in tests):
+        return "shots"
+    return "scenarios"
+
+
+def ui_tests_of(d):
+    """A UI tests' run: each test of its ui.trx (dotnet test's), and its set-up's: ui_setup.py's tests
+    (setup/junit.xml: ui_setup.py::...), and the rest of rig/inner.sh ui-setup (UI_SETUP_REST: the containers it starts
+    by hand), which only report.txt's "FAILED: ui_setup.py (setup)" line tells (run.sh ui writes it when ui-setup
+    failed): failed when that line is there and none of ui_setup.py's tests failed, passed when it isn't."""
+    tests, errors = [], []
+    trx = os.path.join(d, "ui.trx")
+    if os.path.isfile(trx):
+        found, _, errors = parse_trx(trx)
+        for t in found:
+            tests.append({"id": t["id"], "group": unit_class(t["id"]).rsplit(".", 1)[-1], "outcome": t["outcome"],
+                          "seconds": t["seconds"], "message": t["message"], "text": t["stack"]})
+    setup = os.path.join(d, "setup", "junit.xml")
+    own = []
+    if os.path.isfile(setup):
+        for t in parse_junit(setup):
+            t["group"] = "set-up"
+            own.append(t)
+    tests += own
+    rep = parse_report_txt(os.path.join(d, "report.txt"))
+    if rep is not None and os.path.isdir(os.path.join(d, "setup")):
+        rest = {"id": UI_SETUP_REST, "group": "set-up", "outcome": "passed", "seconds": 0.0, "message": "", "text": "",
+                "lane_log": True}
+        if UI_SETUP in rep["failed"]:
+            if any(t["outcome"] == "failed" for t in own):
+                rest = None
+            else:
+                rest["outcome"] = "failed"
+                rest["message"] = (
+                    "rig/inner.sh ui-setup failed" + (" after ui_setup.py's own test passed" if own else
+                                                     ", and ui_setup.py left no results (setup/junit.xml)")
+                    + ": Postgres, a sample's container, sample-index or the listeners on the host's ports 22 and 2375 "
+                    "didn't start (the lane's log below says which: \"couldn't pull\", or docker run's error)")
+        if rest:
+            tests.append(rest)
+    return tests, errors
 
 
 def failed_ids(folder):
-    """The failed scenarios of a tests/e2e/out folder, for their rerun: (node IDs, the template smoke's failed
-    templates). The template smoke is one test over every template: only its failed templates run again."""
-    ids, templates = [], []
+    """The failed tests of a tests/e2e/out folder, for their rerun: the scenarios' node IDs, the template smoke's failed
+    templates (* when they're not known), the failed UI tests (* for all of them: their set-up failed) and, for each
+    rig that took the docs' screenshots, the failed pictures (- when only set-up steps failed, * for all of them)."""
+    ids, templates, ui, shots = [], [], [], {}
     for run in lane_runs(folder, "main"):
         rep = run["report"] or {"failed": {}}
         failed = {t["id"]: t for t in run["tests"] if t["outcome"] == "failed"}
         for tid in rep["failed"]:
             failed.setdefault(tid, {"id": tid, "message": "", "text": ""})
-        for tid, t in failed.items():
-            if tid == TEMPLATE_SMOKE:
-                text = (rep["failed"].get(tid) or {}).get("message", "") + "\n" + t.get("text", "")
-                found = re.findall(r"^(?:E\s+)?([a-z0-9][a-z0-9-]*): FAILED", text, re.M)
-                templates += [x for x in (found or ["*"]) if x not in templates]
-            elif tid not in ids:
-                ids.append(tid)
+        broken = bool(failed) or not run["junit"]
+        suite = run["suite"]
+        if suite == "templates":
+            rows = run.get("templates")
+            if rows is not None:
+                done = {r["template"] for r in rows}
+                bad = [r["template"] for r in rows if r["outcome"] != "passed"]
+                bad += [t for t in run.get("planned") or [] if t not in done]
+            elif broken:
+                text = "\n".join((rep["failed"].get(tid) or {}).get("message", "") + "\n" + t.get("text", "")
+                                 for tid, t in failed.items())
+                bad = re.findall(r"^(?:E\s+)?([a-z0-9][a-z0-9-]*): FAILED", text, re.M) or run.get("planned") or ["*"]
+            else:
+                bad = []
+            templates += [x for x in bad if x not in templates]
+        elif suite == "ui":
+            if not run["junit"] or any(tid.startswith(UI_SETUP) for tid in failed):
+                ui = ["*"]
+            elif ui != ["*"]:
+                ui += [tid for tid in failed if tid not in ui]
+        elif suite == "shots":
+            names = shots.setdefault(run["lane"], [])
+            if not run["junit"]:
+                names[:] = ["*"]
+            for tid in failed:
+                name = tid.split("::")[-1]
+                name = name[len("test_"):] if name.startswith("test_") else name
+                if not name.startswith("step_") and "*" not in names and name not in names:
+                    names.append(name)
+            if broken and not names:
+                names.append("-")
+        elif suite == "scenarios":
+            for tid in failed:
+                if tid == TEMPLATE_SMOKE:
+                    templates += [x for x in (run.get("planned") or ["*"]) if x not in templates]
+                elif tid not in ids:
+                    ids.append(tid)
     if "*" in templates:
         templates = ["*"]
-    return ids, templates
+    shots = {k: (["*"] if "*" in v else v) for k, v in shots.items() if v}
+    return ids, templates, ui, shots
 
 
 def lane_runs(folder, phase):
-    """Each lane's runs in a tests/e2e/out folder (a, b, c, a-2 ..., rerun ...): their tests and report."""
+    """Each lane's runs in a tests/e2e/out folder (a, b, c, a-2 ..., tooling, rerun ...): their suite, tests and
+    report; a template smoke's run its templates' results too (templates.json) and what it was to smoke (plan-line.txt)."""
     runs = []
     if not os.path.isdir(folder):
         return runs
@@ -376,17 +515,55 @@ def lane_runs(folder, phase):
             continue
         junit = os.path.join(d, "junit.xml")
         run = {"name": name, "lane": name.split("-")[0], "phase": phase, "dir": d, "junit": os.path.isfile(junit),
-               "tests": [], "report": parse_report_txt(os.path.join(d, "report.txt")), "error": None}
-        if run["junit"]:
-            try:
+               "tests": [], "report": parse_report_txt(os.path.join(d, "report.txt")), "error": None,
+               "errors": [], "templates": None, "planned": None}
+        ui_like = os.path.isfile(os.path.join(d, "ui.trx")) or os.path.isdir(os.path.join(d, "setup"))
+        try:
+            if ui_like and not run["junit"]:
+                run["tests"], run["errors"] = ui_tests_of(d)
+                run["junit"] = os.path.isfile(os.path.join(d, "ui.trx"))
+            elif run["junit"]:
                 run["tests"] = parse_junit(junit)
-            except ET.ParseError as e:
-                run["error"] = f"its junit.xml can't be read: {e}"
+        except ET.ParseError as e:
+            run["error"] = f"its results can't be read: {e}"
+        run["suite"] = suite_of(d, name, run["tests"])
+        said = read(os.path.join(d, "plan-line.txt"))
+        run["plan_line"] = plan_key(said.rstrip("\r\n").split("\t")) if said is not None else None
+        line = (said or "").strip().split("\t")
+        if len(line) >= 2 and line[1] not in ("", "-"):
+            run["planned"] = line[1].split(",")
+        tj = os.path.join(d, "templates.json")
+        if os.path.isfile(tj):
+            try:
+                run["templates"] = json.loads(read(tj, "") or "{}").get("templates") or []
+            except ValueError as e:
+                run["error"] = f"its templates.json can't be read: {e}"
         for t in run["tests"]:
             t["run"] = name
         run["seconds"] = sum(t["seconds"] for t in run["tests"])
+        # Its whole time, set-up included (run.sh's took.txt: exit code and seconds), else its tests' own; and its exit
+        # code (None when it has no took.txt: a rerun's run, or an older run's).
+        took = (read(os.path.join(d, "took.txt"), "") or "").split()
+        run["time"] = int(took[1]) if len(took) >= 2 and took[1].isdigit() else run["seconds"]
+        run["rc"] = int(took[0]) if took and re.fullmatch(r"-?\d+", took[0]) else None
         runs.append(run)
     return runs
+
+
+def plan_key(fields):
+    """A plan line's run (raw/plan.tsv's fields after the lane, or a run's plan-line.txt), as one key to match them
+    with: its timings, its templates (- for none) and its arguments."""
+    fields = list(fields) + ["", "", ""]
+    return fields[0].strip(), fields[1].strip() or "-", "\t".join(fields[2:]).strip()
+
+
+def plan_suite(args):
+    """The suite a plan line's arguments run, as run.sh's run_item tells it."""
+    if args == "@ui" or args.startswith("@ui "):
+        return "ui"
+    if args == "@shots" or args.startswith("@shots "):
+        return "shots"
+    return "templates" if "test_31_template_smoke" in args else "scenarios"
 
 
 def summary_block(log_text):
@@ -505,6 +682,207 @@ def unique_context(lines, n):
     return text, texts[max(0, p - 15):p]
 
 
+# ---- disk space: raw/space.txt (key=value, a later line wins). tests/regression/space.sh writes what the framework's
+# folders take at the end of a run (and how many old report folders went); the launcher adds Windows' figures once it
+# has given the space back: each drive's free space before the run and after the clean-up (free_before.C,
+# free_after.C), each virtual disk's size on disk and length before and after (disk.distro.*, disk.docker.*), the trims
+# and the one-time set-up. Every line these rows take carries SPACE_MARK, so `build_report.py space RUN_DIR` can put
+# them in again in place.
+
+SPACE_MARK = "<!-- space -->"
+
+
+def size_text(n):
+    """Bytes as text, in powers of 1024 as Windows shows them: 412.3 GB, 980 MB, 12 KB."""
+    n = float(n)
+    sign = "-" if n < 0 else ""
+    n = abs(n)
+    if n >= 1 << 30:
+        return f"{sign}{n / (1 << 30):.1f} GB"
+    if n >= 1 << 20:
+        return f"{sign}{n / (1 << 20):.0f} MB"
+    return f"{sign}{n / 1024:.0f} KB"
+
+
+def space_int(s, key):
+    v = (s.get(key) or "").strip()
+    return int(v) if v.isdigit() else None
+
+
+def space_change(before, after):
+    return ("+" if after >= before else "-") + size_text(abs(after - before))
+
+
+def space_rows(s, when="before the run"):
+    """Section 1's rows about disk space, as (label, text), from raw/space.txt's figures (s)."""
+    rows = []
+    drives = sorted({k.split(".", 1)[1] for k in s if k.startswith(("free_before.", "free_after."))},
+                    key=lambda d: (d != "C", d))
+    for d in drives:
+        before, after = space_int(s, f"free_before.{d}"), space_int(s, f"free_after.{d}")
+        if after is None:
+            continue
+        if before is None:
+            rows.append((f"Space on {d}:", f"{size_text(after)} free after the clean-up"))
+        else:
+            rows.append((f"Space on {d}:", f"{size_text(before)} free {when}, {size_text(after)} after the clean-up "
+                                           f"({space_change(before, after)})"))
+    disks = []
+    for i in ("distro", "docker"):
+        name, now = s.get(f"disk.{i}.name"), space_int(s, f"disk.{i}.ondisk_after")
+        if not name or now is None:
+            continue
+        was, length = space_int(s, f"disk.{i}.ondisk_before"), space_int(s, f"disk.{i}.length_after")
+        used = space_int(s, "distro.used_kb" if i == "distro" else "disk.docker.used_kb")
+        extra = []
+        if used is not None:
+            extra.append(f"holds {size_text(used * 1024)}")
+        if was is not None:
+            extra.append(f"{size_text(was)} {when}")
+        if length is not None and length - now >= 1 << 30:
+            extra.append(f"its length {size_text(length)}")
+        disks.append(f"{name} {size_text(now)} on {s.get(f'disk.{i}.drive', '?')}"
+                     + (f" ({'; '.join(extra)})" if extra else "")
+                     + (", sparse" if s.get(f"disk.{i}.sparse") == "1" else ", not sparse yet"))
+    if disks:
+        rows.append(("Virtual disks", "; ".join(disks) + " (size on disk: what each file takes on the drive)"))
+    count = space_int(s, "reports.count")
+    if count is not None:
+        text = f"{count} report folder{'' if count == 1 else 's'}, {size_text((space_int(s, 'reports.kb') or 0) * 1024)}"
+        if s.get("reports.dir"):
+            text += f" in {s['reports.dir']}"
+        keep, pruned = space_int(s, "reports.keep"), space_int(s, "reports.pruned") or 0
+        if keep is not None:
+            text += f" (the newest {keep} stay"
+            if pruned:
+                text += (f"; {pruned} older one{'' if pruned == 1 else 's'} deleted, "
+                         f"{size_text((space_int(s, 'reports.pruned_kb') or 0) * 1024)}")
+            text += ")"
+        if space_int(s, "cache.kb") is not None:
+            text += f"; caches {size_text(space_int(s, 'cache.kb') * 1024)}"
+        if space_int(s, "tree.kb") is not None:
+            text += f"; the tree's copy {size_text(space_int(s, 'tree.kb') * 1024)}"
+        rows.append(("Reports and caches", text))
+    back = []
+    if s.get("given_back"):
+        back.append(f"nothing given back: {s['given_back']}")
+    trimmed = {True: [], False: []}
+    for i in ("distro", "docker"):
+        t = s.get(f"trim.{i}")
+        if t == "ok":
+            trimmed[s.get(f"disk.{i}.sparse") == "1"].append(s.get(f"disk.{i}.name", i))
+        elif t:
+            back.append(f"{s.get(f'disk.{i}.name', i)} not trimmed: {t}")
+    if trimmed[True]:
+        back.append(f"{' and '.join(trimmed[True])} trimmed: what was deleted in "
+                    f"{'them' if len(trimmed[True]) > 1 else 'it'} went back to Windows")
+    if trimmed[False]:
+        back.append(f"{' and '.join(trimmed[False])} trimmed, but not sparse yet: Windows gets that space back after "
+                    "the one-time set-up (Run-Regression.cmd -Clean)")
+    if s.get("images.removed"):
+        back.append(f"images removed: {s['images.removed']}")
+    if s.get("setup") and not s["setup"].startswith("not needed"):
+        back.append(f"one-time set-up: {s['setup']}")
+    if back:
+        rows.append(("Space given back", "; ".join(back)))
+    return rows
+
+
+def space_line(s, when="before the run"):
+    """summary.md's line about disk space ("" when raw/space.txt has nothing)."""
+    bits = [f"{label[len('Space on '):]} {text}" for label, text in space_rows(s, when) if label.startswith("Space on ")]
+    disks = []
+    for i in ("distro", "docker"):
+        name, now = s.get(f"disk.{i}.name"), space_int(s, f"disk.{i}.ondisk_after")
+        if name and now is not None:
+            was = space_int(s, f"disk.{i}.ondisk_before")
+            disks.append(f"{name} {size_text(now)}" + (f" (was {size_text(was)})" if was is not None else ""))
+    if disks:
+        bits.append("on disk: " + ", ".join(disks))
+    count = space_int(s, "reports.count")
+    if count is not None:
+        pruned = space_int(s, "reports.pruned") or 0
+        bits.append(f"{count} report folder{'' if count == 1 else 's'} "
+                    f"({size_text((space_int(s, 'reports.kb') or 0) * 1024)}"
+                    + (f"; {pruned} older deleted, {size_text((space_int(s, 'reports.pruned_kb') or 0) * 1024)})"
+                       if pruned else ")"))
+    if space_int(s, "cache.kb") is not None:
+        bits.append(f"caches {size_text(space_int(s, 'cache.kb') * 1024)}")
+    if s.get("given_back"):
+        bits.append(f"nothing given back ({s['given_back']})")
+    setup = s.get("setup") or ""
+    if setup and not setup.startswith("not needed"):
+        bits.append(f"one-time set-up {setup}")
+    return f"- Space: {'; '.join(bits)} {SPACE_MARK}" if bits else ""
+
+
+def space_table_rows(s):
+    return [f"| {label} {SPACE_MARK} | {cell(text)} |" for label, text in space_rows(s)]
+
+
+def splice_space(lines, new, anchor):
+    """lines with the marked ones replaced by new, where the first of them was; with none marked, new goes at
+    anchor(lines). None when there's neither."""
+    at = next((i for i, line in enumerate(lines) if SPACE_MARK in line), None)
+    if at is not None:
+        lines = [line for line in lines if SPACE_MARK not in line]
+    else:
+        at = anchor(lines)
+        if at is None:
+            return None
+    return lines[:at] + new + lines[at:]
+
+
+def facts_anchor(lines):
+    """Where section 1's space rows go: before its Stages row, else at the end of its table."""
+    try:
+        start = lines.index("## 1. Run facts")
+    except ValueError:
+        return None
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    for i in range(start, end):
+        if lines[i].startswith("| Stages |"):
+            return i
+    table = False
+    for i in range(start, end):
+        if lines[i].startswith("|"):
+            table = True
+        elif table:
+            return i
+    return None
+
+
+def summary_anchor(lines):
+    """Where summary.md's space line goes: at the end of its list, before "The full report"."""
+    for i, line in enumerate(lines):
+        if line.startswith("The full report"):
+            return i - 1 if i and not lines[i - 1].strip() else i
+    return None
+
+
+def refresh_space(run_dir):
+    """`build_report.py space RUN_DIR`: the space rows in report.md and summary.md made again from raw/space.txt."""
+    run_dir = os.path.abspath(run_dir)
+    s = key_values(os.path.join(run_dir, "raw", "space.txt"))
+    line = space_line(s)
+    done = []
+    for name, new, anchor in (("report.md", space_table_rows(s), facts_anchor),
+                              ("summary.md", [line] if line else [], summary_anchor)):
+        path = os.path.join(run_dir, name)
+        text = read(path)
+        if text is None:
+            continue
+        lines = splice_space(text.split("\n"), new, anchor)
+        if lines is None:
+            print(f"[report] {name} has no place for the space rows", file=sys.stderr)
+            continue
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines))
+        done.append(name)
+    print(f"[report] the space figures in {run_dir}: {', '.join(done) or 'no file'}")
+    return 0 if done else 2
+
+
 # ---- comparison
 
 def previous_run(run_dir):
@@ -581,9 +959,16 @@ class Report:
         main = os.path.join(self.raw, "main")
         if self.facts.get("aborted"):
             self.problems.append(f"the run stopped early: {self.facts['aborted']}")
+        # The suites this run was to run (an older run's facts have none: its mode says).
+        said = self.facts.get("suites")
+        if said:
+            self.suites = said.split()
+        else:
+            self.suites = ["unit"] if mode == "quick" else (["unit"] if self.facts.get("no_unit") != "1" else []) + \
+                ["scenarios"] + (["templates"] if self.facts.get("templates") else [])
         # Unit tests
         self.unit = None
-        self.unit_expected = mode == "quick" or self.facts.get("no_unit") != "1"
+        self.unit_expected = "unit" in self.suites
         trx = os.path.join(main, "unit", "unit.trx")
         if os.path.isfile(trx):
             try:
@@ -596,29 +981,61 @@ class Report:
         elif self.unit_expected and not self.facts.get("aborted"):
             self.problems.append("unit tests: no results (no raw/main/unit/unit.trx): the build or the run failed; "
                                  "see the unit tests' log below")
-        # Scenarios
-        self.main_runs = lane_runs(main, "main")
-        self.rerun_runs = lane_runs(os.path.join(self.raw, "rerun"), "rerun")
+        # Every run of the main run and the rerun, by suite: the scenarios' as main_runs and rerun_runs.
+        all_main = lane_runs(main, "main")
+        all_rerun = lane_runs(os.path.join(self.raw, "rerun"), "rerun")
+        self.main_runs = [r for r in all_main if r["suite"] == "scenarios"]
+        self.rerun_runs = [r for r in all_rerun if r["suite"] == "scenarios"]
+        self.all_runs = all_main + all_rerun
         self.main_log = read(os.path.join(self.raw, "logs", "main.log"), "") or ""
         self.rerun_log = read(os.path.join(self.raw, "logs", "rerun.log"), "") or ""
-        self.e2e_expected = mode in ("groups", "full", "release")
+        self.e2e_expected = "scenarios" in self.suites
         self.e2e_block = summary_block(self.main_log)
         for line in (self.e2e_block or "").splitlines():
             if "didn't come up" in line:
-                self.problems.append(f"scenarios: {line.strip()}")
-        for run in self.main_runs + self.rerun_runs:
-            what = "rerun" if run["phase"] == "rerun" else f"lane run {run['name']}"
+                self.problems.append(f"lanes: {line.strip()}")
+        for run in all_main + all_rerun:
+            what = f"{WORDS[run['suite']]}: " + ("rerun" if run["phase"] == "rerun" else f"lane run {run['name']}")
             if run["error"]:
-                self.problems.append(f"scenarios: {what}: {run['error']}")
+                self.problems.append(f"{what}: {run['error']}")
             elif not run["junit"]:
-                self.problems.append(f"scenarios: {what} left no junit.xml: pytest never ran or stopped early (see its "
-                                     f"log below)")
+                self.problems.append(f"{what} left no results (no junit.xml or ui.trx): it never ran or stopped early "
+                                     f"(see its log below)")
+            for e in run.get("errors", [])[:3]:
+                self.problems.append(f"{what}: " + cut(e, 6, 600).replace("\n", " "))
             rep = run["report"]
             if rep and rep.get("unrouted"):
-                self.problems.append(f"scenarios: {what}: calls found no stand-in route, which fails the run: "
-                                     f"{rep['unrouted'][:300]}")
-        if self.e2e_expected and not self.main_runs and not self.facts.get("aborted"):
+                self.problems.append(f"{what}: calls found no stand-in route, which fails the run: {rep['unrouted'][:300]}")
+            # A run that failed (its exit code, took.txt) with results in which nothing failed: what made it fail is
+            # only in its log (an error after its tests, a part of its set-up that isn't a test).
+            failed_here = any(t["outcome"] == "failed" for t in run["tests"]) or bool((rep or {}).get("failed"))
+            run["rc_problem"] = (run["rc"] not in (None, 0) and run["junit"] and not run["error"]
+                                 and not run.get("errors") and not failed_here and not (rep and rep.get("unrouted")))
+            if run["rc_problem"]:
+                self.problems.append(f"{what} ended with exit code {run['rc']}, but none of its tests failed (see its log "
+                                     f"below)")
+        self.unstarted = self.plan_backstop(all_main)
+        named = {u["suite"] for u in self.unstarted}
+        if self.e2e_expected and not self.main_runs and not self.facts.get("aborted") and "scenarios" not in named:
             self.problems.append("scenarios: no lane ran (see the run's log)")
+        # The other suites, each like the scenarios: a test that failed and passed on its rerun is flaky.
+        self.other = {}
+        for s in ("ui", "shots", "tooling"):
+            mine = [r for r in all_main if r["suite"] == s]
+            again = [r for r in all_rerun if r["suite"] == s]
+            self.other[s] = self.suite_results(mine, again)
+            if s in self.suites and not mine and not self.facts.get("aborted") and s not in named:
+                self.problems.append(f"{WORDS[s]}: no results (they didn't run; see the run's log)")
+            # The UI tests' set-up (ui_setup.py: the apps they look at) is said apart from the tests.
+            setup = [t for t in self.other[s]["real"] if t.startswith(UI_SETUP)]
+            real = [t for t in self.other[s]["real"] if t not in setup]
+            if setup:
+                first = (self.other[s]["tests"][setup[0]].get("message") or "(no message)").split("\n")[0][:300]
+                self.problems.append(f"{WORDS[s]}: their set-up failed" + (" twice" if again else "") + f": {first}")
+            if real:
+                self.problems.append(f"{WORDS[s]}: {len(real)} failed" + (" twice (real)" if again else " (real)"))
+        self.load_templates([r for r in all_main if r["suite"] == "templates"],
+                            [r for r in all_rerun if r["suite"] == "templates"])
         # Each scenario's outcome: the main run's, then the rerun's for those that failed.
         self.e2e = {}
         for run in self.main_runs:
@@ -653,6 +1070,153 @@ class Report:
             if failed:
                 self.problems.append(f"unit tests: {len(failed)} failed")
 
+    @staticmethod
+    def suite_results(main_runs, rerun_runs):
+        """One suite's tests (the main run's outcome of each, its final one after the rerun), the flaky and the real
+        failures."""
+        tests, again = {}, {}
+        for run in main_runs:
+            for t in run["tests"]:
+                old = tests.get(t["id"])
+                if old is None or RANK[t["outcome"]] > RANK[old["outcome"]]:
+                    tests[t["id"]] = dict(t)
+        for run in rerun_runs:
+            for t in run["tests"]:
+                again[t["id"]] = t
+        flaky, real = [], []
+        for tid, t in sorted(tests.items()):
+            if t["outcome"] != "failed":
+                t["final"] = t["outcome"]
+                continue
+            a = again.get(tid)
+            if a is not None and a["outcome"] == "passed":
+                t["final"] = "flaky"
+                flaky.append(tid)
+            else:
+                t["final"] = "failed"
+                t["again"] = a
+                real.append(tid)
+        return {"tests": tests, "flaky": flaky, "real": real, "runs": main_runs, "reruns": rerun_runs,
+                "seconds": sum(r["time"] for r in main_runs)}
+
+    def plan_backstop(self, all_main):
+        """raw/plan.tsv's runs that left nothing in raw/main: each is a problem. run.sh's run_item makes each run's folder,
+        with its plan line (plan-line.txt), even when the run died before its results came out, so a run missing here
+        never started (its lane's rig didn't come up, or the lanes stopped). Only when the main run's folders have
+        plan-line.txt (an older run's don't) and the run wasn't stopped. Returns the missing runs (suite, lane,
+        templates, arguments)."""
+        if self.facts.get("aborted") or not any(r["plan_line"] is not None for r in all_main):
+            return []
+        text = read(os.path.join(self.raw, "plan.tsv"))
+        if text is None:
+            return []
+        have = defaultdict(int)
+        for r in all_main:
+            if r["plan_line"] is not None:
+                have[r["plan_line"]] += 1
+        missing = []
+        for line in text.splitlines():
+            fields = line.split("\t")
+            if line.startswith("#") or len(fields) < 3:
+                continue
+            key = plan_key(fields[1:])
+            if have[key] > 0:
+                have[key] -= 1
+                continue
+            timings, templates, args = key
+            suite = plan_suite(args)
+            lane = fields[0].strip()
+            missing.append({"suite": suite, "lane": lane, "templates": [] if templates == "-" else templates.split(","),
+                            "args": args})
+            what = (args or "every scenario") + ("" if templates == "-" else f" ({templates})")
+            where = "the queue after the lanes' own runs" if lane == "0" else f"lane {lane}'s own runs"
+            self.problems.append(f"{WORDS[suite]}: the plan's run `{cut(what, 1, 300)}` ({where}) never started: "
+                                 "raw/main has no folder for it (see the run's log)")
+        return missing
+
+    def load_templates(self, main_runs, rerun_runs):
+        """The template smoke: each template's result (its run's templates.json; one its run didn't reach failed, and
+        one whose run never started), then the rerun's for those that failed. A run that failed with no template's result
+        is a problem of its own."""
+        self.tpl_runs, self.tpl_reruns = main_runs, rerun_runs
+        rows = {}
+        for run in main_runs:
+            got = {r["template"]: dict(r, run=run["name"]) for r in run.get("templates") or []}
+            rows.update(got)
+            for t in run.get("planned") or []:
+                if t not in got:
+                    rows[t] = {"template": t, "outcome": "failed", "seconds": 0, "run": run["name"],
+                               "result": "not reached: its run ended before it (see the run's log)"}
+            smoke = [t for t in run["tests"] if t["id"] == TEMPLATE_SMOKE]
+            if not got and smoke and smoke[0]["outcome"] == "failed":
+                self.problems.append(f"template smoke: run {run['name']} failed before any template: "
+                                     f"{cut(smoke[0]['message'] or '(no message)', 3, 400)}")
+        for u in getattr(self, "unstarted", []):
+            for t in u["templates"] if u["suite"] == "templates" else []:
+                rows.setdefault(t, {"template": t, "outcome": "failed", "seconds": 0, "run": "-",
+                                    "result": "not reached: its run never started (see the run's log)"})
+        again = {}
+        for run in rerun_runs:
+            for r in run.get("templates") or []:
+                again[r["template"]] = dict(r, run=run["name"])
+        self.tpl_flaky, self.tpl_real = [], []
+        for t, r in sorted(rows.items()):
+            if r["outcome"] == "passed":
+                r["final"] = "passed"
+                continue
+            a = r["again"] = again.get(t)
+            if a is not None and a["outcome"] == "passed":
+                r["final"] = "flaky"
+                self.tpl_flaky.append(t)
+            else:
+                r["final"] = "failed"
+                self.tpl_real.append(t)
+        self.templates = rows
+        if "templates" in self.suites and not main_runs and not self.facts.get("aborted") and \
+                not any(u["suite"] == "templates" for u in getattr(self, "unstarted", [])):
+            self.problems.append("template smoke: no results (it didn't run; see the run's log)")
+        if self.tpl_real:
+            self.problems.append(f"template smoke: {len(self.tpl_real)} template(s) failed" +
+                                 (" twice (real)" if rerun_runs else " (real)"))
+
+    def template_counts(self):
+        if not self.templates and not self.tpl_runs:
+            return None
+        c = defaultdict(int)
+        for r in self.templates.values():
+            c[r["final"]] += 1
+        lanes = defaultdict(float)   # its shares go side by side on the lanes
+        for run in self.tpl_runs:
+            lanes[run["lane"]] += run["time"]
+        return {"total": len(self.templates), "passed": c["passed"], "failed": c["failed"], "flaky": c["flaky"],
+                "skipped": 0, "seconds": sum(r["time"] for r in self.tpl_runs), "lanes": dict(lanes)}
+
+    def other_counts(self, s):
+        """The UI tests', the screenshots' or the tooling's counts (the UI tests' set-up isn't one of the tests)."""
+        o = self.other.get(s)
+        if not o or (not o["tests"] and not o["runs"]):
+            return None
+        c = defaultdict(int)
+        n = 0
+        for tid, t in o["tests"].items():
+            if not tid.startswith(UI_SETUP):
+                c[t["final"]] += 1
+                n += 1
+        return {"total": n, "passed": c["passed"], "failed": c["failed"], "flaky": c["flaky"],
+                "skipped": c["skipped"], "seconds": o["seconds"]}
+
+    def counts_of(self, s):
+        """Any suite's counts: total, passed, failed, flaky, skipped, seconds (None when it has no results)."""
+        if s == "unit":
+            u = self.unit_counts()
+            return dict(u, flaky=0) if u else None
+        if s == "scenarios":
+            e = self.e2e_counts()
+            return dict(e, seconds=sum(e["lanes"].values())) if e else None
+        if s == "templates":
+            return self.template_counts()
+        return self.other_counts(s)
+
     def details_of(self, tid):
         """report.txt's block for a failed scenario: its message, screenshots and Gitberth's log, from any run."""
         for run in self.main_runs:
@@ -671,6 +1235,7 @@ class Report:
     def load_coverage(self):
         self.cov_inputs = coverage_inputs(self.raw)
         self.cov = None
+        self.regex = None
         if not self.cov_inputs:
             self.warnings.append("coverage: no Cobertura file in raw/ (no unit coverage.xml, no lane's server.xml or "
                                  "js.xml)")
@@ -682,12 +1247,15 @@ class Report:
             except (ET.ParseError, OSError) as e:
                 self.warnings.append(f"coverage: {os.path.relpath(f, self.dir)} can't be read ({e})")
         self.cov = m
-        if self.e2e_expected:
-            for run in self.main_runs + self.rerun_runs:
-                for name in ("server.xml", "js.xml"):
-                    if run["junit"] and not os.path.isfile(os.path.join(run["dir"], "coverage", name)):
-                        self.warnings.append(f"coverage: {run['phase']}/{run['name']} has no coverage/{name}: its "
-                                             f"lines aren't in the figures")
+        # Every run in a rig measures Gitberth (server.xml) and the pages it opened with Playwright for Python (js.xml;
+        # the UI tests' own pages, Playwright for .NET's, aren't measured).
+        for run in self.all_runs:
+            if run["suite"] == "tooling":
+                continue
+            for name in ("server.xml", "js.xml"):
+                if run["junit"] and not os.path.isfile(os.path.join(run["dir"], "coverage", name)):
+                    self.warnings.append(f"coverage: {run['phase']}/{run['name']} ({WORDS[run['suite']]}) has no "
+                                         f"coverage/{name}: its lines aren't in the figures")
         src = Sources(self.raw, self.tree)
         by_file = defaultdict(list)
         for e in self.known:
@@ -724,6 +1292,10 @@ class Report:
                                 "known": known, "bc": bc, "bt": bt, "text": text}
         self.kinds = kinds
         self.areas = areas
+        # The regular expressions, measured on their own: the generator's code, pattern by pattern (not in "All counted").
+        self.regex, why = regexcov.for_run(os.path.join(self.raw, "main", "unit", "RegexGenerator.g.cs"), m, self.tree)
+        if why:
+            self.warnings.append("coverage: regular expressions: " + why)
         self.unmatched_known = [e for e in self.known if id(e) not in matched]
         self.stale = m.stale()
         for path, f in self.files.items():
@@ -751,6 +1323,11 @@ class Report:
                 tests["unit::" + t["id"]] = t["outcome"]
         for tid, t in self.e2e.items():
             tests["e2e::" + tid] = t.get("final", t["outcome"])
+        for tid, r in self.templates.items():
+            tests["template::" + tid] = r["final"]
+        for s, o in self.other.items():
+            for tid, t in o["tests"].items():
+                tests[PREFIX[s] + tid] = t["final"]
         files = {}
         if self.cov:
             for path, f in self.files.items():
@@ -764,9 +1341,11 @@ class Report:
             "problems": self.problems,
             "unit": self.unit_counts(),
             "e2e": self.e2e_counts(),
+            "suites": {s: self.counts_of(s) for s in ("unit",) + SUITES if s in self.suites or self.counts_of(s)},
             "coverage": None if not self.cov else {
                 "kinds": {k: v for k, v in self.kinds.items()},
                 "files": files,
+                "regex": regexcov.summary_of(self.regex) if self.regex else None,
             },
             "tests": tests,
         }
@@ -788,7 +1367,7 @@ class Report:
             c[t.get("final", t["outcome"])] += 1
         lanes = defaultdict(float)
         for run in self.main_runs:
-            lanes[run["lane"]] += run["seconds"]
+            lanes[run["lane"]] += run["time"]
         return {"total": len(self.e2e), "passed": c["passed"], "failed": c["failed"], "flaky": c["flaky"],
                 "skipped": c["skipped"], "lanes": dict(lanes), "rerun": len(self.rerun_ids)}
 
@@ -796,19 +1375,25 @@ class Report:
         mode = self.mode
         if mode == "quick":
             return "quick: the unit tests"
-        unit = "" if self.facts.get("no_unit") == "1" else "the unit tests and "
         lanes = self.facts.get("lanes", "?")
-        templates = self.facts.get("templates", "")
-        t = ""
-        if templates:
-            t = ", the template smoke" + ("" if templates == "all" else f" ({templates})")
-        if mode == "groups":
-            return f"groups {self.facts.get('groups', '?')}: {unit}those scenario groups{t}, on {lanes} lane(s)"
-        if mode == "full":
-            return f"full: {unit}every scenario group{t}, on {lanes} lane(s)"
-        if mode == "release":
-            return f"full: {unit}every scenario group and the template smoke, on {lanes} lane(s)"
-        return mode
+        templates, shots = self.facts.get("templates", ""), self.facts.get("shots", "")
+        parts = []
+        for s in ("unit",) + SUITES:
+            if s not in self.suites:
+                continue
+            if s == "scenarios":
+                parts.append("every scenario group" if mode != "groups" else f"groups {self.facts.get('groups', '?')}")
+            elif s == "templates":
+                parts.append("the template smoke" + ("" if templates in ("", "all") else f" ({templates})"))
+            elif s == "shots":
+                parts.append("the docs' screenshots" + ("" if shots in ("", "all") else f" ({shots})"))
+            else:
+                parts.append("the " + WORDS[s])
+        what = ", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1] if parts else "nothing"
+        everything = all(s in self.suites for s in ("unit",) + SUITES) and templates in ("", "all") and \
+            shots in ("", "all") and mode != "groups"
+        label = "everything" if everything else ("groups" if mode == "groups" else mode)
+        return f"{label}: {what}, on {lanes} lane(s)"
 
     # -- writing
 
@@ -836,10 +1421,17 @@ class Report:
 
     # -- report.md
 
+    def all_flaky(self):
+        """Every flaky test, as (suite, id)."""
+        out = [("scenarios", t) for t in self.flaky] + [("templates", t) for t in self.tpl_flaky]
+        for s, o in self.other.items():
+            out += [(s, t) for t in o["flaky"]]
+        return out
+
     def headline(self):
         if self.problems:
             return "FAILED"
-        return "PASSED" + (" (with flaky scenarios)" if self.flaky else "")
+        return "PASSED" + (" (with flaky tests)" if self.all_flaky() else "")
 
     def coverage_line(self):
         if not self.cov:
@@ -864,8 +1456,9 @@ class Report:
           "(section 7) and need no test. To raise the coverage, write tests for the lines in section 6, as section 9 "
           "says; to fix failures, start with section 3.")
         w("")
-        w("Contents: 1 Run facts, 2 Results, 3 Failures, 4 Flaky scenarios, 5 Coverage, 6 Uncovered lines to cover, "
-          "7 Known, no action, 8 Compared with the previous run, 9 How to add tests here, 10 This run's files.")
+        w("Contents: 1 Run facts, 2 Results, 3 Failures, 4 Flaky tests, 5 Coverage, 6 Uncovered lines to cover, "
+          "7 Known, no action, 8 Compared with the previous run, 9 How to add tests here, 10 This run's files, "
+          "11 Regular expressions, pattern by pattern.")
         w("")
         self.md_facts(w)
         self.md_results(w)
@@ -877,19 +1470,17 @@ class Report:
         self.md_compare(w)
         self.md_howto(w)
         self.md_files(w)
+        self.md_regex(w)
         return "\n".join(out).rstrip() + "\n"
 
     def verdict_text(self):
         bits = []
-        u = self.unit_counts()
-        if u:
-            bits.append(f"Unit: {u['passed']} passed, {u['failed']} failed, {u['skipped']} skipped.")
-        elif self.unit_expected:
-            bits.append("Unit: no results.")
-        e = self.e2e_counts()
-        if e:
-            bits.append(f"Scenarios: {e['passed']} passed, {e['failed']} failed (real), {e['flaky']} flaky (passed on "
-                        f"rerun), {e['skipped']} skipped.")
+        for s in ("unit",) + SUITES:
+            c = self.counts_of(s)
+            if c:
+                bits.append(f"{name_of(s)}: {count_words(s, c)}.")
+            elif s in self.suites:
+                bits.append(f"{name_of(s)}: no results.")
         bits.append(self.coverage_line()[0].upper() + self.coverage_line()[1:] + ".")
         if self.problems:
             bits.append("Why it failed: " + "; ".join(self.problems) + ".")
@@ -928,9 +1519,17 @@ class Report:
             w(f"| Rigs' use | at most {peaks['cpu']:.1f} CPU cores and {peaks['mem']:.1f} GB of memory at once (building "
               f"their images), typically {peaks['cpu_median']:.1f} cores and {peaks['mem_median']:.1f} GB (the median); "
               f"each rig's peak: {rigs} (docker stats every 20 s, {peaks['samples']} samples) |")
+        if f.get("mirror") or f.get("hub_before") or f.get("hub_after"):
+            mirror = f.get("mirror", "?")
+            how = ("Docker Hub itself" if mirror.startswith("none") else
+                   mirror.replace("--registry-mirror=", "its mirror ") if "registry-mirror" in mirror else mirror)
+            w(f"| Docker Hub | the rigs' engines pulled its images from {cell(how)}; its anonymous pulls left for this "
+              f"address: {cell(f.get('hub_before') or '?')} at the start, {cell(f.get('hub_after') or '?')} at the end |")
         left = (read(os.path.join(self.raw, "docker-after.txt"), "") or "").strip()
         if left:
             w(f"| Docker after the run | {cell('; '.join(left.splitlines()))} |")
+        for row in space_table_rows(key_values(os.path.join(self.raw, "space.txt"))):
+            w(row)
         if self.stages:
             parts = []
             for s in self.stages:
@@ -940,28 +1539,64 @@ class Report:
             w(f"| Stages | {cell('; '.join(parts))} |")
         w("")
 
+    def runs_of(self, s):
+        """A suite's runs in the main run."""
+        if s == "scenarios":
+            return self.main_runs
+        if s == "templates":
+            return self.tpl_runs
+        o = self.other.get(s)
+        return o["runs"] if o else []
+
+    def time_of(self, s, c):
+        """A suite's time: the unit tests', each lane's scenarios', the others' runs' (from start to end)."""
+        if s == "unit":
+            return minutes(c["seconds"])
+        if s == "scenarios":
+            return ", ".join(f"lane {k} {minutes(v)}" for k, v in sorted(c["lanes"].items())) or "-"
+        runs = self.runs_of(s)
+        if len(runs) > 1:
+            return (f"{minutes(c['seconds'])} in {len(runs)} runs ("
+                    + ", ".join(f"{r['name']} {minutes(r['time'])}" for r in runs) + ")")
+        return minutes(c["seconds"]) + (f" (run {runs[0]['name']})" if runs else "")
+
+    def not_run(self, s):
+        """Why a suite didn't run."""
+        if self.mode == "quick":
+            return "not run (-Quick)"
+        if s == "unit" and self.facts.get("no_unit") == "1":
+            return "not run (-NoUnit)"
+        if s in self.facts.get("skip", "").split():
+            return "not run (-Skip)"
+        return "not run (not asked for)" if self.facts.get("suites") else "not run"
+
     def md_results(self, w):
         w("## 2. Results")
         w("")
+        w("Each suite (a flaky test failed in the main run and passed when it ran again, and counts as passed; the "
+          "template smoke counts templates; a run's time is from its start to its end, its set-up included):")
+        w("")
         w("| Suite | Passed | Failed | Flaky | Skipped | Time |")
         w("|---|---:|---:|---:|---:|---|")
-        u = self.unit_counts()
-        if u:
-            w(f"| Unit (tests/Gitberth.Tests) | {u['passed']} | {u['failed']} | - | {u['skipped']} | {minutes(u['seconds'])} |")
-        elif self.unit_expected:
-            w("| Unit (tests/Gitberth.Tests) | - | - | - | - | no results |")
-        else:
-            w("| Unit (tests/Gitberth.Tests) | not run (-NoUnit) | | | | |")
-        e = self.e2e_counts()
-        if e:
-            lanes = ", ".join(f"lane {k} {minutes(v)}" for k, v in sorted(e["lanes"].items()))
-            w(f"| Scenarios (tests/e2e/scenarios) | {e['passed']} | {e['failed']} | {e['flaky']} | {e['skipped']} | "
-              f"{lanes or '-'} |")
-        elif self.e2e_expected:
-            w("| Scenarios (tests/e2e/scenarios) | - | - | - | - | no results |")
-        else:
-            w("| Scenarios (tests/e2e/scenarios) | not run (-Quick) | | | | |")
+        for s in ("unit",) + SUITES:
+            c = self.counts_of(s)
+            if c:
+                flaky = "-" if s == "unit" else c["flaky"]
+                skipped = "-" if s == "templates" else c["skipped"]
+                w(f"| {TITLES[s]} | {c['passed']} | {c['failed']} | {flaky} | {skipped} | {cell(self.time_of(s, c))} |")
+            elif s in self.suites:
+                w(f"| {TITLES[s]} | - | - | - | - | no results |")
+            else:
+                w(f"| {TITLES[s]} | {self.not_run(s)} | | | | |")
         w("")
+        setup = [t for t in self.other["ui"]["tests"].values() if t["id"].startswith(UI_SETUP)]
+        if setup:
+            # Its worst part says how it went: ui_setup.py's tests, then the containers rig/inner.sh starts by hand.
+            final = next((x for x in ("failed", "flaky", "skipped") if any(t["final"] == x for t in setup)), "passed")
+            state = {"passed": "passed", "flaky": "failed, then passed on the rerun", "failed": "**failed** (section 3)"}
+            w(f"The UI tests' set-up (tests/e2e/scenarios/ui_setup.py, then the rig's containers; run {setup[0]['run']}): "
+              f"{state.get(final, final)}, in {minutes(sum(t['seconds'] for t in setup))}.")
+            w("")
         if self.e2e:
             groups = defaultdict(lambda: {"passed": 0, "failed": 0, "flaky": 0, "skipped": 0, "seconds": 0.0, "runs": set(),
                                           "file": ""})
@@ -980,17 +1615,56 @@ class Report:
                 w(f"| {gid} | {g['file']} | {', '.join(sorted(g['runs']))} | {g['passed']} | {g['failed']} | "
                   f"{g['flaky']} | {g['skipped']} | {minutes(g['seconds'])} |")
             w("")
-        slow_unit = sorted(self.unit["tests"], key=lambda t: -t["seconds"])[:12] if self.unit else []
-        slow_e2e = sorted(self.e2e.values(), key=lambda t: -t["seconds"])[:12]
-        if slow_unit or slow_e2e:
+        if self.templates:
+            w("Each template of the template smoke, the slowest first (its install, first deploy, answer on its LAN port "
+              "and delete; one that failed and then passed when it ran again is flaky):")
+            w("")
+            w("| Template | Result | Time | Run | What happened |")
+            w("|---|---|---:|---|---|")
+            state = {"passed": "passed", "flaky": "flaky (passed on rerun)", "failed": "**failed**"}
+            for tid, r in sorted(self.templates.items(), key=lambda x: (-x[1]["seconds"], x[0])):
+                what = r.get("result") or ""
+                again = r.get("again")
+                if again is not None:
+                    what += f"; its rerun: {again.get('result') or again['outcome']}"
+                elif r["final"] == "failed":
+                    what += "; not rerun"
+                w(f"| {tid} | {state[r['final']]} | {minutes(r['seconds'])} | {r['run']} | {cell(cut(what, 3, 400))} |")
+            w("")
+        ui = [t for t in self.other["ui"]["tests"].values() if not t["id"].startswith(UI_SETUP)]
+        if ui:
+            classes = defaultdict(lambda: {"passed": 0, "failed": 0, "flaky": 0, "skipped": 0, "seconds": 0.0})
+            for t in ui:
+                g = classes[t["group"]]
+                g[t["final"]] += 1
+                g["seconds"] += t["seconds"]
+            w("Each UI test class (tests/Gitberth.UiTests; the time is its tests' own):")
+            w("")
+            w("| Class | Passed | Failed | Flaky | Skipped | Time |")
+            w("|---|---:|---:|---:|---:|---|")
+            for name in sorted(classes):
+                g = classes[name]
+                w(f"| {name} | {g['passed']} | {g['failed']} | {g['flaky']} | {g['skipped']} | {minutes(g['seconds'])} |")
+            w("")
+        for run in self.other["shots"]["runs"]:
+            text = read(os.path.join(run["dir"], "report.txt"), "") or ""
+            made = re.search(r"^PICTURES: (\d+)", text, re.M)
+            if made:
+                w(f"The docs' screenshots, run {run['name']}: {made.group(1)} picture(s) taken (as tests: none kept).")
+                w("")
+        slow = [("scenario", t) for t in sorted(self.e2e.values(), key=lambda t: -t["seconds"])[:12]]
+        for s in ("ui", "shots"):
+            mine = [t for t in self.other[s]["tests"].values() if not t["id"].startswith(UI_SETUP)]
+            slow += [(KIND[s], t) for t in sorted(mine, key=lambda t: -t["seconds"])[:6]]
+        slow += [("unit", t) for t in (sorted(self.unit["tests"], key=lambda t: -t["seconds"])[:12] if self.unit else [])]
+        if slow:
             w("The slowest tests:")
             w("")
             w("| Suite | Test | Time |")
             w("|---|---|---|")
-            for t in slow_e2e:
-                w(f"| scenario | `{cell(t['id'])}` | {minutes(t['seconds'])} |")
-            for t in slow_unit:
-                w(f"| unit | `{cell(t['id'])}` | {t['seconds']:.1f} s |")
+            for kind, t in slow:
+                took = f"{t['seconds']:.1f} s" if kind == "unit" else minutes(t["seconds"])
+                w(f"| {kind} | `{cell(t['id'])}` | {took} |")
             w("")
         if self.e2e_block:
             w("run.sh's own summary of the main run:")
@@ -1004,7 +1678,7 @@ class Report:
         unit_failed = [t for t in self.unit["tests"] if t["outcome"] == "failed"] if self.unit else []
         n = 0
         if not unit_failed and not self.real and not self.problems:
-            w("None: every test passed" + (" (flaky scenarios are in section 4)." if self.flaky else "."))
+            w("None: every test passed" + (" (flaky ones are in section 4)." if self.all_flaky() else "."))
             w("")
             return
         for p in self.problems:
@@ -1060,7 +1734,88 @@ class Report:
                 if not same:
                     w(code(cut(again["message"] or "(no message)", 20)))
                     w("")
-        # A run that stopped early, lane runs and unit runs without results: the logs' tails.
+        # The template smoke: each failed template, then Gitberth's log of each run that had one.
+        logs = []
+        for tid in self.tpl_real:
+            n += 1
+            r = self.templates[tid]
+            again = r.get("again")
+            state = "failed twice (real)" if again else "failed; not rerun (real)"
+            w(f"### 3.{n} Template: `{tid}`")
+            w("")
+            w(f"Template smoke run {r['run']}, {minutes(r['seconds'])}: **{state}**. What went wrong:")
+            w("")
+            w(code(cut(r.get("result") or "(no result)", 30)))
+            w("")
+            if again:
+                w("Its rerun (run " + again.get("run", "?") + "):")
+                w("")
+                w(code(cut(again.get("result") or again["outcome"], 20)))
+                w("")
+            if r["run"] not in logs:
+                logs.append(r["run"])
+        for name in logs:
+            run = next((x for x in self.tpl_runs if x["name"] == name), None)
+            entry = ((run or {}).get("report") or {"failed": {}})["failed"].get(TEMPLATE_SMOKE) or {}
+            if entry.get("log"):
+                w(f"Gitberth's log during template smoke run {name} (its warnings and errors, then its last lines):")
+                w("")
+                w(code(cut(entry["log"], 80, 8000)))
+                w("")
+        # The UI tests, the screenshots and the tooling's tests.
+        for s in ("ui", "shots", "tooling"):
+            o = self.other[s]
+            for tid in o["real"]:
+                n += 1
+                t = o["tests"][tid]
+                again = t.get("again")
+                rerun = s != "tooling"
+                state = "failed twice (real)" if again else ("failed; not rerun (real)" if rerun else
+                                                            "failed (the tooling's tests aren't rerun)")
+                setup = tid.startswith(UI_SETUP)
+                w(f"### 3.{n} " + ("The UI tests' set-up" if setup else KIND[s][0].upper() + KIND[s][1:]) + f": `{tid}`")
+                w("")
+                lead = f"Class {t['group']}, run {t['run']}" if s == "ui" and not setup else f"Run {t['run']}"
+                w(f"{lead}, {minutes(t['seconds'])}: **{state}**.")
+                w("")
+                w("The error:")
+                w("")
+                w(code(cut(t.get("message") or "(no message)", 30)))
+                w("")
+                trace = short_stack(t["text"]) if s == "ui" and not setup else short_trace(t["text"])
+                if trace and trace.strip() != (t.get("message") or "").strip():
+                    w("Top of its stack:")
+                    w("")
+                    w(code(trace))
+                    w("")
+                run = next((x for x in o["runs"] if x["name"] == t["run"]), None)
+                if run and setup and t.get("lane_log"):
+                    w(f"Lane {run['lane']}'s log (its errors, then its last lines):")
+                    w("")
+                    w(code(self.log_excerpt(run["lane"])))
+                    w("")
+                elif run and setup:
+                    rep = parse_report_txt(os.path.join(run["dir"], "setup", "report.txt")) or {"failed": {}}
+                    entry = next(iter(rep["failed"].values()), {})
+                    if entry.get("log"):
+                        w("Gitberth's log during the set-up (its warnings and errors, then its last lines):")
+                        w("")
+                        w(code(cut(entry["log"], 80, 8000)))
+                        w("")
+                if run and s == "shots":
+                    name = tid.split("::")[-1]
+                    pics = sorted(f for f in os.listdir(run["dir"]) if f.startswith(f"failed-{name}-") and f.endswith(".png"))
+                    if pics:
+                        w("What the pages showed: " + ", ".join(f"raw/main/{run['name']}/{p}" for p in pics))
+                        w("")
+                if again:
+                    same = norm(again.get("message") or "") == norm(t.get("message") or "")
+                    w("Its rerun failed " + ("the same way." if same else "with:"))
+                    w("")
+                    if not same:
+                        w(code(cut(again.get("message") or "(no message)", 20)))
+                        w("")
+        # A run that stopped early, runs without results: the logs' tails.
         if self.facts.get("aborted"):
             n += 1
             w(f"### 3.{n} The run stopped early")
@@ -1074,17 +1829,27 @@ class Report:
             w("")
             w(code(self.log_excerpt("unit")))
             w("")
-        for run in self.main_runs + self.rerun_runs:
-            if not run["junit"]:
+        for run in self.all_runs:
+            if not run["junit"] or run.get("rc_problem"):
                 n += 1
-                w(f"### 3.{n} Lane run {run['name']} ({run['phase']}) left no junit.xml")
+                what = "ui.trx" if run["suite"] == "ui" else "junit.xml"
+                if run["junit"]:
+                    w(f"### 3.{n} {name_of(run['suite'])}: run {run['name']} ({run['phase']}) ended with exit code "
+                      f"{run['rc']}, but none of its tests failed")
+                else:
+                    w(f"### 3.{n} {name_of(run['suite'])}: run {run['name']} ({run['phase']}) left no {what}")
                 w("")
-                w(code(self.log_excerpt(run["name"], self.rerun_log if run["phase"] == "rerun" else self.main_log)))
+                own = read(os.path.join(run["dir"], "ui.log"))
+                if run["suite"] == "tooling":
+                    own = read(os.path.join(self.raw, "logs", "tooling.log"))
+                text = own if own is not None else (self.rerun_log if run["phase"] == "rerun" else self.main_log)
+                w(code(self.log_excerpt(None if own is not None else run["lane"], text)))
                 w("")
 
     def log_excerpt(self, prefix, text=None, lines=60):
+        """A log's errors and last lines: those of a lane's ([a] ...) when prefix names it."""
         text = self.main_log if text is None else text
-        mine = [x for x in text.splitlines() if x.startswith(f"[{prefix}] ")]
+        mine = [x for x in text.splitlines() if x.startswith(f"[{prefix}] ")] if prefix else []
         if not mine:
             mine = text.splitlines()
         errors = [x for x in mine if re.search(r"error|failed|Error|FAILED", x)]
@@ -1092,20 +1857,31 @@ class Report:
         return "\n".join(chosen) or "(nothing in the log)"
 
     def md_flaky(self, w):
-        w("## 4. Flaky scenarios")
+        w("## 4. Flaky tests")
         w("")
-        if not self.flaky:
-            w("None." if self.e2e else "None: no scenario ran.")
+        flaky = self.all_flaky()
+        if not flaky:
+            ran = self.e2e or self.templates or any(o["tests"] for o in self.other.values())
+            w("None." if ran else "None: no test that's run again when it fails ran (the unit tests aren't).")
             w("")
             return
-        w("These failed in the main run and passed when run again alone on one lane. They count as passed, but each is "
-          "flaky: say so, and make it steady (what it waits on, or what an earlier test leaves behind).")
+        w("These failed in the main run and passed when they ran again alone on one lane. They count as passed, but each "
+          "is flaky: say so, and make it steady (what it waits on, or what an earlier test leaves behind).")
         w("")
-        for tid in self.flaky:
-            t = self.e2e[tid]
-            first = self.message_of(tid, t).split("\n")[0][:300]
-            w(f"- `{tid}` (group {t['group']}, lane run {t['run']}): passed on rerun (flaky). Its first failure: "
-              f"{cell(first)}")
+        for s, tid in flaky:
+            if s == "scenarios":
+                t = self.e2e[tid]
+                first = self.message_of(tid, t).split("\n")[0][:300]
+                w(f"- scenario `{tid}` (group {t['group']}, lane run {t['run']}): passed on rerun. Its first failure: "
+                  f"{cell(first)}")
+            elif s == "templates":
+                r = self.templates[tid]
+                w(f"- template `{tid}` (template smoke run {r['run']}): passed on rerun. Its first failure: "
+                  f"{cell(cut(r.get('result') or '(no result)', 1, 300))}")
+            else:
+                t = self.other[s]["tests"][tid]
+                first = (t.get("message") or "(no message)").split("\n")[0][:300]
+                w(f"- {KIND[s]} `{tid}` (run {t['run']}): passed on rerun. Its first failure: {cell(first)}")
         w("")
 
     def md_coverage(self, w):
@@ -1117,7 +1893,10 @@ class Report:
             return
         w("What counts: hand-written C# under src/Gitberth (not Data/Migrations, not obj/), every .razor component, and "
           "Gitberth's own scripts (wwwroot/js/gitberth.js, help.js, tips.js, workbench.js). A line is covered when the "
-          "unit tests or any scenario reached it" + (" (the reruns too)" if self.rerun_runs else "") + ". Inputs: "
+          "unit tests or any run in a rig reached it (the scenarios, the template smoke, the UI tests and the docs' "
+          "screenshots measure the rig's Gitberth; the pages Playwright for Python opened measure the JS, the UI tests' "
+          "own pages don't)" + (" (the reruns too)" if any(r["phase"] == "rerun" for r in self.all_runs) else "")
+          + ". Inputs: "
           + ", ".join(f"`{self.rel(x)}`" for x in self.cov_inputs) + ".")
         w("")
         w("| Kind | Lines | Covered | Uncovered | To cover | Known | Line % | Branches | Branch % |")
@@ -1129,6 +1908,12 @@ class Report:
             w(f"| {label} | {f['lines']} | {f['covered']} | {unc} | {unc - f['known']} | {f['known']} | "
               f"{fmt_pct(pct(f['covered'], f['lines']))} | {f['bt']} | {fmt_pct(pct(f['bc'], f['bt']))} |")
         w("")
+        if self.regex:
+            t = self.regex["totals"]
+            w(f"Regular expressions, counted on their own (section 11): lines {fmt_pct(pct(t['covered'], t['lines']))}, "
+              f"branches {fmt_pct(pct(t['bc'], t['bt']))}; {t['full']} of {t['patterns']} patterns fully covered, "
+              f"{t['never_ran']} never ran.")
+            w("")
         w("By area (top folder), most to cover first:")
         w("")
         w("| Kind | Area | Lines | Line % | To cover | Known |")
@@ -1315,15 +2100,31 @@ class Report:
             w("")
         now = self.results()["tests"]
         before = p.get("tests") or {}
+        # The suites both runs have are compared; one only this run has is new, one only the previous had wasn't run.
+        order = {s: i for i, s in enumerate(("unit",) + SUITES)}
+        now_s, before_s = {suite_of_key(t) for t in now}, {suite_of_key(t) for t in before}
+        both = now_s & before_s
         newly_failing = sorted(t for t, o in now.items() if o == "failed" and before.get(t) in ("passed", "flaky"))
         newly_passing = sorted(t for t, o in now.items() if o == "passed" and before.get(t) == "failed")
         still_failing = sorted(t for t, o in now.items() if o == "failed" and before.get(t) == "failed")
-        newly_flaky = sorted(t for t, o in now.items() if o == "flaky" and before.get(t) != "flaky")
-        added = sum(1 for t in now if t not in before)
-        gone = sum(1 for t in before if t not in now)
+        newly_flaky = sorted(t for t, o in now.items() if o == "flaky" and before.get(t) != "flaky"
+                             and suite_of_key(t) in both)
+        added = sum(1 for t in now if t not in before and suite_of_key(t) in both)
+        gone = sum(1 for t in before if t not in now and suite_of_key(t) in both)
         w(f"Tests: {len(newly_failing)} newly failing, {len(newly_passing)} newly passing, {len(still_failing)} failing "
-          f"in both, {len(newly_flaky)} newly flaky; {added} not in the previous run, {gone} of its tests not in this one.")
+          f"in both, {len(newly_flaky)} newly flaky; in the suites both runs ran, {added} not in the previous run and "
+          f"{gone} of its tests not in this one.")
         w("")
+
+        def listed(suites, tests):
+            return ", ".join(f"{name_of(s) if s in TITLES else s} ({sum(1 for t in tests if suite_of_key(t) == s)} tests)"
+                             for s in sorted(suites, key=lambda s: order.get(s, 99)))
+        if now_s - before_s:
+            w(f"New in this run (the previous run didn't run them, so they aren't compared): {listed(now_s - before_s, now)}.")
+            w("")
+        if before_s - now_s:
+            w(f"The previous run's, not run this time: {listed(before_s - now_s, before)}.")
+            w("")
         for title, items in (("Newly failing", newly_failing), ("Newly passing", newly_passing),
                              ("Failing in both", still_failing), ("Newly flaky", newly_flaky)):
             if items:
@@ -1354,9 +2155,31 @@ class Report:
   `page`, `apps`; tests/e2e/README.md, "Writing a scenario"). Names are sentences: `test_<what_happens>`. A new file
   needs its group in `tests/e2e/impact.toml` (`python3 tests/e2e/impact.py check`). JS (wwwroot/js) is covered only by
   scenarios: Chromium's coverage of every page they open.
+- **UI tests** (C#, Playwright for .NET): `tests/Gitberth.UiTests`, xUnit, a class per page (`<Page>PageTests.cs`), each
+  test signing in through `GitberthBrowser` (GITBERTH_UI_URL and GITBERTH_UI_PASSWORD; without them every test skips).
+  A run's rig is set up for them first (`run.sh ui`): `tests/e2e/scenarios/ui_setup.py` makes the Git apps orb and
+  kanban (ports 3000 and 3001, pinned, kanban with variables) through the stand-ins, and `tests/e2e/rig/inner.sh`'s
+  `ui_setup` adds Postgres ("Existing", on the network gitberth), a container for each `tests/samples` folder
+  (`sample-<name>`, ports 9100 up) and listeners on the host's ports 22 and 2375. What a new test looks at goes there
+  too; a test that changes things checks GITBERTH_UI_MUTATE (the rig sets it). Run them on a rig:
+  `sh tests/e2e/run.sh ui` (all) or `sh tests/e2e/run.sh ui "FullyQualifiedName~NetworkPage"`.
+- **Templates**: a new template (`src/Gitberth/Templates/catalog/<id>.yaml`) is in the template smoke with the rest
+  (test_31: install, first deploy, an answer on its LAN port, delete). Give a slow one a weight in
+  `tests/e2e/impact.toml`'s `[templates.weight]` (its minutes against the others'), which splits the smoke into even
+  shares. One template: `E2E_TEMPLATES=<id> E2E_TIMINGS=production sh tests/e2e/run.sh test -k test_31_template_smoke`.
+- **Docs' screenshots**: `tests/e2e/shots/test_shots.py`, a test per picture (`test_<name>`) after the set-up steps
+  (`test_step_NN_*`). A regression run takes every picture as a test and keeps none; a few of them as tests:
+  `sh tests/e2e/shots/run.sh --test dashboard,settings`.
+- **Tooling tests** (Python's unittest, beside the tool): `tests/e2e/impact_test.py` (the scenario selector),
+  `tests/e2e/shots/stale_test.py` (the pictures' stale check); `python3 tests/regression/tooling.py /tmp/tooling` runs
+  them (Python 3.11 or later); a new file of them goes in tooling.py's SUITES.
 - **Never a real service.** Unit tests stay in the process (the fakes above). Scenarios reach GitHub, GitLab,
   Cloudflare, Docker Hub's search, Bitbucket and the notification services only as the rig's stand-ins
   (tests/e2e/standins), whose names the rig resolves for Gitberth and the runner; only image pulls go out.
+- **Regular expressions**: each `[GeneratedRegex]` has a table of cases in `tests/Gitberth.Tests/Patterns` (its README
+  says how: what it must match, with its groups, and the near-misses it must reject). Section 11 lists each pattern's
+  parts no test took; `python3 tests/coverage/regexcov.py <this run>/raw/main/unit/RegexGenerator.g.cs <this run>/raw
+  --only <its name>` shows one pattern's.
 - **Lines no test can reach**: delete dead code; exclude code that can't run under test with its reason
   (`[ExcludeFromCodeCoverage(Justification = "...")]`, or JS's `// coverage-exclude-next-line: why`); list a line that's
   reachable in principle but not by a test (a race, a compiler artifact, root-only) in
@@ -1367,20 +2190,44 @@ class Report:
     Docker host: `sh tests/e2e/run.sh unit --coverage --filter "FullyQualifiedName~SharedVariables"`;
   - one scenario group or a few: `tests\\regression\\Run-Regression.cmd -Groups "50" -NoUnit`;
     `sh tests/e2e/run.sh groups 50 --coverage --lanes 1`; one test: `sh tests/e2e/run.sh test -k <part of its name>`;
+  - one suite of a whole run: `tests\\regression\\Run-Regression.cmd -Skip unit,scenarios,templates,shots,tooling`
+    (the UI tests alone), or `-Groups "00" -Ui -Tooling -TemplateList it-tools -ShotList dashboard` for a few of each;
   - is a file covered now: `python3 tests/coverage/summary.py <this run>/raw --files SharedVariablesCard.razor --show`
     (add the new run's raw/ to merge its lines).""")
         w("")
+
+    def md_regex(self, w):
+        w("## 11. Regular expressions, pattern by pattern")
+        w("")
+        if not self.regex:
+            w("None measured: " + ("; ".join(x for x in self.warnings if "regular expressions" in x) or "no coverage"))
+            w("")
+            return
+        for line in regexcov.markdown(self.regex):
+            w(line)
 
     def md_files(self, w):
         w("## 10. This run's files")
         w("")
         w("""- `report.md`: this report; `summary.md`: one screen of it; `results.json`: the figures the next run compares with.
 - `index.html`: ReportGenerator's line-by-line coverage report (it opens `html/index.html`).
-- `raw/main/`: the main run's outputs: `unit/unit.trx` (each unit test's result) and `unit/coverage.xml`; each lane
-  run's `junit.xml`, `report.txt` (failures with Gitberth's log), screenshots of failed scenarios' pages, and
-  `coverage/` (`server.xml`, `js.xml`, `lifetimes.txt`).
-- `raw/rerun/`: the failed scenarios' second run, the same way; `raw/rerun.txt` lists them.
-- `raw/logs/`: `console.log` (everything the run printed), `main.log`, `rerun.log`; `raw/facts.txt`, `raw/stages.txt`.
+- `raw/main/`: the main run's outputs: `unit/unit.trx` (each unit test's result), `unit/coverage.xml` and
+  `unit/RegexGenerator.g.cs` (the regular expressions as compiled, for section 11); each lane run's folder (`a`,
+  `b-2`, ...) with `junit.xml`, `report.txt` (failures with Gitberth's log), screenshots of failed tests' pages,
+  `coverage/` (`server.xml`, `js.xml`, `lifetimes.txt`), `suite.txt` (scenarios, templates, ui or shots),
+  `plan-line.txt` (its line of the plan) and `took.txt` (its exit code and seconds). A template smoke's run has
+  `templates.json` (each template's result); a UI tests' run `ui.trx` (each test's result), `ui.log` (dotnet test's
+  output) and `setup/` (its set-up's junit.xml and report.txt); `tooling/` is the tooling's tests' (`junit.xml`,
+  `report.txt`).
+- `raw/rerun/`: the failed tests' second run, the same way: `rerun` (scenarios), `rerun-templates`, `rerun-ui`,
+  `rerun-shots`; `raw/failed.txt` and `raw/rerun.txt` list them.
+- `raw/plan.tsv` (the plan run.sh ran: each lane's scenario groups, then the queue as lane 0) and `raw/plan.txt` (it
+  in words).
+- `raw/logs/`: `console.log` (everything the run printed), `main.log`, `rerun.log`, `tooling.log`, `stats.tsv`;
+  `raw/facts.txt`, `raw/stages.txt`.
+- `raw/space.txt`: the disk space figures (section 1's Space rows): what the framework's folders take and the old
+  report folders deleted; from Windows, C:'s free space and each virtual disk's size on disk before the run and after
+  the clean-up, the trims and the one-time set-up.
 - `raw/src/`, `raw/known-uncovered.json`, `raw/exclusions.json`, `raw/tree.json`: what a rebuild of this report needs
   (`python3 tests/regression/build_report.py <this folder>`).""")
         w("")
@@ -1397,15 +2244,12 @@ class Report:
         w(f"# Gitberth regression {stamp}: {self.headline()}")
         w("")
         w(f"- Scope: {self.scope()}; {minutes(total)}; Gitberth {(getattr(self, 'tree_info', {}) or {}).get('version', '?')}")
-        u = self.unit_counts()
-        if u:
-            w(f"- Unit: {u['passed']} passed, {u['failed']} failed, {u['skipped']} skipped ({minutes(u['seconds'])})")
-        elif self.unit_expected:
-            w("- Unit: no results")
-        e = self.e2e_counts()
-        if e:
-            w(f"- Scenarios: {e['passed']} passed, {e['failed']} failed (real), {e['flaky']} flaky, {e['skipped']} skipped "
-              f"({', '.join(f'lane {k} {minutes(v)}' for k, v in sorted(e['lanes'].items()))})")
+        for s in ("unit",) + SUITES:
+            c = self.counts_of(s)
+            if c:
+                w(f"- {name_of(s)}: {count_words(s, c, short=True)}; {self.time_of(s, c)}")
+            elif s in self.suites:
+                w(f"- {name_of(s)}: no results")
         if self.cov:
             a = self.kinds[cov.ALL]
             parts = ", ".join(f"{k} {fmt_pct(pct(self.kinds[k]['covered'], self.kinds[k]['lines']))}" for k in cov.KINDS
@@ -1415,6 +2259,11 @@ class Report:
               f"{unc - a['known']} to cover, {a['known']} known")
         else:
             w("- Coverage: none measured")
+        if self.regex:
+            t = self.regex["totals"]
+            w(f"- Regular expressions: lines {fmt_pct(pct(t['covered'], t['lines']))}, branches "
+              f"{fmt_pct(pct(t['bc'], t['bt']))}; {t['full']} of {t['patterns']} patterns fully covered"
+              + (f", {t['tables']} with tables of cases of their own" if "tables" in t else ""))
         if self.prev:
             p = self.prev
             bits = []
@@ -1436,11 +2285,21 @@ class Report:
         if self.unit:
             names += [f"unit `{t['id']}`" for t in self.unit["tests"] if t["outcome"] == "failed"]
         names += [f"scenario `{t}`" for t in self.real]
+        names += [f"template `{t}`" for t in self.tpl_real]
+        for s in ("ui", "shots", "tooling"):
+            names += [f"{KIND[s]} `{t}`" for t in self.other[s]["real"]]
         if names:
             w("- Failed: " + ", ".join(names[:10]) + (f", and {len(names) - 10} more" if len(names) > 10 else ""))
-        if self.flaky:
-            w("- Flaky (passed on rerun): " + ", ".join(f"`{t}`" for t in self.flaky[:10])
-              + (f", and {len(self.flaky) - 10} more" if len(self.flaky) > 10 else ""))
+        flaky = self.all_flaky()
+        if flaky:
+            w("- Flaky (passed on rerun): " + ", ".join(f"{KIND[s]} `{t}`" for s, t in flaky[:10])
+              + (f", and {len(flaky) - 10} more" if len(flaky) > 10 else ""))
+        if self.facts.get("hub_before") or self.facts.get("hub_after"):
+            w(f"- Docker Hub's anonymous pulls left: {self.facts.get('hub_before') or '?'} at the start, "
+              f"{self.facts.get('hub_after') or '?'} at the end")
+        line = space_line(key_values(os.path.join(self.raw, "space.txt")))
+        if line:
+            w(line)
         w("")
         w("The full report: report.md (hand it to Claude to fix failures or write tests for the uncovered lines)"
           + ("; line by line: index.html." if os.path.isfile(os.path.join(self.dir, "html", "index.html")) else "."))
@@ -1485,17 +2344,30 @@ def known_entry(argv):
 def main(argv):
     if argv and argv[0] == "known-entry":
         return known_entry(argv[1:])
+    if argv and argv[0] == "space":
+        if len(argv) != 2 or not os.path.isdir(argv[1]):
+            print("usage: build_report.py space RUN_DIR", file=sys.stderr)
+            return 2
+        return refresh_space(argv[1])
     if argv and argv[0] == "failed-ids":
-        # For regression.sh: a tests/e2e/out folder's failed scenarios, one per line ("test<TAB><node ID>"), and the
-        # template smoke's failed templates ("templates<TAB>a,b", or * for all of them again).
+        # For regression.sh: a tests/e2e/out folder's failed scenarios, one per line ("test<TAB><node ID>"), the
+        # template smoke's failed templates ("templates<TAB>a,b", or * for all of them again), the UI tests' as dotnet
+        # test's filter ("ui<TAB>FullyQualifiedName=...|...", or * for all of them) and the docs' screenshots' for
+        # each rig that took them ("shots<TAB><rig><TAB>a,b", - for the set-up steps alone, * for all of them).
         if len(argv) != 2 or not os.path.isdir(argv[1]):
             print("usage: build_report.py failed-ids DIR", file=sys.stderr)
             return 2
-        ids, templates = failed_ids(argv[1])
+        ids, templates, ui, shots = failed_ids(argv[1])
         for tid in ids:
             print(f"test\t{tid}")
         if templates:
             print("templates\t" + ",".join(templates))
+        if ui:
+            # A test's name without a theory's arguments: dotnet test's FullyQualifiedName.
+            names = list(dict.fromkeys(t.split("(", 1)[0] for t in ui))
+            print("ui\t" + ("*" if ui == ["*"] else "|".join(f"FullyQualifiedName={t}" for t in names)))
+        for rig, names in sorted(shots.items())[:1]:
+            print(f"shots\t{rig}\t" + ",".join(names))
         return 0
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__.strip())

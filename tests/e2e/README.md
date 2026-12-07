@@ -20,9 +20,10 @@ scenario deploys mustn't either.
 Everything here runs on your own machines: a Linux Docker host that allows privileged containers, or a Windows PC that
 reaches one over SSH (`remote.ps1`, below). Nothing runs on GitHub.
 
-**A regression run** is all of it in one command, with coverage and a report to hand to Claude:
-`tests\regression\Run-Regression.cmd` on a Windows PC with Docker Desktop (it runs in WSL's Ubuntu), or `sh
-tests/regression/regression.sh` on a Linux Docker host. See "Regression runs" below.
+**A regression run** is all of it in one command, with coverage and a report to hand to Claude: the unit tests, every
+scenario group, every template's smoke, the UI tests (tests/Gitberth.UiTests), the docs' screenshots as tests and the
+tooling's own tests. `tests\regression\Run-Regression.cmd` on a Windows PC with Docker Desktop (it runs in WSL's
+Ubuntu), or `sh tests/regression/regression.sh` on a Linux Docker host. See "Regression runs" below.
 
 **Testing a change takes 10 minutes in all**: the unit tests, the rigs' setup, and the scenario tests the change
 touches. **The whole suite is on demand**, before a release: about an hour on two lanes (`run.sh full --lanes 2`; with
@@ -43,6 +44,8 @@ sh tests/e2e/run.sh groups 40 44 --coverage               # any command above, m
 sh tests/e2e/run.sh unit [--coverage [--filter EXPR] [--merge DIR]]   # the unit tests, in mcr.microsoft.com/dotnet/sdk:10.0
 sh tests/e2e/run.sh report DIR                            # the merged coverage report of the Cobertura files under DIR
 sh tests/e2e/run.sh test [pytest args]                    # one rig, pytest as given (no args: every group but 31)
+sh tests/e2e/run.sh ui ["FullyQualifiedName~NetworkPage"] # one rig set up for the UI tests, then them (or those)
+sh tests/e2e/shots/run.sh --test [dashboard,settings]     # the docs' screenshots as tests (pictures not kept)
 sh tests/e2e/run.sh up | down | status                    # start or update the rig; remove everything it made
 sh tests/e2e/run.sh logs [gitberth|standin|cloudflared|<container>] [lines]
 sh tests/e2e/run.sh password                              # the rig's admin password, for its UI on port 18092
@@ -79,15 +82,38 @@ without git); `--lanes 1|2|3`; `--budget MIN` (impact's minutes in all, 10 by de
 Variables: `E2E_KEEP=1` leaves the apps the scenarios made in place, so you can look at them afterwards.
 `E2E_INSTANCE=b|c` picks the rig for one lane. `E2E_TIMINGS`, `E2E_TEST_TIMINGS` and `E2E_TEMPLATES`: see
 "Timings" below. `E2E_DIND_IMAGE` (`docker:29-dind`) and `E2E_DIND_ARGS` (dockerd's flags, for example
-`--registry-mirror=https://mirror.gcr.io`): a rig whose engine had others is started again, its volume kept.
-`E2E_NUGET_VOLUME` is the unit tests' NuGet cache (`gbe2e-nuget`; a host that has a warm one can name it).
-`E2E_SDK_IMAGE` and `E2E_TOOLS_VOLUME`: see "Coverage".
+`--registry-mirror=https://mirror.gcr.io`, which a regression run sets: Docker Hub's pulls through it don't count
+against its anonymous limit): a rig whose engine had others is started again, its volume kept. `E2E_NUGET_VOLUME` is
+the unit tests' and the UI tests' NuGet cache (`gbe2e-nuget`; a host that has a warm one can name it). `E2E_UI_IMAGE`
+is the UI tests' image (Playwright's .NET one, of the version the project uses). `E2E_SDK_IMAGE` and
+`E2E_TOOLS_VOLUME`: see "Coverage".
+
+A plan's lane 0 is a queue (`run-plan`): when a lane's own lines are done, it takes the queue's next line, until none is
+left, so the lanes end about together. Its arguments are pytest's (a template smoke's share, say), `@ui [filter]` (the
+UI tests: `run.sh ui`) or `@shots [a,b]` (the docs' screenshots as tests: `shots/run.sh --test`). A regression run's
+plan has the scenario groups on lanes 1 to 3 and the rest in the queue (tests/regression/plan.py). Each run of a lane
+leaves `suite.txt`, `plan-line.txt` and `took.txt` (its exit code and seconds) in its out folder, which is made for it
+when the run died before its results came out: a regression report then names it as a run that left no results, and
+the template smoke's share as templates not reached.
+
+**The UI tests** (`tests/Gitberth.UiTests`, Playwright for .NET) were written against a long-lived install, and look
+for what it had. `run.sh ui [filter]` gives a fresh rig that first (`rig/inner.sh ui-setup`): the Git apps orb and
+kanban from the GitHub stand-in, pinned to the menu, on host ports 3000 and 3001, kanban with variables
+(`scenarios/ui_setup.py`, through Gitberth's pages; not a scenario, so a run of the scenarios never collects it); a
+Postgres named `postgres` on the shared network `gitberth`; `sample-index` on 9100 and a container for each folder of
+`tests/samples` (but the Railpack ones) from 9101 up, all `busybox` answering HTTP; and listeners on the host's ports 22
+and 2375, which the Network page names SSH and Docker's API. Then `dotnet test tests/Gitberth.UiTests` runs in
+Playwright's .NET image on the rig's LAN against its Gitberth (`GITBERTH_UI_URL`, `GITBERTH_UI_PASSWORD`, and
+`GITBERTH_UI_MUTATE=1`: the rig is thrown away, so the tests that change a sample run too). `ui.trx`, `ui.log` and a
+`report.txt` go to `tests/e2e/out/ui` (the set-up's report to `setup/` there). What it started is removed at the
+end (`ui-clean`), and at the rig's next reset.
 
 The app templates' smoke, `run.sh release` or `run.sh groups 31 --templates memos,miniflux`, installs each template in
 the gallery, waits for it to answer on its LAN port and deletes it. It always runs on its own (`-k
 test_31_template_smoke`), with production timings, and on the first rig: it pulls every template's images (many GB the
 first time), and they stay in that rig's engine, so the next run doesn't pull them again. A catalog change smokes just
-its own templates.
+its own templates. Each template's outcome, time and error go to `templates.json` in the run's out folder; a regression
+run splits the templates into shares the lanes take from the queue.
 
 ## What a change runs
 
@@ -156,7 +182,8 @@ has them, else by its minutes times `[test_timings] factor` (0.5).
 ## Lanes
 
 `--lanes 2` runs the first rig and `b` side by side (`--lanes 3` adds `c`), each with its own engine, volume and
-Gitberth; the template smoke stays on the first rig. With one lane, `E2E_INSTANCE=b` (or `c`) picks the rig:
+Gitberth; the template smoke stays on the first rig (a regression run's shares go to any lane, from the queue). With
+one lane, `E2E_INSTANCE=b` (or `c`) picks the rig:
 `gitberth-e2e-b` on `gbe2e-lan-b` (192.168.71.0/24, UI on port 18093), or `gitberth-e2e-c` (192.168.72.0/24, port
 18094). `run.sh down` with the same `E2E_INSTANCE` removes it.
 
@@ -171,7 +198,8 @@ about an hour), and `run.sh release --lanes 2` when the templates changed (full,
 production timings). From Windows, `remote.ps1 -DockerHost <user@host> full --lanes 2`. Each lane's outputs
 (`junit.xml`, `report.txt`, screenshots) land in `tests/e2e/out/<lane>`, and the run ends with its `E2E SUMMARY`.
 `impact.py` can still shard a plan (`--shards N --format matrix`) and turn failures into annotations (`impact.py
-annotate`) for a CI of your own; nothing in the repo runs them.
+annotate`) for a CI of your own; nothing in the repo runs them. A regression run (below) is the release suite and
+more: the UI tests, the docs' screenshots as tests and the tooling's tests too, with coverage.
 
 ## Coverage
 
@@ -182,11 +210,19 @@ your own Docker host and merged into one report. Like the full suite it's on dem
 
 - **C#:** the hand-written code under `src/Gitberth`. Generated code isn't counted: the EF migrations
   (`Data/Migrations/**`) and everything under `obj/` (the regular expressions' generated code, for one).
+- **Regular expressions**, apart: each `[GeneratedRegex]` is compiled into code of its own, which shows which parts of
+  the pattern any test took. A regression run counts it pattern by pattern, not in "All counted"
+  (`tests/coverage/regexcov.py`, from the `RegexGenerator.g.cs` the unit run writes out); the code the generator emits
+  that no input can reach (a timeout check with no timeout set, a start-anchored pattern's check of its start, an
+  optional part's jump back for a second pass, a check of what the search already found) isn't counted. Each pattern
+  has its own cases too: `tests/Gitberth.Tests/Patterns` (its README).
 - **UI:** every `.razor` component.
 - **JS:** Gitberth's own scripts, `wwwroot/js/gitberth.js`, `help.js`, `tips.js` and `workbench.js` (not the vendored
   `wwwroot/lib`). A line counts when it holds code: not blank, not only a comment.
 
-Tests and the sample apps aren't counted. A line is covered when the unit tests or any scenario reached it.
+Tests and the sample apps aren't counted. A line is covered when the unit tests or any run in a rig reached it: the
+scenarios, the template smoke, and in a regression run the UI tests and the docs' screenshots (their rig's Gitberth is
+measured the same way; the UI tests' own pages, Playwright for .NET's, aren't in the JS figures).
 
 **Running it:**
 
@@ -273,15 +309,20 @@ removes only those names. (The `docker:29-dind` image stays, since other things 
 involved while it runs (tests/regression/README.md has all of it):
 
 ```bat
-tests\regression\Run-Regression.cmd                            :: Windows: the unit tests and every scenario group
+tests\regression\Run-Regression.cmd                            :: Windows: every test the repo has
+tests\regression\Run-Regression.cmd -Plan                      :: what that would run, and the estimate
+tests\regression\Run-Regression.cmd -Skip templates,shots      :: all but those suites
 tests\regression\Run-Regression.cmd -Quick                     :: the unit tests alone
 tests\regression\Run-Regression.cmd -Groups "00 25" -Lanes 2   :: those groups and the unit tests
 ```
 
-On a Windows PC it copies the tree into WSL's Ubuntu (only what changed since the last run) and runs there against
-Docker Desktop, in Ubuntu's own filesystem; `-Target user@host` runs on a Linux Docker host over SSH instead, and `sh
-tests/regression/regression.sh` runs it on one directly. Each failed scenario runs once more, alone on one lane: the
-report marks it flaky (it passed then) or real (it failed twice). The report's folder, `~/gitberth-reports/<stamp>/` in
+By default it runs every suite: the unit tests, every scenario group, every template's smoke, the UI tests, the docs'
+screenshots as tests and the tooling's own tests (`impact_test.py`, `shots/stale_test.py`). The scenario groups are
+split over the lanes; then each lane takes the rest from a queue as it's free (above). On a Windows PC it copies the
+tree into WSL's Ubuntu (only what changed since the last run) and runs there against Docker Desktop, in Ubuntu's own
+filesystem; `-Target user@host` runs on a Linux Docker host over SSH instead, and `sh
+tests/regression/regression.sh` runs it on one directly. Each failed test (but a unit or tooling test) runs once more,
+alone on one lane: the report marks it flaky (it passed then) or real (it failed twice). The report's folder, `~/gitberth-reports/<stamp>/` in
 Ubuntu (`\\wsl.localhost\Ubuntu\home\<user>\gitberth-reports\<stamp>\` from Windows), holds `report.md` (results,
 every failure with its error and Gitberth's log, coverage by kind, area and file, every uncovered line with its code,
 the lines known to be unreachable apart, from `tests/coverage/known-uncovered.json`, the comparison with the previous
@@ -298,7 +339,13 @@ sh tests/e2e/shots/run.sh                                     # the stale pictur
 sh tests/e2e/shots/run.sh --also dashboard,settings           # those too, stale or not
 sh tests/e2e/shots/run.sh --all                               # every picture
 sh tests/e2e/shots/run.sh -k "step or dashboard or settings"  # every set-up step, and the pictures named
+sh tests/e2e/shots/run.sh --test [dashboard,settings]         # as tests: every picture (or those), none kept
 ```
+
+`--test` is how a regression run takes them: each set-up step and picture is a test that passes or fails; no git is
+needed, nothing is copied into `docs/images`, `taken.toml` stays as it is, the pictures aren't kept (a failed test's
+screenshots are), and what the steps started by hand is removed at the end, so the rig can run other tests after it.
+`E2E_OUT_NAME` names its out folder.
 
 A picture is stale when a file it shows changed after the commit it was last taken from, or the shot that takes it
 changed. `shots/pictures.toml` lists what each picture shows: its page or section, the components drawn in it, its

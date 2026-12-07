@@ -23,7 +23,7 @@ import pytest  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 from e2e import config  # noqa: E402
-from e2e.engine import Engine  # noqa: E402
+from e2e.engine import Engine, docker  # noqa: E402
 from e2e.gitberth import Gitberth  # noqa: E402
 from e2e.gitlab import GitLab  # noqa: E402
 from e2e.standin import Cloudflare, GitHub, StandIns  # noqa: E402
@@ -101,6 +101,21 @@ def cloudflare(standins):
 @pytest.fixture(scope="session")
 def engine():
     return Engine()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def by_hand_removed():
+    """What the set-up steps started by hand outside Gitberth (step 1: redis, whoami, redis's volume and the local
+    image backup-agent): removed when the session ends, unless the apps stay to be looked at (E2E_KEEP, which run.sh
+    sets). A test run's (run.sh --test) leaves the rig to the tests after it as `run.sh test` found it; Gitberth's own
+    apps go with the next run's reset."""
+    yield
+    if config.KEEP:
+        return
+    for name in ("whoami", "redis"):
+        docker("rm", "-f", name, check=False)
+    docker("volume", "rm", "-f", "redis-data", check=False)
+    docker("image", "rm", "-f", "backup-agent:1.0", check=False)
 
 
 @pytest.fixture(scope="session")

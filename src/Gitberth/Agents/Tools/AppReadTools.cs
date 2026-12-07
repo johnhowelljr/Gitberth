@@ -22,7 +22,7 @@ namespace Gitberth.Agents.Tools;
 /// deploys and their logs, its previews. Every tool here reads; none changes anything.
 /// </summary>
 [McpServerToolType]
-public sealed class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettingsService settings, AppService apps, DockerCli docker,
+public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettingsService settings, AppService apps, DockerCli docker,
     ContainerStatsCollector stats, PreviewService previews, DatabaseService databases, DeployHooks hooks, CronScheduler crons,
     UpdateService updates, UptimeMonitor uptime, UptimeSettings uptimeSettings, ComposeApps compose, AppActions actions,
     SharedVariables.SharedVariableService? shared = null)
@@ -488,7 +488,7 @@ public sealed class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettin
     internal static string Since(string since)
     {
         since = since.Trim();
-        var m = Regex.Match(since, @"^(\d{1,6})\s*([smhd])$", RegexOptions.IgnoreCase);
+        var m = SinceDuration().Match(since);
         if (m.Success)
         {
             var n = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
@@ -510,4 +510,7 @@ public sealed class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettin
             return null;
         }
     }
+
+    [GeneratedRegex(@"^([0-9]{1,6})\s*([smhd])$", RegexOptions.IgnoreCase)]
+    private static partial Regex SinceDuration();
 }

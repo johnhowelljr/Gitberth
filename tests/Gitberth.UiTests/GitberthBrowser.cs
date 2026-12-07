@@ -52,7 +52,25 @@ public sealed class GitberthBrowser : IAsyncLifetime
         await page.FillAsync("#username", "admin");
         await page.FillAsync("#password", password);
         await page.ClickAsync("button[type=submit]");
-        await page.WaitForURLAsync(url + "/");
+        // Signed in, it goes to the dashboard: as slow as any first page on a busy host. If it doesn't, every test fails
+        // with this, so it says where the page got to.
+        try
+        {
+            await page.WaitForURLAsync(url + "/", new() { Timeout = 60_000 });
+        }
+        catch (TimeoutException e)
+        {
+            string text;
+            try
+            {
+                text = (await page.Locator("body").InnerTextAsync(new() { Timeout = 5_000 })).ReplaceLineEndings(" ");
+            }
+            catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
+            {
+                text = "(its text couldn't be read)";
+            }
+            throw new TimeoutException($"Signing in to {url} didn't reach the dashboard in 60 s: the page is {page.Url}: {text}", e);
+        }
         _signedIn = await context.StorageStateAsync();
         await context.CloseAsync();
     }

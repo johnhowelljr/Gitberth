@@ -645,7 +645,7 @@ public sealed partial class ProjectAnalyzer
         if (positional.Count < 2) return false;
         var host = positional[1].Trim();
         if (LocalhostLiteral().IsMatch(host)) return true;
-        return Regex.IsMatch(host, @"^[A-Za-z_$][\w$]*$")
+        return JsIdentifier().IsMatch(host)
             && Regex.IsMatch(text, $@"\b(?:const|let|var)\s+{Regex.Escape(host)}\s*(?::\s*\w+\s*)?=\s*['""`](?:localhost|127\.0\.0\.1|::1)['""`]");
     }
 
@@ -854,4 +854,7 @@ public sealed partial class ProjectAnalyzer
 
     [GeneratedRegex(@"\.listen\s*\(|\bcreateServer\s*\(|\bBun\.serve\s*\(|\bDeno\.serve\s*\(|\bserve\s*\(\s*\{|\bexport\s+default\s*\{[^}]*\bfetch\b")]
     private static partial Regex Listens();
+
+    [GeneratedRegex(@"^[A-Za-z_$][\w$]*$")]
+    private static partial Regex JsIdentifier();
 }

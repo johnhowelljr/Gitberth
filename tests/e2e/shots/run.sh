@@ -8,6 +8,11 @@
 #   sh tests/e2e/shots/run.sh --all            every picture docs/ shows
 #   sh tests/e2e/shots/run.sh -k "step or dashboard or settings"
 #                                              pytest's -k: the set-up steps always need "step"; the rest are shot names
+#   sh tests/e2e/shots/run.sh --test [a,b]     as a test (a regression run's): every picture, or those (with every set-up
+#                                              step), each test passing or failing; no git needed, nothing copied into
+#                                              docs/images, taken.toml left as it is, the pictures not kept (only a failed
+#                                              test's screenshots), and what the steps started by hand removed at the end,
+#                                              so the rig can run other tests after it (E2E_OUT_NAME names its out folder)
 # A picture taken is kept only when it looks different from the one docs/images has, and no test failed before it; the
 # others it takes on the way (a step's own) aren't kept. The pictures kept are copied into docs/images, and taken.toml
 # says which were taken from the head commit: commit both. E2E_SHOTS_GIT names the git repo with the tree's history when
@@ -36,8 +41,7 @@ export E2E_GITBERTH_IMAGE="${E2E_GITBERTH_IMAGE:-gitberth:local}"
 export E2E_TIMINGS="${E2E_TIMINGS:-production}"
 # The rig's own stand-ins, fake cloudflared, runner and network out of Gitberth's pages and audit log (rig/inner.sh).
 export E2E_HIDE_RIG=1
-export E2E_KEEP=1
-export E2E_OUT_NAME=shots
+export E2E_OUT_NAME="${E2E_OUT_NAME:-shots}"
 
 say() { echo "[e2e] shots: $*"; }
 
@@ -46,9 +50,17 @@ also=
 case "${1:-}" in
   --all) mode=all; shift ;;
   --also) also=${2:?--also takes picture names: a,b}; shift 2 ;;
+  --test)
+    mode="test"; shift
+    # Picture names (a,b): those shots, and every set-up step they need (test_<name>, with _ for -).
+    if [ $# -gt 0 ]; then
+      case $1 in -*) ;; *) set -- -k "step or $(echo "$1" | tr ',-' ' _' | sed 's/  */ or /g')"; ;; esac
+    fi ;;
 esac
 # pytest's own arguments (-k ...): the shots they name, stale or not.
-[ $# -eq 0 ] || mode=args
+[ $# -eq 0 ] || [ "$mode" = test ] || mode=args
+# The apps stay (E2E_KEEP), to look at; not in a test, which removes what its steps started by hand (conftest.py).
+if [ "$mode" = test ]; then unset E2E_KEEP; else export E2E_KEEP=1; fi
 
 # Which pictures, and the commit the tree is (stale.py; it says why each is stale).
 plan() {
@@ -59,6 +71,8 @@ SHOTS_ONLY=
 SHOTS_K=
 if [ "$mode" = stale ]; then
   picked=$(plan ${also:+--also "$also"} ${E2E_SHOTS_SINCE:+--since "$E2E_SHOTS_SINCE"})
+elif [ "$mode" = test ]; then
+  picked=
 else
   picked=$(plan --all) || { say "no git history here: taken.toml stays as it is"; picked=; }
 fi
@@ -75,7 +89,13 @@ fi
 started=$(date +%s)
 rc=0
 sh "$ROOT/tests/e2e/run.sh" test -v /e2e/shots/test_shots.py "$@" || rc=$?
-out="$ROOT/tests/e2e/out/shots"
+out="$ROOT/tests/e2e/out/$E2E_OUT_NAME"
+if [ "$mode" = test ]; then
+  # A test keeps its results (junit.xml, report.txt, a failed test's screenshots, coverage), not the pictures.
+  rm -rf "$out/images" "$out/raw" "$out/taken.txt"
+  say "the pictures' tests ended in $(( ($(date +%s) - started) / 60 )) min (exit code $rc); results in tests/e2e/out/$E2E_OUT_NAME"
+  exit "$rc"
+fi
 n=0
 if [ -d "$out/images" ]; then
   for f in "$out/images"/*.webp; do

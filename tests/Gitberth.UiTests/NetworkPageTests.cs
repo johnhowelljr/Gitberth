@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.Playwright;
 
 namespace Gitberth.UiTests;
@@ -21,13 +22,14 @@ public sealed class NetworkPageTests(GitberthBrowser gitberth)
         return (page, errors);
     }
 
-    // Each line's host port ("3001/tcp") and who holds it, by the name it goes by.
+    // Each line's host port ("3001/tcp") and who holds it, by the name it goes by. The port is read as text, not as it's
+    // laid out: its number and protocol are two parts of a flex box, which innerText puts on two lines.
     private static async Task<Dictionary<string, (string Name, string? Link)>> HoldersAsync(IPage page)
     {
         var holders = new Dictionary<string, (string, string?)>(StringComparer.Ordinal);
         foreach (var row in await page.Locator(PortRows).AllAsync())
         {
-            var port = (await row.Locator(".gb-np-c-port").InnerTextAsync()).Trim();
+            var port = ((await row.Locator(".gb-np-c-port").TextContentAsync()) ?? "").Trim();
             var name = (await row.Locator(".gb-np-c-who .gb-np-name").First.InnerTextAsync()).Trim();
             var link = await row.Locator(".gb-np-c-who a.gb-np-who").CountAsync() > 0 ? await row.Locator(".gb-np-c-who a.gb-np-who").GetAttributeAsync("href") : null;
             holders.TryAdd(port, (name, link));
@@ -39,6 +41,8 @@ public sealed class NetworkPageTests(GitberthBrowser gitberth)
     public async Task Lists_who_holds_each_host_port_as_one_kind_of_app()
     {
         var (page, errors) = await OpenAsync();
+        // The host's own listeners too (the helper's look at its sockets), not only the first line.
+        await page.Locator(PortRows, new() { HasTextString = "SSH" }).First.WaitForAsync(Slow);
         var holders = await HoldersAsync(page);
 
         Assert.Equal("SSH", holders["22/tcp"].Name);
@@ -118,9 +122,10 @@ public sealed class NetworkPageTests(GitberthBrowser gitberth)
     public async Task Lists_the_docker_networks()
     {
         var (page, errors) = await OpenAsync();
-        var gitberthNet = page.Locator(".gb-np-netitem", new() { HasTextString = "172.21.0.0/16" });
+        // Gitberth's shared network, by its name: its subnet is whatever Docker gave it on this host.
+        var gitberthNet = page.Locator(".gb-np-netitem").Filter(new() { Has = page.Locator(".gb-np-name", new() { HasTextRegex = new Regex("^gitberth$") }) });
         await gitberthNet.WaitForAsync(Slow);
-        Assert.Contains("gitberth", await gitberthNet.Locator(".gb-np-n-name").InnerTextAsync());
+        Assert.Matches(@"^\d{1,3}(\.\d{1,3}){3}/\d{1,2}", (await gitberthNet.Locator(".gb-np-n-subnet").InnerTextAsync()).Trim());
         Assert.Contains("Shared network", await gitberthNet.InnerTextAsync());
 
         await gitberthNet.Locator("button.gb-np-net").ClickAsync();
