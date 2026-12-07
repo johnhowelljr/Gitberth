@@ -98,16 +98,16 @@ public sealed class ComposeApps(IDbContextFactory<GitberthDb> dbFactory, AppServ
     /// <exception cref="ArgumentException">The name, the file, its web service or its port can't be used: the message says why.</exception>
     public async Task<ComposeCreated> CreateInlineAsync(InlineComposeApp request, bool deploy = true, CancellationToken ct = default)
     {
-        if (AppService.NameProblem(request.Name) is { } nameProblem) throw new ArgumentException(nameProblem, nameof(request));
-        if (Problems(request.Yaml, request.WebService) is { Count: > 0 } problems) throw new ArgumentException(string.Join(" ", problems), nameof(request));
+        if (AppService.NameProblem(request.Name) is { } nameProblem) throw new ArgumentException(nameProblem);
+        if (Problems(request.Yaml, request.WebService) is { Count: > 0 } problems) throw new ArgumentException(string.Join(" ", problems));
         foreach (var v in request.Variables.Where(v => v.Key.Trim().Length > 0))
-            if (!Detection.EnvRules.IsValidKey(v.Key.Trim())) throw new ArgumentException($"'{v.Key}' isn't a valid variable name (letters, digits and _; it can't start with a digit).", nameof(request));
+            if (!Detection.EnvRules.IsValidKey(v.Key.Trim())) throw new ArgumentException($"'{v.Key}' isn't a valid variable name (letters, digits and _; it can't start with a digit).");
         var info = ComposeFiles.Read(request.Yaml);
         var web = info.Service(request.WebService)!;
         var slug = (await apps.ChooseSlugAsync(request.Name, ct)).Slug;
         var rows = await PortRowsAsync(web, request, ct);
         if (rows.Count > 0 && await apps.ValidatePortsAsync(null, rows, ct: ct) is { Count: > 0 } portProblems)
-            throw new ArgumentException(string.Join(" ", portProblems.Select(p => p.Message).Distinct()), nameof(request));
+            throw new ArgumentException(string.Join(" ", portProblems.Select(p => p.Message).Distinct()));
 
         var app = new AppDefinition
         {

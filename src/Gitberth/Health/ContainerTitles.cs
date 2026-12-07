@@ -32,7 +32,7 @@ public sealed class ContainerTitles(SettingsService settings)
     /// <param name="title">Empty, or the container's own name, to show that again.</param>
     public async Task SetAsync(string container, string? title, CancellationToken ct = default)
     {
-        if (Problem(title) is { } problem) throw new ArgumentException(problem, nameof(title));
+        if (Problem(title) is { } problem) throw new ArgumentException(problem);
         title = title?.Trim();
         await _gate.WaitAsync(ct);
         try

@@ -730,7 +730,7 @@ public sealed class PreviewService(
                 forkIds = await db.Previews.AsNoTracking().Where(p => p.ParentAppId == parentId && p.FromFork).Select(p => p.AppId).ToListAsync(ct);
                 if (wanted.Protect != before.Protect && previewIds.Count > 0)
                 {
-                    await db.Domains.Where(d => previewIds.Contains(d.AppId)).ExecuteUpdateAsync(s => s.SetProperty(d => d.Protected, wanted.Protect), ct);
+                    await db.Domains.Where(d => previewIds.Contains(d.AppId)).ExecuteUpdateAsync(s => s.SetProperty(d => d.Protected, wanted.Protect), ct).InPlainWords();
                     // The domains of the previews that stay: a fork's that goes below is no one's to warn about.
                     var staying = wanted.Forks ? previewIds : previewIds.Except(forkIds).ToList();
                     hostnames = await db.Domains.AsNoTracking().Where(d => staying.Contains(d.AppId)).Select(d => d.Hostname).ToListAsync(ct);

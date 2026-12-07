@@ -113,14 +113,19 @@ public static class HostScanHelper
     public static bool IsHelper(IReadOnlyDictionary<string, string> labels) => labels.ContainsKey(Label);
 
     /// <summary>
-    /// What a helper is, after "This is" or "&lt;name&gt; is": gitberth-buildkit stays up while Railpack builds need it, the
-    /// others only run for a moment.
+    /// What a helper is, after "This is" or "&lt;name&gt; is": gitberth-buildkit stays up while Railpack builds need it, a
+    /// Files tab's while the tab is open, the others only run for a moment.
     /// </summary>
     public static string What(IReadOnlyDictionary<string, string> labels) =>
         !labels.TryGetValue(Label, out var kind) ? "a Gitberth helper: it only runs for a moment."
         : kind == Railpack.RailpackRelease.BuildKitHelperKind ? Railpack.RailpackText.BuildKitHelper
         : kind == Domains.EdgeService.HelperKind ? EdgeHelper
+        : kind == Workbench.AppFiles.HelperKind ? FilesHelper
         : "a Gitberth helper: it only runs for a moment.";
+
+    /// <summary>What a Files tab's helper is, after "This is" or "&lt;name&gt; is".</summary>
+    public const string FilesHelper =
+        "a Gitberth helper: it opens an app's files for its Files tab, and goes when the tab closes or after 2 minutes unused.";
 
     /// <summary>What gitberth-edge is, after "This is" or "&lt;name&gt; is".</summary>
     public const string EdgeHelper =

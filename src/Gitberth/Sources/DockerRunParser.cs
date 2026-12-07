@@ -818,7 +818,7 @@ public static partial class DockerRunParser
     internal static string Segment(string path)
     {
         var last = path.TrimEnd('/', '\\').Split('/', '\\').LastOrDefault(p => p.Length > 0 && p != "." && p != "~") ?? "";
-        var clean = Regex.Replace(last.ToLowerInvariant(), "[^a-z0-9_.-]+", "-").Trim('-', '.');
+        var clean = NameJunk().Replace(last.ToLowerInvariant(), "-").Trim('-', '.');
         return clean.Length == 0 ? "data" : clean;
     }
 
@@ -833,6 +833,9 @@ public static partial class DockerRunParser
 
     [GeneratedRegex("^(?:sha256:)?[a-f0-9]{12,64}$")]
     private static partial Regex LocalId();
+
+    [GeneratedRegex("[^a-z0-9_.-]+")]
+    private static partial Regex NameJunk();
 
     /// <summary>What the options set, as they're read; <see cref="Build"/> makes the settings.</summary>
     private sealed class Builder

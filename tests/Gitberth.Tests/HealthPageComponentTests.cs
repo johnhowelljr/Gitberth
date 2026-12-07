@@ -178,6 +178,56 @@ public sealed class HealthPageComponentTests
         Assert.Equal("gb-orb", plain.Find("#hc-title-gb-orb").TextContent);
     }
 
+    [Fact]
+    public async Task A_row_that_changes_place_is_moved_with_its_open_charts_not_drawn_anew()
+    {
+        await using var page = new PageRig();
+        var now = DateTime.UtcNow;
+        IReadOnlyList<StatsPoint> Points(double cpu, DateTime at) => [.. Enumerable.Range(0, 6).Select(i => new StatsPoint(at.AddSeconds(-5 * (5 - i)), cpu, 1000, 2000, 64 << 20))];
+        ContainerHealth Running(string name, double cpu, DateTime at) =>
+            new(name, $"acme/{name}:1", "running", "Up 3 hours", null, "bridge", true, 64UL << 20, 256UL << 20, Points(cpu, at), Points(cpu, at), [], []);
+        // Stopped ten minutes ago, with its readings from before.
+        ContainerHealth Stopped(string name) => new(name, $"acme/{name}:1", "exited", "Exited (0) 10 minutes ago", null, "bridge", true, null, null,
+            Points(0, now.AddMinutes(-10)), Points(0, now.AddMinutes(-10)), [], []);
+        void Sample(DateTime at, double load, params string[] stopped)
+        {
+            Publish(page, new HealthSnapshot(at, null, new DockerHostInfo("ct101", 4, 8UL << 30, "28.5.1"),
+                [Running("calm", 0.2, at), Running("load", load, at), .. stopped.Select(Stopped)]));
+            // As the sampler tells an open page.
+            ((Action?)typeof(ContainerStatsCollector).GetField(nameof(ContainerStatsCollector.Updated), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .GetValue(page.Rig.Stats))?.Invoke();
+        }
+
+        // Busiest first: calm (0.2%) above load (0.1%), with calm's charts open; the stopped old-b's charts open too.
+        Sample(now, 0.1, "old-b");
+        var cut = Shown(page);
+        Assert.Equal(["calm", "load"], Titles(cut));
+        await cut.Find("button[aria-label=\"Show calm's charts\"]").ClickAsync(new MouseEventArgs());
+        await cut.Find("button[aria-label='Show the stopped ones']").ClickAsync(new MouseEventArgs());
+        await cut.Find("button[aria-label=\"Show old-b's charts\"]").ClickAsync(new MouseEventArgs());
+        var calm = ChartsOf(cut, "calm");
+        var oldB = ChartsOf(cut, "old-b");
+        Assert.Equal(3, calm.Count);
+        Assert.Equal(3, oldB.Count);
+
+        // load gets busy and overtakes calm, and another stopped container comes before old-b: both rows change place and
+        // keep their charts, the same ones (in a browser: their readings, an open reading and a chart's focus stay).
+        Sample(now.AddSeconds(5), 60, "old-a", "old-b");
+        cut.WaitForAssertion(() => Assert.Equal(["load", "calm", "old-a", "old-b"], Titles(cut)), Wait);
+        Assert.Equal(calm, ChartsOf(cut, "calm"));
+        Assert.Equal(oldB, ChartsOf(cut, "old-b"));
+        Assert.Contains("open", Row(cut, "calm").ClassList);
+
+        // load rests again: calm is first again, with the same charts still.
+        Sample(now.AddSeconds(10), 0, "old-a", "old-b");
+        cut.WaitForAssertion(() => Assert.Equal(["calm", "load", "old-a", "old-b"], Titles(cut)), Wait);
+        Assert.Equal(calm, ChartsOf(cut, "calm"));
+    }
+
+    // A container's charts (the components themselves), by the title they're drawn for.
+    private static List<Gitberth.Components.Shared.TimeChart> ChartsOf(IRenderedComponent<HealthPage> cut, string title) =>
+        [.. cut.FindComponents<Gitberth.Components.Shared.TimeChart>().Select(c => c.Instance).Where(c => c.Subject == title)];
+
     // ---- helpers ----
 
     // The readings: orb (busiest), Kanban and web as apps, eleven more running (healthy, unhealthy, starting, restarting,

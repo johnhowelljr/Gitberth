@@ -31,7 +31,7 @@ public sealed partial class ZeroDowntimeTests
         {
             TunnelPoll = TimeSpan.FromMilliseconds(5),
         };
-        var pipeline = new DeployPipeline(_db, new GitClient(_options, _settings), docker, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector,
+        var pipeline = new DeployPipeline(_db, Git(), docker, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector,
             _options, http, new RepoVariables(new GitHubApi(http), _settings), domains, new WatchState(), new Lifetime(), NullLogger<DeployPipeline>.Instance,
             downStates: states)
         {

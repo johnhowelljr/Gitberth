@@ -37,9 +37,11 @@ The **Files** tab lists the app's volumes and host folders. Pick one under **Vol
 first), then click a folder's name to go into it, and a name in the path above the list to go back up. Each entry shows its
 size, when it changed, its mode (`0644`) and its owner (`uid:gid`).
 
-Gitberth reads and changes the files through a short-lived helper container of its own image, with only that volume or
-folder mounted, read-only unless a change needs more, and no network. Nothing runs in the app's container, so it works for
-an image without any tools, and for a stopped app too.
+Gitberth reads and changes the files through a helper container of its own image, with only that volume or folder mounted
+and no network. It reads through a read-only mount of it; changes go through a second, writable one, which only a volume
+the app can write gets. Nothing runs in the app's container, so it works for an image without any tools, and for a stopped
+app too. The helper starts with the tab's first look at a volume and stays while you use the tab, so only that first look
+waits for it. It goes when you leave the tab or close the page, or after 2 minutes unused.
 
 ### Download, upload and change files
 

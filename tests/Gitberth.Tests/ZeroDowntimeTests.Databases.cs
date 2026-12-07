@@ -34,7 +34,7 @@ public sealed partial class ZeroDowntimeTests
         var docker = new DockerCli(_options) { Runner = _docker.RunAsync };
         var servers = new DatabaseServers(docker, _settings, _options, NullLogger<DatabaseServers>.Instance);
         var databases = new DatabaseService(_db, docker, _protector, servers, _options, NullLogger<DatabaseService>.Instance);
-        var pipeline = new DeployPipeline(_db, new GitClient(_options, _settings), docker, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector, _options,
+        var pipeline = new DeployPipeline(_db, Git(), docker, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector, _options,
             new Factory(_cloudflare), new RepoVariables(new GitHubApi(new Factory(_cloudflare)), _settings), _domains, new WatchState(), new Lifetime(),
             NullLogger<DeployPipeline>.Instance, databases: databases)
         {

@@ -83,7 +83,7 @@ public sealed class TemplateInstaller(TemplateCatalog catalog, ComposeApps compo
     /// <summary>How the install would go now, without changing anything.</summary>
     public async Task<TemplatePlan> PlanAsync(TemplateRequest request, string lanHost, CancellationToken ct = default)
     {
-        var t = catalog.Find(request.TemplateId) ?? throw new ArgumentException($"There's no template {request.TemplateId}.", nameof(request));
+        var t = catalog.Find(request.TemplateId) ?? throw new ArgumentException($"There's no template {request.TemplateId}.");
         var problems = new List<string>();
         var (name, slug, left) = await NameAsync(t, request.Name, ct);
         if (AppService.NameProblem(name) is { } nameProblem) problems.Add(nameProblem);

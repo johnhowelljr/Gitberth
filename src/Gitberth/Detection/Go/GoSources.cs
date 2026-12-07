@@ -318,10 +318,10 @@ internal static partial class GoSources
     [GeneratedRegex(@"^\s*//\s*(?:go:build|\+build)\s+ignore\b", RegexOptions.Multiline)]
     private static partial Regex BuildIgnore();
 
-    [GeneratedRegex(@"^import\s*(?:\((?<body>[^)]*)\)|(?<body>(?:[\w.]+\s+)?""[^""\n]+""))", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^import\s*(?:\((?<body>(?>(?://.*|[^)])*))\)|(?<body>(?:[\w.]+\s+)?""[^""\n]+""))", RegexOptions.Multiline)]
     private static partial Regex ImportDeclaration();
 
-    [GeneratedRegex(@"""([^""\s]+)""")]
+    [GeneratedRegex(@"(?<!//.*)""([^""\s]+)""")]
     private static partial Regex ImportPath();
 
     [GeneratedRegex(@"\b(?:ListenAndServe(?:TLS)?|http\.Serve|net\.Listen|ListenAndServeTLS)\s*\(|\bhttp\.Server\s*\{")]
@@ -333,7 +333,7 @@ internal static partial class GoSources
     [GeneratedRegex(@"(?:^|\s)-l([\w.+-]+)")]
     private static partial Regex LinkedLibrary();
 
-    [GeneratedRegex(@"\bUse\s*:\s*""(?<cmd>serve|server|start|web|run|http|api)\b")]
+    [GeneratedRegex(@"\bUse\s*:\s*""(?<cmd>serve|server|start|web|run|http|api)(?=[\s""])")]
     private static partial Regex CobraServe();
 
     [GeneratedRegex(@"\bName\s*:\s*""(?<cmd>serve|server|start|web|run|http)""")]

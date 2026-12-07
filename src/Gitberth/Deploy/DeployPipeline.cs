@@ -98,7 +98,7 @@ public sealed partial class DeployPipeline(
     private const string Restarted = "Gitberth restarted during this deploy. It's tried again automatically.";
 
     private const int KeepImages = 3;
-    private static readonly TimeSpan HealthTimeout = TimeSpan.FromSeconds(60);
+    internal TimeSpan HealthTimeout { get; set; } = TimeSpan.FromSeconds(60); // How long a health check may take; shorter in tests.
     private readonly SemaphoreSlim _buildGate = new(1, 1);
     // Held from choosing a spare port until a container publishes it, so two deploys never pick the same one.
     private readonly SemaphoreSlim _spareGate = new(1, 1);
@@ -480,7 +480,7 @@ public sealed partial class DeployPipeline(
                 if (prepared.Port is int port && PortRules.WebOf(app.Ports) is { } web)
                 {
                     await db.Ports.Where(p => p.AppId == app.Id && p.Protocol == "tcp" && p.ContainerPort == web.ContainerPort)
-                        .ExecuteUpdateAsync(s => s.SetProperty(p => p.ContainerPort, port), CancellationToken.None);
+                        .ExecuteUpdateAsync(s => s.SetProperty(p => p.ContainerPort, port), CancellationToken.None).InPlainWords();
                     hostPorts?.ForgetSaved();
                 }
                 if (prepared.DetectedPort is int detected) app.DetectedPort = detected;
@@ -760,7 +760,7 @@ public sealed partial class DeployPipeline(
                 .SetProperty(d => d.CommitAuthor, dep.CommitAuthor)
                 .SetProperty(d => d.ImageTag, dep.ImageTag)
                 .SetProperty(d => d.SkipReason, dep.SkipReason)
-                .SetProperty(d => d.NoCache, dep.NoCache), CancellationToken.None);
+                .SetProperty(d => d.NoCache, dep.NoCache), CancellationToken.None).InPlainWords();
             await db.Apps.Where(a => a.Id == app.Id).ExecuteUpdateAsync(s => s
                 .SetProperty(a => a.CurrentImage, app.CurrentImage)
                 .SetProperty(a => a.CurrentCommit, app.CurrentCommit)
@@ -770,7 +770,7 @@ public sealed partial class DeployPipeline(
                 .SetProperty(a => a.SharedApplied, app.SharedApplied)
                 .SetProperty(a => a.DetectedKind, app.DetectedKind)
                 .SetProperty(a => a.DetectedSummary, app.DetectedSummary)
-                .SetProperty(a => a.DetectedPort, app.DetectedPort), CancellationToken.None);
+                .SetProperty(a => a.DetectedPort, app.DetectedPort), CancellationToken.None).InPlainWords();
         }
         catch (Exception ex)
         {

@@ -245,7 +245,7 @@ public sealed class SharedVariableService(
                 await db.Apps.Where(a => a.Id == app.Id).ExecuteUpdateAsync(s => s
                     .SetProperty(a => a.ConfigChangePending, a => a.ConfigChangePending || diff.Runtime)
                     .SetProperty(a => a.RebuildPending, a => a.RebuildPending || diff.NeedsBuild)
-                    .SetProperty(a => a.UpdatedAt, DateTime.UtcNow), ct);
+                    .SetProperty(a => a.UpdatedAt, DateTime.UtcNow), ct).InPlainWords();
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -444,7 +444,7 @@ public sealed class SharedVariableService(
         if (deployment is int id) return new SharedApplied(true, $"A deploy without a build (#{id.ToString(System.Globalization.CultureInfo.InvariantCulture)}) gives {app.Name} the new values.", id);
         // Not running: its next start makes its container again, with them.
         await using (var db = await dbFactory.CreateDbContextAsync(CancellationToken.None))
-            await db.Apps.Where(a => a.Id == app.Id).ExecuteUpdateAsync(s => s.SetProperty(a => a.ConfigChangePending, true), CancellationToken.None);
+            await db.Apps.Where(a => a.Id == app.Id).ExecuteUpdateAsync(s => s.SetProperty(a => a.ConfigChangePending, true), CancellationToken.None).InPlainWords();
         return new SharedApplied(true, $"{app.Name} isn't running: it gets them when it starts again.");
     }
 

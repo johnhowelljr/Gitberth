@@ -36,7 +36,11 @@ public sealed class GitHubWriteException(string message, bool missingPermission 
 public sealed record CommitStatus(string State, string Description, string Context, string? TargetUrl);
 
 /// <summary>A repo's webhook as GitHub lists it.</summary>
-public sealed record RepoHook(long Id, string? Url, bool Active, IReadOnlyList<string> Events);
+/// <param name="DeliveriesFail">
+/// The host says its deliveries don't get through: GitHub, that the last one failed (no answer, or one that wasn't 2xx);
+/// GitLab, that it turned the hook off for failing. Forgejo, Gitea and Bitbucket don't say.
+/// </param>
+public sealed record RepoHook(long Id, string? Url, bool Active, IReadOnlyList<string> Events, bool DeliveriesFail = false);
 
 /// <summary>
 /// Gitberth's GitHub API calls that report deploys and set up instant deploys: commit statuses, the comment on a pull
@@ -103,12 +107,27 @@ public sealed class GitHubWrites(IHttpClientFactory httpFactory)
                 !h.TryGetProperty("active", out var active) || active.ValueKind != JsonValueKind.False,
                 h.TryGetProperty("events", out var events) && events.ValueKind == JsonValueKind.Array
                     ? events.EnumerateArray().Select(e => e.GetString() ?? "").ToList()
-                    : [])).ToList();
+                    : [],
+                LastDeliveryFailed(h))).ToList();
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
         {
             throw new GitHubWriteException($"GitHub's list of {owner}/{repo}'s webhooks couldn't be read.");
         }
+    }
+
+    /// <summary>
+    /// Whether GitHub says the webhook's last delivery failed (its last_response): an answer that wasn't 2xx, or none at all
+    /// (no connection, the certificate, a timeout: no code, a status of its own). "unused" (none sent yet) and "active" without
+    /// a code aren't failures.
+    /// </summary>
+    internal static bool LastDeliveryFailed(JsonElement hook)
+    {
+        if (!hook.TryGetProperty("last_response", out var last) || last.ValueKind != JsonValueKind.Object) return false;
+        if (last.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.Number)
+            return !code.TryGetInt32(out var status) || status is < 200 or >= 300;
+        return last.TryGetProperty("status", out var said) && said.ValueKind == JsonValueKind.String
+            && said.GetString() is { Length: > 0 } s && s is not ("unused" or "active");
     }
 
     /// <summary>Adds Gitberth's webhook to the repo, or sets an existing one (same URL) to send what Gitberth needs, signed with its secret.</summary>

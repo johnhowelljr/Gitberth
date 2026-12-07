@@ -1,9 +1,15 @@
-@* Tabs that are links, one route each (/apps/postgres/settings): the active one has the brand underline and a glow. A tab with a Tip shows it on hover and focus. *@
+@*
+    Tabs that are links, one route each (/apps/postgres/settings): the active one has the brand underline and a glow. A tab
+    with a Tip shows it on hover and focus. On a phone the tabs marked More go into a More menu at the bar's end, so the
+    rest fit the screen without scrolling: a <details> (gitberth.js closes it on a click outside and on Escape), whose
+    button reads the active tab's name when it's one of them, underlined as a tab, and has a dot when one of them has
+    unsaved changes. Its button and links have classes of their own, so what reads the bar's tabs reads only the tabs.
+*@
 <nav class="gb-tabbar @Class" aria-label="@Label">
     @foreach (var tab in Tabs)
     {
         var on = tab.Key == Active;
-        <a class="gb-tabbar-item @(on ? "on" : null)" href="@tab.Href" aria-current="@(on ? "page" : null)" data-tip="@tab.Tip">
+        <a class="gb-tabbar-item @(on ? "on" : null) @(tab.More ? "gb-tabbar-item--more" : null)" href="@tab.Href" aria-current="@(on ? "page" : null)" data-tip="@tab.Tip">
             @if (tab.Icon is not null)
             {
                 <SvgIcon Icon="@tab.Icon" />
@@ -14,17 +20,40 @@
             }
             else
             {
-                @tab.Text
+                <span class="gb-tab-text">@tab.Text</span>
             }
-            @if (tab.Badge is int n and > 0)
-            {
-                <span class="gb-tab-badge" data-tip-text="@($"{n} unsaved {(n == 1 ? "change" : "changes")}")">@n</span>
-            }
-            else if (tab.Dot)
-            {
-                <span class="gb-tab-badge gb-tab-badge--dot" data-tip-text="Unsaved changes"></span>
-            }
+            @Changes(tab)
         </a>
+    }
+    @if (Tabs.Any(t => t.More))
+    {
+        var current = Tabs.FirstOrDefault(t => t.More && t.Key == Active);
+        var unsaved = Tabs.Any(t => t.More && t.Key != Active && (t.Badge > 0 || t.Dot));
+        @* Made anew when the page changes (its key), so a menu left open goes with the page it was opened on. *@
+        <details class="gb-tabbar-more" @key="@($"more:{Active}")">
+            <summary class="@(current is not null ? "on" : null)">
+                <span class="gb-tab-text">@(current is null ? "More" : current.Short ?? current.Text)</span>
+                @if (unsaved)
+                {
+                    <span class="gb-tab-badge gb-tab-badge--dot" data-tip-text="Unsaved changes"></span>
+                }
+                <SvgIcon Icon="@Icons.Material.Outlined.ExpandMore" Size="sm" Class="gb-tabbar-chev" />
+            </summary>
+            <div class="gb-tabbar-menu">
+                @foreach (var tab in Tabs.Where(t => t.More))
+                {
+                    var on = tab.Key == Active;
+                    <a class="gb-tabbar-menu-item @(on ? "on" : null)" href="@tab.Href" aria-current="@(on ? "page" : null)">
+                        @if (tab.Icon is not null)
+                        {
+                            <SvgIcon Icon="@tab.Icon" />
+                        }
+                        @tab.Text
+                        @Changes(tab)
+                    </a>
+                }
+            </div>
+        </details>
     }
 </nav>
 
@@ -33,4 +62,17 @@
     [Parameter] public string? Active { get; set; }
     [Parameter] public string Label { get; set; } = "Sections";
     [Parameter] public string? Class { get; set; }
+
+    // A tab's unsaved changes: their count, or a dot.
+    private static RenderFragment Changes(TabItem tab) => __builder =>
+    {
+        if (tab.Badge is int n and > 0)
+        {
+            <span class="gb-tab-badge" data-tip-text="@($"{n} unsaved {(n == 1 ? "change" : "changes")}")">@n</span>
+        }
+        else if (tab.Dot)
+        {
+            <span class="gb-tab-badge gb-tab-badge--dot" data-tip-text="Unsaved changes"></span>
+        }
+    };
 }

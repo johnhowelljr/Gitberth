@@ -157,12 +157,14 @@ internal sealed partial class DotNetProject
     [GeneratedRegex(@"[.\-_](Tests?|UnitTests?|IntegrationTests?|Specs?|Benchmarks?)$", RegexOptions.IgnoreCase)]
     private static partial Regex TestProjectName();
 
-    [GeneratedRegex(@"^net(\d+)\.(\d+)(?:-([a-z]+)[\d.]*)?$")]
+    // .NET 5 on (below 5, net4.8 is .NET Framework's dotted form). The major goes to int.Parse: ASCII, two digits at most.
+    [GeneratedRegex(@"^net([5-9]|[1-9][0-9])\.([0-9]+)(?:-([a-z]+)[0-9.]*)?$")]
     private static partial Regex ModernTfm();
 
-    [GeneratedRegex(@"^netcoreapp(\d+)\.(\d+)$")]
+    [GeneratedRegex(@"^netcoreapp([0-9]{1,2})\.([0-9]+)$")]
     private static partial Regex CoreTfm();
 
-    [GeneratedRegex(@"^net\d{2,3}$")]
+    // net48, net472, or the dotted form NuGet reads the same: net4.8, net4.7.2.
+    [GeneratedRegex(@"^net(?:[0-9]{2,3}|[1-4](?:\.[0-9]){1,2})$")]
     private static partial Regex FrameworkTfm();
 }

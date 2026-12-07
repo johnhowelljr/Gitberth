@@ -657,60 +657,9 @@ h1:focus { outline: none; }
 
 /* ---------- Page header ---------- */
 
-.gb-page-header {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 16px 24px;
-    flex-wrap: wrap;
-    margin-bottom: 24px;
-}
-
-.gb-page-header-text {
-    min-width: 0;
-}
-
-.gb-breadcrumb {
-    font-size: 12.5px;
-    color: var(--gb-text-3);
-    margin-bottom: 8px;
-}
-
-    .gb-breadcrumb a {
-        color: var(--gb-text-2);
-    }
-
 .gb-breadcrumb-sep {
     margin: 0 7px;
     color: #3d4654;
-}
-
-.gb-page-title {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-}
-
-.gb-h1 {
-    font-size: 28px;
-    font-weight: 650;
-    letter-spacing: -.025em;
-    margin: 0;
-    line-height: 1.2;
-}
-
-.gb-page-subtitle {
-    color: var(--gb-text-2);
-    margin: 6px 0 0;
-    font-size: 14px;
-}
-
-.gb-page-header-actions {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-    align-items: center;
 }
 
 .gb-meta {
@@ -866,17 +815,6 @@ h1:focus { outline: none; }
     .gb-linkbtn:hover {
         text-decoration: underline;
     }
-
-.gb-watch {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-}
-
-.gb-watch--on .mud-icon-root { color: var(--gb-success) !important; }
-.gb-watch--error { color: #e3b341; }
-.gb-watch--error .mud-icon-root { color: #e3b341 !important; }
-.gb-watch--off { color: var(--gb-text-3); }
 
 /* ---------- KPI tiles ---------- */
 
@@ -1766,52 +1704,6 @@ h1:focus { outline: none; }
 }
 
 /* ---------- Settings sections ---------- */
-
-.gb-sections {
-    display: flex;
-    flex-direction: column;
-}
-
-.gb-section {
-    display: grid;
-    grid-template-columns: 300px minmax(0, 1fr);
-    gap: 28px;
-    padding: 26px 0;
-    border-bottom: 1px solid var(--gb-border);
-}
-
-    .gb-section:first-child {
-        padding-top: 4px;
-    }
-
-.gb-section-head h3 {
-    font-size: 15px;
-    font-weight: 600;
-    margin: 2px 0 6px;
-    letter-spacing: -.01em;
-}
-
-.gb-section-head p {
-    color: var(--gb-text-2);
-    font-size: 13px;
-    line-height: 1.6;
-    margin: 0;
-}
-
-.gb-section-body {
-    min-width: 0;
-}
-
-.gb-sections-foot {
-    display: flex;
-    justify-content: flex-end;
-    padding: 18px 0 8px;
-    border-bottom: 1px solid var(--gb-border);
-}
-
-@media (max-width: 960px) {
-    .gb-section { grid-template-columns: 1fr; gap: 14px; }
-}
 
 .gb-danger {
     display: flex;
@@ -3975,6 +3867,59 @@ textarea.gb-input { height: auto; min-height: 84px; padding: 10px 12px; align-it
 
 .gb-tab-badge--dot { min-width: 7px; width: 7px; height: 7px; padding: 0; background: var(--gb-accent); box-shadow: 0 0 8px var(--gb-accent); }
 
+/* The More menu, for a phone only (below): its button is a tab (the active one's name when it's in the menu, underlined),
+   its menu drops under it, at the bar's right. */
+.gb-tabbar-more { display: none; position: relative; flex: none; }
+
+.gb-tabbar-more > summary { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 42px; padding: 0 6px 0 8px; color: var(--gb-text-3); font-weight: 600; font-size: 13px; white-space: nowrap; cursor: pointer; list-style: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+
+.gb-tabbar-more > summary::-webkit-details-marker { display: none; }
+
+.gb-tabbar-more > summary:hover, .gb-tabbar-more[open] > summary, .gb-tabbar-more > summary.on { color: var(--gb-text-1); }
+
+.gb-tabbar-more > summary.on::after { content: ""; position: absolute; left: 6px; right: 6px; bottom: -1px; height: 2px; border-radius: 2px 2px 0 0; background: var(--gb-brand); box-shadow: 0 0 12px rgba(76, 141, 255, .6); }
+
+.gb-tabbar-more > summary:focus-visible { outline: none; box-shadow: inset 0 0 0 2px #7aa9ff; border-radius: var(--gb-r-sm); }
+
+.gb-tabbar-chev { color: var(--gb-text-3); transition: transform .15s ease; }
+
+.gb-tabbar-more[open] .gb-tabbar-chev { transform: rotate(180deg); }
+
+.gb-tabbar-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; display: flex; flex-direction: column; gap: 2px; min-width: 200px; padding: 6px; border: 1px solid var(--gb-line-3); border-radius: var(--gb-r-md); background: linear-gradient(180deg, #161b25, #11151d); box-shadow: var(--gb-e2); }
+
+.gb-tabbar-menu-item { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 10px; border-radius: var(--gb-r-sm); color: var(--gb-text-2) !important; font-weight: 600; font-size: 14px; text-decoration: none !important; white-space: nowrap; }
+
+.gb-tabbar-menu-item .gb-i { width: 17px; height: 17px; color: var(--gb-text-3); }
+
+.gb-tabbar-menu-item:hover { background: var(--gb-surface-4); color: var(--gb-text-1) !important; }
+
+.gb-tabbar-menu-item.on { background: var(--gb-accent-soft); color: var(--gb-text-1) !important; }
+
+.gb-tabbar-menu-item.on .gb-i { color: var(--gb-accent-text); }
+
+.gb-tabbar-menu-item .gb-tab-badge { margin-left: auto; }
+
+.gb-tabbar-menu-item:focus-visible { outline: none; box-shadow: inset 0 0 0 2px #7aa9ff; }
+
+/* A phone: the tabs marked More go into the menu, so the bar fits without scrolling (and the menu isn't clipped). On the
+   narrowest screens, with a long name on the More button or a count of changes, the tabs give way, their words cut short
+   with an ellipsis, rather than push the page sideways. */
+@media (max-width: 640px) {
+    .gb-tabbar { overflow: visible; }
+
+    .gb-tabbar-item--more { display: none; }
+
+    .gb-tabbar-more { display: block; }
+
+    .gb-tabbar-item, .gb-tabbar-more { flex: 0 1 auto; min-width: 0; }
+
+    .gb-tabbar-more > summary { max-width: 100%; }
+
+    .gb-tabbar-item > .gb-tab-text, .gb-tabbar-item > .gb-lbl-short, .gb-tabbar-more > summary > .gb-tab-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+    .gb-tabbar-item > .gb-tab-badge, .gb-tabbar-more > summary > .gb-tab-badge, .gb-tabbar-chev { flex: none; }
+}
+
 /* ---------- Key/value lists ---------- */
 
 .gb-kv { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 10px 16px; margin: 0; font-size: 13.5px; }
@@ -4772,6 +4717,10 @@ a.gb-arow-title:focus-visible::after { box-shadow: inset 0 0 0 2px #7aa9ff; bord
     .gb-display, .gb-phead .gb-display { font-size: 24px; }
 
     .gb-phead { margin-bottom: 16px; }
+
+    /* A page's actions never wider than the screen: a segmented control in them scrolls inside (.gb-seg, below), as the
+       Health page's six chart ranges and its Live pill would otherwise push the page sideways. */
+    .gb-phead-actions { min-width: 0; max-width: 100%; }
 
     .gb-hoststrip, .gb-kpis2 { grid-template-columns: 1fr 1fr; }
 

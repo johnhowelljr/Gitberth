@@ -5,14 +5,17 @@ in turn: Install from its page (a
 Postgres server is set up first when the rig has none), its first deploy succeeds, its web service answers its health
 path on its LAN port (2xx, 3xx or 401), and Delete with its volumes and its databases' data takes its containers away.
 Its images stay, so a second run doesn't pull them again. One template's failure doesn't stop the others: the run ends
-with a line per template and fails if any didn't pass.
+with a line per template and fails if any didn't pass. Each template's result is also kept in the run's out folder
+(templates.json: its outcome, seconds and what went wrong), for a regression run's report.
 """
+import json
 import os
 import re
 import time
 
 import pytest
 
+from e2e import config
 from e2e.net import get
 from e2e.wait import until
 from test_27_databases import SERVER, create_server, remove_server
@@ -20,6 +23,19 @@ from test_30_templates import delete_everything, install
 
 # A comma-separated list of template ids, to smoke only those (the gallery's every one when empty).
 ONLY = [t for t in os.environ.get("E2E_TEMPLATES", "").split(",") if t]
+
+
+def keep_results(results, seconds):
+    """templates.json in the run's out folder: each template's outcome ("passed" or "failed"), its seconds and the
+    line it ended with. Written after each template, so a run stopped part way keeps what it has."""
+    rows = [{"template": t, "outcome": "passed" if r.startswith("ok") else "failed", "seconds": round(seconds.get(t, 0), 1),
+             "result": r} for t, r in results.items()]
+    try:
+        os.makedirs(config.OUT, exist_ok=True)
+        with open(os.path.join(config.OUT, "templates.json"), "w", encoding="utf-8") as f:
+            json.dump({"templates": rows}, f, indent=1)
+    except OSError as e:
+        print(f"[e2e] couldn't keep the templates' results: {e}", flush=True)
 
 FIRST_DEPLOY = 1200  # seconds: a first pull of a large image (Stirling-PDF, Nextcloud) takes a while
 ANSWER = 300         # seconds for the web service to answer its health path after its deploy
@@ -48,7 +64,7 @@ def test_31_template_smoke(request, page, gitberth, engine, apps):
         ids = [t for t in ids if t in ONLY]
     made_server = not engine.exists(SERVER)
     create_server(gitberth, page, engine)
-    results = {}
+    results, seconds = {}, {}
     try:
         for template in ids:
             started = time.monotonic()
@@ -71,6 +87,8 @@ def test_31_template_smoke(request, page, gitberth, engine, apps):
                         until(lambda: not engine.containers(label=f"gitberth.app={app.slug}"), 180, f"{template}'s containers to go")
                     except Exception as e:  # noqa: BLE001
                         results[template] += f" (delete: {str(e)[:300]})"
+            seconds[template] = time.monotonic() - started
+            keep_results(results, seconds)
             print(f"[e2e] template {template}: {results[template]}", flush=True)
     finally:
         if made_server:

@@ -67,7 +67,7 @@ public sealed class RestartSchedules(SettingsService settings)
     /// <param name="every">Null to stop restarting the container on a schedule.</param>
     public async Task SetAsync(string container, RestartInterval? every, CancellationToken ct = default)
     {
-        if (every is { } e && RestartInterval.Problem(e.Amount, e.Unit) is { } problem) throw new ArgumentException(problem, nameof(every));
+        if (every is { } e && RestartInterval.Problem(e.Amount, e.Unit) is { } problem) throw new ArgumentException(problem);
         await _gate.WaitAsync(ct);
         try
         {

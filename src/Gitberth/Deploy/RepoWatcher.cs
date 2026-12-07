@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using Gitberth.Apps;
 using Gitberth.Data;
 using Gitberth.Git;
@@ -29,13 +31,105 @@ public sealed class WatchState
 
     public WatchInfo? Get(int appId) => _apps.TryGetValue(appId, out var info) ? info : null;
 
-    /// <summary>Wake the watcher now and forget any error back-off.</summary>
+    /// <summary>Wake the watcher now and forget any error back-off; its pass looks at every repo, a webhook's too.</summary>
     public void CheckNow()
     {
+        Interlocked.Exchange(ref _everyRepo, 1);
         _retryAfter.Clear();
+        Wake();
+    }
+
+    private void Wake()
+    {
         try { _wake.Release(); }
         catch (SemaphoreFullException) { }
     }
+
+    // ---- Repos whose pushes come in by a webhook ----
+
+    /// <summary>
+    /// How often the watcher looks at a repo whose webhook works anyway: its pushes reach Gitberth at once through the
+    /// webhook, so this only makes sure none was lost.
+    /// </summary>
+    public static readonly TimeSpan WebhookSafetyNet = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// How long WebhookKeeper's word that a repo's webhook works holds: it says so again at each of its looks (every 10
+    /// minutes), so this is two of them and a margin. One it no longer says it of (its host name gone, the webhooks turned
+    /// off) is back on the watcher's own interval by then.
+    /// </summary>
+    public static readonly TimeSpan WebhookWordHolds = TimeSpan.FromMinutes(25);
+
+    internal Func<DateTime> Now { get; set; } = () => DateTime.UtcNow;
+
+    // The repos whose webhook Gitberth set up and its host accepted, and when WebhookKeeper last said so (by owner/repo).
+    private readonly ConcurrentDictionary<string, DateTime> _hooked = new(StringComparer.OrdinalIgnoreCase);
+    // When the watcher last asked each repo for its branches (by owner/repo).
+    private readonly ConcurrentDictionary<string, DateTime> _looked = new(StringComparer.OrdinalIgnoreCase);
+    // The branches each repo's last look found (a hash of their names and commits), by owner/repo.
+    private readonly ConcurrentDictionary<string, string> _branches = new(StringComparer.OrdinalIgnoreCase);
+    // Repos a look no delivery asked for found changed: their webhook missed a push, so they're polled until it delivers again.
+    private readonly ConcurrentDictionary<string, byte> _missed = new(StringComparer.OrdinalIgnoreCase);
+    // CheckNow asked for a pass over every repo.
+    private int _everyRepo;
+
+    /// <summary>WebhookKeeper's word on a repo's webhook: set up and accepted by its host (pushes come in by it), or not.</summary>
+    public void WebhookWorks(string owner, string repo, bool works)
+    {
+        if (works) _hooked[$"{owner}/{repo}"] = Now();
+        else _hooked.TryRemove($"{owner}/{repo}", out _);
+    }
+
+    /// <summary>The webhooks are off, or on another host name now: no repo's word holds any more.</summary>
+    public void ForgetWebhooks() => _hooked.Clear();
+
+    /// <summary>
+    /// Whether the repo's pushes come in by a webhook that works: then it's looked at every WebhookSafetyNet. Not while the
+    /// keeper's word is older than WebhookWordHolds, nor once the watcher found a push the webhook didn't bring
+    /// (<see cref="MissedPush"/>), until a delivery about the repo comes.
+    /// </summary>
+    public bool HasWebhook(string owner, string repo) =>
+        _hooked.TryGetValue($"{owner}/{repo}", out var said) && Now() - said < WebhookWordHolds && !_missed.ContainsKey($"{owner}/{repo}");
+
+    /// <summary>Whether a look the webhook didn't ask for found the repo's branches moved since its last delivery.</summary>
+    public bool MissedPush(string owner, string repo) => _missed.ContainsKey($"{owner}/{repo}");
+
+    // The apps each repo was last looked at for (their IDs and branches), by owner/repo.
+    private readonly ConcurrentDictionary<string, string> _lookedFor = new(StringComparer.OrdinalIgnoreCase);
+
+    internal void Looked(string repo, string apps)
+    {
+        _looked[repo] = Now();
+        _lookedFor[repo] = apps;
+    }
+
+    /// <summary>
+    /// Whether what a repo is watched for changed since its last look: an app made, started, set to deploy on push or moved
+    /// to another branch is looked at the next pass, a webhook's repo too, as before there was a safety net.
+    /// </summary>
+    internal bool AppsChanged(string repo, string apps) => !_lookedFor.TryGetValue(repo, out var before) || before != apps;
+
+    /// <summary>
+    /// The branches a look found (<paramref name="branches"/>, a hash of their names and commits). A look a delivery asked
+    /// for says the webhook delivers. One it didn't ask for that finds them moved since the last look means the webhook
+    /// missed that push (lost, refused, or never sent): the repo is polled at the watcher's interval until a delivery
+    /// about it comes. Gitberth's first look at a repo has nothing to compare with.
+    /// </summary>
+    internal void Saw(string repo, string branches, bool delivered)
+    {
+        if (delivered) _missed.TryRemove(repo, out _);
+        else if (_branches.TryGetValue(repo, out var before) && before != branches) _missed[repo] = 0;
+        _branches[repo] = branches;
+    }
+
+    // Whether a repo with a working webhook is due its safety-net look.
+    internal bool SafetyNetDue(string repo) => !_looked.TryGetValue(repo, out var at) || Now() - at >= WebhookSafetyNet;
+
+    // Whether CheckNow asked for every repo since the last pass; asking clears it.
+    internal bool TakeEveryRepo() => Interlocked.Exchange(ref _everyRepo, 0) == 1;
+
+    // A pass that took CheckNow's ask failed before it was through: the next pass looks at every repo again.
+    internal void EveryRepoAgain() => Interlocked.Exchange(ref _everyRepo, 1);
 
     // Repos GitHub told about through the webhook since the watcher's last pass, by owner/repo.
     private readonly ConcurrentDictionary<string, byte> _webhookRepos = new(StringComparer.OrdinalIgnoreCase);
@@ -48,7 +142,11 @@ public sealed class WatchState
     {
         if (!string.IsNullOrWhiteSpace(sender)) _webhookSenders[$"{owner}/{repo}"] = sender.Trim();
         _webhookRepos[$"{owner}/{repo}"] = 0;
-        CheckNow();
+        // It delivers again: the safety net takes over from the interval once more.
+        _missed.TryRemove($"{owner}/{repo}", out _);
+        // That repo now, and every repo out of its back-off; a webhook's other repos wait for their own deliveries.
+        _retryAfter.Clear();
+        Wake();
     }
 
     // Where GitHub's last delivery about each repo came from, for the audit log's "GitHub, from 140.82.115.1".
@@ -121,7 +219,7 @@ public sealed class RepoWatcher(
                     && (d.Status == DeployStatus.Queued || d.Status == DeployStatus.Cloning || d.Status == DeployStatus.Building
                         || d.Status == DeployStatus.Starting || d.Status == DeployStatus.Succeeded)
                     && !db.Deployments.Any(e => e.AppId == a.Id && e.Trigger == DeployTrigger.Promote && e.Id > d.Id)))
-            .ExecuteUpdateAsync(s => s.SetProperty(a => a.PromotedOverCommit, (string?)null), ct) > 0;
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.PromotedOverCommit, (string?)null), ct).InPlainWords() > 0;
 
     /// <summary>Deploy when the branch tip is neither what's running nor the commit that was last tried.</summary>
     public static bool ShouldDeploy(AppDefinition app, string remoteSha, bool deployInProgress) =>
@@ -152,8 +250,8 @@ public sealed class RepoWatcher(
         using var actor = Audit.AuditScope.Begin(Audit.AuditActor.System(Audit.AuditVia.Watcher));
         try
         {
-            await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
-            while (!stoppingToken.IsCancellationRequested)
+            await Task.Delay(FirstLook, stoppingToken);
+            while (true) // each pass ends waiting on stoppingToken, which throws once it's cancelled: the loop ends in the catch below
             {
                 try
                 {
@@ -181,7 +279,7 @@ public sealed class RepoWatcher(
         }
     }
 
-    private async Task CheckAsync(CancellationToken ct)
+    internal async Task CheckAsync(CancellationToken ct)
     {
         List<AppDefinition> apps;
         HashSet<int> busy;
@@ -195,12 +293,41 @@ public sealed class RepoWatcher(
                 .ToListAsync(ct)).ToHashSet();
         }
 
+        // Settings asked to check now (the interval or a token saved, a Git host changed): every repo, a webhook's too.
+        var everyRepo = state.TakeEveryRepo();
+        try
+        {
+            await CheckReposAsync(apps, busy, everyRepo, ct);
+        }
+        catch
+        {
+            // Failed part-way (its database, say): the next pass looks at every repo, so neither Check now's ask nor a
+            // delivery whose look this pass took waits for a safety net.
+            state.EveryRepoAgain();
+            throw;
+        }
+    }
+
+    // A repo's branches as one value, a hash of their names and commits: a branch moved, made or deleted changes it.
+    internal static string BranchesOf(RemoteInfo remote) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            string.Join('\n', remote.Branches.Select(b => $"{b.Name} {b.Sha}").Order(StringComparer.Ordinal)))));
+
+    private async Task CheckReposAsync(List<AppDefinition> apps, HashSet<int> busy, bool everyRepo, CancellationToken ct)
+    {
         foreach (var repo in apps.GroupBy(a => $"{a.Owner}/{a.Repo}", StringComparer.OrdinalIgnoreCase))
         {
             var first = repo.First();
             // GitHub told about this repo: it's looked at now, even while in back-off, and what this pass starts is GitHub's.
             var poked = state.TakeWebhookPoke(first.Owner, first.Repo);
             if (state.InBackoff(repo.Key) && !poked) continue;
+            // What it's watched for: its apps and their branches.
+            var watchedFor = string.Join(',', repo.Select(a => $"{a.Id}:{a.Branch}").Order(StringComparer.Ordinal));
+            // Its pushes come in by a webhook that works: looked at only every WebhookSafetyNet, in case one was lost, or at
+            // this pass when what it's watched for changed (an app made, started, set to deploy on push, on another branch).
+            if (!poked && !everyRepo && state.HasWebhook(first.Owner, first.Repo) && !state.SafetyNetDue(repo.Key)
+                && !state.AppsChanged(repo.Key, watchedFor)) continue;
+            state.Looked(repo.Key, watchedFor);
             var trigger = poked ? DeployTrigger.Webhook : DeployTrigger.Poll;
             var sender = state.TakeWebhookSender(first.Owner, first.Repo);
             // GitHub (or GitLab) asked for this look: what it starts (deploys, previews) is the host's, through its webhook.
@@ -211,6 +338,8 @@ public sealed class RepoWatcher(
                 remote = await git.LsRemoteAsync(RepoRef.Of(first.Owner, first.Repo), ct);
                 state.Succeeded(repo.Key);
                 state.RecordDefaultBranch(first.Owner, first.Repo, remote.DefaultBranch);
+                // Its branches moved since the last look without a delivery saying so: its webhook, if any, missed a push.
+                state.Saw(repo.Key, BranchesOf(remote), delivered: poked);
             }
             catch (GitException ex)
             {
@@ -272,7 +401,7 @@ public sealed class RepoWatcher(
             await using var db = await dbFactory.CreateDbContextAsync(ct);
             // The branch moved on: production follows it again, unless a newer promote was saved meanwhile.
             if (!StaysPromoted(app, sha))
-                await db.Apps.Where(a => a.Id == app.Id && a.PromotedOverCommit == promoted).ExecuteUpdateAsync(s => s.SetProperty(a => a.PromotedOverCommit, (string?)null), ct);
+                await db.Apps.Where(a => a.Id == app.Id && a.PromotedOverCommit == promoted).ExecuteUpdateAsync(s => s.SetProperty(a => a.PromotedOverCommit, (string?)null), ct).InPlainWords();
             else if (await ForgetUnheldPromotionAsync(db, app.Id, ct))
                 logger.LogInformation("The promote of {App} never ran or failed, so it follows {Branch} again", app.Name, app.Branch);
             else
@@ -303,4 +432,7 @@ public sealed class RepoWatcher(
             d => d.AppId == appId && d.CommitSha == sha && d.GitberthBuild == BuildStamp.Current && d.Status == DeployStatus.Failed, ct);
         return new LastAttempt(last.CommitSha, last.Status, last.Trigger, last.GitberthBuild, last.FinishedAt, failures);
     }
+
+    /// <summary>How long the watcher waits after Gitberth starts before its first look; shorter in tests.</summary>
+    internal TimeSpan FirstLook { get; init; } = TimeSpan.FromSeconds(5);
 }

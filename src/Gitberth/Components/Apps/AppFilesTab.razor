@@ -11,8 +11,8 @@
     An app's Files tab (B3): each of its container's volumes and host folders, browsed (name, size, when it changed, mode,
     owner), with downloads (a file, or a folder as a .tar.gz), uploads (drop files, or choose them), a new folder, rename,
     delete (asked first) and an editor for small text files. Everything goes through a helper container of Gitberth's
-    own image with that one volume mounted; downloads and uploads go straight to Gitberth with a one-time ticket. A
-    database's volume says to stop it first.
+    own image with that one volume mounted, kept while the tab uses it: the tab holds it, and lets go as it closes.
+    Downloads and uploads go straight to Gitberth with a one-time ticket. A database's volume says to stop it first.
 *@
 @if (mounts is null)
 {
@@ -187,6 +187,8 @@ else
     private string text = "";
     private DotNetObjectReference<AppFilesTab>? self;
     private bool bound;
+    // The helpers this tab uses stay for it, and go when it closes (or its circuit ends).
+    private FilesHold? hold;
 
     private FileMount Mount => mounts![Math.Clamp(mountIndex, 0, mounts.Count - 1)];
 
@@ -204,6 +206,8 @@ else
     }
 
     private FilesOf Of => new(View.Summary.Title, View.Summary.AppId, container, Mount);
+
+    protected override void OnInitialized() => hold = Files.Hold();
 
     protected override async Task OnParametersSetAsync()
     {
@@ -276,7 +280,7 @@ else
         listing = null;
         try
         {
-            listing = await Files.ListAsync(container, Mount, path);
+            listing = await Files.ListAsync(container, Mount, path, hold);
         }
         finally
         {
@@ -288,7 +292,7 @@ else
 
     private async Task DownloadAsync(string at, bool folder)
     {
-        var ticket = Tickets.Issue(TicketKind.Download, User, View.Summary.Key, container, new FileTicket(Of, at, folder));
+        var ticket = Tickets.Issue(TicketKind.Download, User, View.Summary.Key, container, new FileTicket(Of, at, folder, hold));
         try
         {
             await JS.InvokeVoidAsync("gitberthFiles.download", $"{FileEndpoints.DownloadPath.TrimStart('/')}?ticket={Uri.EscapeDataString(ticket)}");
@@ -312,14 +316,14 @@ else
     {
         var name = await AskAsync("New folder", "Folder name", "");
         if (name is null || !await SureAsync("Make a folder")) return;
-        await ChangeAsync(() => Files.MakeFolderAsync(Of, path, name.Trim()));
+        await ChangeAsync(() => Files.MakeFolderAsync(Of, path, name.Trim(), hold));
     }
 
     private async Task RenameAsync(FileEntry e)
     {
         var name = await AskAsync($"Rename {e.Name}", "New name", e.Name);
         if (name is null || name == e.Name || !await SureAsync("Rename it")) return;
-        await ChangeAsync(() => Files.RenameAsync(Of, path, e.Name, name.Trim()));
+        await ChangeAsync(() => Files.RenameAsync(Of, path, e.Name, name.Trim(), hold));
     }
 
     private async Task DeleteAsync(FileEntry e)
@@ -328,7 +332,7 @@ else
         if (await Dialogs.ShowMessageBoxAsync($"Delete {e.Name}?", $"This deletes {what} from {Mount.Target} for good: there's no bin to take it back from.",
                 yesText: "Delete", cancelText: "Cancel") != true) return;
         if (!await SureAsync("Delete it")) return;
-        await ChangeAsync(() => Files.DeleteAsync(Of, path, e.Name));
+        await ChangeAsync(() => Files.DeleteAsync(Of, path, e.Name, hold));
     }
 
     private async Task EditAsync(FileEntry e)
@@ -337,7 +341,7 @@ else
         try
         {
             var at = path.Length == 0 ? e.Name : $"{path}/{e.Name}";
-            var (content, why) = await Files.ReadTextAsync(container, Mount, at);
+            var (content, why) = await Files.ReadTextAsync(container, Mount, at, hold);
             if (content is null)
             {
                 Snackbar.Add(why ?? "It couldn't be read.", Severity.Warning);
@@ -356,7 +360,7 @@ else
         if (editing is not { } at || !await SureAsync("Save the file")) return;
         var (dir, name) = AppFiles.Split(at);
         using var content = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text));
-        await ChangeAsync(() => Files.WriteAsync(Of, dir, name, content, edit: true));
+        await ChangeAsync(() => Files.WriteAsync(Of, dir, name, content, edit: true, hold));
     }
 
     private async Task ChangeAsync(Func<Task<FileOutcome>> change)
@@ -405,7 +409,7 @@ else
     {
         uploading = true;
         _ = InvokeAsync(StateHasChanged);
-        var ticket = Tickets.Issue(TicketKind.Upload, User, View.Summary.Key, container, new FileTicket(Of, path, true));
+        var ticket = Tickets.Issue(TicketKind.Upload, User, View.Summary.Key, container, new FileTicket(Of, path, true, hold));
         return $"{FileEndpoints.UploadPath.TrimStart('/')}?ticket={Uri.EscapeDataString(ticket)}";
     }
 
@@ -450,6 +454,11 @@ else
         catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
         {
         }
-        self?.Dispose();
+        finally
+        {
+            self?.Dispose();
+            // Its helpers go now (or once what runs in them is done), unless another open tab uses them too.
+            if (hold is not null) await hold.DisposeAsync();
+        }
     }
 }

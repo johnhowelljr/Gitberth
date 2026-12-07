@@ -42,6 +42,9 @@ public sealed partial class TipCatalog
     [GeneratedRegex(@"[.!?](?=\s+[A-Z(""“]|\s*$)")]
     private static partial Regex SentenceEnd();
 
+    [GeneratedRegex("`[^`]*`")]
+    private static partial Regex CodeSpan();
+
     private readonly Dictionary<string, TipEntry> _entries = new(StringComparer.Ordinal);
     private readonly List<string> _problems = [];
 
@@ -193,7 +196,7 @@ public sealed partial class TipCatalog
             {
                 var visible = TipText.Visible(text);
                 if (visible.Length > TextMax) Problem($"its text is {visible.Length} characters as read; at most {TextMax}.");
-                var sentences = SentenceEnd().Matches(Regex.Replace(visible, "`[^`]*`", "x")).Count;
+                var sentences = SentenceEnd().Matches(CodeSpan().Replace(visible, "x")).Count;
                 if (sentences > SentenceMax) Problem($"its text has {sentences} sentences; at most {SentenceMax}.");
                 if (string.Equals(visible.Trim().TrimEnd('.'), title, StringComparison.OrdinalIgnoreCase)) Problem("its text only repeats its title: a tip explains.");
             }

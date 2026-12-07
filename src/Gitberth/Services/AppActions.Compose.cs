@@ -132,7 +132,14 @@ public sealed partial class AppActions
             used = ComposeImages.Parse(await db.Deployments.AsNoTracking().Where(d => d.AppId == app.Id && d.Status == DeployStatus.Succeeded)
                 .OrderByDescending(d => d.Id).Select(d => d.Images).FirstOrDefaultAsync());
             var shared = ComposeNames.EveryServiceSharedKey(app.Id);
-            await db.Settings.Where(s => s.Key == shared).ExecuteDeleteAsync();
+            await db.Settings.Where(s => s.Key == shared).ExecuteDeleteAsync().InPlainWords();
+        }
+        // A Files tab's helper holds a service's volumes while the tab is open: the helpers of every container of the app's
+        // go first, or `down -v` would leave those volumes "in use".
+        if (volumes && appFiles is not null)
+        {
+            var (all, _) = await docker.ListContainersAsync(managedOnly: true);
+            await appFiles.LetGoOfContainersAsync([.. all.Where(c => c.Labels.GetValueOrDefault("gitberth.app") == app.Slug).Select(c => c.Name)]);
         }
         var down = await Composer.RunAsync(app.ComposeProject, current?.File, null, ["down", "--remove-orphans", "-t", "20", .. volumes ? new[] { "-v" } : []]);
         if (!down.Ok) logger.LogWarning("docker compose down for {App} said: {Error}", app.Slug, Last(down.ErrorText));

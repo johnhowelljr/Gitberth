@@ -95,7 +95,7 @@ public sealed partial class AppService(
     /// </summary>
     public async Task RenameAsync(int appId, string name, CancellationToken ct = default)
     {
-        if (NameProblem(name) is { } problem) throw new ArgumentException(problem, nameof(name));
+        if (NameProblem(name) is { } problem) throw new ArgumentException(problem);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var app = await db.Apps.FirstOrDefaultAsync(a => a.Id == appId, ct) ?? throw new InvalidOperationException("That app no longer exists.");
         var before = app.Name;
@@ -738,7 +738,7 @@ public sealed partial class AppService(
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         await db.Apps.Where(a => a.Id == appId && a.CurrentImage != null).ExecuteUpdateAsync(s => s
             .SetProperty(a => a.ConfigChangePending, true)
-            .SetProperty(a => a.UpdatedAt, DateTime.UtcNow), ct);
+            .SetProperty(a => a.UpdatedAt, DateTime.UtcNow), ct).InPlainWords();
     }
 
     private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;

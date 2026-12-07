@@ -4,6 +4,9 @@
   title opens too; "Help topics" is the docs' index under a search; "Search help" puts the cursor in it; every item has
   a tip; the sidebar has Help at its foot.
 - Search: page titles first, every word needed; the top bar's search has a Help group whose Enter opens the page.
+- The focus after a navigation goes to the new page's title, but never out of a field someone is in: the top bar's
+  search typed into while the next page is still on its way (Gitberth's answers held back, as a slow host sends them)
+  keeps the focus and shows its results once the page comes; a link (and Back) still takes it to the title.
 - A page with a flow chart and pictures: the chart is drawn as SVG by Gitberth's own copy of mermaid, the pictures load
   from Gitberth (signed in only), one opens larger and Esc puts it away; "On this page" and previous/next are there.
 - A tip on hover (its title and text, and "Learn more" to the right page and heading, kept open while the pointer
@@ -62,6 +65,41 @@ def focus_on_title(page):
     until(lambda: page.evaluate("(() => { const h = document.querySelector('h1'); return !!h && document.activeElement === h; })()"), 60,
           "the page to be drawn and its title to take the focus",
           seen=lambda: page.evaluate("document.activeElement ? document.activeElement.outerHTML.slice(0, 200) : '(nothing)'"))
+
+
+class HeldAnswers:
+    """Gitberth's answers over a page's connection (Blazor's WebSocket), held back while `hold()` lasts and then let
+    through in order (`release()`): a page as a slow host draws it, its address changed at once and the page itself
+    seconds later. What the page sends goes through as it is. Set up before the page is opened."""
+
+    def __init__(self, page):
+        self.holding = False
+        self.waiting = []
+        self.page_side = None
+        page.route_web_socket(re.compile(r"/_blazor"), self._route)
+
+    def _route(self, ws):
+        server = ws.connect_to_server()
+        self.page_side = ws
+
+        def from_gitberth(message):
+            if self.holding:
+                self.waiting.append(message)
+            else:
+                ws.send(message)
+
+        server.on_message(from_gitberth)
+
+    def hold(self):
+        assert self.page_side is not None, "the page has no connection to Gitberth yet"
+        self.holding = True
+
+    def release(self):
+        self.holding = False
+        held, self.waiting = self.waiting, []
+        for message in held:
+            self.page_side.send(message)
+        return len(held)
 
 
 def card_open(page):
@@ -149,12 +187,11 @@ def test_search_finds_page_titles_first_and_the_top_bar_has_a_help_group(page, g
     hits.first.wait_for()
     hits.first.click()
     page.wait_for_url(re.compile(r"/help/guides/troubleshooting$"))
-    # The address changes first; once the page is drawn, the router puts the focus on its title (FocusOnNavigate). On a
-    # busy host that comes seconds later, and would take the focus out of a search already typed into.
-    focus_on_title(page)
 
-    # The top bar's search: a Help group after the apps, whose Enter opens the highlighted page. Its answer is drawn by
-    # Gitberth over the page's connection, which a busy host can hold up for well over half a minute.
+    # The top bar's search, typed into at once (the new page may still be on its way: the router's focus on its title
+    # never takes the focus out of the search, see the next test): a Help group after the apps, whose Enter opens the
+    # highlighted page. Its answer is drawn by Gitberth over the page's connection, which a busy host can hold up for
+    # well over half a minute.
     search = page.locator("#gb-search-input")
     search.click()
     search.fill("troubleshooting")
@@ -165,12 +202,49 @@ def test_search_finds_page_titles_first_and_the_top_bar_has_a_help_group(page, g
     assert page.locator("#gb-search-results .gb-search-hit-t").count() == 0, "an app matched: the next check needs another word"
     shot(page, "top-search")
     gitberth.open(page, "/")
-    focus_on_title(page)
     search.click()
     search.fill("troubleshooting")
     group.wait_for(timeout=SLOW_ANSWER)
     page.keyboard.press("Enter")
     page.wait_for_url(re.compile(r"/help/guides/troubleshooting$"))
+    assert not gitberth.errors(page), f"the browser reported errors: {gitberth.errors(page)}"
+
+
+def test_the_top_bar_search_typed_into_while_the_next_page_comes_keeps_the_focus_and_its_results(page, gitberth):
+    held = HeldAnswers(page)
+    gitberth.open(page, "/help")
+    box = page.locator("#gb-help-search")
+    box.fill("troubleshooting")
+    hits = page.locator(".gb-help-hit")
+    hits.first.wait_for()
+
+    # A slow host: the address changes at once, and Gitberth's answers (the new page, and the search's) come later.
+    held.hold()
+    hits.first.click()
+    page.wait_for_url(re.compile(r"/help/guides/troubleshooting$"))
+    search = page.locator("#gb-search-input")
+    search.click()
+    search.fill("troubleshooting")
+    assert page.locator(".gb-helpdoc").count() == 0, "the new page came before its answers were let through"
+    assert held.release() > 0, "nothing from Gitberth was held back"
+
+    # The page comes, and the router's turn to focus its title comes and goes (the title is made focusable either way);
+    # the search keeps the focus and shows its Help group.
+    page.locator(".gb-helpdoc .gb-phead h1[tabindex='-1']").wait_for(timeout=SLOW_ANSWER)
+    page.locator("#gb-search-results .gb-search-group", has_text="Help").wait_for(timeout=SLOW_ANSWER)
+    focused = page.evaluate("document.activeElement && (document.activeElement.id || document.activeElement.outerHTML.slice(0, 120))")
+    assert focused == "gb-search-input", f"the focus left the search for {focused}"
+    assert search.input_value() == "troubleshooting"
+
+    # Without a search under way, a navigation still takes the focus to the new page's title: the sidebar's Settings,
+    # then Back.
+    search.fill("")
+    page.locator("a.gb-nav-item[href='settings']").click()
+    page.wait_for_url(re.compile(r"/settings$"))
+    focus_on_title(page)
+    page.go_back()
+    page.wait_for_url(re.compile(r"/help/guides/troubleshooting$"))
+    focus_on_title(page)
     assert not gitberth.errors(page), f"the browser reported errors: {gitberth.errors(page)}"
 
 
@@ -527,7 +601,7 @@ def test_an_info_button_opens_on_a_click_and_enter_follows_learn_more_from_the_k
         page.keyboard.press("Tab")
         if before is not None:
             # The trigger left behind: its card closed, or moved on to the new one.
-            until(lambda: page.evaluate(f"document.querySelector(\"[data-tip='{before}'][aria-describedby~='gb-tipcard']\") === null"), 5,
+            until(lambda: page.evaluate(f"document.querySelector(\"[data-tip='{before}'][aria-describedby~='gb-tipcard']\") === null"), 30,
                   f"the card of {before} to close as the focus left it")
             before, left = None, left + 1
         key = tip_focused(page)

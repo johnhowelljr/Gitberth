@@ -107,7 +107,7 @@ public sealed partial class RegistryService
             Target = NameOf(host), Changes = [new("User name", userBefore, username)],
         });
         // What the registry refused before may be private to this sign-in: the next look asks again.
-        await db.ImageChecks.Where(c => c.Error == ImageOrigins.OnlyHere && c.Reference.StartsWith(host + "/")).ExecuteDeleteAsync(ct);
+        await db.ImageChecks.Where(c => c.Error == ImageOrigins.OnlyHere && c.Reference.StartsWith(host + "/")).ExecuteDeleteAsync(ct).InPlainWords();
         return new RegistrySaved(true, $"Signed in to {NameOf(host)} as {username}. Saved.", row.Id);
     }
 
@@ -116,8 +116,8 @@ public sealed partial class RegistryService
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var row = await db.Registries.AsNoTracking().FirstOrDefaultAsync(r => r.Id == id, ct);
-        await db.Apps.Where(a => a.RegistryId == id).ExecuteUpdateAsync(s => s.SetProperty(a => a.RegistryId, (int?)null), ct);
-        await db.Registries.Where(r => r.Id == id).ExecuteDeleteAsync(ct);
+        await db.Apps.Where(a => a.RegistryId == id).ExecuteUpdateAsync(s => s.SetProperty(a => a.RegistryId, (int?)null), ct).InPlainWords();
+        await db.Registries.Where(r => r.Id == id).ExecuteDeleteAsync(ct).InPlainWords();
         if (row is not null)
             _audit?.Record(new Audit.AuditEntry("settings.registry.removed", $"Removed the sign-in for {NameOf(row.Host)} ({row.Username}).") { Target = NameOf(row.Host) });
     }

@@ -103,6 +103,7 @@ public sealed class UnhealthyRestarts(
     /// <summary>One look at every container: the unhealthy ones restarted, or given up on; the healthy ones forgiven.</summary>
     internal async Task PassAsync(CancellationToken ct)
     {
+        using var caller = DockerCalls.As("unhealthy");
         if (!await _one.WaitAsync(0, ct)) return;
         try
         {
@@ -114,7 +115,8 @@ public sealed class UnhealthyRestarts(
                 return;
             }
             var now = _time.GetUtcNow().UtcDateTime;
-            var listed = await docker.ListAllAsync(ct);
+            // The shared list, read no longer than a pass ago and since the last change: a health change is one.
+            var listed = await docker.Containers.ListAsync(PassEvery, ct);
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var c in listed)
             {
@@ -208,7 +210,7 @@ public sealed class UnhealthyRestarts(
         track.Restarts.Add(now);
         var n = track.Restarts.Count;
         var error = await actions.RestartAsync(c.Name, ct);
-        track.StartedAt = await StartedAtAsync(c.Id, ct);
+        track.StartedAt = await StartedAtAsync(c.Id, ct, afterRestart: true);
         var (name, appId) = await AppOfAsync(c.Name, ct);
         var count = $"{n.ToString(CultureInfo.InvariantCulture)} of at most {MaxPerHour.ToString(CultureInfo.InvariantCulture)} in an hour";
         await NoteAsync(c.Name, appId, ActivityKind.Restarted, error is null
@@ -258,11 +260,16 @@ public sealed class UnhealthyRestarts(
         return items;
     }
 
-    private async Task<string?> StartedAtAsync(string id, CancellationToken ct)
+    // Kept since the container's last event and no older than a pass; right after Gitberth restarted it, Docker's own
+    // answer, since the restart's events may not be heard yet.
+    private async Task<string?> StartedAtAsync(string id, CancellationToken ct, bool afterRestart = false)
     {
         try
         {
-            return (await docker.InspectContainerAsync(id, ct))?["State"]?["StartedAt"]?.GetValue<string>();
+            var inspect = afterRestart
+                ? await docker.InspectContainerAsync(id, ct)
+                : await docker.Containers.InspectAsync(id, PassEvery, docker.InspectContainerAsync, ct);
+            return inspect?["State"]?["StartedAt"]?.GetValue<string>();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

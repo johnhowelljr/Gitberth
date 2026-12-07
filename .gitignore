@@ -16,5 +16,7 @@ TestResults/
 __pycache__/
 .pytest_cache/
 tests/e2e/out/
-# Coverage figures stay on the machine that measured them: the floors (tests/coverage/summary.py --raise) aren't committed.
+# Coverage details stay on the machine that measured them: the floors (tests/coverage/summary.py --raise) and the lines
+# known to be unreachable (tests/coverage/known-uncovered.json, read by the regression report) aren't committed.
 tests/coverage/floors.json
+tests/coverage/known-uncovered.json

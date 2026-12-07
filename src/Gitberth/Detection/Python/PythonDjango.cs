@@ -45,17 +45,17 @@ internal sealed partial class DjangoApp
         if (!manage.Contains("django", StringComparison.OrdinalIgnoreCase)) return null;
 
         var manageSettings = SettingsDefault().Match(manage) is { Success: true } m ? m.Groups["module"].Value : FindSettings(p, dir);
-        var wsgi = ApplicationSetting(manageSettings is null ? "" : SettingsText(p, dir, manageSettings, out _), "WSGI_APPLICATION")
+        var wsgi = ApplicationSetting(manageSettings is null ? "" : SettingsText(p, dir, manageSettings, out _), WsgiSetting())
             ?? NextTo(p, dir, manageSettings, "wsgi") ?? AnyWsgi(p, dir);
         // gunicorn runs with the WSGI module's default settings, which may not be manage.py's.
         var wsgiSettings = wsgi is not null && ModuleFile(p, dir, Module(wsgi)) is { } wsgiFile && SettingsDefault().Match(p.Text(wsgiFile) ?? "") is { Success: true } w
             ? w.Groups["module"].Value : null;
         var effective = wsgiSettings ?? manageSettings ?? "settings";
         var settings = SettingsText(p, dir, effective, out var settingsFile);
-        var asgi = ApplicationSetting(settings, "ASGI_APPLICATION")
+        var asgi = ApplicationSetting(settings, AsgiSetting())
             ?? (wsgi is not null ? NextTo(p, dir, wsgi, "asgi") : null) ?? NextTo(p, dir, effective, "asgi");
         var servesAsgi = asgi is not null && ModuleFile(p, dir, Module(asgi)) is not null
-            && (new[] { "channels", "daphne", "uvicorn", "hypercorn" }.Any(p.Has) || ApplicationSetting(settings, "ASGI_APPLICATION") is not null);
+            && (new[] { "channels", "daphne", "uvicorn", "hypercorn" }.Any(p.Has) || ApplicationSetting(settings, AsgiSetting()) is not null);
         return new DjangoApp(p)
         {
             Dir = dir,
@@ -218,9 +218,9 @@ internal sealed partial class DjangoApp
     }
 
     // "mysite.wsgi.application" from WSGI_APPLICATION = "mysite.wsgi.application".
-    private static string? ApplicationSetting(string settings, string name)
+    private static string? ApplicationSetting(string settings, Regex setting)
     {
-        var m = Regex.Match(settings, $@"^{name}[ \t]*=[ \t]*['""](?<value>[\w.]+\.\w+)['""]", RegexOptions.Multiline);
+        var m = setting.Match(settings);
         return m.Success ? m.Groups["value"].Value : null;
     }
 
@@ -273,4 +273,10 @@ internal sealed partial class DjangoApp
 
     [GeneratedRegex(@"^DEBUG[ \t]*=[ \t]*True\b", RegexOptions.Multiline)]
     private static partial Regex DebugOn();
+
+    [GeneratedRegex(@"^WSGI_APPLICATION[ \t]*=[ \t]*['""](?<value>[\w.]+\.\w+)['""]", RegexOptions.Multiline)]
+    private static partial Regex WsgiSetting();
+
+    [GeneratedRegex(@"^ASGI_APPLICATION[ \t]*=[ \t]*['""](?<value>[\w.]+\.\w+)['""]", RegexOptions.Multiline)]
+    private static partial Regex AsgiSetting();
 }

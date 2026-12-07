@@ -5,8 +5,11 @@ using Microsoft.Net.Http.Headers;
 
 namespace Gitberth.Workbench;
 
-/// <summary>What a download's or an upload's ticket holds: the app, the mount, and the path (a file or folder to download, the folder to upload into).</summary>
-public sealed record FileTicket(FilesOf Of, string Path, bool Folder);
+/// <summary>
+/// What a download's or an upload's ticket holds: the app, the mount, and the path (a file or folder to download, the folder
+/// to upload into); and the Files tab's hold, so the helper it uses goes with the tab.
+/// </summary>
+public sealed record FileTicket(FilesOf Of, string Path, bool Folder, FilesHold? Hold = null);
 
 /// <summary>
 /// The Files tab's downloads and uploads (B3), which go straight between the browser and Gitberth rather than through the
@@ -35,7 +38,7 @@ public static class FileEndpoints
         context.Response.ContentType = details.Folder ? "application/gzip" : "application/octet-stream";
         context.Response.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment") { FileNameStar = name, FileName = Ascii(name) }.ToString();
         context.Response.Headers.CacheControl = "no-store";
-        var problem = await files.DownloadAsync(details.Of, details.Path, details.Folder, context.Response.Body, context.RequestAborted);
+        var problem = await files.DownloadAsync(details.Of, details.Path, details.Folder, context.Response.Body, details.Hold, context.RequestAborted);
         if (problem is null) return;
         if (context.Response.HasStarted)
         {
@@ -81,7 +84,7 @@ public static class FileEndpoints
         {
             if (!ContentDispositionHeaderValue.TryParse(section.ContentDisposition, out var disposition) || !disposition.IsFileDisposition()) continue;
             var name = HeaderUtilities.RemoveQuotes(disposition.FileNameStar.HasValue ? disposition.FileNameStar : disposition.FileName).Value ?? "";
-            var outcome = await files.WriteAsync(details.Of, details.Path, name, section.Body, ct: context.RequestAborted);
+            var outcome = await files.WriteAsync(details.Of, details.Path, name, section.Body, hold: details.Hold, ct: context.RequestAborted);
             (outcome.Ok ? done : refused).Add(outcome.Ok ? outcome.Message : $"{name}: {outcome.Message}");
             // What's left of a refused file is read past, so the next one can come.
             if (!outcome.Ok) await section.Body.CopyToAsync(Stream.Null, context.RequestAborted);

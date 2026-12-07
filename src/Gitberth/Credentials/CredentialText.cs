@@ -263,8 +263,13 @@ internal static class CredentialText
         _ => "Cloudflare refused the token: it has expired, or was disabled or deleted. Save a new one.",
     };
 
-    public static string CouldNotAsk(CredentialSubject s, string? why) =>
-        $"Couldn't ask {s.Kind switch { CredentialKind.GitHub => "GitHub", CredentialKind.GitLab => "GitLab", CredentialKind.GitHost => s.Place ?? "the Git host", _ => "Cloudflare" }}: {FirstSentence(why) ?? "it didn't answer."} Nothing changed.";
+    public static string CouldNotAsk(CredentialSubject s, string? why) => s.Kind switch
+    {
+        // A registry's check is signing in with it again; an API token is Gitberth's own, which no service is asked about.
+        CredentialKind.Registry => $"Couldn't check the sign-in for {RegistryName(s.Place)}: {FirstSentence(why) ?? "it didn't answer."} Nothing changed.",
+        CredentialKind.ApiToken => $"{Thing(s)} is Gitberth's own: there's no one else to ask about it. Nothing changed.",
+        _ => $"Couldn't ask {s.Kind switch { CredentialKind.GitHub => "GitHub", CredentialKind.GitLab => "GitLab", CredentialKind.GitHost => s.Place ?? "the Git host", _ => "Cloudflare" }}: {FirstSentence(why) ?? "it didn't answer."} Nothing changed.",
+    };
 
     // A check's warning was written for a save ("Saved, but api.github.com couldn't be reached…"): its first sentence, as a
     // reason of its own.

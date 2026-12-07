@@ -54,6 +54,8 @@ public sealed class NetworkTabTests(GitberthBrowser gitberth)
         var page = await TabAsync("postgres");
         var lan = page.Locator(".gb-fl.gb-fl--ghost", new() { HasTextString = "Not published" });
         if (await lan.CountAsync() == 0) return; // published on this host since: nothing to check here
+        // The button comes with the recreate verdict, a moment after the drawing.
+        await lan.Locator("button", new() { HasTextString = "Publish on LAN" }).WaitForAsync(Slow);
         Assert.Equal(1, await lan.Locator("button", new() { HasTextString = "Publish on LAN" }).CountAsync());
         Assert.Contains("None yet", await page.Locator(".gb-fn--hp").InnerTextAsync());
         Assert.Contains("postgres:5432", await page.Locator(".gb-fl-lab").AllInnerTextsAsync());
@@ -72,7 +74,9 @@ public sealed class NetworkTabTests(GitberthBrowser gitberth)
     public async Task Gitberth_under_compose_says_a_change_is_the_edit_to_its_file()
     {
         var page = await TabAsync("gitberth");
-        Assert.Contains("Docker Compose manages gitberth", await page.Locator(".gb-stage").InnerTextAsync());
+        // The note comes with the recreate verdict, which names the Compose project, a moment after the drawing.
+        await page.Locator(".gb-stage", new() { HasTextString = "Docker Compose manages gitberth" }).WaitForAsync(Slow);
+        Assert.Contains("a port change is the edit to make in its file", await page.Locator(".gb-stage").InnerTextAsync());
     }
 
     [UiFact]
@@ -129,6 +133,7 @@ public sealed class NetworkTabTests(GitberthBrowser gitberth)
         await dialog.WaitForAsync(new() { State = WaitForSelectorState.Detached, Timeout = 10_000 });
 
         await bar.Locator("button", new() { HasTextString = "Discard" }).ClickAsync();
+        await bar.WaitForAsync(new() { State = WaitForSelectorState.Detached, Timeout = 10_000 });
         Assert.Equal(before, await page.Locator(".gb-prow:not(.gb-prow--head) .gb-hpfield input").First.InputValueAsync());
     }
 }

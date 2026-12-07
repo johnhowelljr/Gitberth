@@ -3,7 +3,7 @@ using Microsoft.Playwright;
 namespace Gitberth.UiTests;
 
 /// <summary>
-/// The one App page, the same for every source: the hero, the six tabs, the redirects from the old pages, the settings
+/// The one App page, the same for every source: the hero, the tabs, the redirects from the old pages, the settings
 /// editor with its apply bar, and the dashboard. It only looks: an edit is discarded, and the change dialog is cancelled.
 /// (The Network tab's own tests are D2's.)
 /// </summary>
@@ -12,7 +12,11 @@ public sealed class AppPageTests(GitberthBrowser gitberth)
 {
     private static readonly LocatorWaitForOptions Slow = new() { Timeout = 60_000 };
 
-    private static readonly string[] Tabs = ["Overview", "Environment", "Network", "Settings", "Logs", "Activity"];
+    // The tabs every app has, whatever its source; a Git app adds its Previews after Network, and an app that isn't
+    // Gitberth's own or its tunnel its Terminal and Files after Logs.
+    private static string[] TabsOf(bool git, bool workbench) =>
+        ["Overview", "Environment", "Network", .. git ? ["Previews"] : Array.Empty<string>(), "Settings", "Logs",
+         .. workbench ? ["Terminal", "Files"] : Array.Empty<string>(), "Activity"];
 
     // A sample that runs: the first Node.js one the list shows.
     private async Task<string> SampleAsync()
@@ -51,15 +55,16 @@ public sealed class AppPageTests(GitberthBrowser gitberth)
     }
 
     [UiFact]
-    public async Task Every_kind_of_app_has_the_same_six_tabs_and_each_opens()
+    public async Task Every_kind_of_app_has_the_same_tabs_and_each_opens()
     {
-        foreach (var key in new[] { "gb-orb", "postgres", await SampleAsync(), "cloudflare-tunnel" })
+        foreach (var (key, git, workbench) in new[] { ("gb-orb", true, true), ("postgres", false, true), (await SampleAsync(), false, true), ("cloudflare-tunnel", false, false) })
         {
             var (page, errors) = await gitberth.OpenAsync($"/apps/{key}");
             await page.Locator(".gb-hero h1").WaitForAsync(Slow);
             var tabs = (await page.Locator(".gb-tabbar .gb-tabbar-item").AllInnerTextsAsync()).Select(t => t.Trim().Split('\n')[0].Trim()).ToList();
-            Assert.Equal(Tabs, tabs);
-            foreach (var tab in Tabs.Skip(1))
+            var expected = TabsOf(git, workbench);
+            Assert.Equal(expected, tabs);
+            foreach (var tab in expected.Skip(1))
             {
                 await page.Locator(".gb-tabbar .gb-tabbar-item", new() { HasTextString = tab }).ClickAsync();
                 await page.WaitForURLAsync(u => u.EndsWith("/" + tab.ToLowerInvariant(), StringComparison.Ordinal), new() { Timeout = 30_000 });
@@ -117,8 +122,13 @@ public sealed class AppPageTests(GitberthBrowser gitberth)
         await memory.WaitForAsync(Slow);
         Assert.True(await page.Locator("#set-cmd").IsEditableAsync());
         Assert.True(await memory.IsEditableAsync());
-
-        await memory.FillAsync("512");
+        // Its limit as it runs, in the unit beside it (empty when it has none), which Discard puts back. The change is to
+        // 512 MiB (768 when it's that already), which any host has room for: a number is read in the unit shown.
+        var limit = await memory.InputValueAsync();
+        var unit = memory.Locator("xpath=following-sibling::select[@aria-label='Unit']");
+        var unitBefore = await unit.InputValueAsync();
+        await unit.SelectOptionAsync("MiB");
+        await memory.FillAsync(unitBefore == "MiB" && limit == "512" ? "768" : "512");
         var bar = page.Locator(".gb-applybar:not(.gb-card-foot)");
         await bar.WaitForAsync(Slow);
         Assert.Contains("1 unsaved change", await bar.Locator(".gb-applybar-title").InnerTextAsync());
@@ -137,7 +147,8 @@ public sealed class AppPageTests(GitberthBrowser gitberth)
 
         await bar.Locator("button", new() { HasTextString = "Discard" }).ClickAsync();
         await bar.WaitForAsync(new() { State = WaitForSelectorState.Detached, Timeout = 10_000 });
-        Assert.Equal("", await memory.InputValueAsync());
+        Assert.Equal(limit, await memory.InputValueAsync());
+        Assert.Equal(unitBefore, await unit.InputValueAsync());
         Assert.Empty(errors);
     }
 
@@ -147,7 +158,8 @@ public sealed class AppPageTests(GitberthBrowser gitberth)
         var (page, errors) = await gitberth.OpenAsync("/apps/gitberth/settings");
         var note = page.Locator(".gb-secs > .gb-ro-note");
         await note.WaitForAsync(Slow);
-        Assert.Contains("Compose", await note.InnerTextAsync());
+        // Gitberth runs under Docker Compose: the note names the file its settings are in.
+        Assert.Matches(@"Its ports are set in \S*compose\S*\.ya?ml", await note.InnerTextAsync());
         Assert.False(await page.Locator("#set-cmd").IsEditableAsync());
         Assert.False(await page.Locator("#set-image").IsEditableAsync());
         // It can't be removed from here.
@@ -188,19 +200,21 @@ public sealed class AppPageTests(GitberthBrowser gitberth)
         await row.Locator("input[aria-label='Variable name']").FillAsync("GBTEST_PLAIN");
         await row.Locator("input[aria-label='Value of GBTEST_PLAIN']").FillAsync("hello");
 
-        // A plain value: the switch is off, and turning it on masks it and marks it Secret.
+        // A plain value: the switch is off, and turning it on masks it and marks it Secret. A click goes to the server and
+        // back before the page shows it, so each check waits for it.
         var toggle = row.Locator("button.gb-secretbtn");
+        var value = row.Locator("input[aria-label='Value of GBTEST_PLAIN']");
         Assert.Equal("false", await toggle.GetAttributeAsync("aria-pressed"));
         await toggle.ClickAsync();
-        Assert.Equal("true", await toggle.GetAttributeAsync("aria-pressed"));
-        Assert.Equal("password", await row.Locator("input[aria-label='Value of GBTEST_PLAIN']").GetAttributeAsync("type"));
+        await Assertions.Expect(toggle).ToHaveAttributeAsync("aria-pressed", "true");
+        await Assertions.Expect(value).ToHaveAttributeAsync("type", "password");
 
         // A URL with a password in it is secret whatever the switch says: it's on, and can't be turned off.
         await toggle.ClickAsync();
-        Assert.Equal("false", await toggle.GetAttributeAsync("aria-pressed"));
-        await row.Locator("input[aria-label='Value of GBTEST_PLAIN']").FillAsync("postgres://app:pw@db/app");
-        Assert.Equal("true", await toggle.GetAttributeAsync("aria-pressed"));
-        Assert.True(await toggle.IsDisabledAsync());
+        await Assertions.Expect(toggle).ToHaveAttributeAsync("aria-pressed", "false");
+        await value.FillAsync("postgres://app:pw@db/app");
+        await Assertions.Expect(toggle).ToHaveAttributeAsync("aria-pressed", "true");
+        await Assertions.Expect(toggle).ToBeDisabledAsync();
 
         var bar = page.Locator(".gb-applybar:not(.gb-card-foot)");
         await bar.Locator("button", new() { HasTextString = "Discard" }).ClickAsync();
@@ -215,7 +229,68 @@ public sealed class AppPageTests(GitberthBrowser gitberth)
         var bar = page.Locator(".gb-tabbar");
         await bar.WaitForAsync(Slow);
         Assert.True(await bar.EvaluateAsync<bool>("b => b.scrollWidth <= b.clientWidth + 1"), "The tab bar scrolls at 390px.");
-        Assert.True(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth <= innerWidth + 1"));
+        Assert.True(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth <= innerWidth + 1"),
+            "The page scrolls sideways at 390px:\n" + await GitberthBrowser.WiderThanTheScreenAsync(page));
+        Assert.Empty(errors);
+    }
+
+    [UiFact]
+    public async Task On_the_narrowest_phone_with_the_longest_name_on_More_the_tabs_give_way_and_the_page_stays_put()
+    {
+        var (page, errors) = await gitberth.OpenAsync("/apps/postgres/activity", width: 320, height: 640);
+        var more = page.Locator(".gb-tabbar-more > summary");
+        await Assertions.Expect(more).ToHaveTextAsync("Activity", new() { Timeout = 60_000 });
+        Assert.True(await page.Locator(".gb-tabbar").EvaluateAsync<bool>("b => b.scrollWidth <= b.clientWidth + 1"), "The tab bar scrolls at 320px.");
+        Assert.True(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth <= innerWidth + 1"),
+            "The page scrolls sideways at 320px:\n" + await GitberthBrowser.WiderThanTheScreenAsync(page));
+        Assert.Empty(errors);
+    }
+
+    [UiFact]
+    public async Task On_a_phone_the_tabs_that_dont_fit_are_in_the_More_menu_which_closes_as_a_menu_does()
+    {
+        var (page, errors) = await gitberth.OpenAsync("/apps/postgres", width: 390, height: 844);
+        var bar = page.Locator(".gb-tabbar");
+        var more = bar.Locator(".gb-tabbar-more > summary");
+        await more.WaitForAsync(Slow);
+        // The bar shows the first tabs and More: the rest are in its menu, closed.
+        Assert.Equal("More", (await more.InnerTextAsync()).Trim());
+        await Assertions.Expect(bar.Locator(".gb-tabbar-item", new() { HasTextString = "Overview" })).ToBeVisibleAsync();
+        await Assertions.Expect(bar.Locator(".gb-tabbar-item", new() { HasTextString = "Activity" })).ToBeHiddenAsync();
+        var menu = bar.Locator(".gb-tabbar-menu");
+        await Assertions.Expect(menu).ToBeHiddenAsync();
+
+        // Opened, it lists them; a tap outside closes it, and so does Escape, which gives the focus back to its button.
+        await more.ClickAsync();
+        await Assertions.Expect(menu).ToBeVisibleAsync();
+        Assert.Contains("Activity", (await menu.Locator(".gb-tabbar-menu-item").AllInnerTextsAsync()).Select(t => t.Trim()));
+        await page.Locator(".gb-hero").ClickAsync(new() { Position = new() { X = 10, Y = 10 } });
+        await Assertions.Expect(menu).ToBeHiddenAsync();
+        await more.ClickAsync();
+        await Assertions.Expect(menu).ToBeVisibleAsync();
+        await page.Keyboard.PressAsync("Escape");
+        await Assertions.Expect(menu).ToBeHiddenAsync();
+        await Assertions.Expect(more).ToBeFocusedAsync();
+
+        // One of them chosen: its page opens, the menu is gone, and More reads the tab's name, underlined as the page's.
+        await more.ClickAsync();
+        await menu.Locator(".gb-tabbar-menu-item", new() { HasTextString = "Activity" }).ClickAsync();
+        await page.WaitForURLAsync("**/apps/postgres/activity");
+        await Assertions.Expect(more).ToHaveTextAsync("Activity");
+        await Assertions.Expect(more).ToHaveClassAsync(new System.Text.RegularExpressions.Regex(@"\bon\b"));
+        await Assertions.Expect(bar.Locator(".gb-tabbar-menu")).ToBeHiddenAsync();
+        Assert.True(await bar.EvaluateAsync<bool>("b => b.scrollWidth <= b.clientWidth + 1"), "The tab bar scrolls at 390px.");
+        Assert.Empty(errors);
+    }
+
+    [UiFact]
+    public async Task On_a_wide_screen_every_tab_is_in_the_bar_and_there_is_no_More()
+    {
+        var (page, errors) = await gitberth.OpenAsync("/apps/postgres");
+        var bar = page.Locator(".gb-tabbar");
+        await bar.Locator(".gb-tabbar-item").First.WaitForAsync(Slow);
+        await Assertions.Expect(bar.Locator(".gb-tabbar-item", new() { HasTextString = "Activity" })).ToBeVisibleAsync();
+        await Assertions.Expect(bar.Locator(".gb-tabbar-more")).ToBeHiddenAsync();
         Assert.Empty(errors);
     }
 

@@ -8,6 +8,9 @@
 - Its Files tab uploads a file chosen with its button into the volume (owned like the folder; nginx then serves it), and
   files dropped while an upload runs once it's done; makes a folder, renames, downloads and deletes a file; a folder
   swapped for a link out of the volume meanwhile is refused. Leaving the tab lets go of its drop zone.
+- One helper container serves all of that: made by the tab's first look, with the volume read-only at /mnt and writable
+  only at /w. One removed under the tab is replaced at the next look, with nothing said; leaving the tab removes it, and so
+  does closing a page that was on the tab.
 - Its Settings tab's Config files: one added is mounted at the app's next deploy and served; its contents changed are seen
   by the app at once, with no deploy.
 """
@@ -18,6 +21,7 @@ import re
 import tempfile
 from urllib.parse import urlsplit
 
+from e2e.engine import docker
 from e2e.gitberth import App
 from e2e.net import get
 from e2e.wait import until
@@ -59,6 +63,12 @@ def handshake(gitberth, page, path, origin=None, signed_in=True):
 
 def row(page, name):
     return page.locator(f".gb-files-row[data-name='{name}']")
+
+
+def files_helpers(engine):
+    """The Files tab's helper containers in the rig's engine, by name: {name: its mounts' {destination: RW}}."""
+    return {c["Names"]: {m["Destination"]: m["RW"] for m in (engine.inspect(c["Names"]) or {}).get("Mounts", [])}
+            for c in engine.containers(label="gitberth.helper=files")}
 
 
 def answer_dialog(page, value):
@@ -143,6 +153,12 @@ def test_terminal_files_and_config_files(page, new_page, gitberth, apps, uniq, e
     gitberth.open(page, f"/apps/{app.key}/files")
     page.locator("#gb-files-card").wait_for()
     assert DATA in page.locator("#gb-files-mount").inner_text()
+    # Its first look made the tab's one helper: the volume read-only at /mnt, and writable only at /w, for changes.
+    page.locator("#gb-files-card .gb-files-empty, #gb-files-card .gb-files-row[data-name]").first.wait_for(timeout=FILES)
+    helpers = files_helpers(engine)
+    assert len(helpers) == 1, helpers
+    helper, mounts = next(iter(helpers.items()))
+    assert mounts == {"/mnt": False, "/w": True}, mounts
     upload = os.path.join(tempfile.mkdtemp(prefix="gbe2e-files-"), "hello.txt")
     with open(upload, "w", encoding="utf-8") as f:
         f.write(f"hello from {name}\n")
@@ -194,6 +210,18 @@ def test_terminal_files_and_config_files(page, new_page, gitberth, apps, uniq, e
     gitberth.confirm(page, "Delete")
     until(lambda: row(page, "hi.txt").count() == 0, FILES / 1000, "hi.txt to go")
     assert get(url + "/data/hi.txt")[0] == 404
+    # Every look, upload, change and download since went through that one helper.
+    assert list(files_helpers(engine)) == [helper], files_helpers(engine)
+
+    # The helper removed under the tab (as someone's docker rm would): the next look starts another, and nothing is said.
+    docker("rm", "-fv", helper)
+    row(page, "docs").get_by_role("button", name="docs", exact=True).click()
+    page.locator("#gb-files-card .gb-files-empty", has_text="This folder is empty.").wait_for(timeout=FILES)
+    assert page.locator("#gb-files-card .gb-banner", has_text="It couldn't be read").count() == 0, flat(page.locator("#gb-files-card").inner_text())
+    helpers = files_helpers(engine)
+    assert len(helpers) == 1 and helper not in helpers, (helper, helpers)
+    page.locator(".gb-crumb").first.click()
+    row(page, "docs").wait_for(timeout=FILES)
 
     # A folder swapped for a link out of the volume, while the page still shows it: refused.
     engine.exec(app.container, "sh", "-c", f"rm -r {DATA}/docs && ln -s /etc {DATA}/docs")
@@ -203,9 +231,19 @@ def test_terminal_files_and_config_files(page, new_page, gitberth, apps, uniq, e
     assert "leads outside the volume" in flat(banner.inner_text()), flat(banner.inner_text())
 
     # ---- A config file: mounted at the next deploy, and its contents changed in place. The Settings tab is opened from
-    # the tab bar, as someone does: the Files tab lets go of its drop zone as it goes.
+    # the tab bar, as someone does: the Files tab lets go of its drop zone and its helper as it goes.
     page.locator(".gb-tabbar .gb-tabbar-item", has_text="Settings").click()
     page.wait_for_url(re.compile(r"/settings$"))
+    until(lambda: not files_helpers(engine), 30, "the Files tab's helper to go with the tab", seen=lambda: files_helpers(engine))
+
+    # A page closed while it's on the Files tab: its circuit ends, and the helper its look made goes with it.
+    other = new_page()
+    gitberth.open(other, f"/apps/{app.key}/files")
+    row(other, "first.txt").wait_for(timeout=FILES)
+    assert len(files_helpers(engine)) == 1, files_helpers(engine)
+    other.close()
+    until(lambda: not files_helpers(engine), 30, "the helper to go with the closed page", seen=lambda: files_helpers(engine))
+
     section = page.locator("#sec-configs")
     section.wait_for()
     section.get_by_role("button", name="Add config file").click()

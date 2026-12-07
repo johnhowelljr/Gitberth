@@ -786,7 +786,8 @@ public sealed class GitHubIntegrationTests : IDisposable
 
     // ---- The webhook on each repo ----
 
-    private WebhookKeeper Keeper() => new(_db, _settings, new GitHubWrites(new Factory(_github)), _state, NullLogger<WebhookKeeper>.Instance);
+    private WebhookKeeper Keeper(Deploy.WatchState? watch = null) =>
+        new(_db, _settings, new GitHubWrites(new Factory(_github)), _state, NullLogger<WebhookKeeper>.Instance, watch: watch);
 
     private async Task WebhookReadyAsync()
     {
@@ -813,6 +814,167 @@ public sealed class GitHubIntegrationTests : IDisposable
     }
 
     private static readonly DateTime Noon = new(2026, 11, 9, 12, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public async Task The_watcher_hears_a_webhook_works_once_the_keeper_finds_it_on_github_and_never_while_github_says_its_deliveries_fail()
+    {
+        await WebhookReadyAsync();
+        var failing = true;
+        var made = false;
+        // GitHub's last_response for it: none sent yet ("unused"), or the code its last delivery got.
+        int? lastCode = null;
+        string Hooks()
+        {
+            if (!made) return "[]";
+            var last = lastCode is { } code
+                ? $$"""{"code":{{code}},"status":"{{(code < 400 ? "active" : "failed")}}","message":null}"""
+                : """{"code":null,"status":"unused","message":null}""";
+            return $$"""[{"id":4,"active":true,"events":["push","pull_request","delete"],"config":{"url":"https://hooks.example.com/hooks/github"},"last_response":{{last}}}]""";
+        }
+        _github.Respond = r =>
+        {
+            if (r.Method == HttpMethod.Get) return Json(HttpStatusCode.OK, Hooks());
+            if (failing) return Json(HttpStatusCode.BadGateway, """{"message":"Server Error"}""");
+            made = true;
+            return Json(HttpStatusCode.Created, """{"id":4}""");
+        };
+        var now = Noon;
+        var watch = new Deploy.WatchState { Now = () => now };
+        var keeper = Keeper(watch);
+        keeper.Now = () => now;
+        string[] Since(int calls) => [.. _github.Calls.Skip(calls)];
+
+        // GitHub couldn't save it: the watcher goes on polling acme/web at its own interval.
+        await keeper.EnsureAllAsync();
+        Assert.False(watch.HasWebhook("acme", "web"));
+
+        // Added: its first delivery is still to come, so the repo is polled at the interval until the keeper's next look
+        // finds it on GitHub. A look before then (a setting saved) asks GitHub nothing about it.
+        failing = false;
+        now += keeper.NextLook();
+        await keeper.EnsureAllAsync();
+        Assert.False(watch.HasWebhook("acme", "web"));
+        var calls = _github.Calls.Count;
+        now += TimeSpan.FromMinutes(9);
+        await keeper.EnsureAllAsync();
+        Assert.Empty(Since(calls));
+        Assert.False(watch.HasWebhook("acme", "web"));
+
+        // Ten minutes on, the keeper finds it there, GitHub's ping delivered: its pushes come in by it. Only looked at.
+        lastCode = 200;
+        now += TimeSpan.FromMinutes(1);
+        await keeper.EnsureAllAsync();
+        Assert.Equal(["GET /repos/acme/web/hooks"], Since(calls));
+        Assert.True(watch.HasWebhook("acme", "web"));
+
+        // GitHub says its last delivery failed (the host name stopped reaching Gitberth, say): polled at the interval from
+        // the next look; delivered again, back on the webhook. Nothing is set up again for it meanwhile.
+        lastCode = 530;
+        now += WebhookKeeper.Every;
+        await keeper.EnsureAllAsync();
+        Assert.False(watch.HasWebhook("acme", "web"));
+        lastCode = 202;
+        now += WebhookKeeper.Every;
+        await keeper.EnsureAllAsync();
+        Assert.True(watch.HasWebhook("acme", "web"));
+        Assert.Equal(["GET /repos/acme/web/hooks", "GET /repos/acme/web/hooks", "GET /repos/acme/web/hooks"], Since(calls));
+
+        // Deleted on GitHub: the next look adds it again, and it's polled until the look after finds it there.
+        made = false;
+        calls = _github.Calls.Count;
+        now += WebhookKeeper.Every;
+        await keeper.EnsureAllAsync();
+        Assert.Equal(["GET /repos/acme/web/hooks", "POST /repos/acme/web/hooks"], Since(calls));
+        Assert.False(watch.HasWebhook("acme", "web"));
+        now += WebhookKeeper.Every;
+        await keeper.EnsureAllAsync();
+        Assert.True(watch.HasWebhook("acme", "web"));
+
+        // Domains turned off: nothing can be looked at, so no word holds; on again, it's looked at afresh at once.
+        await _settings.SetAsync(SettingKeys.DomainsEnabled, "false");
+        now += TimeSpan.FromMinutes(1);
+        await keeper.EnsureAllAsync();
+        Assert.False(watch.HasWebhook("acme", "web"));
+        await _settings.SetAsync(SettingKeys.DomainsEnabled, "true");
+        calls = _github.Calls.Count;
+        now += TimeSpan.FromMinutes(1);
+        await keeper.EnsureAllAsync();
+        Assert.Equal(["GET /repos/acme/web/hooks"], Since(calls));
+        Assert.True(watch.HasWebhook("acme", "web"));
+
+        // Each look says it again, so the word holds while the webhooks are on; none for longer than it holds (the keeper
+        // stopped, say): polled at the interval again.
+        now += Deploy.WatchState.WebhookWordHolds - TimeSpan.FromMinutes(1);
+        Assert.True(watch.HasWebhook("acme", "web"));
+        now += TimeSpan.FromMinutes(2);
+        Assert.False(watch.HasWebhook("acme", "web"));
+
+        // Instant deploys turned off however (not from Settings, say): the keeper's next look drops every word at once.
+        now += TimeSpan.FromMinutes(1);
+        await keeper.EnsureAllAsync();
+        Assert.True(watch.HasWebhook("acme", "web"));
+        await _settings.SetAsync(SettingKeys.GitHubWebhookHost, null);
+        now += TimeSpan.FromMinutes(1);
+        await keeper.EnsureAllAsync();
+        Assert.False(watch.HasWebhook("acme", "web"));
+    }
+
+    [Fact]
+    public async Task A_look_that_finds_the_webhook_fine_clears_what_an_earlier_look_showed_failing()
+    {
+        await WebhookReadyAsync();
+        const string Ours = """[{"id":4,"active":true,"events":["push","pull_request","delete"],"config":{"url":"https://hooks.example.com/hooks/github"},"last_response":{"code":200,"status":"active","message":"OK"}}]""";
+        var listed = "[]";
+        Func<HttpResponseMessage>? listFails = null;
+        _github.Respond = r =>
+        {
+            if (r.Method == HttpMethod.Get) return listFails?.Invoke() ?? Json(HttpStatusCode.OK, listed);
+            listed = Ours;
+            return Json(HttpStatusCode.Created, """{"id":4}""");
+        };
+        var now = Noon;
+        var keeper = Keeper();
+        keeper.Now = () => now;
+        await keeper.EnsureAllAsync();
+        Assert.Equal((true, "Webhook added"), (Assert.Single(_state.Hooks).Ok, _state.Hooks[0].Text));
+
+        // Its 10-minute look meets GitHub failing for a moment: shown, and looked at again 15 seconds later, when it's fine.
+        listFails = () => Json(HttpStatusCode.BadGateway, """{"message":"Server Error"}""");
+        now += WebhookKeeper.Every;
+        await keeper.EnsureAllAsync();
+        Assert.False(Assert.Single(_state.Hooks).Ok);
+        listFails = null;
+        now += keeper.NextLook();
+        await keeper.RetryDueAsync();
+        Assert.Equal((true, "Webhook set up"), (Assert.Single(_state.Hooks).Ok, _state.Hooks[0].Text));
+
+        // A look that meets the token refused says so; the first look after the rest that finds the webhook fine takes it away.
+        listFails = () => Json(HttpStatusCode.Unauthorized, """{"message":"Bad credentials"}""");
+        now += WebhookKeeper.Every;
+        await keeper.EnsureAllAsync();
+        Assert.NotEmpty(_state.Problems);
+        listFails = null;
+        now += GitHubIntegrationState.PauseFor;
+        await keeper.EnsureAllAsync();
+        Assert.Empty(_state.Problems);
+        Assert.True(Assert.Single(_state.Hooks).Ok);
+    }
+
+    [Theory]
+    [InlineData("""{"id":1}""", false)]
+    [InlineData("""{"id":1,"last_response":{"code":null,"status":"unused","message":null}}""", false)]
+    [InlineData("""{"id":1,"last_response":{"code":200,"status":"active","message":"OK"}}""", false)]
+    [InlineData("""{"id":1,"last_response":{"code":204,"status":"active","message":"OK"}}""", false)]
+    [InlineData("""{"id":1,"last_response":{"code":null,"status":"active","message":null}}""", false)]
+    [InlineData("""{"id":1,"last_response":{"code":401,"status":"failed","message":"HTTP 401"}}""", true)]
+    [InlineData("""{"id":1,"last_response":{"code":530,"status":"misconfigured","message":"Invalid HTTP Response: 530"}}""", true)]
+    [InlineData("""{"id":1,"last_response":{"code":null,"status":"failed","message":"failed to connect to host"}}""", true)]
+    [InlineData("""{"id":1,"last_response":{"code":null,"status":"timeout","message":"Service Timeout"}}""", true)]
+    public void Githubs_last_response_says_whether_a_webhooks_deliveries_fail(string hook, bool fail)
+    {
+        using var doc = JsonDocument.Parse(hook);
+        Assert.Equal(fail, GitHubWrites.LastDeliveryFailed(doc.RootElement));
+    }
 
     [Fact]
     public async Task A_webhook_github_couldnt_save_for_a_moment_is_shown_and_tried_again_soon()
@@ -1333,10 +1495,16 @@ public sealed class GitHubIntegrationTests : IDisposable
     public async Task A_repo_github_refuses_rests_on_its_own_and_the_others_still_get_the_webhook()
     {
         await WebhookReadyAsync();
-        // acme/api comes first, and the token can't see it.
+        // acme/api comes first, and the token can't see it. acme/web's webhook is listed once it's made.
         await AddAppAsync("api");
+        var webHooks = "[]";
+        HttpResponseMessage Made()
+        {
+            webHooks = """[{"id":1,"active":true,"events":["push","pull_request","delete"],"config":{"url":"https://hooks.example.com/hooks/github"}}]""";
+            return Json(HttpStatusCode.Created, """{"id":1}""");
+        }
         _github.Respond = r => r.RequestUri!.AbsolutePath.StartsWith("/repos/acme/api/", StringComparison.Ordinal) ? Json(HttpStatusCode.NotFound, """{"message":"Not Found"}""")
-            : r.Method == HttpMethod.Get ? Json(HttpStatusCode.OK, "[]") : null;
+            : r.Method == HttpMethod.Get ? Json(HttpStatusCode.OK, webHooks) : Made();
         var now = new DateTime(2026, 11, 9, 12, 0, 0, DateTimeKind.Utc);
         var keeper = Keeper();
         keeper.Now = () => now;
@@ -1347,12 +1515,13 @@ public sealed class GitHubIntegrationTests : IDisposable
         Assert.False(_state.Hooks.Single(h => h.Repo == "acme/api").Ok);
         Assert.True(_state.Hooks.Single(h => h.Repo == "acme/web").Ok);
         Assert.Empty(_state.Problems);
-        // Only acme/api rests, for an hour.
+        // Only acme/api rests, for an hour: then it's asked again, and acme/web's webhook (set up an hour before) is only
+        // looked at.
         await keeper.EnsureAllAsync();
         Assert.Equal(3, _github.Calls.Count);
         now += GitHubIntegrationState.PauseFor;
         await keeper.EnsureAllAsync();
-        Assert.Equal("GET /repos/acme/api/hooks", _github.Calls[^1]);
+        Assert.Equal(["GET /repos/acme/api/hooks", "GET /repos/acme/web/hooks"], _github.Calls.Skip(3).ToList());
     }
 
     [Fact]

@@ -96,7 +96,9 @@ public sealed partial class DockerApi : IDisposable
     private string? _engine;
 
     /// <param name="expected">Where every change it makes is registered first, so the audit log knows the events as Gitberth's own.</param>
-    public DockerApi(GitberthOptions options, Audit.ExpectedChanges? expected = null) : this(options.DockerHost, CreateHandler(options.DockerHost))
+    /// <param name="calls">Where each call it makes is counted (Settings › System's Docker calls); none for the updater's own.</param>
+    public DockerApi(GitberthOptions options, Audit.ExpectedChanges? expected = null, DockerCalls? calls = null)
+        : this(options.DockerHost, CreateHandler(options.DockerHost), calls)
     {
         Expected = expected;
     }
@@ -104,13 +106,18 @@ public sealed partial class DockerApi : IDisposable
     /// <summary>Where the changes it makes are registered before they're made (the audit log's); none in tests.</summary>
     internal Audit.ExpectedChanges? Expected { get; init; }
 
+    private readonly DockerCalls? _calls;
+
     /// <summary>Talks to the engine through <paramref name="handler"/>: a stand-in engine, in tests.</summary>
-    internal DockerApi(string endpoint, HttpMessageHandler handler)
+    internal DockerApi(string endpoint, HttpMessageHandler handler, DockerCalls? calls = null)
     {
         Endpoint = endpoint;
+        _calls = calls;
+        Containers = new ContainerSnapshot(ListAllAsync);
         var tcp = endpoint.StartsWith("tcp://", StringComparison.OrdinalIgnoreCase);
-        // Over a socket the host name is never used; it only has to make a valid URL.
-        _http = new HttpClient(handler)
+        // Over a socket the host name is never used; it only has to make a valid URL. Every request it sends is counted
+        // on its way out, the event stream's and the log follows' included.
+        _http = new HttpClient(calls is null ? handler : new CountingHandler(calls) { InnerHandler = handler })
         {
             BaseAddress = new Uri(tcp ? $"http://{endpoint["tcp://".Length..].TrimEnd('/')}/" : "http://docker/"),
             Timeout = Timeout.InfiniteTimeSpan,
@@ -119,6 +126,12 @@ public sealed partial class DockerApi : IDisposable
 
     /// <summary>The engine's address, in DOCKER_HOST form.</summary>
     public string Endpoint { get; }
+
+    /// <summary>
+    /// Every container as last listed, shared by the background loops (<see cref="ContainerSnapshot"/>): kept while the
+    /// event stream (<see cref="StreamEventsAsync"/>) follows, which makes it stale as containers change.
+    /// </summary>
+    public ContainerSnapshot Containers { get; }
 
     /// <summary>
     /// The API version every path uses: the engine's own, up to <see cref="NewestApi"/>. Asked once; a failed ask is asked
@@ -241,7 +254,9 @@ public sealed partial class DockerApi : IDisposable
 
     /// <summary>
     /// Containers' events from <paramref name="since"/> on (the engine remembers recent ones), then as they happen. Only
-    /// the ones the Health page marks; it ends when the connection does.
+    /// the ones the Health page marks; it ends when the connection does. While it follows, <see cref="Containers"/> keeps
+    /// what it reads: every container event (those it doesn't yield too: made, gone, renamed, updated) makes what's kept of
+    /// that container stale before the event is yielded, and what's kept from before the stream started is stale too.
     /// </summary>
     public async IAsyncEnumerable<ContainerEvent> StreamEventsAsync(DateTime since, [EnumeratorCancellation] CancellationToken ct = default)
     {
@@ -251,11 +266,23 @@ public sealed partial class DockerApi : IDisposable
         using var response = await _http.GetAsync(await VersionedAsync($"events?since={from}&filters={filters}", ct), HttpCompletionOption.ResponseHeadersRead, ct);
         if (!response.IsSuccessStatusCode)
             throw new DockerApiException((int)response.StatusCode, ErrorMessage(await response.Content.ReadAsStringAsync(ct), response));
-        await using var body = await response.Content.ReadAsStreamAsync(ct);
-        using var reader = new StreamReader(body);
-        // One JSON object per line.
-        while (await reader.ReadLineAsync(ct) is { } line)
-            if (ParseEvent(line) is { } e) yield return e;
+        // Docker sends every event since `since` first, so nothing that happens from here on goes unheard.
+        Containers.StartedFollowing();
+        try
+        {
+            await using var body = await response.Content.ReadAsStreamAsync(ct);
+            using var reader = new StreamReader(body);
+            // One JSON object per line.
+            while (await reader.ReadLineAsync(ct) is { } line)
+            {
+                if (ContainerSnapshot.ChangeOf(line) is { } change) Containers.Changed(change.Id, change.Action);
+                if (ParseEvent(line) is { } e) yield return e;
+            }
+        }
+        finally
+        {
+            Containers.StoppedFollowing();
+        }
     }
 
     /// <summary>
@@ -345,7 +372,7 @@ public sealed partial class DockerApi : IDisposable
     /// <summary>
     /// POST containers/{id}/stop?t=: its own stop signal, then a kill once <paramref name="timeoutSeconds"/> have passed;
     /// 0 kills it at once, and a negative one (sent as -1) never does. Docker answers once it's down, so the call waits
-    /// that long and 15 s more, or up to <see cref="LongestStop"/>. One that isn't running counts as stopped (Docker's 304).
+    /// that long and 15 s more (a minute at least), or up to <see cref="LongestStop"/>. One not running counts as stopped (304).
     /// </summary>
     public async Task StopContainerAsync(string idOrName, int timeoutSeconds, CancellationToken ct = default)
     {

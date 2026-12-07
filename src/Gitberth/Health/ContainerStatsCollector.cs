@@ -168,11 +168,14 @@ public sealed class ContainerStatsCollector(
     /// <summary>One sample: every container's readings, published as <see cref="Current"/>.</summary>
     internal async Task SampleAsync(CancellationToken ct)
     {
+        using var caller = DockerCalls.As("stats");
         List<RunningContainer> listed;
         try
         {
-            // Gitberth's own short-lived helpers have no history worth charting, and don't count as running.
-            listed = (await docker.ListAllAsync(ct)).Where(c => !HostScanHelper.IsHelper(c.Labels)).ToList();
+            // Gitberth's own short-lived helpers have no history worth charting, and don't count as running. The list is the
+            // shared one, read no longer than a sample ago (and since the last change): each running container's readings
+            // are still taken every sample.
+            listed = (await docker.Containers.ListAsync(Interval, ct)).Where(c => !HostScanHelper.IsHelper(c.Labels)).ToList();
             _host ??= await docker.GetHostInfoAsync(ct);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)

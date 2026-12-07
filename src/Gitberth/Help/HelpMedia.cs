@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 namespace Gitberth.Help;
 
 /// <summary>A picture of the docs: its bytes, media type and, when its file says so cheaply, its size in pixels.</summary>
-public sealed record HelpMedia(string Path, byte[] Bytes, string ContentType, int? Width, int? Height)
+public sealed partial record HelpMedia(string Path, byte[] Bytes, string ContentType, int? Width, int? Height)
 {
     /// <summary>The media types Help serves, by extension: pictures only.</summary>
     public static string? TypeOf(string path) => System.IO.Path.GetExtension(path).ToLowerInvariant() switch
@@ -68,19 +68,33 @@ public sealed record HelpMedia(string Path, byte[] Bytes, string ContentType, in
         return (null, null);
     }
 
-    private static readonly Regex SvgTag = new(@"<svg\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static (int?, int?) Svg(string text)
     {
-        if (SvgTag.Match(text) is not { Success: true } tag) return (null, null);
-        string? Attr(string name) => Regex.Match(tag.Value, $@"\s{name}\s*=\s*[""']([^""']*)[""']", RegexOptions.IgnoreCase) is { Success: true } m ? m.Groups[1].Value : null;
-        static int? Pixels(string? v) => v is not null && Regex.Match(v.Trim(), @"^(\d+(?:\.\d+)?)(px)?$") is { Success: true } m
+        if (SvgTag().Match(text) is not { Success: true } tag) return (null, null);
+        string? Attr(Regex attribute) => attribute.Match(tag.Value) is { Success: true } m ? m.Groups[1].Value : null;
+        static int? Pixels(string? v) => v is not null && PixelSize().Match(v.Trim()) is { Success: true } m
             ? (int)Math.Round(double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture)) : null;
-        if (Pixels(Attr("width")) is { } w && Pixels(Attr("height")) is { } h) return (w, h);
-        var box = Attr("viewBox")?.Split([' ', ','], StringSplitOptions.RemoveEmptyEntries);
+        if (Pixels(Attr(WidthAttribute())) is { } w && Pixels(Attr(HeightAttribute())) is { } h) return (w, h);
+        var box = Attr(ViewBoxAttribute())?.Split([' ', ','], StringSplitOptions.RemoveEmptyEntries);
         if (box is { Length: 4 } && double.TryParse(box[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var bw)
             && double.TryParse(box[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var bh) && bw > 0 && bh > 0)
             return ((int)Math.Round(bw), (int)Math.Round(bh));
         return (null, null);
     }
+
+    [GeneratedRegex(@"<svg\b[^>]*>", RegexOptions.IgnoreCase)]
+    private static partial Regex SvgTag();
+
+    [GeneratedRegex(@"\swidth\s*=\s*[""']([^""']*)[""']", RegexOptions.IgnoreCase)]
+    private static partial Regex WidthAttribute();
+
+    [GeneratedRegex(@"\sheight\s*=\s*[""']([^""']*)[""']", RegexOptions.IgnoreCase)]
+    private static partial Regex HeightAttribute();
+
+    [GeneratedRegex(@"\sviewBox\s*=\s*[""']([^""']*)[""']", RegexOptions.IgnoreCase)]
+    private static partial Regex ViewBoxAttribute();
+
+    [GeneratedRegex(@"^([0-9]+(?:\.[0-9]+)?)(px)?$")]
+    private static partial Regex PixelSize();
 }

@@ -77,7 +77,7 @@ public sealed class AppSync(ContainerEventWatcher events, AppCatalog catalog, ID
             var previous = change.Kind == ChangeKind.Update && change.ImageBefore is { } before && before.StartsWith("sha256:", StringComparison.Ordinal) ? before : null;
             await using var db = await dbFactory.CreateDbContextAsync(ct);
             if (change.Kind == ChangeKind.Rollback || previous is not null)
-                await db.Apps.Where(a => a.Id == row.Id && a.PreviousImage != previous).ExecuteUpdateAsync(s => s.SetProperty(a => a.PreviousImage, previous), ct);
+                await db.Apps.Where(a => a.Id == row.Id && a.PreviousImage != previous).ExecuteUpdateAsync(s => s.SetProperty(a => a.PreviousImage, previous), ct).InPlainWords();
         }
         await catalog.SyncAsync(row.Id, ct);
         return true;

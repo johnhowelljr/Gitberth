@@ -465,8 +465,8 @@ public sealed partial class DeployPipeline
         return File.ReadAllBytes(a).AsSpan().SequenceEqual(File.ReadAllBytes(b));
     }
 
-    // Files with the app's values in them: only Gitberth (root) reads them.
-    private static void OwnerOnly(string path) => ComposeReleases.OwnerOnly(path);
+    // (A private OwnerOnly(path) that only called ComposeReleases.OwnerOnly stood here: nothing called it. Gitberth's own
+    // files in a release are made readable by root alone where they're written: WriteOwnFileAsync.)
 
     // ---- Builds ----
 
@@ -757,7 +757,7 @@ public sealed partial class DeployPipeline
         if (!value.TryGetValue<string>(out var text) || text.Length == 0) return null;
         var total = TimeSpan.Zero;
         var at = 0;
-        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text, @"(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)"))
+        foreach (System.Text.RegularExpressions.Match m in DurationPart().Matches(text))
         {
             if (m.Index != at) return null;
             at = m.Index + m.Length;
@@ -948,4 +948,7 @@ public sealed partial class DeployPipeline
         }
         return removed;
     }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"([0-9]+(?:\.[0-9]+)?)(ns|us|µs|ms|s|m|h)")]
+    private static partial System.Text.RegularExpressions.Regex DurationPart();
 }

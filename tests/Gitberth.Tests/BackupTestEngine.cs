@@ -209,7 +209,8 @@ internal sealed class BackupTestEngine : IBackupEngine
     public JsonObject AddContainer(string name, string image, string imageId, bool running = true, string[]? env = null, string[]? volumes = null,
         IDictionary<string, string>? labels = null, string[]? networks = null, int? hostPort = null, string[]? folders = null)
     {
-        var id = (name.GetHashCode().ToString("x8") + new string('0', 64))[..64];
+        // Stable, and never read as a name: Get() falls back to an ID prefix, and "db" starts a random hex ID 1 time in 256.
+        var id = ("0" + System.Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(name))))[..64];
         var mounts = new JsonArray();
         var binds = new JsonArray();
         foreach (var v in volumes ?? [])

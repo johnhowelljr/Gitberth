@@ -223,6 +223,29 @@ public sealed partial class CredentialWatchTests
     }
 
     [Fact]
+    public async Task A_check_that_couldnt_ask_says_it_in_each_kinds_own_words()
+    {
+        // A registry's check is a sign-in, which Docker can't try now; an API token is Gitberth's own, asked of no one.
+        Assert.True((await _registries.SaveAsync(new RegistryInput(null, "ghcr.io", "e2e-bot", "ghp_registry_secret"))).Ok);
+        var now = _clock.GetUtcNow().UtcDateTime;
+        var id = await ApiTokenAsync("Claude Code", now.AddDays(20), now.AddDays(-1), "192.0.2.10");
+        var watch = Watch();
+        await LookAsync(watch);
+        _engine.Auth = _ => new DockerApiException(500, "Get \"https://ghcr.io/v2/\": dial tcp: i/o timeout");
+
+        Assert.Equal((null, "Couldn't check the sign-in for ghcr.io: ghcr.io or Docker couldn't be asked. Nothing changed."),
+            Said(await watch.CheckNowAsync("registry:ghcr.io")));
+        Assert.Equal((null, "The API token Claude Code is Gitberth's own: there's no one else to ask about it. Nothing changed."),
+            Said(await watch.CheckNowAsync(CredentialWatch.ApiTokenPrefix + id.ToString(CultureInfo.InvariantCulture))));
+
+        // Docker Hub when no host is named, and Cloudflare keeps its own.
+        var hub = new CredentialSubject("registry:docker.io", CredentialKind.Registry, "s", null, null, "e2e-bot", null);
+        Assert.Equal("Couldn't check the sign-in for Docker Hub: it didn't answer. Nothing changed.", CredentialText.CouldNotAsk(hub, null));
+        Assert.Equal("Couldn't ask Cloudflare: it didn't answer. Nothing changed.",
+            CredentialText.CouldNotAsk(new CredentialSubject("cloudflare", CredentialKind.Cloudflare, "s", null, null, null), null));
+    }
+
+    [Fact]
     public async Task What_the_watch_kept_that_cant_be_read_is_started_over()
     {
         await _settings.SetAsync(CredentialKeys.State, "{\"github\": [not json");

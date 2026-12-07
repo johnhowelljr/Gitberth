@@ -370,7 +370,7 @@ else
         "NextJs" => "Next.js",
         "NodeJs" or "Node" => "Node.js",
         "DotNet" => ".NET",
-        _ => System.Text.RegularExpressions.Regex.Replace(kind, "(?<=[a-z])(?=[A-Z])", " "),
+        _ => CamelHump().Replace(kind, " "),
     };
 
     private void NetworksLoaded((ContainerNetworks Networks, IReadOnlyDictionary<string, IReadOnlyList<NetworkMember>> Members) read) =>

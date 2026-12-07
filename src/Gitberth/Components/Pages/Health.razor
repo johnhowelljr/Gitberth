@@ -1,5 +1,4 @@
 @page "/health"
-@using System.Text.RegularExpressions
 @implements IDisposable
 @inject ContainerStatsCollector Stats
 @inject Gitberth.Uptime.UptimeMonitor Uptime
@@ -101,7 +100,7 @@ else
         </div>
         @foreach (var c in visible)
         {
-            @Row(c, end, window)
+            <div class="gb-hitem @(open.Contains(c.Name) ? "open" : null)" role="listitem" @key="c.Name">@Row(c, end, window)</div>
         }
         @if (!showAll && query.Length == 0 && up.Count > visible.Count)
         {
@@ -127,7 +126,7 @@ else
             {
                 @foreach (var c in down)
                 {
-                    @Row(c, end, window)
+                    <div class="gb-hitem @(open.Contains(c.Name) ? "open" : null)" role="listitem" @key="c.Name">@Row(c, end, window)</div>
                 }
             }
         }
@@ -293,6 +292,9 @@ else
         if (!open.Remove(name)) open.Add(name);
     }
 
+    // What's inside a container's row (its .gb-hitem, keyed by its name, is in the list's own loops): keys in a fragment of
+    // their own aren't siblings, so a row that changed place (Busiest first) was drawn anew, charts, an open reading and a
+    // chart's focus and all; keyed siblings are moved.
     private RenderFragment Row(ContainerHealth c, DateTime end, TimeSpan window)
     {
         var title = Title(c);
@@ -300,7 +302,7 @@ else
         var expanded = open.Contains(c.Name);
         var cpu = c.Recent.Select(p => p.Cpu).ToList();
         var limited = c.MemoryLimit is ulong limit && limit > 0 && snapshot.Host is { } host && limit < host.MemoryBytes;
-        return @<div class="gb-hitem @(expanded ? "open" : null)" role="listitem" @key="c.Name">
+        return @<text>
             <div class="gb-hrow @(c.IsUp ? null : "gb-arow--stopped")">
                 <div class="gb-arow-name">
                     <AppLogo Image="@c.Image" Name="@c.Name" Self="@(c.Name == "gitberth")" Dim="@(!c.IsUp)" />
@@ -339,7 +341,7 @@ else
             {
                 @Charts(c, title, end, window, latest)
             }
-        </div>;
+        </text>;
     }
 
     private RenderFragment Charts(ContainerHealth c, string title, DateTime end, TimeSpan window, StatsPoint? latest)
@@ -565,9 +567,9 @@ else
     // "Up 3 hours (healthy)" gives 3 hours (the label already says healthy); "Exited (0) 5 minutes ago" gives 5 minutes ago.
     private static (string Label, string Value) Since(ContainerHealth c)
     {
-        if (Regex.Match(c.Status, @"^Up (.+?)(\s*\((healthy|unhealthy|health: starting|paused)\))?$", RegexOptions.IgnoreCase) is { Success: true } up)
+        if (UpStatus().Match(c.Status) is { Success: true } up)
             return ("Uptime", up.Groups[1].Value);
-        if (Regex.Match(c.Status, @"^Exited \(\d+\) (.+)$") is { Success: true } exited)
+        if (ExitedSince().Match(c.Status) is { Success: true } exited)
             return ("Stopped", exited.Groups[1].Value);
         return ("State", c.State == "restarting" ? "Restarting" : c.Status);
     }
@@ -575,14 +577,14 @@ else
     // "3 hours" as a row says it: 3h; "About a minute" as 1m.
     private static string Short(string since)
     {
-        var m = Regex.Match(since, @"^(About an? |Less than a |(\d+) )?(second|minute|hour|day|week|month)s?", RegexOptions.IgnoreCase);
+        var m = SinceWords().Match(since);
         if (!m.Success) return since;
         var n = m.Groups[2].Success ? m.Groups[2].Value : "1";
         return n + m.Groups[3].Value.ToLowerInvariant() switch { "second" => "s", "minute" => "m", "hour" => "h", "day" => "d", "week" => "w", _ => "mo" };
     }
 
     private static int? ExitCode(string status) =>
-        Regex.Match(status, @"^Exited \((\d+)\)") is { Success: true } m && int.TryParse(m.Groups[1].Value, out var code) ? code : null;
+        ExitCodeOf().Match(status) is { Success: true } m && int.TryParse(m.Groups[1].Value, out var code) ? code : null;
 
     // "1 deploy · 2 restarts", from the marks on the charts.
     private static string Summary(ContainerHealth c, DateTime from)

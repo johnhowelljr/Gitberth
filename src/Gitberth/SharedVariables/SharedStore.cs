@@ -82,7 +82,7 @@ public sealed class SharedStore(IDbContextFactory<GitberthDb> dbFactory, SecretP
     {
         var value = SharedEnv.Write(applied, protector);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        await db.Apps.Where(a => a.Id == appId).ExecuteUpdateAsync(s => s.SetProperty(a => a.SharedApplied, value), ct);
+        await db.Apps.Where(a => a.Id == appId).ExecuteUpdateAsync(s => s.SetProperty(a => a.SharedApplied, value), ct).InPlainWords();
         Changed?.Invoke();
     }
 

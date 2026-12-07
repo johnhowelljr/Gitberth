@@ -361,6 +361,21 @@ public class GoLanguageTests
         Assert.Contains("Starts its `serve` command (cmd/serve.go)", r.Evidence);
     }
 
+    [Fact]
+    public void A_cobra_command_whose_name_only_starts_like_a_server_word_isnt_started()
+    {
+        // api-key is a command of its own: started as `app api`, cobra would refuse it.
+        using var repo = new TempRepo()
+            .With("go.mod", "module example.com/app\n\ngo 1.26\n\nrequire github.com/spf13/cobra v1.8.0\n")
+            .With("main.go", "package main\n\nimport \"example.com/app/cmd\"\n\nfunc main() { cmd.Execute() }\n")
+            .With("cmd/apikey.go", "package cmd\n\nimport \"github.com/spf13/cobra\"\n\nvar apiKeyCmd = &cobra.Command{\n\tUse:   \"api-key\",\n\tShort: \"Create an API key\",\n}\n")
+            .With("cmd/serve.go", "package cmd\n\nimport (\n\t\"net/http\"\n\n\t\"github.com/spf13/cobra\"\n)\n\nvar serveCmd = &cobra.Command{\n\tUse: \"serve\",\n\tRun: func(cmd *cobra.Command, args []string) { http.ListenAndServe(\":7000\", nil) },\n}\n");
+        var r = Analyze(repo);
+
+        Assert.Contains("Starts its `serve` command (cmd/serve.go)", r.Evidence);
+        Assert.Contains("CMD [\"/app/app\", \"serve\"]", r.Dockerfile);
+    }
+
     [Theory]
     [InlineData("http.ListenAndServe(\"127.0.0.1:8080\", nil)", "main.go listens on 127.0.0.1:8080")]
     [InlineData("http.ListenAndServe(\"localhost:\"+port, nil)", "main.go listens on localhost")]
@@ -439,6 +454,28 @@ public class GoLanguageTests
         repo.With("package.json", """{ "scripts": { "build": "vite build" }, "devDependencies": { "vite": "^7.0.0" } }""");
         Assert.Equal(ProjectKind.NodeSpa, Analyze(repo).Kind);
         Assert.Equal(ProjectKind.Go, Analyze(repo, "go").Kind);
+    }
+
+    [Fact]
+    public void A_parenthesis_in_a_comment_doesnt_end_the_import_block()
+    {
+        using var repo = GoApp(main: "package main\n\nimport (\n\t\"database/sql\"\n\n\t_ \"github.com/lib/pq\" // Postgres driver (registers itself)\n\t\"github.com/labstack/echo/v4\"\n)\n\n"
+            + "func main() {\n\t_ = sql.Drivers()\n\te := echo.New()\n\te.Logger.Fatal(e.Start(\":1323\"))\n}\n");
+        var r = Analyze(repo);
+
+        Assert.Equal("Go (Echo)", r.Title);
+        Assert.Equal(1323, r.ContainerPort);
+    }
+
+    [Fact]
+    public void A_commented_out_import_doesnt_count()
+    {
+        using var repo = GoApp(main: "package main\n\nimport (\n\t\"log\"\n\t// \"net/http\"\n\t\"time\"\n)\n\n"
+            + "func main() {\n\tfor {\n\t\tlog.Println(\"tick\")\n\t\ttime.Sleep(time.Minute)\n\t}\n}\n");
+        var r = Analyze(repo);
+
+        Assert.Equal("Go worker", r.Title);
+        Assert.Null(r.ContainerPort);
     }
 
     [Fact]

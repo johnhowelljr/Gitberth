@@ -409,7 +409,12 @@ public sealed partial class TemplateCatalog
             foreach (var (key, node) in services.Children)
             {
                 var service = (key as YamlScalarNode)?.Value ?? "";
-                if (node is not YamlMappingNode m) continue;
+                // A service that's only a value (worker: just-text) or a list: Compose refuses the file at its deploy.
+                if (node is not YamlMappingNode m)
+                {
+                    problems.Add($"Its Compose file's service {service} isn't a mapping.");
+                    continue;
+                }
                 foreach (var refused in RefusedServiceKeys)
                     if (m.Children.ContainsKey(new YamlScalarNode(refused)))
                         problems.Add(refused == "ports"

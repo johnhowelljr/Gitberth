@@ -28,6 +28,8 @@ public class GitHubRepoRefTests
     [InlineData("https://gitlab.com/acme/web")]
     [InlineData("https://github.com/acme")]
     [InlineData("not a url at all")]
+    [InlineData("https://github.com/acme%0A/web")]
+    [InlineData("https://github.com/acme/web%0A")]
     public void Rejects_bad_urls(string input)
     {
         Assert.False(GitHubRepoRef.TryParse(input, out _, out var error));
@@ -84,6 +86,19 @@ public class DotNetFrameworkTests
         Assert.True(DotNetProject.ParseTargetFrameworks("net48")!.IsNetFramework);
         Assert.Equal("3.1", DotNetProject.ParseTargetFrameworks("netcoreapp3.1")!.Version);
         Assert.Equal("11.0-preview", DockerfileTemplates.DotNetTag(DotNetProject.ParseTargetFrameworks("net11.0")!));
+    }
+
+    [Fact]
+    public void Reads_dotted_framework_monikers_as_net_framework_and_odd_digits_as_none()
+    {
+        // NuGet reads net4.8 as .NET Framework 4.8, its dotted form: not a .NET 4 to build on an sdk:4.8 image.
+        Assert.True(DotNetProject.ParseTargetFrameworks("net4.8")!.IsNetFramework);
+        Assert.True(DotNetProject.ParseTargetFrameworks("net4.7.2")!.IsNetFramework);
+        Assert.Equal("net8.0", DotNetProject.ParseTargetFrameworks("net4.8;net8.0")!.Moniker);
+        // Digits int.Parse can't take make no framework, not an exception.
+        Assert.Null(DotNetProject.ParseTargetFrameworks("net99999999999.0"));
+        Assert.Null(DotNetProject.ParseTargetFrameworks("netcoreapp99999999999.0"));
+        Assert.Null(DotNetProject.ParseTargetFrameworks("net\u0668.\u0660"));
     }
 }
 

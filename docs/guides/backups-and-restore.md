@@ -1,6 +1,6 @@
 # Back up and restore
 
-**Settings › Save and restore** saves everything this host runs in one file: Gitberth's settings and secrets, every app, the other containers, the data in their volumes and host folders, and the databases. The file is compressed and encrypted with a passphrase you choose. Bring back the apps you pick into any Gitberth (an app deleted by mistake, say), or restore all of it onto a fresh install, on this machine or another: the apps run again once their repos are cloned and built.
+**Settings › Save and restore** saves everything this host runs in one file: Gitberth's settings and secrets, every app, the other containers, the data in their volumes and host folders, and the databases. The file is compressed and encrypted with a passphrase you choose. Bring back the apps you pick into any Gitberth (an app deleted by mistake, say), or restore all of it onto a fresh install, on this host or another: the apps run again once their repos are cloned and built.
 
 To save one on a schedule, to a folder, a network share or an S3 bucket, see [Automatic backups](automatic-backups.md).
 

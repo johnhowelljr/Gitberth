@@ -270,7 +270,9 @@ globs = ["README.md", "PLAN.md", "CONTRIBUTING.md", "LICENSE.md", "THIRD-PARTY-N
          ".github/**", ".gitignore", ".env.example", "tests/e2e/README.md", "tests/e2e/impact.py", "tests/e2e/impact.toml",
          "tests/e2e/impact_test.py", "tests/e2e/shots/**",   # shots/: the docs' screenshots, taken on demand only
          # Coverage (run.sh --coverage) and the Windows launcher: only a coverage run, or a run from Windows, uses them.
-         "tests/coverage/**", "tests/e2e/remote.ps1"]
+         "tests/coverage/**", "tests/e2e/remote.ps1",
+         # The regression runs (tests/regression): they run run.sh, and only a regression run uses them.
+         "tests/regression/**"]
 groups = ["@none"]
 
 # The docs are built into Gitberth's image (its Help, /help): pages, pictures, flow charts and help.yaml. The unit tests
@@ -281,7 +283,9 @@ groups = ["34"]
 
 [[rule]]
 globs = ["tests/Gitberth.Tests/**", "tests/Gitberth.UiTests/**", "tests/samples/**", "dotnet-tools.json",
-         "Gitberth.slnx", "install.sh"]
+         "Gitberth.slnx", "install.sh",
+         # What the UI tests look at, made in a rig before them (run.sh ui): no scenario uses it.
+         "tests/e2e/scenarios/ui_setup.py"]
 groups = ["@none"]
 
 

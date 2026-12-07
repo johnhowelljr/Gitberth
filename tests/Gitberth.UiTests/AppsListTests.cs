@@ -11,6 +11,9 @@ public sealed class AppsListTests(GitberthBrowser gitberth)
 {
     private static readonly LocatorWaitForOptions Slow = new() { Timeout = 60_000 };
 
+    // The list once it's read: until then the page draws rows of skeletons, which are rows too but have no name.
+    private static Task ListedAsync(IPage page) => page.Locator(".gb-arow:not(.gb-arow-head) a.gb-arow-title").First.WaitForAsync(Slow);
+
     private static async Task<List<string>> TitlesAsync(IPage page) =>
         (await page.Locator(".gb-arow:not(.gb-arow-head) .gb-arow-title").AllInnerTextsAsync()).Select(t => t.Trim()).ToList();
 
@@ -26,7 +29,7 @@ public sealed class AppsListTests(GitberthBrowser gitberth)
     public async Task Every_container_is_listed_as_an_app_and_nothing_else()
     {
         var (page, errors) = await gitberth.OpenAsync("/apps");
-        await page.Locator(".gb-arow:not(.gb-arow-head)").First.WaitForAsync(Slow);
+        await ListedAsync(page);
         var keys = await KeysAsync(page);
 
         // The apps Gitberth deploys, the database, the tunnel, Gitberth itself and the samples, side by side.
@@ -45,7 +48,7 @@ public sealed class AppsListTests(GitberthBrowser gitberth)
     public async Task One_row_design_for_every_source()
     {
         var (page, errors) = await gitberth.OpenAsync("/apps");
-        await page.Locator(".gb-arow:not(.gb-arow-head)").First.WaitForAsync(Slow);
+        await ListedAsync(page);
         foreach (var (name, source) in new[] { ("kanban", "Git"), ("postgres", "Existing"), ("cloudflare-tunnel", "Existing") })
         {
             var row = page.Locator(".gb-arow", new() { Has = page.Locator($".gb-arow-title:text-is('{name}')") }).First;
@@ -62,7 +65,7 @@ public sealed class AppsListTests(GitberthBrowser gitberth)
     public async Task Search_finds_names_images_and_ports()
     {
         var (page, errors) = await gitberth.OpenAsync("/apps");
-        await page.Locator(".gb-arow:not(.gb-arow-head)").First.WaitForAsync(Slow);
+        await ListedAsync(page);
         var search = page.Locator("#gb-apps-search");
 
         await search.FillAsync("postgres:18");
@@ -84,7 +87,7 @@ public sealed class AppsListTests(GitberthBrowser gitberth)
     public async Task The_status_filters_count_and_narrow()
     {
         var (page, errors) = await gitberth.OpenAsync("/apps");
-        await page.Locator(".gb-arow:not(.gb-arow-head)").First.WaitForAsync(Slow);
+        await ListedAsync(page);
         var running = page.Locator(".gb-toolbar .gb-seg-btn", new() { HasTextString = "Running" });
         var count = int.Parse((await running.Locator(".n").InnerTextAsync()).Trim());
         await running.ClickAsync();
@@ -130,7 +133,7 @@ public sealed class AppsListTests(GitberthBrowser gitberth)
     public async Task The_list_fits_a_phone_as_cards()
     {
         var (page, errors) = await gitberth.OpenAsync("/apps", width: 390, height: 844);
-        await page.Locator(".gb-arow:not(.gb-arow-head)").First.WaitForAsync(Slow);
+        await ListedAsync(page);
         Assert.True(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth <= innerWidth + 1"), "The page scrolls sideways at 390px.");
         // Name, state and address only: the ports and the source wait for the app's page.
         Assert.False(await page.Locator(".gb-arow:not(.gb-arow-head) .gb-c-ports").First.IsVisibleAsync());
@@ -145,7 +148,8 @@ public sealed class AppsListTests(GitberthBrowser gitberth)
         await page.Locator("#gb-search-input").WaitForAsync(Slow);
         await page.Keyboard.PressAsync("Control+k");
         await page.Keyboard.TypeAsync("postgres");
-        var hit = page.Locator(".gb-search-hit").First;
+        // The apps come first, a moment after the help's pages: the search reads the apps when it's focused.
+        var hit = page.Locator(".gb-search-hit:not(.gb-search-hit--doc)", new() { HasTextString = "postgres" }).First;
         await hit.WaitForAsync(Slow);
         await page.Keyboard.PressAsync("Enter");
         await page.WaitForURLAsync(u => u.Contains("/apps/postgres", StringComparison.Ordinal), new() { Timeout = 30_000 });

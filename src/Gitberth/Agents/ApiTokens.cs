@@ -195,7 +195,7 @@ public sealed class ApiTokens(IDbContextFactory<GitberthDb> dbFactory, SettingsS
         if (_lastWrite.TryGetValue(id, out var last) && now - last.At < UseWriteEvery) return;
         _lastWrite[id] = (now, ip);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        await db.ApiTokens.Where(t => t.Id == id).ExecuteUpdateAsync(s => s.SetProperty(t => t.LastUsedAt, now).SetProperty(t => t.LastUsedIp, ip), ct);
+        await db.ApiTokens.Where(t => t.Id == id).ExecuteUpdateAsync(s => s.SetProperty(t => t.LastUsedAt, now).SetProperty(t => t.LastUsedIp, ip), ct).InPlainWords();
     }
 
     /// <summary>

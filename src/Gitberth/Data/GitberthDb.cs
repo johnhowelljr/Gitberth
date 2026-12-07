@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
@@ -205,6 +206,46 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
                 if (property.ClrType == typeof(DateTime)) property.SetValueConverter(utc);
                 else if (property.ClrType == typeof(DateTime?)) property.SetValueConverter(utcNullable);
             }
+        }
+    }
+
+    /// <summary>
+    /// A save the database refuses throws what EF Core throws, in plain words (<see cref="SaveProblem"/>) instead of "An
+    /// error occurred while saving the entity changes": pages, the agents' tools and jobs show an exception's message. A
+    /// refused change is a <see cref="DbUpdateException"/> (a concurrency refusal stays one), with its entries and SQLite's
+    /// exception inside; the save's own transaction, begun and committed around the changes, fails as SQLite's exception
+    /// itself (the database busy or read-only, say), which keeps its codes.
+    /// </summary>
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        try
+        {
+            return base.SaveChanges(acceptAllChangesOnSuccess);
+        }
+        catch (DbUpdateException ex)
+        {
+            throw SaveProblem.Plain(ex);
+        }
+        catch (SqliteException ex)
+        {
+            throw SaveProblem.Plain(ex);
+        }
+    }
+
+    /// <inheritdoc cref="SaveChanges(bool)"/>
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        }
+        catch (DbUpdateException ex)
+        {
+            throw SaveProblem.Plain(ex);
+        }
+        catch (SqliteException ex)
+        {
+            throw SaveProblem.Plain(ex);
         }
     }
 }

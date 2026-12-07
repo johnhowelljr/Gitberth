@@ -209,20 +209,21 @@ else
 
     private int Changes => SettingsChanges + (draft?.ChangedFields().Contains(SettingField.Env) == true ? 1 : 0);
 
+    // On a phone, the tabs marked More go into the bar's More menu: Overview, Environment, Settings and Logs stay in it.
     private IReadOnlyList<TabItem> TabItems =>
     [
         new("overview", "Overview", Icons.Material.Outlined.GridView, BaseHref, Tip: "app.tab.overview"),
         .. IsPreview ? [] : new TabItem[] { new("environment", "Environment", Icons.Material.Outlined.Key, $"{BaseHref}/environment", EnvChanges, Short: "Env", Tip: "app.tab.environment") },
-        new("network", "Network", Icons.Material.Outlined.Lan, $"{BaseHref}/network", Tip: "app.tab.network"),
-        .. HasPreviews ? new TabItem[] { new("previews", "Previews", Icons.Material.Outlined.Preview, $"{BaseHref}/previews", Tip: "app.tab.previews") } : [],
+        new("network", "Network", Icons.Material.Outlined.Lan, $"{BaseHref}/network", Tip: "app.tab.network", More: true),
+        .. HasPreviews ? new TabItem[] { new("previews", "Previews", Icons.Material.Outlined.Preview, $"{BaseHref}/previews", Tip: "app.tab.previews", More: true) } : [],
         .. IsPreview ? [] : new TabItem[] { new("settings", "Settings", Icons.Material.Outlined.Tune, $"{BaseHref}/settings", SettingsChanges, Tip: "app.tab.settings") },
         new("logs", "Logs", Icons.Material.Outlined.Article, $"{BaseHref}/logs", Tip: "app.tab.logs"),
         .. HasWorkbench ? new TabItem[]
         {
-            new("terminal", "Terminal", Icons.Material.Outlined.Terminal, $"{BaseHref}/terminal", Short: "Shell", Tip: "terminal.tab"),
-            new("files", "Files", Icons.Material.Outlined.FolderOpen, $"{BaseHref}/files", Tip: "files.tab"),
+            new("terminal", "Terminal", Icons.Material.Outlined.Terminal, $"{BaseHref}/terminal", Short: "Shell", Tip: "terminal.tab", More: true),
+            new("files", "Files", Icons.Material.Outlined.FolderOpen, $"{BaseHref}/files", Tip: "files.tab", More: true),
         } : [],
-        new("activity", "Activity", Icons.Material.Outlined.History, $"{BaseHref}/activity", Tip: "app.tab.activity"),
+        new("activity", "Activity", Icons.Material.Outlined.History, $"{BaseHref}/activity", Tip: "app.tab.activity", More: true),
     ];
 
     private ContainerHealth? Health => view is null ? null : Stats.Current.Containers.FirstOrDefault(c => c.Name == view.Summary.Container);
