@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json.Nodes;
 using Gitberth.Apps;
 using Gitberth.Docker;
@@ -133,6 +134,76 @@ public class HealthAlertsTests
     }
 
     [Fact]
+    public async Task A_containers_cpu_limit_is_read_once_while_dockers_events_are_followed_and_again_after_its_own_change()
+    {
+        using var rig = new AutoRig();
+        var nano = 500_000_000L;
+        var inspects = new List<string>();
+        var engine = new EngineAnswers((_, path, _) =>
+        {
+            if (!path.StartsWith("/containers/", StringComparison.Ordinal) || !path.EndsWith("/json", StringComparison.Ordinal))
+                return Task.FromResult(EngineAnswers.Error(HttpStatusCode.NotFound, "no"));
+            lock (inspects) inspects.Add(path);
+            return Task.FromResult(EngineAnswers.Json("""{"HostConfig":{"NanoCpus":""" + nano + "}}"));
+        });
+        var docker = engine.Api();
+        var clock = new HeldClock();
+        var (alerts, _, _) = Alerts(rig, docker, clock);
+        await alerts.StartAsync(default);
+        try
+        {
+            var web = new ContainerHealth("web", "nginx:1", "running", "Up", null, null, true, null, null, [], [], [], []) { Id = "c1" };
+            int Reads()
+            {
+                lock (inspects) return inspects.Count;
+            }
+
+            // Docker's events not followed yet (Gitberth starting): read, then kept for 10 minutes.
+            Assert.Equal(0.5, await alerts.CoresAsync(web, null, default));
+            clock.Advance(TimeSpan.FromMinutes(9));
+            await alerts.CoresAsync(web, null, default);
+            Assert.Equal(1, Reads());
+
+            // Followed: read again (what happened before isn't known), then kept while the container doesn't change...
+            docker.Containers.StartedFollowing();
+            await alerts.CoresAsync(web, null, default);
+            clock.Advance(TimeSpan.FromMinutes(59));
+            await alerts.CoresAsync(web, null, default);
+            // ...whatever else happens: a change Gitberth makes (its events come on their own), a health check, another's stop.
+            docker.Containers.Touched();
+            docker.Containers.Changed("c1", "exec_start");
+            docker.Containers.Changed("c9", "die");
+            await alerts.CoresAsync(web, null, default);
+            Assert.Equal(2, Reads());
+
+            // Its own change (docker update, as Gitberth's settings make one): the new limit at once.
+            nano = 2_000_000_000L;
+            docker.Containers.Changed("c1", "update");
+            Assert.Equal(2, await alerts.CoresAsync(web, null, default));
+            Assert.Equal(3, Reads());
+            // A recreated container is a new one, read at once.
+            await alerts.CoresAsync(web with { Id = "c2" }, null, default);
+            Assert.Equal(4, Reads());
+            // An hour without a change: read again, in case Docker dropped one.
+            clock.Advance(TimeSpan.FromMinutes(61));
+            await alerts.CoresAsync(web, null, default);
+            Assert.Equal(5, Reads());
+
+            // The events stop being followed: read again, then kept for 10 minutes again.
+            docker.Containers.StoppedFollowing();
+            await alerts.CoresAsync(web, null, default);
+            clock.Advance(TimeSpan.FromMinutes(11));
+            await alerts.CoresAsync(web, null, default);
+            Assert.Equal(7, Reads());
+            Assert.All(inspects.Take(3), p => Assert.Equal("/containers/c1/json", p));
+        }
+        finally
+        {
+            await alerts.StopAsync(default);
+        }
+    }
+
+    [Fact]
     public async Task A_high_app_is_told_kept_on_the_board_and_told_again_once_its_back_under()
     {
         using var rig = new AutoRig();
@@ -247,17 +318,18 @@ public class HealthAlertsTests
 
     // ---- helpers ----
 
-    private static (ResourceAlerts Alerts, AttentionBoard Board, HealthRules Rules) Alerts(AutoRig rig)
+    private static (ResourceAlerts Alerts, AttentionBoard Board, HealthRules Rules) Alerts(AutoRig rig, DockerApi? docker = null, TimeProvider? time = null)
     {
-        // Never Docker itself: an address where nothing listens, so a container's own CPU limit reads as none.
         var options = new GitberthOptions { DataDir = rig.Host.Options.DataDir, DockerHost = "tcp://127.0.0.1:9" };
-        var docker = new DockerApi(options);
+        // Never Docker itself, unless the test gives its own: an address where nothing listens, so a container's own CPU
+        // limit reads as none.
+        docker ??= new DockerApi(options);
         var store = new StatsStore(options);
         var stats = new ContainerStatsCollector(docker, new HealthSettings(rig.Settings), store,
             new ContainerEventWatcher(docker, store, NullLogger<ContainerEventWatcher>.Instance), NullLogger<ContainerStatsCollector>.Instance);
         var rules = new HealthRules(rig.Settings, rig.Audit);
         rules.LoadAsync().GetAwaiter().GetResult();
         return (new ResourceAlerts(stats, rules, docker, rig.Notifier, new ActivityLog(rig.Host.Db, store), rig.Board, new ContainerTitles(rig.Settings), rig.Settings,
-            rig.Host.Db, NullLogger<ResourceAlerts>.Instance), rig.Board, rules);
+            rig.Host.Db, NullLogger<ResourceAlerts>.Instance, time), rig.Board, rules);
     }
 }

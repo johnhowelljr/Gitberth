@@ -392,6 +392,28 @@ public sealed class ContainerSnapshotTests
         Assert.Equal(6, Lists());
     }
 
+    [Fact]
+    public void A_containers_own_change_is_told_by_its_id_and_a_start_or_end_of_the_events_as_everything()
+    {
+        var snapshot = new ContainerSnapshot(_ => Task.FromResult(new List<RunningContainer>()));
+        var told = new List<string>();
+        // One handler that throws first: the others are still told, and the stream isn't stopped.
+        snapshot.Stale += _ => throw new InvalidOperationException("a handler's own trouble");
+        snapshot.Stale += id => told.Add(id ?? "everything");
+
+        snapshot.StartedFollowing();
+        snapshot.Changed("c1", "update");
+        // A health check's run changes nothing kept.
+        snapshot.Changed("c1", "exec_start");
+        snapshot.Changed("c2", "die");
+        // A change Gitberth made itself comes with an event of its own: nobody is told twice.
+        snapshot.Touched();
+        snapshot.Changed("c3", "health_status");
+        snapshot.StoppedFollowing();
+
+        Assert.Equal(["everything", "c1", "c2", "c3", "everything"], told);
+    }
+
     // ---- The loops ----
 
     [Fact]

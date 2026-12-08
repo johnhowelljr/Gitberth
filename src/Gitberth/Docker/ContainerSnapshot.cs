@@ -88,6 +88,29 @@ public sealed class ContainerSnapshot
     }
 
     /// <summary>
+    /// A container that changed, by its ID, as Docker's event about it is heard; null when anything kept could be stale (the
+    /// events started or stopped being followed). For what's kept of one container elsewhere that only its own changes make
+    /// stale (its CPU limit), and isn't worth reading again after every change Gitberth makes: those come with events of
+    /// their own, so <see cref="Touched"/> doesn't raise it. A handler returns at once; one that throws is passed over, as
+    /// the event stream isn't its to stop.
+    /// </summary>
+    public event Action<string?>? Stale;
+
+    private void Tell(string? id)
+    {
+        if (Stale is not { } stale) return;
+        foreach (var handler in stale.GetInvocationList().Cast<Action<string?>>())
+            try
+            {
+                handler(id);
+            }
+            catch (Exception)
+            {
+                // The others are still told, and the stream goes on.
+            }
+    }
+
+    /// <summary>
     /// Every container, from a list asked for no more than <paramref name="maxAge"/> ago and since the last change heard of;
     /// else read now. A list being read when it's asked for is shared, whether or not the events are followed. The list is
     /// shared with the other loops: it isn't changed.
@@ -183,6 +206,7 @@ public sealed class ContainerSnapshot
             _following++;
             ForgetLocked();
         }
+        Tell(null);
     }
 
     /// <summary>An event stream ended: nothing kept is current from now on, nor kept until one follows again.</summary>
@@ -193,6 +217,7 @@ public sealed class ContainerSnapshot
             _following = Math.Max(0, _following - 1);
             ForgetLocked();
         }
+        Tell(null);
     }
 
     /// <summary>
@@ -214,6 +239,7 @@ public sealed class ContainerSnapshot
             _changes++;
             _inspects.Remove(id);
         }
+        Tell(id);
     }
 
     /// <summary>

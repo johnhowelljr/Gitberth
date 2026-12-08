@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -40,12 +41,22 @@ public sealed class ResourceAlerts(
     /// <summary>How long a minute of an alert's window lasts: a minute, but for the end-to-end rig's (TestTimings).</summary>
     internal TimeSpan MinuteLength { get; set; } = TimeSpan.FromMinutes(1);
 
-    /// <summary>How long a container's CPU limit is kept between reads (a change of it recreates the container anyway).</summary>
+    /// <summary>
+    /// How long a container's CPU limit is kept between reads while Docker's events aren't followed, and after a read that
+    /// failed. While they are, it's kept until the container's own change: a limit changes in place (docker update, as
+    /// Gitberth's settings do it), which Docker tells of, and a recreated container is a new one (<see cref="LimitKeptFollowed"/>).
+    /// </summary>
     private static readonly TimeSpan LimitKept = TimeSpan.FromMinutes(10);
+
+    /// <summary>The longest a CPU limit is kept while the events are followed: in case Docker dropped the one that changed it.</summary>
+    private static readonly TimeSpan LimitKeptFollowed = TimeSpan.FromHours(1);
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
-    private readonly Dictionary<string, (double? Cores, DateTime At)> _limits = new(StringComparer.Ordinal);
+    // CPU limits by container ID: read by the looking loop, dropped by Docker's events (ContainerSnapshot.Stale).
+    private readonly ConcurrentDictionary<string, (double? Cores, DateTime At, bool Failed)> _limits = new(StringComparer.Ordinal);
+    // Counts the drops: a limit read while one happened may be from before it, so it isn't kept.
+    private long _drops;
     private Dictionary<string, HashSet<ResourceKind>> _alerting = new(StringComparer.Ordinal);
 
     /// <summary>What's high now, by container.</summary>
@@ -56,6 +67,7 @@ public sealed class ResourceAlerts(
     {
         stats.Updated += Wake;
         rules.Changed += Wake;
+        docker.Containers.Stale += Drop;
         return base.StartAsync(cancellationToken);
     }
 
@@ -63,10 +75,19 @@ public sealed class ResourceAlerts(
     {
         stats.Updated -= Wake;
         rules.Changed -= Wake;
+        docker.Containers.Stale -= Drop;
         return base.StopAsync(cancellationToken);
     }
 
     private void Wake() => _wake.Writer.TryWrite(true);
+
+    // A container changed (by its ID), or any may have (null): its CPU limit is read again.
+    private void Drop(string? id)
+    {
+        Interlocked.Increment(ref _drops);
+        if (id is null) _limits.Clear();
+        else _limits.TryRemove(id, out _);
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -105,11 +126,14 @@ public sealed class ResourceAlerts(
             _alerting.Remove(name);
             changed = true;
         }
+        // The CPU limits of containers that are gone (a deploy makes a new one each time) go too.
+        var current = up.Values.Select(LimitKey).ToHashSet(StringComparer.Ordinal);
+        foreach (var key in _limits.Keys.Where(k => !current.Contains(k)).ToList()) _limits.TryRemove(key, out _);
         foreach (var c in up.Values)
         {
             var r = rules.For(c.Name);
             if (!r.On) continue;
-            var cores = await CoresAsync(c.Name, snapshot.Host, ct);
+            var cores = await CoresAsync(c, snapshot.Host, ct);
             foreach (var kind in new[] { ResourceKind.Cpu, ResourceKind.Memory })
             {
                 var (percent, minutes) = kind == ResourceKind.Cpu ? (r.CpuPercent, r.CpuMinutes) : (r.MemoryPercent, r.MemoryMinutes);
@@ -179,22 +203,35 @@ public sealed class ResourceAlerts(
         _ => AlertStep.None,
     };
 
-    // The container's CPU limit in cores, else the host's CPUs; read now and then.
-    private async Task<double> CoresAsync(string name, DockerHostInfo? host, CancellationToken ct)
+    // A container's CPU limit is kept by its ID: a recreated container is a new one.
+    private static string LimitKey(ContainerHealth c) => c.Id ?? c.Name;
+
+    /// <summary>
+    /// The container's CPU limit in cores, else the host's CPUs: kept until the container changes while Docker's events are
+    /// followed (an hour at most), otherwise for <see cref="LimitKept"/>.
+    /// </summary>
+    internal async Task<double> CoresAsync(ContainerHealth c, DockerHostInfo? host, CancellationToken ct)
     {
+        var key = LimitKey(c);
         var now = _time.GetUtcNow().UtcDateTime;
-        if (!_limits.TryGetValue(name, out var known) || now - known.At > LimitKept)
+        if (!_limits.TryGetValue(key, out var known)
+            || now - known.At > (known.Failed || !docker.Containers.Following ? LimitKept : LimitKeptFollowed))
         {
+            var drops = Interlocked.Read(ref _drops);
             double? cores = null;
+            var failed = false;
             try
             {
-                cores = CoresOf((await docker.InspectContainerAsync(name, ct))?["HostConfig"]);
+                cores = CoresOf((await docker.InspectContainerAsync(key, ct))?["HostConfig"]);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                logger.LogDebug(ex, "Couldn't read {Container}'s CPU limit", name);
+                failed = true;
+                logger.LogDebug(ex, "Couldn't read {Container}'s CPU limit", c.Name);
             }
-            _limits[name] = known = (cores, now);
+            known = (cores, now, failed);
+            // A change heard of while it was read: what was read may be from before it, so it's read again next time.
+            if (Interlocked.Read(ref _drops) == drops) _limits[key] = known;
         }
         return known.Cores ?? Math.Max(1, host?.Cpus ?? 1);
     }
