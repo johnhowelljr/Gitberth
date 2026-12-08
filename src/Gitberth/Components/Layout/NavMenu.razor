@@ -83,7 +83,8 @@
 
     private async Task LoadAsync()
     {
-        try { list = await Catalog.ListAsync(lanHost); }
+        // No update badges: the menu shows none, so no image is looked up for them every 15 seconds in every open tab.
+        try { list = await Catalog.ListAsync(lanHost, badges: false); }
         catch (Exception) { /* the last list stays; the pages say what's wrong with Docker */ }
         Kinds = await AppKinds.LoadAsync(Db);
         loaded = true;

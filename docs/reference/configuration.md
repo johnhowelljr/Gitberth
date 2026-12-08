@@ -111,6 +111,7 @@ Gitberth upgrades its database when a new version starts. See [Back up and resto
 | Container | `gb-<app>_next`, `gb-<app>_prev` | A deploy's temporary containers: the new version starting next to the old one, and the old one moved aside. Gitberth removes them when the deploy is done. |
 | Container | `<name>_new_<id>`, `<name>_old_<id>` | The new and old container while Gitberth recreates a container for a change or an update. |
 | Container | Labelled `gitberth.helper` | Short-lived helpers that read the host's network and test LAN addresses. They run Gitberth's own image, read-only, with no capabilities and 32 MiB of memory. Railpack plans a build in one too, `gitberth-helper-railpack-<id>`. |
+| Container | `gitberth-helper-stats-<id>` | The stats helper, which reads every container's counters from the host's cgroup files for [Health](../guides/health-and-monitoring.md#where-the-readings-come-from). It stays up, and Gitberth starts a new one every hour. |
 | Container | `gitberth-buildkit` | The BuildKit container [Railpack builds](railpack.md#which-builder-runs-it) run in: privileged, on `gitberth`, started when a build needs it and stopped when idle. |
 | Image | `gitberth/<app>:<commit>` | A Git app's image, tagged with the first 7 characters of its commit. The last 3 good ones are kept for rollbacks. |
 | Volume | `gb-<app>-<name>` | A Git app's named volume: a volume called `data` on `website` is `gb-website-data`. |

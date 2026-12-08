@@ -133,7 +133,7 @@ public sealed class AppsLeftoversTests
     public async Task Two_containers_adopted_at_once_never_share_a_slug()
     {
         using var rig = new AppsRig();
-        var catalog = new AppCatalog(new Intercepted(rig), rig.Network, rig.Book, rig.Apps, rig.Stats, rig.Titles, rig.Health, rig.Restarts, rig.Journal, rig.Cli,
+        var catalog = new AppCatalog(new Intercepted(rig), rig.Network, rig.Book, rig.Apps, rig.Stats, rig.Titles, rig.Health, rig.Restarts, rig.Journal,
             rig.Domains, rig.Protector, rig.Options, rig.Activity, new Lazy<Images.UpdateService>(() => throw new InvalidOperationException("No update checks here.")),
             NullLogger<AppCatalog>.Instance) { ReadSettings = AppsRig.ReadSettings };
 

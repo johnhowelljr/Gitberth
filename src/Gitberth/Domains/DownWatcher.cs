@@ -191,8 +191,8 @@ public sealed class DownWatcher(DownStates states, DomainService domains, Docker
             IReadOnlyList<RunningContainer> listed;
             try
             {
-                // The shared list, read no longer than a sweep ago and since the last change (an event wakes the look at once).
-                listed = await _containers.ListAsync(Sweep, ct);
+                // The shared list, kept since the last change (an event wakes the look at once).
+                listed = await _containers.ListAsync(ContainerSnapshot.Followed, ct);
             }
             catch (Exception ex) when (ex is DockerApiException or TimeoutException or HttpRequestException or IOException or System.Text.Json.JsonException)
             {

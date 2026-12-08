@@ -1360,7 +1360,7 @@ public sealed class UpgradeRehearsalTests(RehearsalSnapshot snapshot, ITestOutpu
             await titles.LoadAsync();
             _activity = new Gitberth.Apps.ActivityLog(Db, store);
             return new Gitberth.Apps.AppCatalog(Db, Net, Book, Apps, new ContainerStatsCollector(Api, Health, store, events, Logger<ContainerStatsCollector>()), titles, Health,
-                Restarts, new DbChangeJournal(Db), Cli, Domains, Protector, Options, _activity,
+                Restarts, new DbChangeJournal(Db), Domains, Protector, Options, _activity,
                 new Lazy<Gitberth.Images.UpdateService>(() => throw new InvalidOperationException("No update checks in the rehearsal.")), Logger<Gitberth.Apps.AppCatalog>());
         }
 

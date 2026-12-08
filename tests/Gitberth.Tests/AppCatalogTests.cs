@@ -63,6 +63,41 @@ public sealed class AppCatalogTests : IDisposable
     }
 
     [Fact]
+    public async Task While_dockers_events_are_followed_the_pages_read_its_list_once_until_a_container_changes()
+    {
+        _rig.Api.Containers.Time = new HeldClock();
+        _rig.Api.Containers.StartedFollowing();
+        int Lists() => _rig.Engine.Requests.Count(r => r.StartsWith("GET ", StringComparison.Ordinal) && r.EndsWith("/containers/json", StringComparison.Ordinal));
+        var orb = (string)_rig.Engine.Inspect("gb-orb")["Id"]!;
+
+        // The apps page and the dashboard refreshing, an app's page, every open tab's menu.
+        await ListAsync();
+        await ListAsync();
+        await _rig.Catalog.GetAsync("gb-orb", "10.1.1.80");
+        Assert.Equal(1, Lists());
+
+        // Gitberth connects orb to a network itself, which no container's event tells of: the next look reads the list again.
+        _rig.Engine.Joins = true;
+        await _rig.Api.SendAsync(HttpMethod.Post, "networks/shared/connect", new System.Text.Json.Nodes.JsonObject { ["Container"] = "gb-orb" });
+        await ListAsync();
+        Assert.Equal(2, Lists());
+
+        // A docker CLI command that changes a container: the same, whether Docker took it or not.
+        var cli = new DockerCli(_rig.Options, containers: _rig.Api.Containers) { Runner = _rig.Engine.RunAsync };
+        await cli.RunAsync(["restart", "-t", "20", "gb-orb"]);
+        await ListAsync();
+        Assert.Equal(3, Lists());
+
+        // A change Docker tells of, too; a health check's run isn't one.
+        _rig.Api.Containers.Changed(orb, "exec_start");
+        await ListAsync();
+        Assert.Equal(3, Lists());
+        _rig.Api.Containers.Changed(orb, "die");
+        await ListAsync();
+        Assert.Equal(4, Lists());
+    }
+
+    [Fact]
     public async Task Helpers_are_left_out_and_temporaries_are_folded_into_their_app()
     {
         _rig.Engine.AddLike("sample-index", "gitberth-helper-ports-1a2b3c4d5e6f", new Dictionary<string, string> { [HostScanHelper.Label] = "ports" });
@@ -135,6 +170,8 @@ public sealed class AppCatalogTests : IDisposable
         Assert.Equal(("postgres", "postgres:18"), (postgres.Details!.Name, postgres.Details.Image));
         Assert.NotNull(postgres.Summary.StartedAt);
         Assert.Equal("postgres", postgres.Addresses!.Container);
+        // The details come from the one inspect, the Engine API's: an app's page, read every few seconds, runs no docker CLI for them.
+        Assert.DoesNotContain(_rig.Engine.Commands, c => c.StartsWith("container inspect", StringComparison.Ordinal) && !c.Contains("--format", StringComparison.Ordinal));
 
         Assert.Null(await _rig.Catalog.GetAsync("nope", "10.1.1.80"));
         Assert.Equal("gb-kanban", await _rig.Catalog.KeyForIdAsync(_rig.KanbanId));
@@ -251,6 +288,32 @@ public sealed class AppCatalogTests : IDisposable
 
         // Nothing in the list (and so nothing on the dashboard's Updates tile), whatever the check of its reference found.
         Assert.Null(Of(await ListAsync(), "postgres").Update);
+    }
+
+    [Fact]
+    public async Task The_menus_list_has_no_update_badges_and_looks_up_no_image_for_them()
+    {
+        // Docker Hub has a newer postgres:18 than the image postgres runs: the Apps list badges it.
+        using var kitDb = new ImageKit.Db();
+        var engine = new ImageKit.Engine();
+        engine.Add(ImageKit.Image(ContainerPorts.Str(_rig.Engine.Inspect("postgres"), "Image"), ["postgres:18"], ["postgres@" + ImageKit.Digest('1')]));
+        var looks = 0;
+        engine.OnInspect = _ => Interlocked.Increment(ref looks);
+        _rig.Updates = new UpdateService(new ImageKit.UpdateSteps(kitDb),
+            new ImageService(engine, new RegistryService(_rig.Db, _rig.Protector, engine), _rig.Options, new ImageKit.NoHttp(), NullLogger<ImageService>.Instance, _rig.Db),
+            _rig.Db, NullLogger<UpdateService>.Instance);
+        await _rig.AddAsync(new ImageCheck { Reference = "docker.io/library/postgres:18", RemoteDigest = ImageKit.Digest('2'), CheckedAt = DateTime.UtcNow });
+
+        // The menu's (every open page has it) and the Network page's: the same apps, without the badges they don't show, and
+        // no image looked up for them.
+        var menu = await _rig.Catalog.ListAsync("10.1.1.80", badges: false);
+        Assert.Equal(0, looks);
+        Assert.All(menu.Apps, a => Assert.Null(a.Update));
+
+        var list = await ListAsync();
+        Assert.True(Of(list, "postgres").Update?.Available);
+        Assert.True(looks > 0);
+        Assert.Equal(list.Apps.Select(a => (a.Key, a.Title, a.State, a.Pinned)), menu.Apps.Select(a => (a.Key, a.Title, a.State, a.Pinned)));
     }
 
     [Fact]

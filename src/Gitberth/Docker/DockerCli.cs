@@ -61,7 +61,12 @@ public sealed record DockerInfo(string? ServerVersion, string? ClientVersion, st
 /// </summary>
 /// <param name="expected">Where every change a command makes is registered first, so the audit log knows the events as Gitberth's own.</param>
 /// <param name="calls">Where each command it runs is counted (Settings › System's Docker calls).</param>
-public sealed partial class DockerCli(GitberthOptions options, Audit.ExpectedChanges? expected = null, DockerCalls? calls = null)
+/// <param name="containers">
+/// Every container as last listed, shared by the loops and the pages (DockerApi's): stale once a command that changes
+/// containers has run. None in tests.
+/// </param>
+public sealed partial class DockerCli(GitberthOptions options, Audit.ExpectedChanges? expected = null, DockerCalls? calls = null,
+    ContainerSnapshot? containers = null)
 {
     private IReadOnlyList<string>? _logOptions;
 
@@ -89,6 +94,8 @@ public sealed partial class DockerCli(GitberthOptions options, Audit.ExpectedCha
         calls?.Count(DockerCalls.Command(list));
         // A command's changes are Gitberth's own from just before it runs until a little after it ended.
         using var lease = expected?.ForCli(list);
+        // And once it ended, succeeded or not, what's kept of the containers is stale if it changes anything (reads don't).
+        using var made = containers is not null && Audit.ExpectedChanges.CliExpectations(list).Count > 0 ? new Made(containers) : null;
         if (Runner is not null) return await Runner([.. list], processOptions, ct);
         try
         {
@@ -129,12 +136,65 @@ public sealed partial class DockerCli(GitberthOptions options, Audit.ExpectedCha
     public IDisposable Expect(string type, IReadOnlyCollection<string> actions, params string[] subjects) =>
         expected?.Expect(type, actions, subjects) ?? NoLease.Instance;
 
+    private sealed class Made(ContainerSnapshot containers) : IDisposable
+    {
+        public void Dispose() => containers.Touched();
+    }
+
     private sealed class NoLease : IDisposable
     {
         public static readonly NoLease Instance = new();
 
         public void Dispose()
         {
+        }
+    }
+
+    private readonly Lock _infoGate = new();
+    private (DockerInfo Info, DateTime At)? _info;
+    private Task<DockerInfo>? _infoRead;
+
+    /// <summary>
+    /// The engine's and CLI's versions as asked no more than <paramref name="maxAge"/> ago, shared by every page that shows
+    /// them (each open tab's Docker badge): one `docker version` for all of them, and one for those that ask while it runs.
+    /// </summary>
+    public async Task<DockerInfo> GetInfoAsync(TimeSpan maxAge, CancellationToken ct = default)
+    {
+        Task<DockerInfo> read;
+        TaskCompletionSource<DockerInfo>? mine = null;
+        lock (_infoGate)
+        {
+            if (_info is { } known && DateTime.UtcNow - known.At <= maxAge) return known.Info;
+            if (_infoRead is { } running) read = running;
+            else
+            {
+                mine = new TaskCompletionSource<DockerInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+                read = _infoRead = mine.Task;
+            }
+        }
+        if (mine is not null) _ = FillInfoAsync(mine);
+        return await read.WaitAsync(ct);
+    }
+
+    // One ask for everyone waiting on it: not cut short by any one of them.
+    private async Task FillInfoAsync(TaskCompletionSource<DockerInfo> done)
+    {
+        try
+        {
+            var info = await GetInfoAsync(CancellationToken.None);
+            lock (_infoGate)
+            {
+                _info = (info, DateTime.UtcNow);
+                _infoRead = null;
+            }
+            done.SetResult(info);
+        }
+        catch (Exception ex)
+        {
+            lock (_infoGate) _infoRead = null;
+            done.SetException(ex);
+            // Its askers may all have given up: the failure is theirs to see, not the finalizer's.
+            _ = done.Task.Exception;
         }
     }
 
@@ -247,7 +307,9 @@ public sealed partial class DockerCli(GitberthOptions options, Audit.ExpectedCha
 
     public async Task<(List<ContainerSummary> Containers, string? Error)> ListContainersAsync(bool managedOnly, CancellationToken ct = default)
     {
-        var args = new List<string> { "ps", "-a", "--no-trunc", "--format", "{{json .}}" };
+        // --size=false: {{json .}} names every field, Size too, and the CLI then has Docker work out every container's size,
+        // which nothing here reads (about a sixth of the list's cost to Docker).
+        var args = new List<string> { "ps", "-a", "--no-trunc", "--size=false", "--format", "{{json .}}" };
         if (managedOnly) args.InsertRange(2, ["--filter", "label=gitberth.managed=true"]);
         var r = await RunAsync(args, null, ct);
         var list = new List<ContainerSummary>();

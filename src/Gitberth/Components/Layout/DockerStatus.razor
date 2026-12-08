@@ -25,9 +25,12 @@
         }), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
     }
 
+    // Asked once for every open page's badge: the answer of the last 30 seconds, whichever page asked for it.
+    private static readonly TimeSpan Shared = TimeSpan.FromSeconds(30);
+
     private async Task RefreshAsync()
     {
-        var info = await Docker.GetInfoAsync();
+        var info = await Docker.GetInfoAsync(Shared);
         ok = info.ServerVersion is not null;
         label = ok ? $"Docker {info.ServerVersion}" : "Docker offline";
         detail = ok ? $"Engine {info.ServerVersion}, CLI {info.ClientVersion}" : info.Error ?? "The Docker engine isn't reachable.";

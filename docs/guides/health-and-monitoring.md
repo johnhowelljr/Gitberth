@@ -57,6 +57,14 @@ The app page's **More** menu has **On the Health page**, which opens the page at
 
 After Gitberth itself was down, it picks up whatever events Docker still remembers.
 
+### Where the readings come from
+
+Gitberth reads the counters from the host's cgroup files, which `docker stats` reads too, through a helper container of its own: `gitberth-helper-stats-<id>`. So the readings cost Docker no calls, however many containers run, and the numbers are the ones `docker stats` would show: the container's CPU time, its memory less the cache the kernel can take back, and the traffic of the networks Docker gave it (a tunnel a container makes itself, such as WireGuard's, isn't counted).
+
+- The helper sees the host's processes and cgroups, read-only, and nothing else: no network, no capabilities, no log. It runs as nobody, with 32 MiB of memory. Like Gitberth's other helpers, it isn't an app: the **Apps** and **Health** pages leave it out.
+- It ends by itself after an hour, and Gitberth starts the next. When Gitberth stops it goes too; one a Gitberth that was killed left behind goes when Gitberth starts again.
+- Where it can't read them (a host with cgroup v1, Gitberth running outside its container, an engine that won't run the helper), Gitberth asks Docker's stats API for each container every 5 seconds instead, and it does the same for any container the helper has no reading of. Gitberth's log says which way it reads when it starts, and again only when that changes: **Health reads every container's CPU, memory and network from the host's cgroup files**, or **Health reads containers' stats through Docker's stats API** with the reason.
+
 ### Rename a container
 
 Containers named by Compose or by hand can be hard to tell apart. **Rename** on the Health page gives one another name:

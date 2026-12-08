@@ -53,7 +53,10 @@ public interface IHookUpdates
 /// </summary>
 public sealed partial class UpdateService : IHookUpdates
 {
-    /// <summary>How long a tag's image is kept between looks: the Apps list asks for every container at once.</summary>
+    /// <summary>
+    /// How long a tag's image is kept between looks while Docker's events aren't followed: the Apps list asks for every
+    /// container at once. While they are, it's kept until something changes (<see cref="ByTagAsync"/>).
+    /// </summary>
     private static readonly TimeSpan TagKept = TimeSpan.FromSeconds(15);
 
     private readonly IUpdateSteps _steps;
@@ -62,7 +65,8 @@ public sealed partial class UpdateService : IHookUpdates
     private readonly ILogger<UpdateService> _logger;
     // An image never changes under its ID; a tag can move at any time.
     private readonly ConcurrentDictionary<string, JsonObject?> _byId = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, (DateTime At, JsonObject? Image)> _byTag = new(StringComparer.Ordinal);
+    // A tag's image as last looked up, with where the changes stood then (ContainerSnapshot.Mark).
+    private readonly ConcurrentDictionary<string, (DateTime At, JsonObject? Image, long? Mark)> _byTag = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<PortChangePlan, Prepared> _prepared = new();
     private readonly ConcurrentDictionary<string, Task> _followUps = new(StringComparer.Ordinal);
     // The apps a deploy hook is updating, from its call to the update's end: the engine doesn't know of one while it pulls.
@@ -89,11 +93,18 @@ public sealed partial class UpdateService : IHookUpdates
 
     public UpdateService(AppCatalog catalog, AppSettingsService settings, ImageService images, PortChanger changer, IContainerEngine engine,
         IDbContextFactory<GitberthDb> dbFactory, ActivityLog activity, ILogger<UpdateService> logger, Audit.AuditLog? audit = null,
-        Credentials.CredentialSignals? signals = null, Notifications.Notifier? notifier = null)
+        Credentials.CredentialSignals? signals = null, Notifications.Notifier? notifier = null, Docker.ContainerSnapshot? containers = null)
         : this(new LiveSteps(catalog, settings, changer, engine, activity), images, dbFactory, logger, audit, signals)
     {
         Notifier = notifier;
+        Containers = containers;
     }
+
+    /// <summary>
+    /// The list of containers Gitberth keeps, whose mark says whether anything changed since a tag was looked up (while
+    /// Docker's events are followed); none in tests that don't ask, where a tag is kept for <see cref="TagKept"/>.
+    /// </summary>
+    internal Docker.ContainerSnapshot? Containers { get; init; }
 
     /// <summary>Where a newer image of an app set to Tell me is told (UpdateAvailable, builder A); none in tests that don't ask.</summary>
     internal Notifications.Notifier? Notifier { get; init; }
@@ -821,11 +832,17 @@ public sealed partial class UpdateService : IHookUpdates
         return image;
     }
 
+    // While Docker's events are followed, a tag's image is kept until something changes (a container, or anything Gitberth
+    // changes itself: a pull, a build, a tag) and a minute at most, as the list of containers is, so the pages that show the
+    // badges every few seconds don't ask Docker each time; a pull on the host outside Gitberth shows within the minute.
+    // Otherwise it's kept for TagKept. The mark is read before the look: a change while it's under way isn't missed.
     private async Task<JsonObject?> ByTagAsync(string tag, CancellationToken ct)
     {
-        if (_byTag.TryGetValue(tag, out var kept) && Now - kept.At < TagKept) return kept.Image;
+        var mark = Containers?.Mark;
+        var keptFor = mark is null ? TagKept : Docker.ContainerSnapshot.Followed;
+        if (_byTag.TryGetValue(tag, out var kept) && kept.Mark == mark && Now - kept.At < keptFor) return kept.Image;
         var image = await _images.InspectAsync(tag, ct);
-        _byTag[tag] = (Now, image);
+        _byTag[tag] = (Now, image, mark);
         return image;
     }
 

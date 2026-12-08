@@ -33,6 +33,9 @@ public sealed class SelfContainer(DockerCli docker, GitberthOptions options, ILo
         return rel == "." ? root : root.TrimEnd('/') + "/" + rel;
     }
 
+    /// <summary>Whether Gitberth runs in a container: then <see cref="OwnImageAsync"/> null means it couldn't be read.</summary>
+    public bool InContainer => options.OwnContainer is not null;
+
     /// <summary>The ID of the image Gitberth's own container runs; null outside a container, or when it can't be read.</summary>
     public async Task<string?> OwnImageAsync(CancellationToken ct = default)
     {

@@ -376,7 +376,8 @@
     {
         try
         {
-            apps = (await Catalog.ListAsync(lanHost)).Apps.GroupBy(a => a.Container, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+            // Without update badges, which this page doesn't show: no image is looked up for them.
+            apps = (await Catalog.ListAsync(lanHost, badges: false)).Apps.GroupBy(a => a.Container, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
         }
         catch (Exception)
         {

@@ -61,6 +61,10 @@ public sealed record BridgeCheck(bool Ok, string? Why)
 /// <param name="uploads">An uploaded app's kept uploads, which its deploys unpack; without it (in tests) one is made over <paramref name="options"/>.</param>
 /// <param name="commands">Runs an app's release command before a new version takes over; without it (in tests) one is made over <paramref name="docker"/>.</param>
 /// <param name="sharedVariables">[B6] Settings › Shared variables, which each deploy sets beside the app's own; without it (in older tests) none.</param>
+/// <param name="containers">
+/// Every container as last listed, shared with the loops, where <see cref="TidyBridgesAsync"/> looks for a deploy's leftovers
+/// every watcher pass at no cost while nothing changes; without it (in tests) the docker CLI lists them each time.
+/// </param>
 public sealed partial class DeployPipeline(
     IDbContextFactory<GitberthDb> dbFactory,
     GitClient git,
@@ -90,7 +94,8 @@ public sealed partial class DeployPipeline(
     Sources.UploadStore? uploads = null,
     ReleaseCommands? commands = null,
     Workbench.ConfigFiles? configFiles = null,
-    SharedVariables.SharedStore? sharedVariables = null)
+    SharedVariables.SharedStore? sharedVariables = null,
+    ContainerSnapshot? containers = null)
 {
     // How long a report may hold a deploy up: GitHub being slow never delays the next deploy for long.
     private static readonly TimeSpan ReportTimeout = TimeSpan.FromSeconds(10);
@@ -1930,10 +1935,9 @@ public sealed partial class DeployPipeline(
     /// </summary>
     public async Task TidyBridgesAsync(CancellationToken ct = default)
     {
-        var (containers, error) = await docker.ListContainersAsync(managedOnly: true, ct);
-        if (error is not null) return;
-        var owners = containers.Where(c => c.Labels.GetValueOrDefault(ContainerSpecFactory.BridgeLabel) == "true")
-            .Select(c => c.Labels.GetValueOrDefault("gitberth.app")).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        if (await BridgeLabelsAsync(ct) is not { } labels) return;
+        var owners = labels.Where(l => l.GetValueOrDefault("gitberth.managed") == "true" && l.GetValueOrDefault(ContainerSpecFactory.BridgeLabel) == "true")
+            .Select(l => l.GetValueOrDefault("gitberth.app")).OfType<string>().ToHashSet(StringComparer.Ordinal);
         if (owners.Count == 0) return;
         List<AppDefinition> all;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
@@ -1942,6 +1946,25 @@ public sealed partial class DeployPipeline(
         {
             using var held = await locks.TryAcquireAsync(app.Id);
             if (held is not null) await TidyBridgeAsync(app, log: null);
+        }
+    }
+
+    // Every container's labels: from the list the loops share (kept while Docker's events are followed), else the docker
+    // CLI's. None when Docker can't be read.
+    private async Task<IReadOnlyList<IReadOnlyDictionary<string, string>>?> BridgeLabelsAsync(CancellationToken ct)
+    {
+        if (containers is null)
+        {
+            var (listed, error) = await docker.ListContainersAsync(managedOnly: true, ct);
+            return error is null ? listed.Select(c => c.Labels).ToList() : null;
+        }
+        try
+        {
+            return (await containers.ListAsync(ContainerSnapshot.Followed, ct)).Select(c => c.Labels).ToList();
+        }
+        catch (Exception ex) when (ex is DockerApiException or HttpRequestException or TimeoutException or System.Text.Json.JsonException or IOException)
+        {
+            return null;
         }
     }
 
