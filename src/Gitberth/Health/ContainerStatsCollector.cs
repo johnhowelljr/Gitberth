@@ -33,6 +33,9 @@ public sealed record ContainerHealth(
 {
     /// <summary>Running, paused or restarting: anything but stopped.</summary>
     public bool IsUp => ContainerStatsCollector.IsUp(State);
+
+    /// <summary>The container's ID as Docker lists it (a recreated container has a new one); null where it isn't known.</summary>
+    public string? Id { get; init; }
 }
 
 public sealed record HealthSnapshot(DateTime? SampledAt, string? Error, DockerHostInfo? Host, IReadOnlyList<ContainerHealth> Containers)
@@ -257,7 +260,7 @@ public sealed class ContainerStatsCollector(
                 // No new readings: switched off, or stopped. Its history stays until it ages out.
                 track?.Trim(now - Kept);
                 containers.Add(new ContainerHealth(c.Name, ImageOf(c), c.State, c.Status, slug, c.NetworkMode, !skipped.Contains(c.Name),
-                    null, null, Recent(track, now), History(track, now), marks, down));
+                    null, null, Recent(track, now), History(track, now), marks, down) { Id = c.Id });
                 continue;
             }
 
@@ -281,7 +284,7 @@ public sealed class ContainerStatsCollector(
             var current = track.Last is { } l && l.ContainerId == c.Id && now - l.At <= MaxGap ? l.Reading : null;
             containers.Add(new ContainerHealth(
                 c.Name, ImageOf(c), c.State, c.Status, slug, c.NetworkMode, true,
-                current?.MemoryBytes, current?.MemoryLimit, Recent(track, now), History(track, now), marks, down));
+                current?.MemoryBytes, current?.MemoryLimit, Recent(track, now), History(track, now), marks, down) { Id = c.Id });
         }
 
         // A container that's gone (or stopped and quiet for hours) is forgotten once its readings have aged out.
