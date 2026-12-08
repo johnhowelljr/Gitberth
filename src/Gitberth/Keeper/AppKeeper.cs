@@ -267,8 +267,8 @@ public sealed class AppKeeper(
         Own own;
         try
         {
-            // The shared list, read no longer than a pass ago and since the last change.
-            boxes = Boxes(await _containers.ListAsync(PassEvery, ct));
+            // The shared list, kept since the last change.
+            boxes = Boxes(await _containers.ListAsync(ContainerSnapshot.Followed, ct));
             own = await OwnAsync(boxes, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -949,9 +949,9 @@ public sealed class AppKeeper(
     private static List<Box> Boxes(IReadOnlyList<RunningContainer> listed) =>
         listed.Select(c => new Box(c.Id, c.Name, c.State, c.Labels)).Where(b => b.Id.Length > 0 && b.Name.Length > 0).ToList();
 
-    // A running container's inspect, as kept since its last event and no older than a pass; read with the engine (its
-    // failures are the engine's) when not. A stopped one's is always read afresh: what's done about it comes from it.
-    private Task<JsonObject?> InspectAsync(string id, CancellationToken ct) => _containers.InspectAsync(id, PassEvery, engine.InspectContainerAsync, ct);
+    // A running container's inspect, as kept since its last event; read with the engine (its failures are the engine's)
+    // when not. A stopped one's is always read afresh: what's done about it comes from it.
+    private Task<JsonObject?> InspectAsync(string id, CancellationToken ct) => _containers.InspectAsync(id, ContainerSnapshot.Followed, engine.InspectContainerAsync, ct);
 
     private sealed record Own(string? Name, DateTime? StartedAt, DateTime? StoppedAt);
 

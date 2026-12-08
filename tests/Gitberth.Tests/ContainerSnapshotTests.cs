@@ -395,7 +395,7 @@ public sealed class ContainerSnapshotTests
     // ---- The loops ----
 
     [Fact]
-    public async Task Health_stats_sample_a_new_container_at_the_first_sample_after_docker_tells_of_it_and_without_that_within_a_sample()
+    public async Task Health_stats_sample_a_new_container_at_the_first_sample_after_docker_tells_of_it_and_without_that_within_a_minute()
     {
         using var rig = new AppsRig();
         rig.Engine.Info = """{"Name":"ct101","NCPU":6,"MemTotal":17179869184,"ServerVersion":"29.0.0"}""";
@@ -404,12 +404,19 @@ public sealed class ContainerSnapshotTests
         rig.Api.Containers.StartedFollowing();
         await rig.Stats.SampleAsync(CancellationToken.None);
         bool Sampled(string name) => rig.Stats.Current.Containers.Any(c => c.Name == name);
+        // Counted between samples, with no call to Docker under way.
+        int Lists() => rig.Engine.Requests.Count(r => r.StartsWith("GET ", StringComparison.Ordinal) && r.EndsWith("/containers/json", StringComparison.Ordinal));
+        var listed = Lists();
 
-        // Made without its event heard yet: the list read at the last sample stands while it's younger than a sample.
+        // Made without its event heard yet: the list read at the last sample stands while it's younger than a minute, and
+        // the samples in between (every 5 seconds) don't ask Docker for it again.
         rig.Engine.AddLike("postgres", "newcomer");
-        clock.Advance(TimeSpan.FromSeconds(4));
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await rig.Stats.SampleAsync(CancellationToken.None);
+        clock.Advance(TimeSpan.FromSeconds(54));
         await rig.Stats.SampleAsync(CancellationToken.None);
         Assert.False(Sampled("newcomer"));
+        Assert.Equal(listed, Lists());
         clock.Advance(TimeSpan.FromSeconds(2));
         await rig.Stats.SampleAsync(CancellationToken.None);
         Assert.True(Sampled("newcomer"));
@@ -422,7 +429,7 @@ public sealed class ContainerSnapshotTests
     }
 
     [Fact]
-    public async Task The_logs_follow_a_new_container_at_the_first_look_after_docker_tells_of_it_and_without_that_within_a_look()
+    public async Task The_logs_follow_a_new_container_at_the_first_look_after_docker_tells_of_it_and_without_that_within_a_minute()
     {
         using var rig = new AppsRig();
         var listed = new List<string> { Container("aaaaaaaaaaaa1", "web") };
@@ -449,13 +456,15 @@ public sealed class ContainerSnapshotTests
         await collector.LookAsync(CancellationToken.None);
         await Eventually.UntilAsync(() => Followed("aaaaaaaaaaaa1") && collector.Following == 0, "web followed");
 
+        // Made without its event heard: the list read at the last look stands for a minute (Docker drops events for a reader
+        // that falls behind), however often the logs look.
         listed.Add(Container("bbbbbbbbbbbb2", "newcomer"));
-        clock.Advance(TimeSpan.FromSeconds(4));
+        clock.Advance(ContainerSnapshot.Followed - TimeSpan.FromSeconds(1));
         await collector.LookAsync(CancellationToken.None);
         Assert.False(Followed("bbbbbbbbbbbb2"));
         clock.Advance(TimeSpan.FromSeconds(2));
         await collector.LookAsync(CancellationToken.None);
-        await Eventually.UntilAsync(() => Followed("bbbbbbbbbbbb2"), "the newcomer followed a look later");
+        await Eventually.UntilAsync(() => Followed("bbbbbbbbbbbb2"), "the newcomer followed a minute later");
 
         // Its event heard: the very next look.
         listed.Add(Container("cccccccccccc3", "second"));
@@ -470,7 +479,7 @@ public sealed class ContainerSnapshotTests
         "{\"Id\":\"" + id + "\",\"Names\":[\"/" + name + "\"],\"Image\":\"nginx\",\"State\":\"running\",\"Status\":\"Up\",\"Labels\":{}}";
 
     [Fact]
-    public async Task The_keep_running_check_sees_a_stop_at_the_first_pass_after_docker_tells_of_it_and_without_that_within_a_pass()
+    public async Task The_keep_running_check_sees_a_stop_at_the_first_pass_after_docker_tells_of_it_and_without_that_within_a_minute()
     {
         using var k = new KeeperRig();
         var clock = new HeldClock();
@@ -488,20 +497,20 @@ public sealed class ContainerSnapshotTests
         await keeper.PassAsync(at);
         Assert.Equal(KeepState.None, keeper.StatusOf(k.Rig.OrbId).State);
 
-        // orb crashes, its event not heard yet: the list read at the last pass stands while it's younger than a pass.
-        k.Rig.Engine.SetExited("gb-orb", 1, at.AddSeconds(29));
-        clock.Advance(TimeSpan.FromSeconds(29));
-        await keeper.PassAsync(at.AddSeconds(29));
+        // orb crashes, its event not heard yet: the list read at the first pass stands for a minute.
+        k.Rig.Engine.SetExited("gb-orb", 1, at.AddSeconds(59));
+        clock.Advance(TimeSpan.FromSeconds(59));
+        await keeper.PassAsync(at.AddSeconds(59));
         Assert.Equal(KeepState.None, keeper.StatusOf(k.Rig.OrbId).State);
         clock.Advance(TimeSpan.FromSeconds(2));
-        await keeper.PassAsync(at.AddSeconds(31));
+        await keeper.PassAsync(at.AddSeconds(61));
         Assert.Equal(KeepState.Soon, keeper.StatusOf(k.Rig.OrbId).State);
         Assert.Equal(2, reads);
 
         // kanban crashes and Docker says so: the very next pass.
-        k.Rig.Engine.SetExited("gb-kanban", 1, at.AddSeconds(32));
+        k.Rig.Engine.SetExited("gb-kanban", 1, at.AddSeconds(62));
         shared.Changed((string)k.Rig.Engine.Inspect("gb-kanban")["Id"]!, "die");
-        await keeper.PassAsync(at.AddSeconds(32));
+        await keeper.PassAsync(at.AddSeconds(62));
         Assert.Equal(KeepState.Soon, keeper.StatusOf(k.Rig.KanbanId).State);
         Assert.Equal(3, reads);
     }
@@ -522,20 +531,20 @@ public sealed class ContainerSnapshotTests
         // The logs start following orb 20 seconds on: its inspect, running, is kept.
         var orb = (string)k.Rig.Engine.Inspect("gb-orb")["Id"]!;
         clock.Advance(TimeSpan.FromSeconds(20));
-        var kept = await shared.InspectAsync(orb, LogCollector.LookEvery, k.Engine.InspectContainerAsync);
+        var kept = await shared.InspectAsync(orb, ContainerSnapshot.Followed, k.Engine.InspectContainerAsync);
         Assert.Equal("running", (string?)kept!["State"]!["Status"]);
 
         // orb crashes, and its die event never comes (Docker drops events for a reader that falls behind). At the first pass
-        // the list is older than allows, it's read again; orb's stop is read afresh, not from the inspect kept 11 seconds
+        // the list is older than allows, it's read again; orb's stop is read afresh, not from the inspect kept 41 seconds
         // before, which still says it runs: so it's brought back.
-        k.Rig.Engine.SetExited("gb-orb", 1, at.AddSeconds(25));
-        clock.Advance(TimeSpan.FromSeconds(11));
-        await keeper.PassAsync(at.AddSeconds(31));
+        k.Rig.Engine.SetExited("gb-orb", 1, at.AddSeconds(55));
+        clock.Advance(TimeSpan.FromSeconds(41));
+        await keeper.PassAsync(at.AddSeconds(61));
         Assert.Equal(KeepState.Soon, keeper.StatusOf(k.Rig.OrbId).State);
     }
 
     [Fact]
-    public async Task Unhealthy_restarts_see_a_container_turn_unhealthy_at_the_first_pass_after_docker_tells_of_it_and_without_that_within_a_pass()
+    public async Task Unhealthy_restarts_see_a_container_turn_unhealthy_at_the_first_pass_after_docker_tells_of_it_and_without_that_within_a_minute()
     {
         await using var page = new PageRig();
         var restarts = page.Services.GetRequiredService<UnhealthyRestarts>();
@@ -545,9 +554,9 @@ public sealed class ContainerSnapshotTests
         await restarts.PassAsync(CancellationToken.None);
         int Restarted(string name) => page.Rig.Engine.Commands.Count(c => c == $"restart -t 20 {name}");
 
-        // Unhealthy, its health change not heard yet: the list read at the last pass stands while it's younger than a pass.
+        // Unhealthy, its health change not heard yet: the list read at the first pass stands for a minute.
         Unhealthy(page, "gb-orb");
-        clock.Advance(TimeSpan.FromSeconds(29));
+        clock.Advance(ContainerSnapshot.Followed - TimeSpan.FromSeconds(1));
         await restarts.PassAsync(CancellationToken.None);
         Assert.Equal(0, Restarted("gb-orb"));
         clock.Advance(TimeSpan.FromSeconds(2));
@@ -569,7 +578,7 @@ public sealed class ContainerSnapshotTests
     }
 
     [Fact]
-    public async Task The_down_page_reads_the_shared_list_no_older_than_a_sweep_and_at_once_after_a_change()
+    public async Task The_down_page_reads_the_shared_list_no_older_than_a_minute_and_at_once_after_a_change()
     {
         using var rig = new AppsRig();
         await rig.Settings.SetAsync(SettingKeys.DomainsEnabled, "true");
@@ -581,7 +590,7 @@ public sealed class ContainerSnapshotTests
         var watcher = new DownWatcher(states, rig.Domains, rig.Cli, rig.Events, rig.Db, NullLogger<DownWatcher>.Instance, containers: shared);
 
         await watcher.EvaluateAsync(CancellationToken.None);
-        clock.Advance(DownWatcher.Sweep);
+        clock.Advance(ContainerSnapshot.Followed);
         await watcher.EvaluateAsync(CancellationToken.None);
         Assert.Equal(1, docker.Reads);
         clock.Advance(TimeSpan.FromSeconds(1));
@@ -630,7 +639,166 @@ public sealed class ContainerSnapshotTests
 
         await watcher.EvaluateAsync(CancellationToken.None);
 
-        Assert.Equal(["ps -a --no-trunc --format {{json .}}"], asked);
+        Assert.Equal(["ps -a --no-trunc --size=false --format {{json .}}"], asked);
         Assert.False(states.Ready);
+    }
+
+    // ---- The pages, and the changes Gitberth makes itself ----
+
+    [Fact]
+    public async Task The_pages_list_with_ports_and_networks_comes_from_the_loops_own_read()
+    {
+        var engine = new EngineAnswers((_, path, _) => Task.FromResult(path == "/containers/json"
+            ? EngineAnswers.Json("""
+                [{"Id":"aaaaaaaaaaaa1","Names":["/web"],"Image":"nginx","ImageID":"sha256:1","State":"running","Status":"Up 2 minutes","Command":"nginx -g daemon off;",
+                  "Labels":{"gitberth.managed":"true"},"Ports":[{"IP":"0.0.0.0","PrivatePort":80,"PublicPort":8080,"Type":"tcp"}],
+                  "HostConfig":{"NetworkMode":"shared"},"NetworkSettings":{"Networks":{"shared":{"IPAddress":"172.20.0.5","Aliases":["web"]}}}}]
+                """)
+            : EngineAnswers.Error(HttpStatusCode.NotFound, "No such container")));
+        var api = engine.Api();
+        api.Containers.Time = new HeldClock();
+        api.Containers.StartedFollowing();
+
+        var loops = await api.Containers.ListAsync(ContainerSnapshot.Followed);
+        var pages = await api.Containers.ListWithNetworksAsync(ContainerSnapshot.Followed);
+        var again = await api.Containers.ListWithNetworksAsync(ContainerSnapshot.Followed);
+
+        Assert.Equal("web", Assert.Single(loops).Name);
+        var web = Assert.Single(pages);
+        Assert.Equal(("web", "running", "shared"), (web.Name, web.State, web.NetworkMode));
+        Assert.Equal(new NetworkPort("0.0.0.0", 80, 8080, "tcp"), Assert.Single(web.Ports));
+        Assert.Equal(("shared", "172.20.0.5"), (Assert.Single(web.Networks).Network, web.Networks[0].IpAddress));
+        // One call to Docker for both, and the pages' list made once from it.
+        Assert.Single(engine.Calls, c => c == "GET /containers/json");
+        Assert.Same(pages, again);
+    }
+
+    [Fact]
+    public async Task A_list_that_isnt_dockers_own_answer_has_no_networks_to_give()
+    {
+        var (snapshot, _, _) = Followed();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => snapshot.ListWithNetworksAsync(Minute));
+
+        Assert.Contains("no networks", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_change_gitberth_made_itself_makes_the_list_and_every_inspect_stale()
+    {
+        var (snapshot, docker, _) = Followed();
+        var inspects = 0;
+        Task<JsonObject?> Inspect(string id, CancellationToken ct)
+        {
+            inspects++;
+            return Task.FromResult<JsonObject?>(new JsonObject { ["Id"] = id });
+        }
+        await snapshot.ListAsync(Minute);
+        await snapshot.InspectAsync("a1", Minute, Inspect);
+        await snapshot.ListAsync(Minute);
+        await snapshot.InspectAsync("a1", Minute, Inspect);
+        Assert.Equal((1, 1), (docker.Reads, inspects));
+
+        snapshot.Touched();
+        await snapshot.ListAsync(Minute);
+        await snapshot.InspectAsync("a1", Minute, Inspect);
+
+        Assert.Equal((2, 2), (docker.Reads, inspects));
+    }
+
+    [Fact]
+    public async Task The_apis_own_changes_make_the_list_stale_once_made_and_its_reads_and_execs_dont()
+    {
+        var engine = new EngineAnswers((request, path, _) => Task.FromResult(
+            path == "/containers/json" ? EngineAnswers.Json("[" + Container("aaaaaaaaaaaa1", "web") + "]")
+            : path.EndsWith("/kill", StringComparison.Ordinal) ? EngineAnswers.Error(HttpStatusCode.Conflict, "Container aaaaaaaaaaaa1 is not running")
+            : request.Method == HttpMethod.Get ? EngineAnswers.Json("""{"Id":"aaaaaaaaaaaa1"}""")
+            : EngineAnswers.Json("""{"Id":"e1"}""")));
+        var api = engine.Api();
+        api.Containers.Time = new HeldClock();
+        api.Containers.StartedFollowing();
+        int Lists()
+        {
+            lock (engine.Calls) return engine.Calls.Count(c => c == "GET /containers/json");
+        }
+        await api.Containers.ListAsync(Minute);
+
+        // A read, and a command run in a container (an exec, as the Files tab's), change no container.
+        await api.SendAsync(HttpMethod.Get, "containers/aaaaaaaaaaaa1/json");
+        await api.SendAsync(HttpMethod.Post, "containers/aaaaaaaaaaaa1/exec", new JsonObject { ["Cmd"] = new JsonArray("true") });
+        await api.SendAsync(HttpMethod.Post, "exec/e1/start", new JsonObject { ["Detach"] = true });
+        await api.Containers.ListAsync(Minute);
+        Assert.Equal(1, Lists());
+
+        // A stop does, as soon as it's made: its event may not be heard yet.
+        await api.SendAsync(HttpMethod.Post, "containers/aaaaaaaaaaaa1/stop");
+        await api.Containers.ListAsync(Minute);
+        Assert.Equal(2, Lists());
+
+        // One Docker refused, too: what it did first isn't known.
+        await Assert.ThrowsAsync<DockerApiException>(() => api.SendAsync(HttpMethod.Post, "containers/aaaaaaaaaaaa1/kill"));
+        await api.Containers.ListAsync(Minute);
+        Assert.Equal(3, Lists());
+    }
+
+    [Fact]
+    public async Task The_clis_own_changes_make_the_list_stale_once_made_and_its_reads_dont()
+    {
+        var (snapshot, docker, _) = Followed();
+        var cli = new DockerCli(new GitberthOptions { DataDir = Path.GetTempPath() }, containers: snapshot)
+        {
+            Runner = (args, _, _) => Task.FromResult(args[0] == "kill" ? new ProcessResult(1, "", "Error: container web is not running") : new ProcessResult(0, "", "")),
+        };
+        await snapshot.ListAsync(Minute);
+
+        string[][] reads =
+        [
+            ["ps", "-a", "--no-trunc", "--size=false", "--format", "{{json .}}"], ["container", "inspect", "web"], ["exec", "web", "true"],
+            ["logs", "--tail", "5", "web"], ["version", "--format", "{{json .}}"], ["compose", "-p", "shop", "ps"], ["image", "inspect", "nginx"],
+        ];
+        foreach (var read in reads) await cli.RunAsync(read);
+        await snapshot.ListAsync(Minute);
+        Assert.Equal(1, docker.Reads);
+
+        await cli.RunAsync(["stop", "web"]);
+        await snapshot.ListAsync(Minute);
+        Assert.Equal(2, docker.Reads);
+
+        // A Compose project brought up, a network connected, a change that failed: each the same.
+        await cli.RunAsync(["compose", "-p", "shop", "up", "-d"]);
+        await snapshot.ListAsync(Minute);
+        await cli.RunAsync(["network", "connect", "shared", "web"]);
+        await snapshot.ListAsync(Minute);
+        Assert.False((await cli.RunAsync(["kill", "web"])).Ok);
+        await snapshot.ListAsync(Minute);
+        Assert.Equal(5, docker.Reads);
+    }
+
+    [Fact]
+    public async Task The_engines_version_is_asked_once_for_every_open_page_and_again_once_its_answer_is_old()
+    {
+        var asked = 0;
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cli = new DockerCli(new GitberthOptions { DataDir = Path.GetTempPath() })
+        {
+            Runner = async (args, _, _) =>
+            {
+                Interlocked.Increment(ref asked);
+                await answer.Task;
+                return new ProcessResult(0, """{"Client":{"Version":"29.1.2"},"Server":{"Version":"29.1.1"}}""", "");
+            },
+        };
+
+        // Five tabs' badges ask while the first ask is under way, and one asks after: one `docker version` for them all.
+        var pages = Enumerable.Range(0, 5).Select(_ => cli.GetInfoAsync(TimeSpan.FromSeconds(30))).ToList();
+        answer.SetResult();
+        var infos = await Task.WhenAll(pages);
+        var later = await cli.GetInfoAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(1, asked);
+        Assert.All(infos.Append(later), i => Assert.Equal(("29.1.1", "29.1.2", (string?)null), (i.ServerVersion, i.ClientVersion, i.Error)));
+
+        // An answer older than a page allows is asked for again.
+        await cli.GetInfoAsync(TimeSpan.Zero);
+        Assert.Equal(2, asked);
     }
 }

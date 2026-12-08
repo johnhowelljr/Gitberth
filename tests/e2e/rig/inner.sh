@@ -169,7 +169,9 @@ up_gitberth() {
     # FROM it, and its way back): the image as it ships (gitberth:e2e-plain) with its /app compiled by the unit run's SDK
     # and instrumented. gitberth:e2e-covtool makes the report.
     sdk=${E2E_COV_SDK:-mcr.microsoft.com/dotnet/sdk:10.0}
-    build --pull gitberth:e2e-plain "$SRC"
+    # Its /app is replaced by the coverage build's, so it's built without ReadyToRun: what that compiles ahead of time
+    # would be thrown away, and it makes the build half again as long.
+    build --pull gitberth:e2e-plain "$SRC" "$SRC/Dockerfile" --build-arg READYTORUN=false
     say "building the coverage build (tests/coverage/Dockerfile, compiled with $sdk)"
     build gitberth:e2e-covtool "$SRC" "$COV/Dockerfile" --target tool --build-arg "SDK=$sdk"
     build gitberth:e2e "$SRC" "$COV/Dockerfile" --build-arg "SDK=$sdk" --build-arg BASE=gitberth:e2e-plain

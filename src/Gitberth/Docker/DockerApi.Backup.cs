@@ -107,7 +107,7 @@ public sealed partial class DockerApi : IBackupEngine
     /// <summary>POST images/load?quiet=1: a docker save tar loaded. Returns Docker's lines ("Loaded image: …"); its error throws.</summary>
     public async Task<string> LoadImagesAsync(Stream tar, CancellationToken ct = default)
     {
-        using var expected = Expected?.ForApi(HttpMethod.Post, "images/load");
+        using var change = Changing(HttpMethod.Post, "images/load");
         using var request = new HttpRequestMessage(HttpMethod.Post, await VersionedAsync("images/load?quiet=1", ct))
         {
             Content = new StreamContent(new IdleStream(tar, StreamIdle), 128 * 1024),

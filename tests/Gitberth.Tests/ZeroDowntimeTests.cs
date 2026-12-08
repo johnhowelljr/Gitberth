@@ -680,6 +680,65 @@ public sealed partial class ZeroDowntimeTests : IAsyncLifetime
         Assert.Equal("gb-web", Assert.Single(_docker.Containers).Name);
     }
 
+    // The pipeline as Gitberth makes it: its look for leftovers reads the list the loops share, over the Engine API.
+    private DeployPipeline SharingPipeline()
+    {
+        var http = new Factory(_cloudflare);
+        return new DeployPipeline(_db, Git(), new DockerCli(_options) { Runner = _docker.RunAsync }, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(),
+            _protector, _options, http, new RepoVariables(new GitHubApi(http), _settings), _domains, new WatchState(), new Lifetime(),
+            NullLogger<DeployPipeline>.Instance, _hostPorts, containers: _api.Containers)
+        {
+            StableFor = TimeSpan.FromMilliseconds(40),
+            StatePoll = TimeSpan.FromMilliseconds(5),
+            TunnelWait = Eventually.Limit,
+            ListenWait = TimeSpan.Zero,
+        };
+    }
+
+    [Fact]
+    public async Task The_look_for_a_temporary_container_left_behind_reads_the_shared_list_not_docker_ps()
+    {
+        var ps = 0;
+        _docker.Before = a =>
+        {
+            if (a[0] == "ps") Interlocked.Increment(ref ps);
+            return null;
+        };
+        var pipeline = SharingPipeline();
+
+        // Nothing left behind, as nearly always: a watcher pass's look runs no docker CLI list.
+        await pipeline.TidyBridgesAsync();
+        Assert.Equal(0, ps);
+        Assert.Empty(Timeline());
+
+        // One left behind is found there all the same, and goes once visitors are back on the app.
+        _docker.Containers.Add(new Container { Name = "gb-web_next", Image = "gitberth/web:2", Ports = [("", 8100, 3000)], Labels = BridgeLabels });
+        _cloudflare.Ingress[0]!["service"] = "http://localhost:8100";
+        using (var db = _db.CreateDbContext())
+        {
+            db.Domains.Single().Service = "http://localhost:8100";
+            db.SaveChanges();
+        }
+        await pipeline.TidyBridgesAsync();
+
+        Assert.Equal(["PUT http://localhost:3001", "cloudflared runs 11", "rm gb-web_next"], Timeline());
+        Assert.Equal("gb-web", Assert.Single(_docker.Containers).Name);
+    }
+
+    [Fact]
+    public async Task The_look_for_leftovers_changes_nothing_while_docker_cant_be_read()
+    {
+        _docker.Containers.Add(new Container { Name = "gb-web_next", Image = "gitberth/web:2", Ports = [("", 8100, 3000)], Labels = BridgeLabels });
+        _engine.Before = path => path.EndsWith("/containers/json", StringComparison.Ordinal)
+            ? new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("""{"message":"Cannot connect to the Docker daemon"}""", Encoding.UTF8, "application/json") }
+            : null;
+
+        await SharingPipeline().TidyBridgesAsync();
+
+        Assert.Empty(Timeline());
+        Assert.Equal(2, _docker.Containers.Count);
+    }
+
     [Fact]
     public async Task Other_syncs_keep_the_domains_on_the_new_version_until_it_sends_them_home()
     {

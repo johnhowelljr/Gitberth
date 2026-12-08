@@ -113,7 +113,7 @@ public sealed partial class DockerApi : IDisposable
     {
         Endpoint = endpoint;
         _calls = calls;
-        Containers = new ContainerSnapshot(ListAllAsync);
+        Containers = ContainerSnapshot.OverAnswer(ct => SendAsync(HttpMethod.Get, "containers/json?all=true", ct: ct));
         var tcp = endpoint.StartsWith("tcp://", StringComparison.OrdinalIgnoreCase);
         // Over a socket the host name is never used; it only has to make a valid URL. Every request it sends is counted
         // on its way out, the event stream's and the log follows' included.
@@ -171,8 +171,30 @@ public sealed partial class DockerApi : IDisposable
     public async Task<string> SendAsync(HttpMethod method, string path, JsonNode? body = null, TimeSpan? timeout = null, CancellationToken ct = default)
     {
         // A change is Gitberth's own from just before it's asked for until a little after Docker answered.
-        using var expected = Expected?.ForApi(method, path, body);
+        using var change = Changing(method, path, body);
         return await SendCoreAsync(method, await VersionedAsync(path, ct), body, timeout ?? DefaultTimeout, ct);
+    }
+
+    /// <summary>
+    /// What a call to <paramref name="path"/> changes is registered as Gitberth's own before it's made (the audit log's), and
+    /// once it's made, answered or not, what's kept of the containers (<see cref="Containers"/>) is stale if it changed any.
+    /// Reads change nothing.
+    /// </summary>
+    private IDisposable? Changing(HttpMethod method, string path, JsonNode? body = null)
+    {
+        var expected = Expected?.ForApi(method, path, body);
+        return method == HttpMethod.Get || method == HttpMethod.Head || Audit.ExpectedChanges.ApiExpectations(method, path, body).Count == 0
+            ? expected
+            : new Made(expected, Containers);
+    }
+
+    private sealed class Made(IDisposable? expected, ContainerSnapshot containers) : IDisposable
+    {
+        public void Dispose()
+        {
+            expected?.Dispose();
+            containers.Touched();
+        }
     }
 
     public async Task<List<RunningContainer>> ListRunningAsync(CancellationToken ct = default) =>
@@ -484,7 +506,7 @@ public sealed partial class DockerApi : IDisposable
     private async Task<string> SendChangeAsync(HttpMethod method, string path, JsonNode? body, Func<CancellationToken, Task<string?>> happened,
         CancellationToken ct, TimeSpan? timeout = null)
     {
-        using var expected = Expected?.ForApi(method, path, body);
+        using var change = Changing(method, path, body);
         var versioned = await VersionedAsync(path, ct);
         try
         {

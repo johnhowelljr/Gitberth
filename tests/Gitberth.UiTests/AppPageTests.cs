@@ -235,6 +235,43 @@ public sealed class AppPageTests(GitberthBrowser gitberth)
     }
 
     [UiFact]
+    public async Task On_a_phone_a_cards_choices_sit_under_its_title_and_nothing_covers_one()
+    {
+        // A Git app's Activity filters (Deploys among them) and its Overview's Resources time ranges: the card's title, its
+        // info button and its count used to run under them on a phone.
+        foreach (var path in new[] { "/apps/gb-orb/activity", "/apps/gb-orb" })
+        {
+            var (page, errors) = await gitberth.OpenAsync(path, width: 390, height: 844);
+            var seg = page.Locator(".gb-card-head > .gb-card-actions > .gb-seg").First;
+            await seg.WaitForAsync(Slow);
+            var problems = await seg.EvaluateAsync<string[]>("""
+                seg => {
+                  const head = seg.closest('.gb-card-head'), card = head.closest('.gb-card');
+                  const box = e => e.getBoundingClientRect();
+                  const meets = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+                  const s = box(seg), c = box(card), out = [];
+                  if (s.left < c.left - 1 || s.right > c.right + 1) out.push(`the choices run outside the card (${s.left}-${s.right} of ${c.left}-${c.right})`);
+                  for (const e of [head.querySelector('.gb-card-title'), ...head.querySelectorAll('.gb-card-title *')])
+                    if (meets(box(e), s)) out.push(`${e.getAttribute('class') || e.tagName} lies over the choices`);
+                  return out;
+                }
+                """);
+            Assert.True(problems.Length == 0, $"{path} at 390px: {string.Join("; ", problems)}");
+            if (path.EndsWith("/activity", StringComparison.Ordinal))
+            {
+                // A click lands on Deploys itself (Playwright won't click a button something else covers).
+                var deploys = seg.Locator(".gb-seg-btn", new() { HasTextString = "Deploys" });
+                await deploys.ClickAsync();
+                await Assertions.Expect(deploys).ToHaveAttributeAsync("aria-checked", "true");
+            }
+            Assert.True(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth <= innerWidth + 1"),
+                $"{path} scrolls sideways at 390px:\n" + await GitberthBrowser.WiderThanTheScreenAsync(page));
+            Assert.Empty(errors);
+            await page.Context.CloseAsync();
+        }
+    }
+
+    [UiFact]
     public async Task On_the_narrowest_phone_with_the_longest_name_on_More_the_tabs_give_way_and_the_page_stays_put()
     {
         var (page, errors) = await gitberth.OpenAsync("/apps/postgres/activity", width: 320, height: 640);

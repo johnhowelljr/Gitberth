@@ -45,13 +45,18 @@ public sealed record HealthSnapshot(DateTime? SampledAt, string? Error, DockerHo
 /// (StatsStore), so the charts come back after a restart of Gitberth. CPU time and network bytes are running totals, so
 /// each point is the exact average over its interval and nothing between two readings is missed. Memory is a plain
 /// reading taken at that moment. A container that stops stays on the page while it has readings or events to show.
+/// The counters come from the host's cgroup files, through the stats helper (<see cref="HostStats"/>), which costs Docker
+/// no calls; a container the helper has no reading of (no helper, or one that can't read here) is read through Docker's
+/// stats API, one call each, as the helper's readings are the same counters Docker's API reads.
 /// </summary>
+/// <param name="self">Gitberth's own container, whose image the stats helper runs; none (tests): Docker's API alone.</param>
 public sealed class ContainerStatsCollector(
     DockerApi docker,
     HealthSettings settings,
     StatsStore store,
     ContainerEventWatcher events,
-    ILogger<ContainerStatsCollector> logger) : BackgroundService
+    ILogger<ContainerStatsCollector> logger,
+    SelfContainer? self = null) : BackgroundService
 {
     public static readonly TimeSpan Interval = TimeSpan.FromSeconds(5);
 
@@ -79,6 +84,23 @@ public sealed class ContainerStatsCollector(
     private DockerHostInfo? _host;
     private DateTime _pruned, _rolled;
     private bool _saveFailing;
+    // The containers the stats helper has no reading of while it reads others: said once each, at Debug. Only the sampling
+    // loop touches this.
+    private readonly HashSet<string> _notFromHost = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The host's cgroup files, through the stats helper: none outside Gitberth's own container (in tests unless one is
+    /// given), and every reading is Docker's API's.
+    /// </summary>
+    internal HostStats? Host { get; init; } = self is null ? null : new HostStats(docker, OwnImageOf(self), logger);
+
+    /// <summary>
+    /// The image the stats helper runs, Gitberth's own: none only outside a container, where there's never a helper. One
+    /// that can't be read (Docker slow to answer as the host starts) is a failure, so the helper is tried again later.
+    /// </summary>
+    internal static Func<CancellationToken, Task<string?>> OwnImageOf(SelfContainer self) => async ct =>
+        !self.InContainer ? null
+        : await self.OwnImageAsync(ct) ?? throw new InvalidOperationException("Docker didn't say which image Gitberth's own container runs");
 
     // builder A: how often the readings are rolled up (each 5-minute step once it's done; a minute late at most).
     private static readonly TimeSpan RollEvery = TimeSpan.FromMinutes(1);
@@ -144,6 +166,13 @@ public sealed class ContainerStatsCollector(
         }
     }
 
+    /// <summary>At Gitberth's stop: sampling ends, and the stats helper goes (it would end by itself within the hour).</summary>
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await base.StopAsync(cancellationToken);
+        if (Host is not null) await Host.DisposeAsync();
+    }
+
     // The readings saved before Gitberth last stopped, so the charts carry on where they were.
     private async Task RestoreAsync(CancellationToken ct)
     {
@@ -169,13 +198,15 @@ public sealed class ContainerStatsCollector(
     internal async Task SampleAsync(CancellationToken ct)
     {
         using var caller = DockerCalls.As("stats");
+        // The stats helper reads a second before each sample, so it learns when they are (and starts, the first time).
+        Host?.Sampled(DateTime.UtcNow);
         List<RunningContainer> listed;
         try
         {
             // Gitberth's own short-lived helpers have no history worth charting, and don't count as running. The list is the
-            // shared one, read no longer than a sample ago (and since the last change): each running container's readings
-            // are still taken every sample.
-            listed = (await docker.Containers.ListAsync(Interval, ct)).Where(c => !HostScanHelper.IsHelper(c.Labels)).ToList();
+            // shared one, read again after a change (Docker's event, or one Gitberth made) and at least once a minute: each
+            // running container's readings are still taken every sample.
+            listed = (await docker.Containers.ListAsync(ContainerSnapshot.Followed, ct)).Where(c => !HostScanHelper.IsHelper(c.Labels)).ToList();
             _host ??= await docker.GetHostInfoAsync(ct);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -194,8 +225,11 @@ public sealed class ContainerStatsCollector(
         await ConfigImagesAsync(shown, ct);
         var skipped = settings.Skipped;
         var readings = new (StatsReading? Reading, DateTime At)[shown.Count];
-        var wanted = Enumerable.Range(0, shown.Count).Where(i => shown[i].State is "running" or "paused" && !skipped.Contains(shown[i].Name));
-        await Parallel.ForEachAsync(wanted, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct },
+        var wanted = Enumerable.Range(0, shown.Count)
+            .Where(i => shown[i].State is "running" or "paused" && !skipped.Contains(shown[i].Name)).ToList();
+        // The stats helper's reading when it has a recent one with the container in it (no call to Docker), else the API's.
+        var asked = FromHost(listed, shown, wanted, readings, _host);
+        await Parallel.ForEachAsync(asked, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct },
             async (i, token) =>
             {
                 try
@@ -256,6 +290,37 @@ public sealed class ContainerStatsCollector(
 
         Publish(new HealthSnapshot(now, null, _host, containers));
         await SaveAsync(fresh, now, ct);
+    }
+
+    // The stats helper's readings of the wanted containers it read all of (from a recent reading), into readings; the rest
+    // are returned, for Docker's API. A container on another's network (container:<id>) has that one's interfaces, so it's
+    // taken as on that one's network: the host's, say, which Docker counts nothing of.
+    private List<int> FromHost(List<RunningContainer> listed, List<RunningContainer> shown, List<int> wanted,
+        (StatsReading? Reading, DateTime At)[] readings, DockerHostInfo? host)
+    {
+        if (host is null || Host?.Fresh(DateTime.UtcNow) is not { } block) return wanted;
+        var byId = new Dictionary<string, RunningContainer>(StringComparer.Ordinal);
+        foreach (var c in listed) byId.TryAdd(c.Id, c);
+        var asked = new List<int>();
+        foreach (var i in wanted)
+        {
+            var c = shown[i];
+            var mode = c.NetworkMode is { } m && m.StartsWith("container:", StringComparison.Ordinal)
+                && byId.TryGetValue(m["container:".Length..], out var joined)
+                    ? joined.NetworkMode
+                    : c.NetworkMode;
+            if (block.Reading(c.Id, mode, host.MemoryBytes) is { } reading)
+            {
+                readings[i] = (reading, block.ReadAt);
+                _notFromHost.Remove(c.Id);
+                continue;
+            }
+            asked.Add(i);
+            if (_notFromHost.Add(c.Id))
+                logger.LogDebug("The stats helper has no reading of {Container}: Docker's stats API is asked for it", c.Name);
+        }
+        if (_notFromHost.Count > 0) _notFromHost.IntersectWith(asked.Select(i => shown[i].Id));
+        return asked;
     }
 
     // Docker's list names a container's image by its ID once the tag it was created with names another image (pulled again,

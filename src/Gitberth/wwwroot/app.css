@@ -4872,6 +4872,17 @@ a.gb-arow-title:focus-visible::after { box-shadow: inset 0 0 0 2px #7aa9ff; bord
 
     .gb-seg { overflow-x: auto; scrollbar-width: none; }
 
+    /* A card whose head holds a segmented control (an app's Activity filters, its Resources time ranges): the control
+       can't shrink beside the title, which then ran under it (its info button sat over a choice). The control goes on a
+       line of its own under the title, as wide as the card, its choices sharing it. */
+    .gb-card-head:has(> .gb-card-actions > .gb-seg) { flex-wrap: wrap; row-gap: 10px; }
+
+    .gb-card-head:has(> .gb-card-actions > .gb-seg) > .gb-card-actions { width: 100%; min-width: 0; margin-left: 0; }
+
+    .gb-card-head > .gb-card-actions > .gb-seg { width: 100%; }
+
+    .gb-card-head > .gb-card-actions > .gb-seg .gb-seg-btn { flex: 1 0 auto; justify-content: center; }
+
     .gb-envrow { grid-template-columns: minmax(0, 1fr) auto; }
 
     .gb-envrow > .gb-envval { grid-column: 1 / -1; grid-row: 2; flex-wrap: wrap; }

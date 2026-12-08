@@ -1,6 +1,10 @@
-# The build stage runs on the builder's own platform: the output is plain .NET, the same for Intel and ARM, so an ARM
-# image doesn't have to compile under emulation. Only the final stage is per platform.
+# The build stage runs on the builder's own platform, so an ARM image doesn't have to compile under emulation: .NET's
+# ReadyToRun compiler (crossgen2) runs there and compiles ahead of time for the image's platform (TARGETARCH), which
+# saves the start the work of compiling Gitberth as it runs (a restart or an update is back sooner).
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+ARG TARGETARCH
+# false: plain .NET instead, the same for every platform, for a build whose /app is replaced (the test rig's coverage build).
+ARG READYTORUN=true
 WORKDIR /src
 # Restore with the full source present: .NET 10 only restores the package that ships blazor.web.js
 # when it can see the .razor files, so a csproj-only restore step produces a UI that never starts.
@@ -11,10 +15,14 @@ COPY docs/ docs/
 # Settings › System shows. A build from a folder leaves both empty.
 ARG GITBERTH_VERSION=
 ARG GITBERTH_COMMIT=
-RUN --mount=type=cache,id=nuget,target=/root/.nuget/packages \
+# One publish per platform since ReadyToRun, which a multi-platform build runs side by side: the package cache is theirs
+# one at a time (locked), as NuGet's own locks don't reach from one build container to the other.
+RUN --mount=type=cache,id=nuget,target=/root/.nuget/packages,sharing=locked \
     version="${GITBERTH_VERSION#v}" \
     && case "$version" in [0-9]*.[0-9]*.[0-9]*) ;; *) version= ;; esac \
-    && dotnet publish src/Gitberth/Gitberth.csproj -c Release -o /app -p:UseAppHost=false \
+    && case "$TARGETARCH" in amd64) rid=linux-x64 ;; arm64) rid=linux-arm64 ;; *) rid= ;; esac \
+    && if [ "$READYTORUN" = true ] && [ -n "$rid" ]; then r2r="-r $rid --self-contained false -p:PublishReadyToRun=true"; else r2r=; fi \
+    && dotnet publish src/Gitberth/Gitberth.csproj -c Release -o /app -p:UseAppHost=false $r2r \
        ${version:+-p:Version=$version} ${GITBERTH_COMMIT:+-p:SourceRevisionId=$GITBERTH_COMMIT} \
     && test -f /app/Gitberth.dll \
     && test -f /app/wwwroot/_framework/blazor.web.js \

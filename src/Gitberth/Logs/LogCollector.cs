@@ -160,8 +160,8 @@ public sealed class LogCollector(
         using var caller = DockerCalls.As("logs");
         try
         {
-            // Kept since the container's last event (this start made what was kept before it stale), no older than a look.
-            if (await docker.Containers.InspectAsync(f.Id, LookEvery, docker.InspectContainerAsync, _stopping) is { } inspect && Time(inspect["State"]?["StartedAt"]) is { } started
+            // Kept since the container's last event (this start made what was kept before it stale).
+            if (await docker.Containers.InspectAsync(f.Id, ContainerSnapshot.Followed, docker.InspectContainerAsync, _stopping) is { } inspect && Time(inspect["State"]?["StartedAt"]) is { } started
                 && Restarted(f.Id, started, cursor: null))
                 Mark(f, started, "The container started again.");
         }
@@ -202,8 +202,9 @@ public sealed class LogCollector(
     {
         // The followers it starts count as the collector's too.
         using var caller = DockerCalls.As("logs");
-        // The shared list, read no longer than a look ago and since the last change (a start wakes the look at once).
-        var listed = await docker.Containers.ListAsync(LookEvery, ct);
+        // The shared list, kept since the last change (a start wakes the look at once): a look costs Docker nothing while
+        // nothing changes.
+        var listed = await docker.Containers.ListAsync(ContainerSnapshot.Followed, ct);
         var now = DateTime.UtcNow;
         foreach (var c in listed)
         {
@@ -238,7 +239,7 @@ public sealed class LogCollector(
         var token = f.Token;
         try
         {
-            if (await docker.Containers.InspectAsync(f.Id, LookEvery, docker.InspectContainerAsync, token) is not { } inspect) return;
+            if (await docker.Containers.InspectAsync(f.Id, ContainerSnapshot.Followed, docker.InspectContainerAsync, token) is not { } inspect) return;
             var tty = inspect["Config"]?["Tty"] is JsonValue t && t.TryGetValue<bool>(out var isTty) && isTty;
             var created = Time(inspect["Created"]);
             var started = Time(inspect["State"]?["StartedAt"]);

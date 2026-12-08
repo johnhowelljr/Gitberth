@@ -115,8 +115,8 @@ public sealed class UnhealthyRestarts(
                 return;
             }
             var now = _time.GetUtcNow().UtcDateTime;
-            // The shared list, read no longer than a pass ago and since the last change: a health change is one.
-            var listed = await docker.Containers.ListAsync(PassEvery, ct);
+            // The shared list, kept since the last change: a health change is one.
+            var listed = await docker.Containers.ListAsync(ContainerSnapshot.Followed, ct);
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var c in listed)
             {
@@ -268,7 +268,7 @@ public sealed class UnhealthyRestarts(
         {
             var inspect = afterRestart
                 ? await docker.InspectContainerAsync(id, ct)
-                : await docker.Containers.InspectAsync(id, PassEvery, docker.InspectContainerAsync, ct);
+                : await docker.Containers.InspectAsync(id, ContainerSnapshot.Followed, docker.InspectContainerAsync, ct);
             return inspect?["State"]?["StartedAt"]?.GetValue<string>();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

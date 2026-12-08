@@ -1339,9 +1339,11 @@ globs = ["src/Gitberth/Backup/AutoBackups.cs", "src/Gitberth/Backup/AutoBackupCo
 groups = ["41"]
 
 # --- health alerts, the longer history and unhealthy restarts (45); 21 leaves its unhealthy app out of the restarts.
+# The stats helper (HostStats, StatsHelper) gives the readings the alerts and charts read.
 [[rule]]
 globs = ["src/Gitberth/Health/HealthRules.cs", "src/Gitberth/Health/ResourceAlerts.cs", "src/Gitberth/Health/ChartRange.cs",
          "src/Gitberth/Health/StatsStore.cs", "src/Gitberth/Health/ContainerStatsCollector.cs",
+         "src/Gitberth/Health/HostStats.cs", "src/Gitberth/Health/StatsHelper.cs",
          "src/Gitberth/Components/Shared/HealthAlertsSection.razor", "src/Gitberth/Components/Shared/AppHealthSettings.razor"]
 groups = ["45"]
 

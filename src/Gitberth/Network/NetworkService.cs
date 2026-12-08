@@ -175,10 +175,14 @@ public sealed partial class NetworkService(DockerApi api, IDbContextFactory<Gitb
         audit?.Record(new Audit.AuditEntry("app.network.created", $"Made the network {name} (a plain bridge) for a new app.") { Target = name });
     }
 
-    /// <summary>Every container, helpers left out, with what each was created with for its ports.</summary>
+    /// <summary>
+    /// Every container, helpers left out, with what each was created with for its ports. From the list the loops share
+    /// (<see cref="ContainerSnapshot"/>): while Docker's events are followed, the pages that show it every few seconds (the
+    /// apps, the dashboard, an app's page, the menu of every open tab) cost Docker no call until a container changes.
+    /// </summary>
     public async Task<NetworkSnapshot> SnapshotAsync(CancellationToken ct = default)
     {
-        var listed = (await api.ListContainersAsync(ct)).Where(c => !HostScanHelper.IsHelper(c.Labels)).ToList();
+        var listed = (await api.Containers.ListWithNetworksAsync(ContainerSnapshot.Followed, ct)).Where(c => !HostScanHelper.IsHelper(c.Labels)).ToList();
         var unknown = listed.Where(c => !_configs.ContainsKey(c.Id)).ToList();
         await Parallel.ForEachAsync(unknown, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (c, token) =>
         {

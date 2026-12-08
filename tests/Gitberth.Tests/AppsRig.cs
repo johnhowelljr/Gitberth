@@ -95,7 +95,7 @@ internal sealed class AppsRig : IDisposable
         Stats = new ContainerStatsCollector(Api, Health, Store, Events, NullLogger<ContainerStatsCollector>.Instance);
         Journal = new DbChangeJournal(Db);
         Activity = new ActivityLog(Db, Store);
-        Catalog = new AppCatalog(Db, Network, Book, Apps, Stats, Titles, Health, Restarts, Journal, Cli, Domains, Protector, Options, Activity,
+        Catalog = new AppCatalog(Db, Network, Book, Apps, Stats, Titles, Health, Restarts, Journal, Domains, Protector, Options, Activity,
             new Lazy<UpdateService>(() => Updates ?? throw new InvalidOperationException("No update checks here.")), NullLogger<AppCatalog>.Instance,
             databases: new Lazy<Gitberth.Databases.DatabaseService>(() => Databases!))
         {

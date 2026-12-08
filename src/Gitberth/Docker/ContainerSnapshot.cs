@@ -4,37 +4,65 @@ using System.Text.Json.Nodes;
 namespace Gitberth.Docker;
 
 /// <summary>
-/// Every container (stopped ones too) as Docker last listed it, shared by the background loops that look at all of them:
-/// Health's stats, the logs, the down page, keep running and unhealthy restarts. Each asks for a list no older than its
-/// own interval, and the ones that ask while a list is being read share that call. Docker's events make the list stale (a
-/// container made, started, stopped, gone, renamed, paused, updated, or its health changed): the stream the event watcher
-/// follows (<see cref="DockerApi.StreamEventsAsync"/>) says each one here before anyone hears of it, so the first ask after
-/// a change reads the list again. While the events aren't followed (Gitberth starting, the stream down) nothing is kept,
-/// and every ask reads it again; when the stream starts again, everything kept is stale, since whatever happened meanwhile
-/// wasn't heard of. A container's inspect is kept the same way, until that container's next event, and no longer than its
-/// asker's interval: so an event Docker never sent (it drops them for a reader that falls behind) hides a change for one
-/// interval at most, as it would from the list.
+/// Every container (stopped ones too) as Docker last listed it, shared by the background loops that look at all of them
+/// (Health's stats, the logs, the down page, keep running, unhealthy restarts, the deploys' leftovers) and by the pages
+/// (NetworkService's snapshot, which the app list, the menu and search are made from). The ones that ask while a list is
+/// being read share that call. Docker's events make the list stale (a container made, started, stopped, gone, renamed,
+/// paused, updated, or its health changed): the stream the event watcher follows (<see cref="DockerApi.StreamEventsAsync"/>)
+/// says each one here before anyone hears of it, so the first ask after a change reads the list again. So do the changes
+/// Gitberth makes itself, once made (<see cref="Touched"/>), whose events may not be heard yet. While the events aren't
+/// followed (Gitberth starting, the stream down) nothing is kept, and every ask reads it again; when the stream starts again,
+/// everything kept is stale, since whatever happened meanwhile wasn't heard of. A container's inspect is kept the same way,
+/// until that container's next event. Each asker says how old a list may be (<see cref="Followed"/>, for most): that only
+/// bounds how long a change no event told of stays hidden.
 /// </summary>
 public sealed class ContainerSnapshot
 {
-    private readonly Func<CancellationToken, Task<List<RunningContainer>>> _list;
+    /// <summary>
+    /// How long a list or an inspect is kept while the events are followed, for the loops and pages that look often. A change
+    /// heard of makes it stale at once, and so does one Gitberth makes itself, so this only bounds how long a change no event
+    /// told of stays hidden: Docker drops events for a reader that falls behind, and a network connected outside Gitberth is a
+    /// network's event, not a container's.
+    /// </summary>
+    public static readonly TimeSpan Followed = TimeSpan.FromMinutes(1);
+
+    private readonly Reader _list;
     private readonly Lock _gate = new();
     // The inspects kept, as Docker's JSON with when it was asked for, by container ID: each caller gets its own copy to read.
     private readonly Dictionary<string, (string Json, DateTime Asked)> _inspects = new(StringComparer.Ordinal);
-    // Bumped by every change heard of, and when the events start or stop being followed: a list or inspect read since the
-    // last bump is current.
+    // Bumped by every change heard of or made, and when the events start or stop being followed: a list or inspect read
+    // since the last bump is current.
     private long _changes;
     // How many event streams follow now (one, the event watcher's, or none).
     private int _following;
     private Read? _last, _reading;
 
+    private delegate Task<Listing> Reader(CancellationToken ct);
+
     /// <param name="list">How every container is listed (the Engine API's GET containers/json?all=true).</param>
-    public ContainerSnapshot(Func<CancellationToken, Task<List<RunningContainer>>> list) => _list = list;
+    public ContainerSnapshot(Func<CancellationToken, Task<List<RunningContainer>>> list) =>
+        _list = async ct => new Listing(await list(ct), null);
+
+    private ContainerSnapshot(Reader list) => _list = list;
+
+    /// <summary>
+    /// Over Docker's own answer to GET containers/json?all=true: each read gives the loops' list and, when it's asked for, the
+    /// pages' list with ports and networks (<see cref="ListWithNetworksAsync"/>), from the one call.
+    /// </summary>
+    internal static ContainerSnapshot OverAnswer(Func<CancellationToken, Task<string>> answer) =>
+        new(new Reader(async ct => Listing.Of(await answer(ct))));
 
     /// <summary>The clock the lists' ages go by; the tests' own.</summary>
     internal TimeProvider Time { get; set; } = TimeProvider.System;
 
-    private sealed record Read(Task<List<RunningContainer>> Task, DateTime Asked, long Changes);
+    private sealed record Read(Task<Listing> Task, DateTime Asked, long Changes);
+
+    // One read: the loops' list, and the pages' made from the same answer only when one asks for it (none without the answer).
+    private sealed record Listing(List<RunningContainer> Containers, Lazy<List<NetworkContainer>>? Networked)
+    {
+        public static Listing Of(string answer) =>
+            new(DockerApi.ParseContainers(answer), new Lazy<List<NetworkContainer>>(() => NetworkContainer.ParseList(answer)));
+    }
 
     /// <summary>Whether Docker's events are followed now: only then is anything kept between asks.</summary>
     public bool Following
@@ -46,14 +74,40 @@ public sealed class ContainerSnapshot
     }
 
     /// <summary>
+    /// Where the changes stand while Docker's events are followed: it moves on with every change heard of or made (and when
+    /// the events start or stop being followed), so whatever was read when it stood where it stands now is still current
+    /// as far as Gitberth knows; for what Gitberth keeps besides this list (a tag's image). Null while the events aren't
+    /// followed, when a change could go unheard.
+    /// </summary>
+    public long? Mark
+    {
+        get
+        {
+            lock (_gate) return _following > 0 ? _changes : null;
+        }
+    }
+
+    /// <summary>
     /// Every container, from a list asked for no more than <paramref name="maxAge"/> ago and since the last change heard of;
     /// else read now. A list being read when it's asked for is shared, whether or not the events are followed. The list is
     /// shared with the other loops: it isn't changed.
     /// </summary>
-    public async Task<IReadOnlyList<RunningContainer>> ListAsync(TimeSpan maxAge, CancellationToken ct = default)
+    public async Task<IReadOnlyList<RunningContainer>> ListAsync(TimeSpan maxAge, CancellationToken ct = default) =>
+        (await ReadAsync(maxAge, ct)).Containers;
+
+    /// <summary>
+    /// Every container with its ports and networks as Docker structures them, as the pages show them: the same list as
+    /// <see cref="ListAsync"/>, kept and shared the same way, from the same reads. Only over Docker's own answer
+    /// (<see cref="OverAnswer"/>). The list is shared: it isn't changed.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">This snapshot isn't over Docker's answer, so it has no networks to give.</exception>
+    public async Task<IReadOnlyList<NetworkContainer>> ListWithNetworksAsync(TimeSpan maxAge, CancellationToken ct = default) =>
+        (await ReadAsync(maxAge, ct)).Networked?.Value ?? throw new InvalidOperationException("This list of containers has no networks: it isn't Docker's own answer.");
+
+    private async Task<Listing> ReadAsync(TimeSpan maxAge, CancellationToken ct)
     {
         Read read;
-        TaskCompletionSource<List<RunningContainer>>? mine = null;
+        TaskCompletionSource<Listing>? mine = null;
         lock (_gate)
         {
             var now = Time.GetUtcNow().UtcDateTime;
@@ -61,7 +115,7 @@ public sealed class ContainerSnapshot
             else if (_reading is { } reading && reading.Changes == _changes && now - reading.Asked <= maxAge) read = reading;
             else
             {
-                mine = new TaskCompletionSource<List<RunningContainer>>(TaskCreationOptions.RunContinuationsAsynchronously);
+                mine = new TaskCompletionSource<Listing>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _reading = read = new Read(mine.Task, now, _changes);
             }
         }
@@ -72,7 +126,7 @@ public sealed class ContainerSnapshot
 
     // One read for everyone who asked for it: not cut short by any one of them, so one that gives up doesn't fail the others
     // (every call to Docker has a timeout of its own). What it read is kept unless a newer read is.
-    private async Task FillAsync(Read read, TaskCompletionSource<List<RunningContainer>> done)
+    private async Task FillAsync(Read read, TaskCompletionSource<Listing> done)
     {
         try
         {
@@ -139,6 +193,16 @@ public sealed class ContainerSnapshot
             _following = Math.Max(0, _following - 1);
             ForgetLocked();
         }
+    }
+
+    /// <summary>
+    /// Gitberth changed containers itself (a change DockerApi or DockerCli made, once it's made): whatever is kept may be from
+    /// before it, and its events may not be heard yet, so the next ask reads again, as after an event. A page that shows the
+    /// app it just stopped never shows it running.
+    /// </summary>
+    public void Touched()
+    {
+        lock (_gate) ForgetLocked();
     }
 
     /// <summary>A container's event: the list is stale, and so is that container's inspect, unless it changed nothing they say.</summary>

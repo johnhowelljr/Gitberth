@@ -166,6 +166,58 @@ public class UpdateServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task While_dockers_events_are_followed_a_tags_image_is_looked_up_again_only_after_a_change_or_a_minute()
+    {
+        var containers = new Gitberth.Docker.ContainerSnapshot(_ => Task.FromResult(new List<Gitberth.Docker.RunningContainer>()));
+        var updates = new UpdateService(_steps, ImageKit.Images(_engine, _db), _db, NullLogger<UpdateService>.Instance) { Time = _clock, Containers = containers };
+        var looks = 0;
+        _engine.OnInspect = name =>
+        {
+            if (name == "postgres:18") Interlocked.Increment(ref looks);
+        };
+        UpdateSubject[] postgres = [new("postgres", "postgres:18", Old, false)];
+
+        // The events not followed (Gitberth starting, the stream down): kept for 15 seconds, as before.
+        await updates.BadgesAsync(postgres);
+        await updates.BadgesAsync(postgres);
+        Assert.Equal(1, looks);
+        _clock.Now += TimeSpan.FromSeconds(16);
+        await updates.BadgesAsync(postgres);
+        Assert.Equal(2, looks);
+
+        // Followed: kept while nothing changes, a minute at most, however often the pages ask.
+        containers.StartedFollowing();
+        await updates.BadgesAsync(postgres);
+        Assert.Equal(3, looks);
+        _clock.Now += TimeSpan.FromSeconds(59);
+        await updates.BadgesAsync(postgres);
+        Assert.Equal(3, looks);
+        _clock.Now += TimeSpan.FromSeconds(2);
+        await updates.BadgesAsync(postgres);
+        Assert.Equal(4, looks);
+
+        // A change Gitberth made itself (a pull, a build), or a container's that Docker told of: looked up again at once.
+        containers.Touched();
+        await updates.BadgesAsync(postgres);
+        Assert.Equal(5, looks);
+        containers.Changed("c1", "die");
+        await updates.BadgesAsync(postgres);
+        Assert.Equal(6, looks);
+        // A health check's run changes nothing.
+        containers.Changed("c1", "exec_start");
+        await updates.BadgesAsync(postgres);
+        Assert.Equal(6, looks);
+
+        // The stream ends: looked up again, then kept for 15 seconds.
+        containers.StoppedFollowing();
+        await updates.BadgesAsync(postgres);
+        Assert.Equal(7, looks);
+        _clock.Now += TimeSpan.FromSeconds(10);
+        await updates.BadgesAsync(postgres);
+        Assert.Equal(7, looks);
+    }
+
+    [Fact]
     public async Task A_sign_in_that_failed_is_the_badges_text()
     {
         await CheckedAsync("docker.io/library/postgres:18", null, "Can't check: sign-in failed.");

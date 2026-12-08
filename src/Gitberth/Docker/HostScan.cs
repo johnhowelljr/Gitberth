@@ -51,8 +51,9 @@ public static class HostScanHelper
 {
     /// <summary>
     /// Marks every container Gitberth runs for itself, with what it's for as the value (ports, probe, check, lan-check,
-    /// compose, railpack: short-lived; buildkit: gitberth-buildkit, which runs while Railpack builds need it), and the
-    /// lan-check's own temporary network. Gitberth's lists, counts, health charts and events leave them out.
+    /// compose, railpack: short-lived; buildkit: gitberth-buildkit, which runs while Railpack builds need it; stats: Health's
+    /// stats helper, replaced every hour), and the lan-check's own temporary network. Gitberth's lists, counts, health charts
+    /// and events leave them out.
     /// </summary>
     public const string Label = "gitberth.helper";
 
@@ -121,6 +122,7 @@ public static class HostScanHelper
         : kind == Railpack.RailpackRelease.BuildKitHelperKind ? Railpack.RailpackText.BuildKitHelper
         : kind == Domains.EdgeService.HelperKind ? EdgeHelper
         : kind == Workbench.AppFiles.HelperKind ? FilesHelper
+        : kind == Health.StatsHelper.Kind ? Health.StatsHelper.What
         : "a Gitberth helper: it only runs for a moment.";
 
     /// <summary>What a Files tab's helper is, after "This is" or "&lt;name&gt; is".</summary>

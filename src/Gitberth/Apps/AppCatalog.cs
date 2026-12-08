@@ -25,7 +25,7 @@ namespace Gitberth.Apps;
 /// <param name="databases">An app's databases, let go of when it's forgotten (DatabaseService depends on this class); none in older tests.</param>
 public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkService network, AddressBook book, AppService apps,
     ContainerStatsCollector stats, ContainerTitles titles, HealthSettings health, RestartSchedules restarts, IChangeJournal journal,
-    DockerCli docker, DomainService domains, SecretProtector protector, GitberthOptions options, ActivityLog activity,
+    DomainService domains, SecretProtector protector, GitberthOptions options, ActivityLog activity,
     Lazy<UpdateService> updates, ILogger<AppCatalog> logger, Notifications.NotificationSettings? notify = null, Audit.AuditLog? audit = null,
     Lazy<Databases.DatabaseService>? databases = null)
 {
@@ -63,9 +63,16 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
         _creating.TryRemove(container, out var at) && DateTime.UtcNow - at < CreateWindow;
 
     /// <summary>Every app: pinned first, then by title. Helpers left out; deploy and change temporaries folded into their app.</summary>
-    public async Task<AppList> ListAsync(string lanHost, CancellationToken ct = default)
+    public Task<AppList> ListAsync(string lanHost, CancellationToken ct = default) => ListAsync(lanHost, badges: true, ct);
+
+    /// <summary>Every app, as <see cref="ListAsync(string, CancellationToken)"/> lists them.</summary>
+    /// <param name="badges">
+    /// False for a list that shows no update badges (the menu, which every open page has): none are worked out, so no
+    /// image is looked up for them.
+    /// </param>
+    public async Task<AppList> ListAsync(string lanHost, bool badges, CancellationToken ct = default)
     {
-        var (entries, error) = await ComposeAsync(lanHost, only: null, ct);
+        var (entries, error) = await ComposeAsync(lanHost, only: null, badges, ct);
         return new AppList(entries.Select(e => e.Summary).ToList(), error);
     }
 
@@ -75,7 +82,7 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
         // A number names a row first: the old /apps/{id} links.
         if (int.TryParse(key, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var id) && await KeyForIdAsync(id, ct) is { } byId)
             key = byId;
-        var (entries, _) = await ComposeAsync(lanHost, only: key, ct);
+        var (entries, _) = await ComposeAsync(lanHost, only: key, withBadges: true, ct);
         if (entries.FirstOrDefault() is not { } entry) return null;
         var summary = entry.Summary;
         AppDefinition? row = null;
@@ -99,7 +106,9 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
             {
                 logger.LogDebug(ex, "Couldn't inspect {Container}", key);
             }
-            details = (await docker.InspectContainersAsync([containerId], ct)).FirstOrDefault();
+            // The docker CLI's inspect prints the same as the API's: its details are read from the one inspect (an app's page
+            // reads this every few seconds).
+            if (inspect is not null) details = DockerCli.ParseContainerDetails("[" + inspect.ToJsonString() + "]").FirstOrDefault();
         }
         if (details is not null) summary = summary with { StartedAt = details.StartedAt };
         // The one database detector, with what the image declares (its ports, its data folder) as well as its name.
@@ -419,8 +428,8 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
     /// <summary>One app as the list has it, and its container's addresses.</summary>
     private sealed record Entry(AppSummary Summary, ContainerAddresses? Addresses);
 
-    // Everything the list shows, or only the app with this key.
-    private async Task<(List<Entry> Entries, string? Error)> ComposeAsync(string lanHost, string? only, CancellationToken ct)
+    // Everything the list shows, or only the app with this key; its update badges only when they're shown.
+    private async Task<(List<Entry> Entries, string? Error)> ComposeAsync(string lanHost, string? only, bool withBadges, CancellationToken ct)
     {
         List<AppDefinition> rows;
         Dictionary<int, Deployment> deploying;
@@ -496,8 +505,10 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
 
         // What decides each origin and update badge: the reference it follows (the tag it runs, else its row's), and the image it runs.
         var tracked = picked.ToDictionary(p => p.Key, p => TrackedOf(p.Value.Row, p.Value.Container is { } c ? snapshot.ConfigImageOf(c) : null), StringComparer.Ordinal);
-        var badges = await BadgesAsync(picked.Select(p => new UpdateSubject(p.Key, tracked[p.Key], p.Value.Container?.ImageId, p.Value.Row is { Deployed: true },
-            p.Value.Row?.UpdatePolicy ?? UpdatePolicy.Notify)).ToList(), ct);
+        var badges = withBadges
+            ? await BadgesAsync(picked.Select(p => new UpdateSubject(p.Key, tracked[p.Key], p.Value.Container?.ImageId, p.Value.Row is { Deployed: true },
+                p.Value.Row?.UpdatePolicy ?? UpdatePolicy.Notify)).ToList(), ct)
+            : new Dictionary<string, UpdateBadge>();
         var readings = stats.Current.Containers.GroupBy(h => h.Name, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
         var entries = new List<Entry>();
