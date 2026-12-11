@@ -43,7 +43,7 @@ internal sealed record DiskLook(DiskTier? Tier, DiskResult? Ran, DiskNotice Told
 /// <param name="actions">Says which apps are being deleted, whose images the keep-set step leaves alone; none in older tests.</param>
 /// <param name="buildKit">gitberth-buildkit, whose own cache (Railpack's builds) is cleaned up too; none in older tests.</param>
 public sealed class DiskCleanup(
-    DockerApi api,
+    IDockerApi api,
     ImageService? imageService,
     DeployPipeline pipeline,
     IDbContextFactory<GitberthDb> dbFactory,
@@ -503,16 +503,17 @@ public sealed class DiskCleanup(
     /// </summary>
     internal static HashSet<string> KeptIds(JsonArray list, IEnumerable<AppDefinition> apps, IEnumerable<(string? Images, string? ImageTag)> deploys)
     {
+        // By each tag's canonical form: an app's redis:8 is the docker.io/library/redis:8 an engine may list.
         var byTag = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var image in list.OfType<JsonObject>())
             if (Str(image, "Id") is { } id)
                 foreach (var tag in Tags(image))
-                    byTag[tag] = id;
+                    byTag[ImageReference.Key(tag)] = id;
         var kept = new HashSet<string>(StringComparer.Ordinal);
         void Keep(string? reference)
         {
             if (string.IsNullOrWhiteSpace(reference)) return;
-            if (byTag.TryGetValue(reference, out var id)) kept.Add(id);
+            if (byTag.TryGetValue(ImageReference.Key(reference), out var id)) kept.Add(id);
             kept.Add(FullId(reference));
         }
         foreach (var app in apps)
@@ -741,9 +742,11 @@ public sealed class DiskCleanup(
     // Anything but the caller's own cancellation: Docker failing or refusing, a timeout, the database, an answer that can't be read.
     private static bool Failed(Exception ex, CancellationToken ct) => ex is not OperationCanceledException || !ct.IsCancellationRequested;
 
+    // An image's tags as Docker writes them (Podman lists docker.io/gitberth/shop:1a2b3c4 for Docker's gitberth/shop:1a2b3c4),
+    // so Gitberth's own are known by their gitberth/ names on either engine.
     private static List<string> Tags(JsonObject image) =>
         [.. (image["RepoTags"] as JsonArray ?? []).Select(t => t is JsonValue v && v.TryGetValue<string>(out var s) ? s : null)
-            .OfType<string>().Where(t => t != "<none>:<none>")];
+            .OfType<string>().Where(t => t != "<none>:<none>").Select(ImageReference.FamiliarOf)];
 
     // When the image was made (Docker's Created, in seconds); null when it doesn't say.
     private static DateTime? Created(JsonObject image) =>

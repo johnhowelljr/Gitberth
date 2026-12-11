@@ -5,6 +5,9 @@ the `crons` in a project's `vercel.json`, so an app's jobs keep running after it
 run a shell command of any app at set times, such as a nightly cleanup. **Scheduled restarts** restart any container
 every so often, for apps that leak memory or otherwise do better with a fresh start now and then.
 
+None of the three reaches an app on a [Proxmox server](proxmox-servers.md) yet: its page says so where they'd be set,
+and a scheduled command can't be added to it.
+
 ## Scheduled jobs
 
 ### Add jobs to an app

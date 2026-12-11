@@ -15,6 +15,8 @@
             <input id="gb-whole-port" class="gb-input gb-input--mono" type="number" min="1" max="65535" value="@port" @oninput="e => port = int.TryParse(e.Value?.ToString(), out var p) && p is > 0 and < 65536 ? p : null" />
         </Field>
     </div>
+    @* A server runs one container per app: a Compose app stays on this host (said only when there's a server). *@
+    <RunsOnField Unavailable="@AppService.ComposeOnServer" />
     <Field Label="Web service" Tip="newapp.web-service" Help="Its container is the app's: its domains, LAN port, health URL and logs. The others stay inside the app.">
         <Seg T="string" Options="@(Info.Services.Select(s => new SegOption<string>(s.Name, s.Name)).ToList())" Value="web" ValueChanged="PickWeb" Label="Web service" />
     </Field>

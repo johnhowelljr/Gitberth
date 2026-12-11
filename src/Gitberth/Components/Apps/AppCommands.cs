@@ -28,19 +28,27 @@ public static class AppCommands
     };
 
     /// <summary>Asks first when it affects anything else, runs it, and says how it went. True when it ran.</summary>
+    /// <param name="engine">
+    /// Another engine's containers' own actions: an app on another engine (a Proxmox server's container) is started,
+    /// stopped and restarted through its own engine, and only from here, on its owner's click; none, and it isn't.
+    /// </param>
     public static async Task<bool> RunAsync(AppSummary app, ContainerAction action, AppActions actions, ContainerService containers,
-        IDialogService dialogs, ISnackbar snackbar)
+        IDialogService dialogs, ISnackbar snackbar, EngineContainerActions? engine = null)
     {
         if (Refusal(app, action) is { } refusal)
         {
             snackbar.Add(refusal, Severity.Warning);
             return false;
         }
+        // A server's own container, through its engine; one of Gitberth's own apps on a server is an app like any other
+        // (AppActions reaches its container there).
+        if (app.Engine is not null && !app.OnServer) return await RunOnEngineAsync(app, action, engine, dialogs, snackbar);
         try
         {
             if (action != ContainerAction.Start)
             {
-                var row = (await containers.ListAsync()).Rows.FirstOrDefault(r => r.Container.Name == app.Container);
+                // What it would do to the rest of this host: nothing for an app on a server.
+                var row = app.OnServer ? null : (await containers.ListAsync()).Rows.FirstOrDefault(r => r.Container.Name == app.Container);
                 var warnings = row is null ? [] : await containers.WarningsAsync(row, action);
                 if (action == ContainerAction.Stop || warnings.Count > 0)
                 {
@@ -57,6 +65,32 @@ public static class AppCommands
                 ContainerAction.Stop => await actions.StopAsync(app.Key),
                 _ => await actions.RestartAsync(app.Key),
             };
+            var done = action switch { ContainerAction.Start => "Started", ContainerAction.Stop => "Stopped", _ => "Restarted" };
+            snackbar.Add(error ?? $"{done} {app.Title}.", error is null ? Severity.Success : Severity.Error);
+            return error is null;
+        }
+        catch (Exception ex)
+        {
+            snackbar.Add(ex.Message, Severity.Error);
+            return false;
+        }
+    }
+
+    // Another engine's container: with the confirmation a container of this host's gets (a stop always asks; nothing else
+    // here can say what a start or a restart would affect), then through its own engine, never this host's Docker.
+    private static async Task<bool> RunOnEngineAsync(AppSummary app, ContainerAction action, EngineContainerActions? engine, IDialogService dialogs, ISnackbar snackbar)
+    {
+        if (engine is null || action is not (ContainerAction.Start or ContainerAction.Stop or ContainerAction.Restart))
+        {
+            snackbar.Add($"{app.Title} runs on {app.Engine?.Name}: Gitberth only starts, stops and restarts it from its page.", Severity.Warning);
+            return false;
+        }
+        try
+        {
+            if (action == ContainerAction.Stop
+                && await dialogs.ShowMessageBoxAsync($"Stop {app.Title}?", $"{app.Title} stops until you start it again.", yesText: "Stop", cancelText: "Cancel") != true)
+                return false;
+            var error = await engine.RunAsync(app, action);
             var done = action switch { ContainerAction.Start => "Started", ContainerAction.Stop => "Stopped", _ => "Restarted" };
             snackbar.Add(error ?? $"{done} {app.Title}.", error is null ? Severity.Success : Severity.Error);
             return error is null;

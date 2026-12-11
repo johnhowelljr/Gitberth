@@ -3,6 +3,7 @@
 Templates are popular self-hosted apps, ready to run: pick one in **New app › Templates**, and Gitberth sets it up with
 its database, secrets and domain, then deploys it, like the one-click apps of other platforms. Afterwards it's an app like
 any other: a [Compose app](compose-apps.md) whose settings, variables, services, domains and uptime you change on its page.
+Templates install on this host only for now, not on a [Proxmox server](proxmox-servers.md).
 
 ## What's in the gallery
 

@@ -1,0 +1,161 @@
+@inject ContainerStatsCollector Stats
+
+@*
+    The Overview of a container on another engine (a Proxmox server's): how it's reached (its own address on the LAN), its
+    CPU, memory and network as the stats read them through its engine, and on the side what its engine knows of it (the
+    way to the engine's own page is the hero's). Nothing here asks this host's Docker about it.
+*@
+<div class="gb-split">
+    <div>
+        <SectionCard Title="Addresses" Icon="@Icons.Material.Outlined.Link" Flush="true" Tip="app.engine.addresses">
+            @if (AddressRows.Count == 0)
+            {
+                <div style="padding:14px 18px">
+                    <EmptyState Small="true" Title="No address yet">
+                        @(App.Running ? $"{Engine.Name} hasn't said {App.Title}'s address yet: it shows here once its network is up." : $"{App.Title} gets its address when it starts.")
+                    </EmptyState>
+                </div>
+            }
+            @foreach (var a in AddressRows)
+            {
+                <div class="gb-feed-row gb-addrrow">
+                    <AccessTag Kind="a.Kind" />
+                    <span class="gb-row" style="min-width:0;flex-wrap:wrap">
+                        <AddressValue Text="@a.Text" Href="@a.Href" Copy="@a.Copy" ShowCopy="true" Live="a.Live" />
+                    </span>
+                    <span class="gb-addrrow-note">@(a.ContainerPort is null ? "on whatever it listens on" : a.Note)</span>
+                </div>
+            }
+        </SectionCard>
+
+        <SectionCard Title="Resources" Icon="@Icons.Material.Outlined.Speed" Tip="app.engine.resources" Sub="@ChartRanges.Sub(range)">
+            <Actions>
+                <Seg T="ChartRange" Options="WindowOptions" Value="range" ValueChanged="SetRangeAsync" Label="Time range" />
+            </Actions>
+            <ChildContent>
+                @if (Health is null || (Points.Count == 0 && !App.Running))
+                {
+                    <EmptyState Small="true" Title="@(App.Running ? "No readings yet" : "Not running")">
+                        @(App.Running ? $"Gitberth reads its CPU, memory and network through {Engine.Name} every 5 seconds." : $"{App.Title} has no readings while it's stopped.")
+                    </EmptyState>
+                }
+                else
+                {
+                    var times = Points.Select(p => p.Time).ToList();
+                    var window = ChartRanges.Window(range);
+                    var gap = ChartRanges.Gap(range);
+                    var latest = Points.Count > 0 ? Points[^1] : (StatsPoint?)null;
+                    <div class="gb-grid-2 gb-engine-charts">
+                        <TimeChart @key="@($"cpu-{range}")" Title="CPU" Tip="app.overview.chart.cpu" Subject="@App.Title" Times="times" End="DateTime.UtcNow" Window="window" MaxGap="gap"
+                                   Series="@([new ChartSeries("CPU", 1, Points.Select(p => (double?)p.Cpu).ToArray())])" Current="[latest?.Cpu]"
+                                   ValueFormat="Format.Cpu" Floor="5" Area="true" />
+                        <TimeChart @key="@($"memory-{range}")" Title="Memory" Tip="app.overview.chart.memory" Subject="@App.Title" Times="times" End="DateTime.UtcNow" Window="window" MaxGap="gap"
+                                   Series="@([new ChartSeries("Memory", 2, Points.Select(p => p.Memory).ToArray())])"
+                                   Current="[Health.MemoryBytes is { } bytes ? (double)bytes : null]" ValueNote="@(Health.MemoryLimit is ulong limit and > 0 ? $"of {Format.Memory(limit)}" : null)"
+                                   ValueFormat="Format.Memory" Floor="@(64.0 * 1024 * 1024)" BinaryAxis="true" Area="true" />
+                        <TimeChart @key="@($"network-{range}")" Title="Network" Tip="health.chart.network" Subject="@App.Title" Times="times" End="DateTime.UtcNow" Window="window" MaxGap="gap"
+                                   Series="@([new ChartSeries("In", 1, Points.Select(p => p.RxRate).ToArray()), new ChartSeries("Out", 2, Points.Select(p => p.TxRate).ToArray())])"
+                                   Current="[latest?.RxRate, latest?.TxRate]" ValueFormat="Format.Rate" Floor="10000" />
+                    </div>
+                }
+            </ChildContent>
+            <Foot>
+                <a class="gb-card-link" style="margin-left:auto" href="@($"health#hc-title-{App.Container}")">Open in Health<SvgIcon Icon="@Icons.Material.Outlined.ChevronRight" /></a>
+            </Foot>
+        </SectionCard>
+    </div>
+    <div>
+        @* Proxmox's own page for it is the hero's "Open in Proxmox", next to its other actions. *@
+        <SectionCard Title="@($"On {Engine.Name}")" Icon="@Icons.Material.Outlined.Dns" Tip="app.engine.facts">
+            <ChildContent>
+                @if (Facts.Count == 0)
+                {
+                    <EmptyState Small="true" Title="@(View.OnEngine?.Problem is null ? "Not read yet" : $"{Engine.Name} can't be read")">
+                        @(View.OnEngine?.Problem ?? $"What {Engine.Name} knows of {App.Title} shows here once it's read.")
+                    </EmptyState>
+                }
+                else
+                {
+                    <dl class="gb-kv gb-engine-facts">
+                        @foreach (var fact in Facts)
+                        {
+                            <dt>@fact.Label</dt>
+                            <dd>@fact.Value</dd>
+                        }
+                    </dl>
+                }
+            </ChildContent>
+        </SectionCard>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public AppView View { get; set; } = default!;
+    /// <summary>Its readings, as the stats read them through its engine, under its key; null before the first.</summary>
+    [Parameter] public ContainerHealth? Health { get; set; }
+
+    private ChartRange range;
+    private IReadOnlyList<StatsPoint>? stored;
+    private DateTime storedAt;
+    // The container the range and the roll-ups are for: another one (the same page, another key) starts from the hour.
+    private string? shownFor;
+
+    private AppSummary App => View.Summary;
+
+    private AppEngine Engine => App.Engine!;
+
+    private IReadOnlyList<EngineFact> Facts => View.OnEngine?.Facts ?? [];
+
+    private static readonly IReadOnlyList<SegOption<ChartRange>> WindowOptions =
+    [
+        new(ChartRange.Hour, "1 h", Tip: "app.overview.range.hour"),
+        new(ChartRange.SixHours, "6 h", Tip: "app.overview.range.six-hours"),
+        new(ChartRange.Day, "24 h", Tip: "app.overview.range.longer"),
+        new(ChartRange.Week, "7 d", Tip: "app.overview.range.longer"),
+    ];
+
+    // Its own address for each port it's known to listen on, or the address alone.
+    private List<Address> AddressRows => (View.Addresses?.Addresses ?? []).DistinctBy(a => a.Text).ToList();
+
+    private IReadOnlyList<StatsPoint> Points => Health is null ? [] : range switch
+    {
+        ChartRange.Hour => Health.Recent,
+        ChartRange.SixHours => Health.History,
+        _ => StoredPoints(),
+    };
+
+    protected override void OnParametersSet()
+    {
+        if (shownFor == App.Key) return;
+        shownFor = App.Key;
+        (range, stored, storedAt) = (ChartRange.Hour, null, default);
+    }
+
+    // The roll-ups, read when the range is picked and again once a minute has passed (the page draws on every reading).
+    private IReadOnlyList<StatsPoint> StoredPoints()
+    {
+        if (DateTime.UtcNow - storedAt > TimeSpan.FromMinutes(1))
+        {
+            storedAt = DateTime.UtcNow;
+            _ = InvokeAsync(LoadStoredAsync);
+        }
+        return stored ?? [];
+    }
+
+    private async Task SetRangeAsync(ChartRange next)
+    {
+        range = next;
+        stored = null;
+        if (ChartRanges.Stored(next)) await LoadStoredAsync();
+    }
+
+    private async Task LoadStoredAsync()
+    {
+        storedAt = DateTime.UtcNow;
+        var (wanted, container) = (range, App.Container);
+        var points = (await Stats.RangeAsync(wanted, container)).GetValueOrDefault(container) ?? [];
+        if (wanted != range || container != App.Container) return;
+        stored = points;
+        StateHasChanged();
+    }
+}

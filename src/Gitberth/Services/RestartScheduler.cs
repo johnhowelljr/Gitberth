@@ -19,7 +19,7 @@ namespace Gitberth.Services;
 /// <param name="changer">Says when a container mustn't be started (a port change that isn't settled).</param>
 public sealed class RestartScheduler(
     IDbContextFactory<GitberthDb> dbFactory,
-    DockerCli docker,
+    IDockerCli docker,
     RestartSchedules schedules,
     AppActions actions,
     AppLocks locks,
@@ -102,7 +102,8 @@ public sealed class RestartScheduler(
                 .Select(d => d.AppId).ToListAsync(ct)).ToHashSet();
         }
 
-        foreach (var (container, minutes) in all.OrderBy(s => s.Key, StringComparer.Ordinal))
+        // Another engine's container (pve-1~web) is never restarted on a schedule, nor its key sent to this host's Docker.
+        foreach (var (container, minutes) in all.Where(s => !Engines.EngineKeys.IsOther(s.Key)).OrderBy(s => s.Key, StringComparer.Ordinal))
         {
             var every = MinuteLength * minutes;
             if (await docker.StartedAtAsync(container, ct) is not { } startedAt || !IsDue(startedAt, every, LastRestart(container), now)) continue;

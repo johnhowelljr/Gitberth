@@ -19,6 +19,22 @@
                 <div class="gb-row gb-row--wrap" style="gap:6px;margin-top:4px"><SourceBadge Source="Form.Source" /><span class="gb-mono gb-t3 gb-ellipsis" style="font-size:12px">@Form.Image</span></div>
             </div>
         </div>
+        @if (Server is { } server)
+        {
+            @* On a server: where it runs and how it's reached there; there's no docker run on this host to show. *@
+            <dl class="gb-read" style="grid-template-columns:96px minmax(0,1fr)">
+                <dt><Tip Key="newapp.preview.runs-on">Runs on</Tip></dt>
+                <dd>@server <span class="gb-t3">· a container of its own</span></dd>
+                <dt><Tip Key="newapp.preview.addresses">Addresses</Tip></dt>
+                <dd>@(ServerPorts.Count == 0 ? "its own address on your LAN" : $"its own address on your LAN, on {string.Join(", ", ServerPorts)}")</dd>
+                <dt><Tip Key="newapp.preview.data">Data</Tip></dt>
+                <dd class="gb-mono">@(Data.Count == 0 ? "in the container only" : string.Join(", ", Data))</dd>
+                <dt>Starts</dt>
+                <dd>after its first deploy <span class="gb-t3">· @(NewAppText.ShippedFromHere(Form.Source, Form.OnHost) ? "shipped from this host" : "pulled here, then shipped")</span></dd>
+            </dl>
+        }
+        else
+        {
         <ReachDiagram Model="Reach" Legend="false" />
         <dl class="gb-read" style="grid-template-columns:96px minmax(0,1fr)">
             @if (NewAppText.NetworkModeText(Form.NetworkMode) is { } mode)
@@ -37,6 +53,7 @@
         @if (ShowRun)
         {
             <CodeBlock Title="docker run" Code="@DockerRun" Icon="@Icons.Material.Outlined.Terminal" />
+        }
         }
     </div>
     @if (Footer is not null)
@@ -57,6 +74,12 @@
     [Parameter] public bool ShowRun { get; set; } = true;
     /// <summary>It follows every edit (Configure); off on the Create step, where nothing is edited.</summary>
     [Parameter] public bool Live { get; set; } = true;
+    /// <summary>The server it runs on (Runs on), by its name; null for this host.</summary>
+    [Parameter] public string? Server { get; set; }
+
+    // Its ports on a server: the web one first, each as the port alone ("8080 (web)").
+    private List<string> ServerPorts => Form.Ports.Rows.Where(r => r.ContainerPort is not null).OrderBy(r => r.IsWeb ? 0 : 1)
+        .Select(r => $"{r.ContainerPort}{(PortRules.ProtocolOf(r.Protocol) == "tcp" ? "" : "/udp")}{(r.IsWeb ? " (web)" : "")}").ToList();
 
     private ReachModel Reach
     {
@@ -100,8 +123,9 @@
         }
     }
 
+    // On a server each volume is a disk of its own there: its path is what says it.
     private List<string> Data => Form.Mounts.Where(m => m.Target.Length > 0)
-        .Select(m => m.Kind == MountKind.Tmpfs ? $"tmpfs → {m.Target}" : $"{m.Source} → {m.Target}").Take(3).ToList();
+        .Select(m => Server is not null ? m.Target : m.Kind == MountKind.Tmpfs ? $"tmpfs → {m.Target}" : $"{m.Source} → {m.Target}").Take(3).ToList();
 
     private string DockerRun
     {

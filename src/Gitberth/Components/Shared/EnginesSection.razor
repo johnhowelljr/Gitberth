@@ -1,0 +1,475 @@
+@using System.Globalization
+@inject IEngines Engines
+@inject EngineSettings EngineSettings
+@inject ContainerStatsCollector Stats
+@inject IDialogService Dialogs
+@inject ISnackbar Snackbar
+
+@*
+    Settings › Engines: where apps run. This host's engine (Docker or Podman, as it said itself), and the Proxmox servers
+    whose containers show in Apps, each with its address, node and how it is, and Test, Edit and Remove. A server is added
+    in two steps: its address, then the certificate it shows, which the owner checks against Proxmox's own before it's
+    pinned; then its API token, checked there, and the node, storages and bridge to pick from what the check found, its
+    container numbers and its name. Edit is the same form; the secret is never shown or filled in again, and an empty one
+    keeps the saved one unless the address changes.
+*@
+<section class="gb-card gb-sec" id="engines" aria-labelledby="engines-t">
+    <div class="gb-sec-head">
+        <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.Dns" /></span>
+        <div style="min-width:0">
+            <div class="gb-h3"><span id="engines-t">Engines</span><Tip Key="settings.engines" /></div>
+            <p>Where apps run: this host's engine, and Proxmox servers whose containers show in Apps.</p>
+        </div>
+        @if (form is null)
+        {
+            <div style="margin-left:auto"><Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Add" OnClick="StartAdd" Disabled="busy" Tip="settings.engines.add">Add a Proxmox server</Btn></div>
+        }
+    </div>
+    <div class="gb-sec-body">
+        <div class="gb-reglist" aria-label="Engines">
+            <div class="gb-regrow" data-engine="home">
+                <span class="gb-gith-mark" aria-hidden="true"><SvgIcon Icon="@Icons.Material.Outlined.ViewInAr" /></span>
+                <div style="min-width:0">
+                    <div class="gb-regrow-t gb-engrow-t">This host</div>
+                    <div class="gb-regrow-s"><Tip Key="settings.engines.home">@HomeLine</Tip></div>
+                </div>
+                <span class="r-when"></span>
+                <span></span>
+            </div>
+            @foreach (var s in servers)
+            {
+                <div class="gb-regrow gb-engrow" @key="s.Id" data-engine="@s.Id">
+                    <span class="gb-gith-mark" aria-hidden="true"><SvgIcon Icon="@Icons.Material.Outlined.Dns" /></span>
+                    <div style="min-width:0">
+                        <div class="gb-regrow-t gb-engrow-t">@s.Name</div>
+                        <div class="gb-regrow-s">
+                            <span class="gb-mono">@s.Address</span> · node @s.Node
+                            @if (StatusOf(s) is { } status)
+                            {
+                                <span> · </span><span class="@(status.Ok ? null : "gb-engrow-warn")" data-tip="settings.engines.status">@status.Text</span>
+                            }
+                        </div>
+                    </div>
+                    <span class="r-when gb-t3" style="font-size:12px">added @s.CreatedAt.ToLocalTime().ToString("d MMM yyyy", CultureInfo.InvariantCulture)</span>
+                    <span class="gb-row gb-engrow-acts">
+                        <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.VerifiedUser" OnClick="() => TestAsync(s)" Busy="@(testing == s.Id)" Disabled="busy" Tip="settings.engines.test">Test</Btn>
+                        <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@(form?.Editing?.Id == s.Id ? Icons.Material.Outlined.ExpandLess : Icons.Material.Outlined.Tune)" OnClick="() => ToggleEditAsync(s)" Disabled="busy"
+                             Tip="settings.engines.edit" aria-expanded="@(form?.Editing?.Id == s.Id ? "true" : "false")">@(form?.Editing?.Id == s.Id ? "Close" : "Edit")</Btn>
+                        <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Delete" OnClick="() => RemoveAsync(s)" Disabled="busy" Tip="settings.engines.remove" Label="@($"Remove {s.Name}")">Remove</Btn>
+                    </span>
+                </div>
+                @if (form?.Editing?.Id == s.Id)
+                {
+                    <div class="gb-gith-panel" @key="@($"edit-{s.Id}")">@Form(form)</div>
+                }
+            }
+        </div>
+
+        @if (form is { Editing: null })
+        {
+            <div class="gb-gith-add gb-engadd">@Form(form)</div>
+        }
+        <p class="gb-help">
+            Containers on a Proxmox server show in Apps with its mark, and their stats on the Health page. Gitberth starts, stops and restarts one only when you do;
+            it changes nothing else there.
+        </p>
+    </div>
+</section>
+
+@code {
+    private IReadOnlyList<EngineInfo> servers = [];
+    private string? homeVersion;
+    private EngineKind homeKind = EngineKind.Docker;
+    private bool busy;
+    private string? testing;
+    // What Test said of each server this time, by its ID.
+    private readonly Dictionary<string, EngineTested> tested = new(StringComparer.Ordinal);
+    private EngineForm? form;
+
+    /// <summary>The add or edit form, step by step: the address and its certificate, then the token and the picks.</summary>
+    private sealed class EngineForm
+    {
+        /// <summary>The server being changed; null while adding one.</summary>
+        public EngineInfo? Editing { get; init; }
+        public string Address { get; set; } = "";
+        /// <summary>The certificate the address showed (step one), or the saved one's fingerprint (an edit).</summary>
+        public EngineCertificate? Certificate { get; set; }
+        public string Fingerprint { get; set; } = "";
+        /// <summary>The owner said the certificate is their server's: the token and the picks follow.</summary>
+        public bool Confirmed { get; set; }
+        public string TokenId { get; set; } = "";
+        public string Secret { get; set; } = "";
+        public EngineCheck? Check { get; set; }
+        public string Node { get; set; } = "";
+        public string TemplateStorage { get; set; } = "";
+        public string DiskStorage { get; set; } = "";
+        public string Bridge { get; set; } = "";
+        public string VmidFrom { get; set; } = "9000";
+        public string VmidTo { get; set; } = "9099";
+        public string Name { get; set; } = "";
+        public string? Error { get; set; }
+        /// <summary>What went wrong, as its banner says it: no certificate, not signed in, not saved.</summary>
+        public string ErrorTitle { get; set; } = "Not saved";
+
+        public EngineNodeChoice? Picked => Check?.Nodes.FirstOrDefault(n => n.Name == Node);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+        try
+        {
+            await Engines.Home.ReadCanAsync();
+            homeKind = Engines.Home.Kind;
+            homeVersion = await Engines.Home.Api.EngineVersionAsync();
+        }
+        catch (Exception)
+        {
+            homeVersion = null;
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        try { servers = await EngineSettings.ListAsync(); }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
+
+    private string HomeLine => $"{(homeKind == EngineKind.Podman ? "Podman" : "Docker")} {homeVersion ?? "(its version can't be read now)"} · where Gitberth itself runs and builds";
+
+    // How a server is: its token gone (Gitberth's keys changed), what Test said this time, or how the stats last read it.
+    private (bool Ok, string Text)? StatusOf(EngineInfo s)
+    {
+        if (s.NeedsToken) return (false, "needs its token's secret again");
+        if (tested.TryGetValue(s.Id, out var test)) return (test.Ok, test.Ok ? Answers(test) : "didn't answer as it should");
+        if (Stats.Current.Engines.FirstOrDefault(e => e.EngineId == s.Id) is { } read)
+            return read.Error is null ? (true, "connected") : (false, "can't be read now");
+        return null;
+    }
+
+    private static string Answers(EngineTested test) =>
+        $"Proxmox VE {test.Version}{(test.Containers is int n ? $", {n} {(n == 1 ? "container" : "containers")}" : "")}";
+
+    // ---- The form ----
+
+    private RenderFragment Form(EngineForm f) => @<div class="gb-stack gb-engform" style="gap:14px">
+        @if (!f.Confirmed)
+        {
+            <div class="gb-engstep"><span class="gb-engstep-n">1</span>The server's address and its certificate</div>
+            <Field Label="Address" For="eng-address" Tip="settings.engines.address" Help="Its IP address or name, with its port when it isn't 8006.">
+                <div class="gb-engline">
+                    <input id="eng-address" class="gb-input gb-input--mono" placeholder="pve.lan or 192.168.1.20" value="@f.Address" @oninput="e => AddressChanged(f, e.Value?.ToString())"
+                           autocomplete="off" spellcheck="false" disabled="@busy" />
+                    <Btn Icon="@Icons.Material.Outlined.VerifiedUser" OnClick="() => ReadCertificateAsync(f)" Busy="busy" Disabled="@(busy || f.Address.Trim().Length == 0)" Tip="settings.engines.read-certificate">Read its certificate</Btn>
+                </div>
+            </Field>
+            @if (f.Certificate is { Ok: true, Certificate: { } cert })
+            {
+                <div class="gb-engcert">
+                    <dl class="gb-kv">
+                        <dt><Tip Key="settings.engines.fingerprint">Fingerprint</Tip></dt>
+                        <dd><code class="gb-engcert-fp">@cert.Fingerprint</code></dd>
+                        <dt>Subject</dt>
+                        <dd class="gb-mono">@cert.Subject</dd>
+                        <dt>Issuer</dt>
+                        <dd class="gb-mono">@cert.Issuer</dd>
+                        <dt>Expires</dt>
+                        <dd>@cert.NotAfter.ToLocalTime().ToString("d MMM yyyy", CultureInfo.InvariantCulture)</dd>
+                    </dl>
+                    <p class="gb-help" style="margin:0">
+                        Check it's your server's: in Proxmox, open the node, then System › Certificates, and compare the fingerprint of pve-ssl.pem (or of your own
+                        certificate) with this one. Gitberth pins it, and trusts no other certificate at this address.
+                    </p>
+                </div>
+            }
+            <div class="gb-row gb-row--wrap" style="justify-content:flex-end">
+                <Btn Kind="BtnKind.Ghost" OnClick="Cancel" Disabled="busy">Cancel</Btn>
+                <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Check" OnClick="() => Confirm(f)" Disabled="@(busy || f.Certificate is not { Ok: true })" Tip="settings.engines.confirm">It's my server's</Btn>
+            </div>
+        }
+        else
+        {
+            <div class="gb-engpinned">
+                <SvgIcon Icon="@Icons.Material.Outlined.VerifiedUser" Size="sm" />
+                <span>
+                    <span class="gb-mono">@f.Address</span> · certificate <span class="gb-mono" data-tip-text="@f.Fingerprint">@ShortFingerprint(f.Fingerprint)</span>
+                    <button type="button" class="gb-linkbtn" @onclick="() => BackToAddress(f)" disabled="@busy">Change</button>
+                </span>
+            </div>
+            <div class="gb-engstep"><span class="gb-engstep-n">2</span>Its API token, and where Gitberth's own containers will go</div>
+            <div class="gb-fgrid">
+                <Field Label="API token ID" For="eng-token-id" Tip="settings.engines.token-id" Help="As Proxmox shows it: user@realm!name.">
+                    <input id="eng-token-id" class="gb-input gb-input--mono" placeholder="gitberth@pve!engine" value="@f.TokenId" @oninput="e => f.TokenId = e.Value?.ToString() ?? string.Empty"
+                           autocomplete="off" spellcheck="false" disabled="@busy" />
+                </Field>
+                <Field Label="Secret" For="eng-secret" Tip="settings.engines.secret"
+                       Help="@(f.Editing is null || f.Address != f.Editing.Address ? "Kept encrypted, and never shown again." : "Kept encrypted. Leave it empty to keep the saved one.")">
+                    <input id="eng-secret" type="password" class="gb-input gb-input--mono" value="@f.Secret" @oninput="e => f.Secret = e.Value?.ToString() ?? string.Empty"
+                           autocomplete="new-password" disabled="@busy" placeholder="@(f.Editing is null || f.Address != f.Editing.Address ? null : "Saved")" />
+                </Field>
+            </div>
+            <div class="gb-engcheck">
+                <Btn Icon="@Icons.Material.Outlined.Sync" OnClick="() => CheckAsync(f)" Busy="busy" Disabled="@(busy || f.TokenId.Trim().Length == 0)" Tip="settings.engines.check">Check</Btn>
+                @if (f.Check is { Ok: true } signedIn)
+                {
+                    <span class="gb-engok"><SvgIcon Icon="@Icons.Material.Outlined.CheckCircle" Size="sm" /><span>@signedIn.Message</span></span>
+                }
+            </div>
+            @if (f.Check is { Ok: true } check)
+            {
+                <div class="gb-fgrid gb-fgrid--4">
+                    <Field Label="Node" For="eng-node" Tip="settings.engines.node">
+                        <select id="eng-node" class="gb-input" value="@f.Node" @onchange="e => PickNode(f, e.Value?.ToString())" disabled="@busy">
+                            @foreach (var n in check.Nodes)
+                            {
+                                <option value="@n.Name" disabled="@(!n.Online)">@n.Name@(n.Online ? "" : " (offline)")</option>
+                            }
+                        </select>
+                    </Field>
+                    <Field Label="Template storage" For="eng-templates" Tip="settings.engines.template-storage">
+                        <select id="eng-templates" class="gb-input" value="@f.TemplateStorage" @onchange="e => f.TemplateStorage = e.Value?.ToString() ?? string.Empty" disabled="@busy">
+                            @foreach (var s in f.Picked?.TemplateStorages ?? [])
+                            {
+                                <option value="@s">@s</option>
+                            }
+                        </select>
+                    </Field>
+                    <Field Label="Disk storage" For="eng-disks" Tip="settings.engines.disk-storage">
+                        <select id="eng-disks" class="gb-input" value="@f.DiskStorage" @onchange="e => f.DiskStorage = e.Value?.ToString() ?? string.Empty" disabled="@busy">
+                            @foreach (var s in f.Picked?.DiskStorages ?? [])
+                            {
+                                <option value="@s">@s</option>
+                            }
+                        </select>
+                    </Field>
+                    <Field Label="Bridge" For="eng-bridge" Tip="settings.engines.bridge">
+                        <select id="eng-bridge" class="gb-input" value="@f.Bridge" @onchange="e => f.Bridge = e.Value?.ToString() ?? string.Empty" disabled="@busy">
+                            @foreach (var b in f.Picked?.Bridges ?? [])
+                            {
+                                <option value="@b">@b</option>
+                            }
+                        </select>
+                    </Field>
+                </div>
+                <div class="gb-fgrid">
+                    <Field Label="Container numbers" For="eng-vmid-from" Tip="settings.engines.vmids" Help="The numbers Gitberth's own containers will take there, the only ones it makes or changes. It starts, stops or restarts any other only when you click.">
+                        <div class="gb-row" style="gap:8px;flex-wrap:nowrap">
+                            <input id="eng-vmid-from" class="gb-input gb-input--mono" inputmode="numeric" value="@f.VmidFrom" @oninput="e => f.VmidFrom = e.Value?.ToString() ?? string.Empty" aria-label="From" disabled="@busy" />
+                            <span class="gb-t3">to</span>
+                            <input id="eng-vmid-to" class="gb-input gb-input--mono" inputmode="numeric" value="@f.VmidTo" @oninput="e => f.VmidTo = e.Value?.ToString() ?? string.Empty" aria-label="To" disabled="@busy" />
+                        </div>
+                    </Field>
+                    <Field Label="Name" For="eng-name" Tip="settings.engines.name" Help="What Gitberth calls it, on its containers' mark.">
+                        <input id="eng-name" class="gb-input" placeholder="@DefaultName(f)" value="@f.Name" @oninput="e => f.Name = e.Value?.ToString() ?? string.Empty" autocomplete="off" disabled="@busy" />
+                    </Field>
+                </div>
+            }
+            <div class="gb-row gb-row--wrap" style="justify-content:flex-end">
+                <Btn Kind="BtnKind.Ghost" OnClick="Cancel" Disabled="busy">Cancel</Btn>
+                <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="() => SaveAsync(f)" Busy="busy" Disabled="@(busy || f.Check is not { Ok: true })" Tip="settings.engines.save">@(f.Editing is null ? "Add the server" : "Save")</Btn>
+            </div>
+        }
+        @if (f.Error is { } error)
+        {
+            <Banner Tone="critical" Title="@f.ErrorTitle">@error</Banner>
+        }
+    </div>;
+
+    private static string ShortFingerprint(string fingerprint) => fingerprint.Length > 17 ? $"{fingerprint[..8]}…{fingerprint[^8..]}" : fingerprint;
+
+    private static string DefaultName(EngineForm f)
+    {
+        var host = f.Address.Trim();
+        var colon = host.LastIndexOf(':');
+        return $"Proxmox {(colon > 0 && !host.EndsWith(']') ? host[..colon] : host).Trim('[', ']')}";
+    }
+
+    // ---- What the buttons do ----
+
+    private void StartAdd() => form = new EngineForm();
+
+    private void Cancel() => form = null;
+
+    // A new address is another server: its certificate is read again, and the token checked again.
+    private static void AddressChanged(EngineForm f, string? address)
+    {
+        f.Address = address ?? "";
+        (f.Certificate, f.Check, f.Error) = (null, null, null);
+    }
+
+    private async Task ReadCertificateAsync(EngineForm f)
+    {
+        busy = true;
+        (f.Error, f.ErrorTitle) = (null, "No certificate");
+        try
+        {
+            var read = await EngineSettings.ReadCertificateAsync(f.Address);
+            f.Certificate = read;
+            if (read.Ok) f.Address = read.Address!;
+            else f.Error = read.Message;
+        }
+        catch (Exception ex)
+        {
+            f.Error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private static void Confirm(EngineForm f)
+    {
+        if (f.Certificate is not { Ok: true, Certificate: { } cert }) return;
+        (f.Fingerprint, f.Confirmed, f.Error) = (cert.Fingerprint, true, null);
+    }
+
+    // Back to step one: the address (and so the certificate) is changed; a saved secret isn't sent to a new address.
+    private static void BackToAddress(EngineForm f) => (f.Confirmed, f.Certificate, f.Check, f.Error) = (false, null, null, null);
+
+    private static void PickNode(EngineForm f, string? node)
+    {
+        f.Node = node ?? "";
+        // The node's own storages and bridges, its first of each until another is picked.
+        if (f.Picked is { } n)
+        {
+            if (!n.TemplateStorages.Contains(f.TemplateStorage)) f.TemplateStorage = n.TemplateStorages.FirstOrDefault() ?? "";
+            if (!n.DiskStorages.Contains(f.DiskStorage)) f.DiskStorage = n.DiskStorages.FirstOrDefault() ?? "";
+            if (!n.Bridges.Contains(f.Bridge)) f.Bridge = n.Bridges.FirstOrDefault() ?? "";
+        }
+    }
+
+    private EngineInput InputOf(EngineForm f) => new(f.Editing?.Id, f.Name, f.Address, f.TokenId, f.Secret, f.Fingerprint, f.Node, f.TemplateStorage, f.DiskStorage, f.Bridge,
+        int.TryParse(f.VmidFrom, NumberStyles.None, CultureInfo.InvariantCulture, out var from) ? from : -1,
+        int.TryParse(f.VmidTo, NumberStyles.None, CultureInfo.InvariantCulture, out var to) ? to : -1);
+
+    private async Task CheckAsync(EngineForm f)
+    {
+        busy = true;
+        (f.Error, f.ErrorTitle) = (null, "Not signed in");
+        try
+        {
+            var check = await EngineSettings.CheckAsync(InputOf(f));
+            f.Check = check.Ok ? check : null;
+            if (!check.Ok)
+            {
+                f.Error = check.Message;
+                return;
+            }
+            // The saved picks while the server still offers them, else the first online node's first of each.
+            var node = check.Nodes.FirstOrDefault(n => n.Online && n.Name == f.Node) ?? check.Nodes.FirstOrDefault(n => n.Online);
+            PickNode(f, node?.Name);
+        }
+        catch (Exception ex)
+        {
+            f.Error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task SaveAsync(EngineForm f)
+    {
+        busy = true;
+        (f.Error, f.ErrorTitle) = (null, "Not saved");
+        try
+        {
+            var saved = await EngineSettings.SaveAsync(InputOf(f));
+            if (!saved.Ok)
+            {
+                f.Error = saved.Message;
+                return;
+            }
+            f.Secret = "";
+            form = null;
+            if (saved.Id is { } id) tested.Remove(id);
+            await LoadAsync();
+            Snackbar.Add(saved.Message, Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            f.Error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    // Edit: the same form, at its second step, with what's saved (never the secret), and its choices read again at once.
+    private async Task ToggleEditAsync(EngineInfo s)
+    {
+        if (form?.Editing?.Id == s.Id)
+        {
+            form = null;
+            return;
+        }
+        var f = form = new EngineForm
+        {
+            Editing = s, Address = s.Address, Fingerprint = s.Fingerprint, Confirmed = true, TokenId = s.TokenId, Node = s.Node, TemplateStorage = s.TemplateStorage,
+            DiskStorage = s.DiskStorage, Bridge = s.Bridge, VmidFrom = s.VmidFrom.ToString(CultureInfo.InvariantCulture), VmidTo = s.VmidTo.ToString(CultureInfo.InvariantCulture),
+            Name = s.Name,
+        };
+        if (s.NeedsToken)
+        {
+            (f.Error, f.ErrorTitle) = ("Gitberth can't read its saved secret any more: give it again, then Check.", "Its secret is needed again");
+            return;
+        }
+        await CheckAsync(f);
+        // The saved picks stay picked while the server still has them.
+        if (f.Check is not null)
+            (f.TemplateStorage, f.DiskStorage, f.Bridge) = (Keep(s.TemplateStorage, f.Picked?.TemplateStorages, f.TemplateStorage),
+                Keep(s.DiskStorage, f.Picked?.DiskStorages, f.DiskStorage), Keep(s.Bridge, f.Picked?.Bridges, f.Bridge));
+
+        static string Keep(string saved, IReadOnlyList<string>? offered, string otherwise) => offered?.Contains(saved) == true ? saved : otherwise;
+    }
+
+    private async Task TestAsync(EngineInfo s)
+    {
+        testing = s.Id;
+        try
+        {
+            var result = await EngineSettings.TestAsync(s.Id);
+            tested[s.Id] = result;
+            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Error);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            testing = null;
+        }
+    }
+
+    private async Task RemoveAsync(EngineInfo s)
+    {
+        var confirmed = await Dialogs.ShowMessageBoxAsync($"Remove {s.Name}?",
+            "Gitberth forgets the server and its token. Its containers stay on it as they are, and leave Gitberth's lists.",
+            yesText: "Remove", cancelText: "Cancel");
+        if (confirmed != true) return;
+        busy = true;
+        try
+        {
+            var removed = await EngineSettings.RemoveAsync(s.Id);
+            if (form?.Editing?.Id == s.Id) form = null;
+            tested.Remove(s.Id);
+            await LoadAsync();
+            Snackbar.Add(removed ? $"Removed {s.Name}. Its containers are still on it." : $"{s.Name} was removed already.", Severity.Info);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

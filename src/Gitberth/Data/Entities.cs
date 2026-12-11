@@ -201,10 +201,10 @@ public partial class AppDefinition
     public string NetworkName => Source == AppSource.Existing ? ContainerName : Slug;
 
     /// <summary>
-    /// Gitberth deploys it, from a repo, an uploaded folder or a Compose file it keeps: its database row is the truth for its
-    /// settings, and a deploy applies them.
+    /// Gitberth deploys it, from a repo, an uploaded folder or a Compose file it keeps, or onto a server (<see cref="OnServer"/>,
+    /// wherever its image comes from): its database row is the truth for its settings, and a deploy applies them.
     /// </summary>
-    public bool Deployed => Source is AppSource.Git or AppSource.Compose or AppSource.Upload;
+    public bool Deployed => Source is AppSource.Git or AppSource.Compose or AppSource.Upload || OnServer;
 
     /// <summary>
     /// It comes from a GitHub repo: the watcher, previews, build filters and the GitHub integration are its. An inline
@@ -249,6 +249,31 @@ public partial class AppDefinition
     /// </summary>
     public string? SharedApplied { get; set; }
     // ---- [B6] end ----
+
+    // ---- Engines: apps on a server ----
+    /// <summary>
+    /// The engine the app runs on, by its ID in Settings › Engines (a Proxmox server's: pve-1); null for the engine Gitberth
+    /// itself runs on. On a server the app runs in a container of its own, at an address of its own on the LAN, with
+    /// Gitberth's agent as its first process.
+    /// </summary>
+    public string? EngineId { get; set; }
+
+    /// <summary>
+    /// The key the app's containers on a server let Gitberth in with (their agent's), encrypted with SecretProtector: 32
+    /// random bytes as hex, made at the app's first deploy to a server and kept across its deploys. Null until then.
+    /// </summary>
+    public string? ProtectedAgentKey { get; set; }
+
+    /// <summary>
+    /// The network card address every container of the app on a server gets (BC:24:11:XX:XX:XX, as Proxmox draws its own),
+    /// drawn once at its first deploy there and never changed: the LAN's DHCP gives a card the same address each time, so a
+    /// redeploy keeps the app's address. Null until then.
+    /// </summary>
+    public string? LanMac { get; set; }
+
+    /// <summary>It runs on a server, rather than on the engine Gitberth itself runs on.</summary>
+    public bool OnServer => EngineId is not null;
+    // ---- Engines end ----
 }
 
 /// <summary>A port of an app: the container port, who reaches it (its Access), and the host port that leads to it when it's published.</summary>

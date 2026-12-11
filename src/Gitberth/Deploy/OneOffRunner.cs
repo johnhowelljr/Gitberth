@@ -38,9 +38,9 @@ public sealed class OutputMask(IEnumerable<string> secrets)
 /// ends.
 /// </summary>
 /// <param name="engine">The Engine API, for a new container made from a create body; without it (a deploy's, in tests) only the docker CLI's runs work.</param>
-public sealed class OneOffRunner(DockerCli docker, GitberthOptions options, ILogger<OneOffRunner> logger, DockerApi? engine = null)
+public sealed class OneOffRunner(IDockerCli docker, GitberthOptions options, ILogger<OneOffRunner> logger, IDockerApi? engine = null)
 {
-    private DockerApi Api => engine ?? throw new InvalidOperationException("Gitberth can't make a container from here.");
+    private IDockerApi Api => engine ?? throw new InvalidOperationException("Gitberth can't make a container from here.");
 
     /// <summary>The helper label's value on a one-off container.</summary>
     public const string HelperKind = "command";

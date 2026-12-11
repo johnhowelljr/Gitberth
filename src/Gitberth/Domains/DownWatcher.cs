@@ -19,13 +19,15 @@ namespace Gitberth.Domains;
 /// The containers' list the background loops share (<see cref="DockerApi.Containers"/>); in tests, one of its own over the
 /// docker CLI (<paramref name="docker"/>), which keeps nothing.
 /// </param>
-public sealed class DownWatcher(DownStates states, DomainService domains, DockerCli docker, ContainerEventWatcher events,
-    IDbContextFactory<GitberthDb> dbFactory, ILogger<DownWatcher> logger, TimeProvider? time = null, ContainerSnapshot? containers = null) : BackgroundService
+/// <param name="servers">Gitberth's apps on servers, whose containers run there rather than here; none in tests of this host's.</param>
+public sealed class DownWatcher(DownStates states, DomainService domains, IDockerCli docker, ContainerEventWatcher events,
+    IDbContextFactory<GitberthDb> dbFactory, ILogger<DownWatcher> logger, TimeProvider? time = null, ContainerSnapshot? containers = null,
+    Deploy.ServerApps? servers = null) : BackgroundService
 {
     private readonly ContainerSnapshot _containers = containers ?? new ContainerSnapshot(ct => ListWithCliAsync(docker, ct));
 
     // `docker ps -a`'s containers as the Engine API lists them; what the CLI says when it can't is Docker's failure.
-    private static async Task<List<RunningContainer>> ListWithCliAsync(DockerCli docker, CancellationToken ct)
+    private static async Task<List<RunningContainer>> ListWithCliAsync(IDockerCli docker, CancellationToken ct)
     {
         var (listed, error) = await docker.ListContainersAsync(managedOnly: false, ct);
         if (error is not null) throw new DockerApiException(0, error);
@@ -182,12 +184,13 @@ public sealed class DownWatcher(DownStates states, DomainService domains, Docker
                 _nextDue = null;
                 return;
             }
-            List<(int Id, string Container, DesiredState Desired, bool DownPage, bool HasWeb)> apps;
+            List<(int Id, string Container, DesiredState Desired, bool DownPage, bool HasWeb, AppDefinition? OnServer)> apps;
             await using (var db = await dbFactory.CreateDbContextAsync(ct))
                 apps = (await db.Apps.AsNoTracking().Where(a => a.Domains.Any())
-                        .Select(a => new { a.Id, a.Slug, a.Container, a.DesiredState, a.DownPage, HasWeb = a.Ports.Any(p => p.IsWeb && p.Protocol == "tcp") })
+                        .Select(a => new { a.Id, a.Name, a.Slug, a.Container, a.DesiredState, a.DownPage, a.EngineId, HasWeb = a.Ports.Any(p => p.IsWeb && p.Protocol == "tcp") })
                         .ToListAsync(ct))
-                    .Select(a => (a.Id, a.Container ?? AppDefinition.ContainerNameFor(a.Slug), a.DesiredState, a.DownPage, a.HasWeb)).ToList();
+                    .Select(a => (a.Id, a.Container ?? AppDefinition.ContainerNameFor(a.Slug), a.DesiredState, a.DownPage, a.HasWeb,
+                        a.EngineId is null ? null : new AppDefinition { Id = a.Id, Name = a.Name, Slug = a.Slug, Container = a.Container, EngineId = a.EngineId })).ToList();
             IReadOnlyList<RunningContainer> listed;
             try
             {
@@ -200,14 +203,20 @@ public sealed class DownWatcher(DownStates states, DomainService domains, Docker
                 return;
             }
             var running = listed.Where(c => c.State == "running").Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
+            // An app on a server runs when its container there does; one whose server can't be read now is left as it is.
+            var onServers = new Dictionary<int, bool?>();
+            foreach (var app in apps.Where(a => a.OnServer is not null))
+                onServers[app.Id] = await ServerRunningAsync(app.OnServer!, ct);
             var now = _time.GetUtcNow().UtcDateTime;
             var changed = !states.Ready && apps.Count > 0;
             DateTime? nextDue = null;
             var watched = states.Watched;
             foreach (var app in apps)
             {
+                if (app.OnServer is not null && onServers.GetValueOrDefault(app.Id) is null) continue;
                 if (!_tracks.TryGetValue(app.Id, out var track)) _tracks[app.Id] = track = new Track();
-                var facts = new Facts(app.DownPage, HasDomains: true, app.HasWeb, app.Desired, running.Contains(app.Container));
+                var facts = new Facts(app.DownPage, HasDomains: true, app.HasWeb, app.Desired,
+                    app.OnServer is not null ? onServers[app.Id] == true : running.Contains(app.Container));
                 var current = watched.TryGetValue(app.Id, out var was) ? was : (DownReason?)null;
                 var decided = Decide(facts, current, track, now);
                 if (decided != current)
@@ -234,6 +243,20 @@ public sealed class DownWatcher(DownStates states, DomainService domains, Docker
         finally
         {
             _evaluating.Release();
+        }
+    }
+
+    // Whether an app on a server runs there now; null when the server can't be read (or there's no way to it).
+    private async Task<bool?> ServerRunningAsync(AppDefinition app, CancellationToken ct)
+    {
+        if (servers is null) return null;
+        try
+        {
+            return await servers.ContainerAsync(app, ct) is { Running: true };
+        }
+        catch (Exception ex) when (ex is Network.EngineException or DockerApiException or HttpRequestException or TimeoutException or InvalidOperationException)
+        {
+            return null;
         }
     }
 

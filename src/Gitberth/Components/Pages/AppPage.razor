@@ -4,6 +4,8 @@
 @inject AppCatalog Catalog
 @inject AppSettingsService SettingsService
 @inject AppActions Actions
+@inject EngineContainerActions EngineActions
+@inject IEngines Engines
 @inject ContainerService Containers
 @inject AddressBook Book
 @inject ContainerStatsCollector Stats
@@ -15,6 +17,7 @@
 @inject DomainService DomainService
 @inject Gitberth.Previews.PreviewService Previews
 @inject DatabaseService Dbs
+@inject DeployPipeline Pipeline
 @inject GitLabApi GitLab
 @inject NavigationManager Nav
 @inject ISnackbar Snackbar
@@ -22,7 +25,23 @@
 
 @if (view is null)
 {
-    @if (notFound)
+    @if (notFound && EngineKeys.TryParse(Key, out var notFoundEngine, out var notFoundName))
+    {
+        @* Another engine's container that isn't there (any more), or whose engine isn't: said by its name, never its key. *@
+        var server = Engines.Get(notFoundEngine);
+        var problem = server is null ? null : Catalog.EngineProblem(server.Id);
+        <PageTitle>Apps · Gitberth</PageTitle>
+        <div class="gb-card">
+            <EmptyState Icon="@(problem is null ? Icons.Material.Outlined.SearchOff : Icons.Material.Outlined.Dns)"
+                        Title="@(server is null ? $"There's no {notFoundName} here any more" : problem is not null ? $"{server.Name} can't be read" : $"{notFoundName} isn't on {server.Name}")">
+                <ChildContent>@(server is null ? "The server it was on isn't in Settings › Engines any more."
+                    : problem is not null ? $"{problem.TrimEnd('.')}. {notFoundName} shows here once it answers."
+                    : $"{server.Name} doesn't list a container called {notFoundName} now. It may have been removed or renamed there.")</ChildContent>
+                <Actions><Btn Href="apps" Icon="@Icons.Material.Outlined.GridView">All apps</Btn></Actions>
+            </EmptyState>
+        </div>
+    }
+    else if (notFound)
     {
         <PageTitle>Apps · Gitberth</PageTitle>
         <div class="gb-card">
@@ -46,7 +65,7 @@ else
 {
     var app = view.Summary;
     var logoKind = LogoCatalog.KindOf(view.Row?.DetectedKind, view.Row?.DetectedSummary);
-    var logo = LogoCatalog.Resolve(app.Image, app.Container, logoKind, app.Role == ContainerRole.Self);
+    var logo = LogoCatalog.Resolve(app.Image, app.Name, logoKind, app.Role == ContainerRole.Self);
     <PageTitle>@app.Title · Gitberth</PageTitle>
 
     <nav class="gb-crumbs" aria-label="Breadcrumb">
@@ -63,7 +82,7 @@ else
     </nav>
 
     <AppHero Title="@app.Title" Color="@logo.Color">
-        <Logo><AppLogo Image="@app.Image" Name="@app.Container" Size="60" Kind="@logoKind" Self="@(app.Role == ContainerRole.Self)" Dim="@(!app.Running)" /></Logo>
+        <Logo><AppLogo Image="@app.Image" Name="@app.Name" Size="60" Kind="@logoKind" Self="@(app.Role == ContainerRole.Self)" Dim="@(!app.Running)" /></Logo>
         <Status>
             <StatusLabel State="app.State" Text="@app.StateText" Hero="true" Since="@(app.Running ? (view.Details?.StartedAt ?? app.StartedAt) : null)"
                          Detail="@(app.Running ? null : StoppedFor)" />
@@ -72,59 +91,99 @@ else
                 <span class="gb-tag gb-tag--outline" data-tip="apps.row.system">System</span>
             }
         </Status>
-        <SourceLine>@HeroMeta(app)</SourceLine>
-        <Addresses>@HeroAddresses(app)</Addresses>
-        <Actions>@HeroActions(app)</Actions>
-        <Stats>@HeroStats(app)</Stats>
+        @* One of Gitberth's own apps on a server has an app's hero, with its server's address and stats. *@
+        <SourceLine>@(app.Engine is null || app.OnServer ? HeroMeta(app) : EngineMeta(app))</SourceLine>
+        <Addresses>@(app.OnServer ? ServerAddresses(app) : app.Engine is null ? HeroAddresses(app) : EngineAddresses(app))</Addresses>
+        <Actions>@(app.Engine is null || app.OnServer ? HeroActions(app) : EngineHeroActions(app))</Actions>
+        <Stats>@(app.Engine is null || app.OnServer ? HeroStats(app) : EngineStats(app))</Stats>
     </AppHero>
 
-    @Banners(app)
-
-    <TabBar Tabs="TabItems" Active="@ActiveTab" Label="@($"{app.Title}'s pages")" />
-
-    @switch (ActiveTab)
+    @if (app.Engine is { } engine && !app.OnServer)
     {
-        case "environment":
-            <AppEnvironmentTab View="view" Settings="settings" Draft="draft" LoadError="@settingsError" Changed="DraftChanged" />
-            @ApplySection()
-            break;
-        case "network":
-            <NetworkTab App="view" Changed="ReloadAsync" />
-            break;
-        case "previews":
-            <AppPreviewsTab View="view" LanHost="@lanHost" />
-            break;
-        case "settings":
-            <AppSettingsTab View="view" Settings="settings" Draft="draft" Options="options" Git="git" LoadError="@settingsError"
-                            Changed="DraftChanged" OnRemove="RemoveAsync" OnSaved="ReloadAsync" GitLabInstance="@gitLabInstance" />
-            @ApplySection()
-            break;
-        case "logs":
-            @if (ComposeServices is { Count: > 1 } services)
-            {
-                @* A Compose app's services each have their own log: the web service's first. *@
-                <div class="gb-row gb-row--wrap" style="margin-bottom:12px;gap:10px">
-                    <span class="gb-t3" style="font-size:13px"><Tip Key="app.logs.service">Service</Tip></span>
-                    <Seg T="string" Options="@(services.Select(s => new SegOption<string>(s, s == view.Row?.WebService ? $"{s} (web)" : s)).ToList())"
-                         Value="LogService" ValueChanged="ShowServiceLog" Label="Service" />
-                </div>
-            }
-            @* [builder B, logs that last] Live and History. *@
-            <AppLogs @key="LogContainer" View="view" ContainerName="@LogContainer" Service="@(view.Row?.IsCompose == true ? LogService : null)" />
-            break;
-        case "activity":
-            <AppActivityTab View="view" Changed="ReloadAsync" />
-            break;
-        case "terminal":
-            <AppTerminalTab View="view" Services="ComposeServices" />
-            break;
-        case "files":
-            <AppFilesTab View="view" Services="ComposeServices" />
-            break;
-        default:
-            <AppOverviewTab View="view" Health="Health" Settings="settings" OnConnect="ConnectAsync" HostMemory="@Stats.Current.Host?.MemoryBytes"
-                            Update="update" Checking="checking" Busy="busy" OnCheck="() => CheckUpdateAsync(quiet: true)" OnRollBack="RollBackAsync" Changed="ReloadAsync" />
-            break;
+        @* Another engine's container: its Overview, and only the tabs its engine gives that very container (Logs, Terminal and
+           Files come with Gitberth's agent, in the containers Gitberth deploys there; Activity is one of Gitberth's apps');
+           what it can't have yet, said once. *@
+        @EngineBanners(engine)
+        @if (EngineTabItems.Count > 1)
+        {
+            <TabBar Tabs="EngineTabItems" Active="@EngineTab" Label="@($"{app.Title}'s pages")" />
+        }
+        @switch (EngineTab)
+        {
+            case "logs":
+                <AppLogs @key="@app.Container" View="view" ContainerName="@app.Container" />
+                break;
+            case "terminal":
+                <AppTerminalTab View="view" Services="[]" />
+                break;
+            case "files":
+                <AppFilesTab View="view" Services="[]" />
+                break;
+            case "activity":
+                <AppActivityTab View="view" Changed="ReloadAsync" />
+                break;
+            default:
+                <EngineOverview View="view" Health="Health" />
+                break;
+        }
+    }
+    else
+    {
+        @Banners(app)
+
+        <TabBar Tabs="TabItems" Active="@ActiveTab" Label="@($"{app.Title}'s pages")" />
+
+        @switch (ActiveTab)
+        {
+            case "environment":
+                <AppEnvironmentTab View="view" Settings="settings" Draft="draft" LoadError="@settingsError" Changed="DraftChanged" />
+                @ApplySection()
+                break;
+            case "network":
+                @if (app.OnServer)
+                {
+                    <ServerNetworkTab App="view" Changed="ReloadAsync" />
+                }
+                else
+                {
+                    <NetworkTab App="view" Changed="ReloadAsync" />
+                }
+                break;
+            case "previews":
+                <AppPreviewsTab View="view" LanHost="@lanHost" />
+                break;
+            case "settings":
+                <AppSettingsTab View="view" Settings="settings" Draft="draft" Options="options" Git="git" LoadError="@settingsError"
+                                Changed="DraftChanged" OnRemove="RemoveAsync" OnSaved="ReloadAsync" GitLabInstance="@gitLabInstance" />
+                @ApplySection()
+                break;
+            case "logs":
+                @if (ComposeServices is { Count: > 1 } services)
+                {
+                    @* A Compose app's services each have their own log: the web service's first. *@
+                    <div class="gb-row gb-row--wrap" style="margin-bottom:12px;gap:10px">
+                        <span class="gb-t3" style="font-size:13px"><Tip Key="app.logs.service">Service</Tip></span>
+                        <Seg T="string" Options="@(services.Select(s => new SegOption<string>(s, s == view.Row?.WebService ? $"{s} (web)" : s)).ToList())"
+                             Value="LogService" ValueChanged="ShowServiceLog" Label="Service" />
+                    </div>
+                }
+                @* [builder B, logs that last] Live and History. *@
+                <AppLogs @key="LogContainer" View="view" ContainerName="@LogContainer" Service="@(view.Row?.IsCompose == true ? LogService : null)" />
+                break;
+            case "activity":
+                <AppActivityTab View="view" Changed="ReloadAsync" />
+                break;
+            case "terminal":
+                <AppTerminalTab View="view" Services="ComposeServices" />
+                break;
+            case "files":
+                <AppFilesTab View="view" Services="ComposeServices" />
+                break;
+            default:
+                <AppOverviewTab View="view" Health="Health" Settings="settings" OnConnect="ConnectAsync" HostMemory="@Stats.Current.Host?.MemoryBytes"
+                                Update="update" Checking="checking" Busy="busy" OnCheck="() => CheckUpdateAsync(quiet: true)" OnRollBack="RollBackAsync" Changed="ReloadAsync" />
+                break;
+        }
     }
 }
 
@@ -195,8 +254,8 @@ else
 
     private bool IsPreview => view?.Row?.IsPreview == true;
 
-    // A Git app's Previews tab (a preview has no previews of its own).
-    private bool HasPreviews => view is { Summary.Source: AppSource.Git, Row: { IsPreview: false } };
+    // A Git app's Previews tab (a preview has no previews of its own, and an app on a server none yet).
+    private bool HasPreviews => view is { Summary.Source: AppSource.Git, Row: { IsPreview: false, OnServer: false } };
 
     // The Terminal and Files tabs (B3): every app but Gitberth's own containers (itself, its tunnel, its helpers).
     private bool HasWorkbench => view is not null && Gitberth.Workbench.TerminalSessions.Offered(view.Summary);
@@ -226,7 +285,65 @@ else
         new("activity", "Activity", Icons.Material.Outlined.History, $"{BaseHref}/activity", Tip: "app.tab.activity", More: true),
     ];
 
-    private ContainerHealth? Health => view is null ? null : Stats.Current.Containers.FirstOrDefault(c => c.Name == view.Summary.Container);
+    // ---- Another engine's container: the tabs it has ----
+
+    // Its Logs tab: only when its engine gives that container's logs (Gitberth's agent's, in a container Gitberth deployed).
+    private bool HasEngineLogs => view?.Summary.Engine?.Can.HasFlag(EngineCan.Logs) == true;
+
+    // Its Activity tab: one of Gitberth's own apps' (its deploys, starts and stops).
+    private bool HasEngineActivity => view?.Summary is { OnServer: true };
+
+    private string EngineTab => Tab switch
+    {
+        "logs" when HasEngineLogs => "logs",
+        "terminal" or "files" when HasWorkbench => Tab,
+        "activity" or "deployments" when HasEngineActivity => "activity",
+        _ => "overview",
+    };
+
+    private IReadOnlyList<TabItem> EngineTabItems =>
+    [
+        new("overview", "Overview", Icons.Material.Outlined.GridView, BaseHref, Tip: "app.tab.overview"),
+        .. HasEngineLogs ? new TabItem[] { new("logs", "Logs", Icons.Material.Outlined.Article, $"{BaseHref}/logs", Tip: "app.tab.logs") } : [],
+        .. HasWorkbench ? new TabItem[]
+        {
+            new("terminal", "Terminal", Icons.Material.Outlined.Terminal, $"{BaseHref}/terminal", Short: "Shell", Tip: "terminal.tab", More: true),
+            new("files", "Files", Icons.Material.Outlined.FolderOpen, $"{BaseHref}/files", Tip: "files.tab", More: true),
+        } : [],
+        .. HasEngineActivity ? new TabItem[] { new("activity", "Activity", Icons.Material.Outlined.History, $"{BaseHref}/activity", Tip: "app.tab.activity", More: true) } : [],
+    ];
+
+    // Its readings: this host's by its container's name, another engine's by its key (pve-1~web).
+    private ContainerHealth? Health => view is null ? null : Stats.Current.Find(view.Summary.ReadingsKey);
+
+    // Another engine's container (a Proxmox server's): nothing of this host's (its settings, changes, updates) is read for it.
+    // One of Gitberth's own apps on a server is an app like any other: its settings are its row's.
+    private bool OnOtherEngine => view?.Summary is { Engine: not null, OnServer: false } || EngineKeys.IsOther(Key);
+
+    // An app on a server: why its next deploy would be refused there (DeployPipeline.WhyNotOnServerAsync), read when what
+    // it depends on changed (its settings, its container, its last deploy), not at every refresh.
+    private string? serverRefusal;
+    private string? serverRefusalFor;
+
+    private async Task LoadServerRefusalAsync(AppView next)
+    {
+        if (next.Row is not { OnServer: true } row)
+        {
+            (serverRefusal, serverRefusalFor) = (null, null);
+            return;
+        }
+        var key = string.Join('|', row.Id, row.UpdatedAt.Ticks, next.Summary.ContainerId, next.Git?.Deployments.FirstOrDefault()?.Id, next.Git?.Deployments.FirstOrDefault()?.Status);
+        if (key == serverRefusalFor) return;
+        serverRefusalFor = key;
+        try
+        {
+            serverRefusal = await Pipeline.WhyNotOnServerAsync(row.Id);
+        }
+        catch (Exception)
+        {
+            serverRefusal = null;
+        }
+    }
 
     protected override async Task OnParametersSetAsync()
     {
@@ -245,13 +362,14 @@ else
         {
             loadedKey = Key;
             (view, settings, draft, options, git, plan, notFound, settingsError) = (null, null, null, null, null, null, false, null);
-            (update, updateFor) = (null, null);
+            // Its family is read again below, and another engine's container has none.
+            (update, updateFor, familyPrefix) = (null, null, null);
             try { lanHost = await Book.LanHostAsync(Nav.BaseUri); }
             catch (Exception) { lanHost = new Uri(Nav.BaseUri).Host; }
             await LoadAsync();
             // A GitLab app's project is on Gitberth's GitLab: its links go there.
             if (view?.Row is { FromGitLab: true }) gitLabInstance = await GitLab.InstanceAsync();
-            await LoadFamilyAsync();
+            if (!OnOtherEngine) await LoadFamilyAsync();
             timer?.Dispose();
             timer = new Timer(_ =>
             {
@@ -270,7 +388,7 @@ else
                 });
             }, null, 5000, 5000);
         }
-        if (ActiveTab is "settings" or "environment" or "overview" && settings is null) await LoadSettingsAsync();
+        if (ActiveTab is "settings" or "environment" or "overview" && settings is null && !OnOtherEngine) await LoadSettingsAsync();
     }
 
     private async Task LoadFamilyAsync()
@@ -293,9 +411,16 @@ else
     {
         try
         {
-            var next = await Catalog.GetAsync(Key, lanHost);
+            var next = await Catalog.GetAsync(Key, lanHost, otherEngines: true);
             notFound = next is null;
             view = next;
+            if (next is not null) await LoadServerRefusalAsync(next);
+            if (OnOtherEngine)
+            {
+                // Only its own engine is asked about it: no change, start check, image or update of this host's.
+                (previewOf, previewOfFor, whyNotStart, lastImage, update, updateFor) = (null, null, null, null, null, null);
+                return;
+            }
             if (next?.Row is { IsPreview: true } previewRow && previewOfFor != previewRow.Id)
             {
                 previewOf = await Previews.OfAsync(previewRow.Id);
@@ -369,7 +494,8 @@ else
         view.LatestChange?.Id, view.LatestChange?.Outcome, view.LatestChange?.Notice, view.Row?.ConfigChangePending, view.Row?.RebuildPending,
         string.Join(',', (view.AppAddresses?.Addresses ?? view.Addresses?.Addresses ?? []).Select(a => $"{a.Kind}{a.Text}{a.Live}")),
         view.Git?.Deployments.FirstOrDefault()?.Status, whyNotStart, Health?.Recent.Count, Health?.Recent.LastOrDefault().Cpu.ToString("0.0", CultureInfo.InvariantCulture),
-        Stale, plan?.Consequence, update?.Available, update?.Text, update?.Previous, update?.CheckedAt, lastImage?.There);
+        Stale, plan?.Consequence, update?.Available, update?.Text, update?.Previous, update?.CheckedAt, lastImage?.There, view.OnEngine?.Problem,
+        string.Join(',', view.OnEngine?.Facts.Select(f => f.Value) ?? []), serverRefusal);
 
     private async Task ReloadAsync()
     {
@@ -472,6 +598,11 @@ else
         {
             <span data-tip="app.hero.container"><SvgIcon Icon="@Icons.Material.Outlined.ViewInAr" /><span class="gb-mono">@app.Container</span></span>
         }
+        @if (app.OnServer)
+        {
+            @* Where it runs, read-only: moving an app to another engine comes later. *@
+            <span data-tip="app.hero.runs-on"><SvgIcon Icon="@Icons.Material.Outlined.Dns" />Runs on @app.Engine!.Name</span>
+        }
         @if (view?.Row?.IsCompose != true && view?.Details?.Labels.GetValueOrDefault("com.docker.compose.project") is { } project)
         {
             <span class="gb-tag gb-tag--outline" data-tip="app.hero.compose-project"><SvgIcon Icon="@Icons.Material.Outlined.AccountTree" />Compose: @project</span>
@@ -480,7 +611,8 @@ else
 
     private static string OriginText(AppSummary app) => app.Origin switch
     {
-        ImageOrigin.Registry => app.Image.Contains('/') && app.Image.Split('/')[0].Contains('.') ? "from its registry" : "from Docker Hub",
+        // Docker Hub's names written in full (Podman's docker.io/library/redis:8) are Docker Hub's too.
+        ImageOrigin.Registry => ImageReference.Parse(app.Image) is { IsDockerHub: false } ? "from its registry" : "from Docker Hub",
         ImageOrigin.Local => "local image",
         ImageOrigin.Pinned => "pinned to one image",
         _ => "built by Gitberth",
@@ -558,7 +690,13 @@ else
         {
             <Btn Kind="BtnKind.Primary" Href="@($"{BaseHref}/logs")" Icon="@Icons.Material.Outlined.Article">Logs</Btn>
         }
-        @if (Deployed)
+        @if (Deployed && serverRefusal is { } refused)
+        {
+            @* Its server would refuse the deploy: the button says why before it's pressed (the banner above says it too). *@
+            <Btn Icon="@Icons.Material.Outlined.WarningAmber" OnClick="DeployAsync" Busy="busy" Disabled="@(app.State == AppState.Deploying)" Tip="app.deploy-refused" Title="@refused"
+                 Class="gb-btn--refused">Deploy</Btn>
+        }
+        else if (Deployed)
         {
             <Btn Icon="@Icons.Material.Outlined.RocketLaunch" OnClick="DeployAsync" Busy="busy" Disabled="@(app.State == AppState.Deploying)" Tip="app.deploy">Deploy</Btn>
         }
@@ -587,10 +725,14 @@ else
                 <button type="button" class="gb-btn gb-btn--icon" aria-label="More actions" data-tip-text="More" @onclick="context.ToggleAsync"><SvgIcon Icon="@Icons.Material.Outlined.MoreHoriz" /></button>
             </ActivatorContent>
             <ChildContent>
-                @if (Deployed)
+                @if (Deployed && view?.Row is not { OnServer: true, Built: false })
                 {
-                    @* For a build the cache got wrong, or a base image that moved: every step runs again. *@
+                    @* For a build the cache got wrong, or a base image that moved: every step runs again. (An image app on a server builds nothing.) *@
                     <MudMenuItem Icon="@Icons.Material.Outlined.LayersClear" OnClick="DeployWithoutCacheAsync" Disabled="@(busy || app.State == AppState.Deploying)" data-tip="app.menu.deploy-no-cache">Deploy without the build cache</MudMenuItem>
+                }
+                @if (app.OnServer && view?.OnEngine?.ConsoleUrl is { } console)
+                {
+                    <MudMenuItem Icon="@Icons.Material.Outlined.OpenInNew" Href="@console" Target="_blank" data-tip="app.hero.open-engine">Open in @app.Engine!.Product</MudMenuItem>
                 }
                 <MudMenuItem Icon="@(app.Pinned ? Icons.Material.Outlined.PushPin : Icons.Material.Outlined.PushPin)" OnClick="TogglePinAsync" data-tip="app.menu.pin">@(app.Pinned ? "Unpin from the menu" : "Pin to the menu")</MudMenuItem>
                 @if (!IsPreview)
@@ -648,10 +790,22 @@ else
             {
                 <HeroStat Label="Restart policy" Tip="app.stat.restart-policy">@AppFacts.RestartWords(d?.RestartPolicy ?? settings?.Container.Restart.Name)</HeroStat>
             }
-            <HeroStat Label="Scheduled restart" Tip="app.stat.scheduled-restart" Small="@(schedule is null ? null : "counted from its start")">@(schedule is { } every ? $"Every {Every(every)}" : "Off")</HeroStat>
+            @if (app.OnServer)
+            {
+                @* On a server: where it runs in place of a scheduled restart (none reaches a server yet), and whether it starts with it. *@
+                <HeroStat Label="Runs on" Tip="app.stat.runs-on" Small="Proxmox">@app.Engine!.Name</HeroStat>
+            }
+            else
+            {
+                <HeroStat Label="Scheduled restart" Tip="app.stat.scheduled-restart" Small="@(schedule is null ? null : "counted from its start")">@(schedule is { } every ? $"Every {Every(every)}" : "Off")</HeroStat>
+            }
             @if (d?.Health is { } health)
             {
                 <HeroStat Label="Health check" Tip="app.stat.health-check" Small="@HealthCommand">@(char.ToUpperInvariant(health[0]) + health[1..])</HeroStat>
+            }
+            else if (app.OnServer)
+            {
+                <HeroStat Label="Starts at boot" Tip="app.stat.starts-at-boot">@(d?.RestartPolicy is "unless-stopped" or "always" ? "Yes" : d is null ? "–" : "No")</HeroStat>
             }
             else
             {
@@ -661,6 +815,128 @@ else
     }
 
     private string? HealthCommand => settings?.Container.Health.Test is { Count: > 1 } test ? ContainerSettingsDraft.HealthText(Security.Masking.Args(test)) : null;
+
+    // ---- Another engine's container (a Proxmox server's): its hero ----
+
+    // The server it's on, and the image its engine names when it knows one (a container made from an app's image).
+    private RenderFragment EngineMeta(AppSummary app) => @<text>
+        <span data-tip="app.hero.engine"><SvgIcon Icon="@Icons.Material.Outlined.Dns" />On @app.Engine!.Name</span>
+        @if (app.Image is { Length: > 0 } image && image != "lxc")
+        {
+            <span class="gb-mono gb-ellipsis" style="max-width:420px" data-tip="app.hero.image" data-tip-detail="@image">@image</span>
+        }
+    </text>;
+
+    // Its own address on the LAN: a web port's to open, else the address to copy.
+    private RenderFragment EngineAddresses(AppSummary app)
+    {
+        var own = Addresses.Where(a => a.Kind == AddressKind.OwnLan).OrderBy(a => a.Href is null ? 1 : 0).FirstOrDefault();
+        return @<text>
+            @if (own is not null)
+            {
+                <span><AddressValue Key="LAN" KeyTip="@TipKey(Tip: "app.hero.engine-address")" Text="@AppFacts.Shown(own.Text)" Href="@own.Href" Copy="@own.Copy" ShowCopy="true" Big="true" Live="own.Live" /></span>
+            }
+            else
+            {
+                <span><span class="gb-addrv-k">LAN</span><span class="gb-t3" style="font-size:13px">@(app.Running ? "Its address shows once its network is up" : "It gets its address when it starts")</span></span>
+            }
+        </text>;
+    }
+
+    // An app on a server: its main domain, then its own address on the LAN (the web port's to open), as a Git app's hero
+    // shows its domain and its LAN address. Nothing of it is published on this host.
+    private RenderFragment ServerAddresses(AppSummary app)
+    {
+        var domains = Addresses.Where(a => a.Kind == AddressKind.Domain).ToList();
+        var web = view?.AppAddresses?.WebPort;
+        var own = Addresses.Where(a => a.Kind == AddressKind.OwnLan).OrderBy(a => a.ContainerPort == web ? 0 : 1).ThenBy(a => a.Href is null ? 1 : 0).FirstOrDefault();
+        return @<text>
+            @if (domains.FirstOrDefault() is { } main)
+            {
+                <span>
+                    <AddressValue Text="@AppFacts.Shown(main.Text)" Href="@main.Href" Big="true" Live="main.Live" />
+                    @if (domains.Count > 1)
+                    {
+                        <span class="gb-tag gb-tag--outline" data-tip-text="Every domain is on the Network tab">+@(domains.Count - 1) @(domains.Count == 2 ? "domain" : "domains")</span>
+                    }
+                </span>
+            }
+            @if (own is not null)
+            {
+                <span><AddressValue Key="LAN" KeyTip="@TipKey(Tip: "app.hero.server-address")" Text="@AppFacts.Shown(own.Text)" Href="@own.Href" Copy="@own.Copy" ShowCopy="true" Big="@(domains.Count == 0)" Live="own.Live" /></span>
+            }
+            else
+            {
+                <span><span class="gb-addrv-k">LAN</span><span class="gb-t3" style="font-size:13px">@(view?.Row?.CurrentImage is null ? "Its own address comes with its first deploy" : app.Running ? "Its address shows once its network is up" : "It gets its address when it starts")</span></span>
+            }
+        </text>;
+    }
+
+    // Open (a web port), Restart, Stop or Start through its own engine, and its engine's own page.
+    private RenderFragment EngineHeroActions(AppSummary app) => @<text>
+        @if (PrimaryHref is { } open && app.Running)
+        {
+            <Btn Kind="BtnKind.Primary" Href="@open" Target="_blank" Icon="@Icons.Material.Outlined.OpenInNew" Tip="app.open">Open</Btn>
+        }
+        @if (view?.OnEngine?.ConsoleUrl is { } console)
+        {
+            <Btn Kind="@(PrimaryHref is not null && app.Running ? BtnKind.Secondary : BtnKind.Primary)" Href="@console" Target="_blank" Icon="@Icons.Material.Outlined.OpenInNew"
+                 Tip="app.hero.open-engine">Open in @app.Engine!.Product</Btn>
+        }
+        @if (app.Running)
+        {
+            <Btn IconOnly="true" Icon="@Icons.Material.Outlined.RestartAlt" Label="@($"Restart {app.Title}")" Tip="apps.action.restart" OnClick="() => RunAsync(ContainerAction.Restart)" Disabled="busy" />
+            <Btn IconOnly="true" Icon="@Icons.Material.Outlined.Stop" Label="@($"Stop {app.Title}")" Tip="apps.action.stop" OnClick="() => RunAsync(ContainerAction.Stop)" Disabled="busy" />
+        }
+        else
+        {
+            <Btn IconOnly="true" Icon="@Icons.Material.Outlined.PlayArrow" Label="@($"Start {app.Title}")" Tip="apps.action.start" OnClick="() => RunAsync(ContainerAction.Start)" Disabled="busy" Class="gb-btn--good" />
+        }
+    </text>;
+
+    // Uptime, CPU, memory (of what its engine gives it), its network now, and whether it starts with its server.
+    private RenderFragment EngineStats(AppSummary app)
+    {
+        var d = view?.Details;
+        var cpu = Health?.Recent.Select(p => p.Cpu).ToList() ?? [];
+        var latest = app.Running && Health is { Recent.Count: > 0 } h ? h.Recent[^1] : (StatsPoint?)null;
+        var limit = Health?.MemoryLimit is ulong l and > 0 ? l : d is { MemoryLimit: > 0 } ? (ulong)d.MemoryLimit : (ulong?)null;
+        return @<text>
+            <HeroStat Label="Uptime" Tip="app.stat.uptime" Small="@(app.Running && d?.StartedAt is { } s ? $"since {AppFacts.When(s)}" : null)">
+                @(app.Running && (d?.StartedAt ?? app.StartedAt) is { } started ? AppStatus.Long(DateTime.UtcNow - started)[4..] : "Not running")
+            </HeroStat>
+            @* Stopped, it has no CPU or memory now: its last reading stays in its charts, not here. *@
+            <HeroStat Label="CPU" Tip="app.stat.cpu" Title="100% is one core">
+                <Sparkline Values="cpu" Width="64" Height="16" />
+                @(app.Running && app.CpuPercent is double c ? AppFacts.Percent(c) : "–")
+            </HeroStat>
+            <HeroStat Label="Memory" Tip="app.stat.memory" Small="@(app.Running && limit is { } of ? $"of {AppFacts.Bytes(of)}" : null)">
+                @(app.Running && app.MemoryBytes is ulong m ? AppFacts.Bytes(m) : "–")
+            </HeroStat>
+            <HeroStat Label="Cores" Tip="app.stat.engine-cores" Small="@(d is { Cpus: > 0 } ? "its share" : d is null ? null : "of its server")">
+                @(d is null ? "–" : d.Cpus > 0 ? d.Cpus.ToString("0.##", CultureInfo.InvariantCulture) : "All")
+            </HeroStat>
+            <HeroStat Label="Network" Tip="app.stat.engine-network">
+                @(latest is { RxRate: { } rx, TxRate: { } tx } ? $"↓ {Format.Rate(rx)} ↑ {Format.Rate(tx)}" : "–")
+            </HeroStat>
+            <HeroStat Label="Starts at boot" Tip="app.stat.starts-at-boot">@(d?.RestartPolicy is "unless-stopped" or "always" ? "Yes" : d is null ? "–" : "No")</HeroStat>
+        </text>;
+    }
+
+    // What isn't here for it yet, said once in place of the tabs; and why it can't be read now, when it can't.
+    private RenderFragment EngineBanners(AppEngine engine) => @<text>
+        @if (view?.OnEngine?.Problem is { } problem)
+        {
+            <Banner Tone="warn" Icon="@Icons.Material.Outlined.Dns" Title="@($"{engine.Name} can't be read")" Tip="apps.engine-error">
+                <ChildContent>@problem.TrimEnd('.'). What's shown is what it said last.</ChildContent>
+                <Actions><Btn Size="BtnSize.Sm" Href="settings#engines">Settings</Btn></Actions>
+            </Banner>
+        }
+        @if (!engine.Can.HasFlag(EngineCan.Logs) || !engine.Can.HasFlag(EngineCan.ExecAndFiles))
+        {
+            <p class="gb-engine-note" data-tip="app.engine.agent"><SvgIcon Icon="@Icons.Material.Outlined.Info" />Logs, Terminal and Files come with Gitberth's agent, in containers Gitberth deploys.</p>
+        }
+    </text>;
 
 
     private static string Every(RestartInterval every) => every.Unit switch
@@ -675,6 +951,21 @@ else
     // ---- Banners ----
 
     private RenderFragment Banners(AppSummary app) => @<text>
+        @if (serverRefusal is { } refused && app.State != AppState.Deploying)
+        {
+            @* What its server would refuse, said before a deploy rather than only in a failed deploy's log. *@
+            <Banner Tone="warn" Icon="@Icons.Material.Outlined.Dns" Title="@($"Its next deploy to {app.Engine?.Name ?? "its server"} would be refused")" Tip="app.banner.server-refusal">
+                <ChildContent>@refused</ChildContent>
+                <Actions><Btn Size="BtnSize.Sm" Href="@($"{BaseHref}/settings")" Icon="@Icons.Material.Outlined.Tune">Settings</Btn></Actions>
+            </Banner>
+        }
+        @if (app.OnServer && view?.OnEngine?.Problem is { } unreadable)
+        {
+            <Banner Tone="warn" Icon="@Icons.Material.Outlined.Dns" Title="@($"{app.Engine!.Name} can't be read")" Tip="apps.engine-error">
+                <ChildContent>@unreadable.TrimEnd('.'). What's shown is what it said last.</ChildContent>
+                <Actions><Btn Size="BtnSize.Sm" Href="settings#engines">Settings</Btn></Actions>
+            </Banner>
+        }
         @if (previewOf is { } of)
         {
             <Banner Tone="accent" Icon="@Icons.Material.Outlined.Preview" Tip="app.banner.preview" Title="@($"Preview of {of.ParentName} for {(of.Info.Kind == PreviewKind.PullRequest ? of.Label : $"the branch {of.Label}")}")">
@@ -714,14 +1005,16 @@ else
         }
         @if (view?.Row is { Deployed: true } row && (row.ConfigChangePending || row.RebuildPending) && app.State != AppState.Deploying)
         {
+            @* An image app on a server builds nothing: its new image is pulled by a deploy. *@
+            var pulls = Gitberth.Apps.GitAppSettings.PullsOnServer(row);
             <Banner Tone="info" Icon="@Icons.Material.Outlined.Sync" Title="Saved, not live yet" Tip="app.banner.pending">
-                <ChildContent>@(row.RebuildPending ? "Some saved changes only take effect after a new build." : $"{app.Title} still runs with its old settings.")</ChildContent>
+                <ChildContent>@(row.RebuildPending ? pulls ? "Its new image takes effect with a deploy that pulls it." : "Some saved changes only take effect after a new build." : $"{app.Title} still runs with its old settings.")</ChildContent>
                 <Actions>
                     @if (!row.RebuildPending)
                     {
                         <Btn Size="BtnSize.Sm" Kind="BtnKind.Primary" OnClick="ApplyPendingAsync" Disabled="busy" Tip="app.pending.apply-now">Apply now</Btn>
                     }
-                    <Btn Size="BtnSize.Sm" OnClick="DeployAsync" Disabled="busy" Tip="app.pending.rebuild">Rebuild and deploy</Btn>
+                    <Btn Size="BtnSize.Sm" OnClick="DeployAsync" Disabled="busy" Tip="app.pending.rebuild">@(pulls ? "Deploy" : "Rebuild and deploy")</Btn>
                 </Actions>
             </Banner>
         }
@@ -925,7 +1218,9 @@ else
                     }
                     @if (view?.Summary.Source is AppSource.Git or AppSource.Upload && settings?.Access.ViaDeploy == true && plan is { Change: null, Blocked: null } && plan.Lines.Any(l => l.How is ApplyKind.Deploy or ApplyKind.Rebuild))
                     {
-                        <Btn Kind="BtnKind.Ghost" OnClick="() => ApplyAsync(ApplyTiming.NextDeploy)" Disabled="busy" Tip="app.apply.save-later">Save for next deploy</Btn>
+                        @* On a server a change its next deploy would refuse isn't saved for it either. *@
+                        <Btn Kind="BtnKind.Ghost" OnClick="() => ApplyAsync(ApplyTiming.NextDeploy)" Disabled="@(busy || view?.Row is { OnServer: true } && (problems.Count > 0 || plan.Problems.Count > 0))"
+                             Tip="app.apply.save-later">Save for next deploy</Btn>
                     }
                 </Extra>
             </ApplyBar>
@@ -1040,7 +1335,7 @@ else
         busy = true;
         try
         {
-            if (await AppCommands.RunAsync(view.Summary, action, Actions, Containers, Dialogs, Snackbar)) await LoadAsync();
+            if (await AppCommands.RunAsync(view.Summary, action, Actions, Containers, Dialogs, Snackbar, EngineActions)) await LoadAsync();
         }
         finally
         {
@@ -1279,6 +1574,8 @@ else
                 { d => d.DomainsEnabled, domainsOn },
                 { d => d.Databases, await DatabasesOfAsync(row.Id) },
                 { d => d.Compose, row.IsCompose },
+                { d => d.OnServer, await Actions.KeepsDataOnServerAsync(row) },
+                { d => d.Server, row.OnServer ? app.Engine?.Name ?? row.EngineId : null },
             });
             if (await dialog.Result is not { Canceled: false, Data: DeleteAppDialog.Choice choice }) return;
             busy = true;

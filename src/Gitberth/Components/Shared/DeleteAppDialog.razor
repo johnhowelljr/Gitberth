@@ -8,6 +8,7 @@
     <DialogContent>
         <MudText Typo="Typo.body2" Class="mb-3">
             @(Compose ? "This takes down all its services (their containers and network) and deletes the deploy history and logs. It can't be undone."
+                : Server is { } server ? $"This destroys its containers on {server}, with their templates there, and deletes the deploy history and logs. It can't be undone."
                 : "This stops and removes the container and deletes the deploy history and logs. It can't be undone.")
         </MudText>
         @if (Domains.Count > 0 && DomainsEnabled)
@@ -24,9 +25,18 @@
                 when domains are turned back on, and until then no new app gets the port or name they go to.
             </MudText>
         }
+        @if (OnServer is { } onServer)
+        {
+            @* On a server its data is in its containers' volumes, which go with them: it's deleted only with them. *@
+            <MudText Typo="Typo.body2" Class="mb-3">@onServer Tick its volumes below to delete it with them.</MudText>
+        }
         @* MudCheckBox puts data-tip on its hidden input, which covers only the box: the words carry the tip too. *@
-        <MudCheckBox T="bool" @bind-Value="removeImages" Color="Color.Error" data-tip="app.delete.images"><Tip Key="app.delete.images" Focusable="false">Also delete its images</Tip></MudCheckBox>
-        <MudCheckBox T="bool" @bind-Value="removeVolumes" Color="Color.Error" data-tip="app.delete.volumes"><Tip Key="app.delete.volumes" Focusable="false">Also delete its named volumes (their data is lost)</Tip></MudCheckBox>
+        <MudCheckBox T="bool" @bind-Value="removeImages" Color="Color.Error" data-tip="app.delete.images"><Tip Key="app.delete.images" Focusable="false">@(Server is null ? "Also delete its images" : "Also delete its images on this host")</Tip></MudCheckBox>
+        @* An app on a server with no volumes there has none to delete. *@
+        @if (Server is null || OnServer is not null)
+        {
+            <MudCheckBox T="bool" @bind-Value="removeVolumes" Color="Color.Error" data-tip="app.delete.volumes"><Tip Key="app.delete.volumes" Focusable="false">@(OnServer is null ? "Also delete its named volumes (their data is lost)" : "Also delete its volumes on its server (their data is lost)")</Tip></MudCheckBox>
+        }
         @if (Databases.Count > 0)
         {
             <MudText Typo="Typo.body2" Class="mt-3">
@@ -38,7 +48,7 @@
     </DialogContent>
     <DialogActions>
         <MudButton OnClick="() => MudDialog.Cancel()">Cancel</MudButton>
-        <MudButton Variant="Variant.Filled" Color="Color.Error" OnClick="Confirm">Delete app</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Error" OnClick="Confirm" Disabled="@(OnServer is not null && !removeVolumes)">Delete app</MudButton>
     </DialogActions>
 </MudDialog>
 
@@ -53,6 +63,13 @@
     [Parameter] public IReadOnlyList<string> Databases { get; set; } = [];
     /// <summary>A Compose app: its whole project goes (docker compose down).</summary>
     [Parameter] public bool Compose { get; set; }
+    /// <summary>
+    /// An app on a server whose data is in its containers' volumes there (AppActions.KeepsDataOnServerAsync's sentence): it's
+    /// deleted only with them, so Delete waits for its volumes' box. Null for any other app.
+    /// </summary>
+    [Parameter] public string? OnServer { get; set; }
+    /// <summary>The server an app on a server runs on, by its name: its containers there go. Null for any other app.</summary>
+    [Parameter] public string? Server { get; set; }
 
     private bool removeImages = true;
     private bool removeVolumes;

@@ -1,6 +1,6 @@
 # Image updates
 
-Apps that run an image, rather than being built from Git, can be checked for a newer image and updated from their page, or updated by Gitberth on its own at night. This page covers how checks work, the update choices, updating an app, what happens when an update fails, and how to roll an update back. A Git app updates when it deploys a new commit instead (see [Deploys and rollbacks](deploys-and-rollbacks.md)).
+Apps that run an image, rather than being built from Git, can be checked for a newer image and updated from their page, or updated by Gitberth on its own at night. This page covers how checks work, the update choices, updating an app, what happens when an update fails, and how to roll an update back. A Git app updates when it deploys a new commit instead (see [Deploys and rollbacks](deploys-and-rollbacks.md)). Gitberth doesn't check the image of an app on a [Proxmox server](proxmox-servers.md) for updates yet: **Deploy** pulls a registry image's tag again, so it takes a newer one. An app there made by hand uses the image this host has (it's pulled only when this host hasn't got it), and a local image is used as it is.
 
 ```mermaid
 flowchart TD

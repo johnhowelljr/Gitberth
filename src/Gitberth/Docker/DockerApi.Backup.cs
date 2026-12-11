@@ -155,12 +155,13 @@ public sealed partial class DockerApi : IBackupEngine
         await SendAsync(HttpMethod.Post, $"images/{Uri.EscapeDataString(image)}/tag?repo={Uri.EscapeDataString(repository)}&tag={Uri.EscapeDataString(tag)}", ct: ct);
 
     /// <summary>
-    /// docker exec, over the Engine API: the exec is made (its variables in its environment), then started on a connection
-    /// of its own that Docker hands over (101 UPGRADED): stdin goes in, and its end is told by closing the connection's
-    /// sending side; stdout and stderr come back in Docker's frames. Its exit code is asked once the output ends.
+    /// docker exec, over the Engine API: the exec is made (its variables in its environment, run as <paramref name="user"/>
+    /// when one is given: Docker's User, "0" for root), then started on a connection of its own that Docker hands over (101
+    /// UPGRADED): stdin goes in, and its end is told by closing the connection's sending side; stdout and stderr come back in
+    /// Docker's frames. Its exit code is asked once the output ends.
     /// </summary>
     public async Task<ExecResult> ExecAsync(string container, IReadOnlyList<string> command, IReadOnlyDictionary<string, string>? env, Stream? stdin,
-        Stream? stdout, CancellationToken ct = default)
+        Stream? stdout, CancellationToken ct = default, string? user = null)
     {
         await ChangingAsync(ct);
         var create = new JsonObject
@@ -172,6 +173,7 @@ public sealed partial class DockerApi : IBackupEngine
             ["Cmd"] = new JsonArray([.. command.Select(c => (JsonNode?)c)]),
         };
         if (env is { Count: > 0 }) create["Env"] = new JsonArray([.. env.Select(kv => (JsonNode?)$"{kv.Key}={kv.Value}")]);
+        if (user is { Length: > 0 }) create["User"] = user;
         var made = JsonNode.Parse(await SendAsync(HttpMethod.Post, $"containers/{Uri.EscapeDataString(container)}/exec", create, ct: ct));
         var id = made?["Id"] is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? s : throw new DockerApiException(0, $"Docker didn't say which exec it made in {container}.");
 
@@ -254,6 +256,10 @@ public sealed partial class DockerApi : IBackupEngine
         }
     }
 
+    /// <summary>Save and restore's exec: as the container's own user.</summary>
+    Task<ExecResult> IBackupEngine.ExecAsync(string container, IReadOnlyList<string> command, IReadOnlyDictionary<string, string>? env, Stream? stdin,
+        Stream? stdout, CancellationToken ct) => ExecAsync(container, command, env, stdin, stdout, ct);
+
     /// <summary>How long a command run in a container may go with nothing moving either way (<see cref="StreamIdle"/>; shorter in tests).</summary>
     internal TimeSpan ExecIdle { get; init; } = StreamIdle;
 
@@ -300,8 +306,10 @@ public sealed partial class DockerApi : IBackupEngine
         try
         {
             var json = Encoding.UTF8.GetBytes(body.ToJsonString());
+            // An agent's key, as its HTTP client sends it (BearerHandler).
+            var authorization = _key is null ? "" : $"Authorization: Bearer {_key}\r\n";
             var head = Encoding.ASCII.GetBytes(
-                $"POST /{versioned} HTTP/1.1\r\nHost: docker\r\nUser-Agent: Gitberth\r\nContent-Type: application/json\r\n" +
+                $"POST /{versioned} HTTP/1.1\r\nHost: docker\r\nUser-Agent: Gitberth\r\n{authorization}Content-Type: application/json\r\n" +
                 $"Content-Length: {json.Length.ToString(CultureInfo.InvariantCulture)}\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n");
             await stream.WriteAsync(head, ct);
             await stream.WriteAsync(json, ct);
@@ -341,17 +349,26 @@ public sealed partial class DockerApi : IBackupEngine
         return (status, headers);
     }
 
-    // A connection to the engine of its own, as the handler makes them: its unix socket, or tcp://host:port.
+    // A connection to the engine of its own, as the handler makes them: its unix socket, or tcp://host:port. An agent's
+    // (one with a key) is given up on after AgentConnectWait, as its HTTP client's connections are: a SocketException
+    // that says it timed out.
     private async Task<Socket> ConnectRawAsync(CancellationToken ct)
     {
         if (Endpoint.StartsWith("tcp://", StringComparison.OrdinalIgnoreCase))
         {
             var address = new Uri("http://" + Endpoint["tcp://".Length..].TrimEnd('/'));
             var tcp = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            if (_key is not null) limit.CancelAfter(AgentConnectWait);
             try
             {
-                await tcp.ConnectAsync(address.Host, address.Port, ct);
+                await tcp.ConnectAsync(address.Host, address.Port, limit.Token);
                 return tcp;
+            }
+            catch (OperationCanceledException) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                tcp.Dispose();
+                throw new SocketException((int)SocketError.TimedOut);
             }
             catch
             {

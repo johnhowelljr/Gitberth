@@ -313,7 +313,8 @@ public sealed class ContainerSettingsDraft
         var b = ToSettings();
         var fields = new HashSet<SettingField>();
         void Check(SettingField field, bool same) { if (!same) fields.Add(field); }
-        Check(SettingField.Image, a.Image == b.Image);
+        // The same reference however it's written (Podman's docker.io/library/redis:8 for a typed redis:8) is no change.
+        Check(SettingField.Image, Gitberth.Images.ImageReference.Same(a.Image, b.Image));
         Check(SettingField.Entrypoint, Same(a.Entrypoint, b.Entrypoint));
         Check(SettingField.Command, Same(a.Command, b.Command));
         Check(SettingField.WorkingDir, a.WorkingDir == b.WorkingDir);

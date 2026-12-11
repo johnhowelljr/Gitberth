@@ -17,7 +17,7 @@ public sealed record BuildCacheReport(BuildCacheUsage Usage, long Stale, int Kee
 /// clears Railpack's too: gitberth-buildkit and its volume go, and the next Railpack build makes them again.
 /// </summary>
 /// <param name="buildKit">gitberth-buildkit, Railpack's own BuildKit; none in older tests.</param>
-public sealed class BuildCache(DockerApi api, DeployPipeline pipeline, ILogger<BuildCache> logger, Audit.AuditLog? audit = null,
+public sealed class BuildCache(IDockerApi api, DeployPipeline pipeline, ILogger<BuildCache> logger, Audit.AuditLog? audit = null,
     Railpack.RailpackBuildKit? buildKit = null)
 {
     /// <summary>The cache's size as Docker adds it up.</summary>

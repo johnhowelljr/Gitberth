@@ -29,7 +29,7 @@ public sealed record JobOutcome(bool Ok, string Message, int? CommandId = null);
 /// long, exit code and last 64 KB of output (masked) are kept, the newest 20. A failed run tells Notifications (JobFailed;
 /// JobOk once one passes again) and the app's Activity; adding, changing, removing and Run now go in the audit log.
 /// </summary>
-public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffRunner runner, DockerApi api, ActivityLog activity, Notifier notifier,
+public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffRunner runner, IDockerApi api, ActivityLog activity, Notifier notifier,
     ILogger<CommandJobs> logger, Lazy<AppCatalog>? catalog = null, Audit.AuditLog? audit = null)
 {
     public const int KeptRuns = 20;
@@ -108,6 +108,7 @@ public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffR
         {
             return new JobOutcome(false, ex.Message);
         }
+        if (app.OnServer) return new JobOutcome(false, ServerRules.NotOnServer(app.Name, "scheduled commands"));
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var command = new ScheduledCommand
         {

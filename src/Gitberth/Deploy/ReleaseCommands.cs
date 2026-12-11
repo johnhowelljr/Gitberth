@@ -61,6 +61,8 @@ public sealed class ReleaseCommands(IDbContextFactory<GitberthDb> dbFactory, One
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var app = await db.Apps.FirstOrDefaultAsync(a => a.Id == appId, ct);
         if (app is null) return new ReleaseSaved(false, "That app no longer exists.");
+        // Its server can't run one yet (its deploy would be refused); taking one out stays possible.
+        if (app.OnServer && text is not null) return new ReleaseSaved(false, ServerRules.NotOnServer(app.Name, "release commands"));
         var before = (app.ReleaseCommand, app.ReleaseTimeoutMinutes, app.ReleaseService);
         app.ReleaseCommand = text;
         app.ReleaseTimeoutMinutes = text is null || minutes is null or DefaultMinutes ? null : minutes;

@@ -13,10 +13,10 @@ public sealed record CopyResult(bool Ok, IReadOnlyList<string> Warnings, string?
 /// exec): the SQL goes on psql's standard input, and the superuser's password, when psql needs one, through its
 /// environment. Nothing of it is ever on a command line, and a password only ever as its SCRAM verifier.
 /// </summary>
-internal sealed class PostgresAdmin(DockerCli docker)
+internal sealed class PostgresAdmin(IDockerCli docker)
 {
     /// <summary>psql as <paramref name="user"/> on <paramref name="database"/>, the script on its standard input.</summary>
-    internal static Task<ProcessResult> RunAsync(DockerCli docker, string container, string user, string? password, string database, string sql, CancellationToken ct) =>
+    internal static Task<ProcessResult> RunAsync(IDockerCli docker, string container, string user, string? password, string database, string sql, CancellationToken ct) =>
         docker.ExecAsync(container, PostgresSql.Psql(user, database), sql, Env(password), ct, maxCapture: 256 * 1024);
 
     private static Dictionary<string, string>? Env(string? password) =>

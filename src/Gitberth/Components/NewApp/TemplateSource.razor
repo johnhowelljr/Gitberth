@@ -119,6 +119,8 @@ else
                                 </Field>
                             }
                         </div>
+                        @* A server runs one container per app: a template's app stays on this host (said only when there's a server). *@
+                        <RunsOnField Unavailable="@TemplatesOnServer" />
                         @if (t.Inputs.Count > 0)
                         {
                             <div class="gb-fgrid">
@@ -249,6 +251,9 @@ else
 }
 
 @code {
+    /// <summary>Why a template's app doesn't go to a server, for Runs on.</summary>
+    internal const string TemplatesOnServer = "Templates install on this host only for now.";
+
     /// <summary>The template whose page is open (?template=&lt;id&gt;); null for the gallery.</summary>
     [Parameter] public string? TemplateId { get; set; }
 

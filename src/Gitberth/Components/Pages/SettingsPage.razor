@@ -6,7 +6,7 @@
 @inject GitHubApi GitHub
 @inject DomainService Domains
 @inject AdminAuthService Auth
-@inject DockerCli Docker
+@inject IDockerCli Docker
 @inject DockerCalls Calls
 @inject GitClient Git
 @inject Gitberth.Railpack.IRailpackPlanner RailpackPlanner
@@ -390,6 +390,8 @@
         @* [builder B, logs that last] *@
         <LogsSection />
 
+        <EnginesSection />
+
         <section class="gb-card gb-sec" id="network" aria-labelledby="network-t">
             @Head("network-t", Icons.Material.Outlined.Lan, "Network", "How devices on your LAN reach containers.", TocTip("network"))
             <div class="gb-sec-body">
@@ -613,6 +615,7 @@
         ("keep", "Keep apps running", Icons.Material.Outlined.Autorenew, Tip: "settings.keep"),
         // [builder B, logs that last]
         ("logs", "Logs", Icons.Material.Outlined.Article, Tip: "logs.settings"),
+        ("engines", "Engines", Icons.Material.Outlined.Dns, Tip: "settings.engines"),
         ("network", "Network", Icons.Material.Outlined.Lan, Tip: "settings.network"),
         ("own-lan", "Own LAN addresses", Icons.Material.Outlined.Router, Tip: "settings.own-lan"),
         ("deploys", "Deploys", Icons.Material.Outlined.RocketLaunch, Tip: "settings.deploys"),

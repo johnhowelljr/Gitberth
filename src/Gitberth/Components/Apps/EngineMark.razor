@@ -1,0 +1,12 @@
+@*
+    Another engine's mark beside an app's name, for a container on a Proxmox server: a small server glyph in the quiet
+    text colour, with the server's name on hover and for screen readers.
+*@
+<span class="gb-engmark" role="img" aria-label="@Words" data-tip-text="@Words"><SvgIcon Icon="@Icons.Material.Outlined.Dns" /></span>
+
+@code {
+    /// <summary>The engine's name, as Settings › Engines has it.</summary>
+    [Parameter, EditorRequired] public string Name { get; set; } = "";
+
+    private string Words => $"On {Name}";
+}

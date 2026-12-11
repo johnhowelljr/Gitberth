@@ -93,6 +93,46 @@ public sealed class DiskCleanupLeftoversTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task On_podman_whose_names_are_in_full_a_deleted_apps_images_are_known_and_a_live_apps_stay()
+    {
+        // Podman lists docker.io/gitberth/… for Docker's gitberth/…: a deleted app's images are listed as Docker writes them,
+        // and removed by those names; a live app's own stay its own.
+        _d.Images.Add(Id('a'), ["docker.io/gitberth/gone:1a2b3c4"], app: "gone");
+        _d.Images.Add(Id('b'), ["docker.io/gitberth/blog:2b3c4d5"], app: "blog");
+        await _d.Apps.AddAsync(new AppDefinition { Name = "blog", Slug = "blog", Owner = "you", Repo = "blog", CurrentImage = "gitberth/blog:2b3c4d5", CreatedAt = T.AddDays(-1) });
+
+        var listed = Assert.Single(await _d.Cleanup.DeletedAppsAsync());
+
+        Assert.Equal("gone", listed.Slug);
+        Assert.Equal(["gitberth/gone:1a2b3c4"], listed.Tags);
+    }
+
+    [Fact]
+    public void An_image_a_live_app_names_is_kept_by_its_id_however_the_engine_writes_its_tags()
+    {
+        // The app follows redis:8 and runs gitberth/shop:1a2b3c4; Podman's list has them as docker.io/library/redis:8 and
+        // docker.io/gitberth/shop:1a2b3c4. Docker's own form keeps them the same way.
+        var list = new System.Text.Json.Nodes.JsonArray(
+            new System.Text.Json.Nodes.JsonObject { ["Id"] = Id('r'), ["RepoTags"] = new System.Text.Json.Nodes.JsonArray("docker.io/library/redis:8") },
+            new System.Text.Json.Nodes.JsonObject { ["Id"] = Id('s'), ["RepoTags"] = new System.Text.Json.Nodes.JsonArray("docker.io/gitberth/shop:1a2b3c4") },
+            new System.Text.Json.Nodes.JsonObject { ["Id"] = Id('d'), ["RepoTags"] = new System.Text.Json.Nodes.JsonArray("postgres:18") },
+            new System.Text.Json.Nodes.JsonObject { ["Id"] = Id('o'), ["RepoTags"] = new System.Text.Json.Nodes.JsonArray("docker.io/library/nginx:1.29") });
+        AppDefinition[] apps =
+        [
+            new() { Name = "cache", Slug = "cache", ImageRef = "redis:8" },
+            new() { Name = "shop", Slug = "shop", CurrentImage = "gitberth/shop:1a2b3c4" },
+            new() { Name = "db", Slug = "db", ImageRef = "docker.io/library/postgres:18" },
+        ];
+
+        var kept = DiskCleanup.KeptIds(list, apps, []);
+
+        Assert.Contains(Id('r'), kept);
+        Assert.Contains(Id('s'), kept);
+        Assert.Contains(Id('d'), kept);
+        Assert.DoesNotContain(Id('o'), kept);
+    }
+
+    [Fact]
     public async Task Remove_these_images_leaves_one_a_container_uses_one_docker_fails_on_and_one_gone_meanwhile()
     {
         var notes = _d.Images.Add(Id('a'), ["gitberth/notes:1a2b3c4"], app: "notes");

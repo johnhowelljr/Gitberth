@@ -272,19 +272,72 @@ public sealed record AppSummary(
     /// the container still runs the one it was created from.
     /// </summary>
     public bool TagMoved { get; init; }
+
+    /// <summary>
+    /// The engine its container runs on when that isn't this host's; null for this host's engine. A server's own container
+    /// (one Gitberth didn't deploy) has the key &lt;engine&gt;~&lt;name&gt;, and so has <see cref="Container"/>: Gitberth acts on
+    /// it only when its owner starts, stops or restarts it on its row or its page, through its own engine. One of Gitberth's
+    /// own apps on a server keeps its row's key (gb-&lt;slug&gt;), and is acted on as an app (AppActions), through its server.
+    /// </summary>
+    public AppEngine? Engine { get; init; }
+
+    /// <summary>The container's own name, as its engine names it: <see cref="Container"/>, without another engine's ID in front.</summary>
+    public string Name => Engine is null ? Container : Engines.EngineKeys.NameOf(Container);
+
+    /// <summary>
+    /// The key its readings (CPU, memory, network) are kept under: its container's name on this host, &lt;engine&gt;~&lt;name&gt;
+    /// on another engine (Health and the Apps list read them by this).
+    /// </summary>
+    public string ReadingsKey => Engine is null || Engines.EngineKeys.IsOther(Container) ? Container : Engines.EngineKeys.Of(Engine.Id, Container);
+
+    /// <summary>One of Gitberth's own apps whose container runs on another engine (a Proxmox server): it has a row, and its key is the row's.</summary>
+    public bool OnServer => Engine is not null && AppId is not null && !Engines.EngineKeys.IsOther(Key);
 }
+
+/// <summary>
+/// Another engine an app's container runs on, as its row and page show it: its ID, its name (Settings › Engines'), its kind
+/// and what it can do for that very container (<see cref="Engines.IEngine.CanForAsync"/>: with Gitberth's agent in it, its
+/// logs, terminal and files too).
+/// </summary>
+public sealed record AppEngine(string Id, string Name, Engines.EngineKind Kind, Engines.EngineCan Can)
+{
+    /// <summary>The engine's product, as "Open in …" says it: Proxmox, Docker, Podman.</summary>
+    public string Product => Kind switch
+    {
+        Engines.EngineKind.ProxmoxLxc => "Proxmox",
+        Engines.EngineKind.Podman => "Podman",
+        _ => "Docker",
+    };
+}
+
+/// <summary>Another engine that couldn't be read for a list, said once: its ID, its name and what went wrong, in plain words.</summary>
+public sealed record EngineProblem(string EngineId, string Name, string Message);
 
 public sealed record AppList(IReadOnlyList<AppSummary> Apps, string? DockerError)
 {
     public static readonly AppList Empty = new([], null);
+
+    /// <summary>The other engines that couldn't be read this time (their containers aren't in the list), each once.</summary>
+    public IReadOnlyList<EngineProblem> EngineProblems { get; init; } = [];
 }
+
+/// <summary>
+/// What another engine says of an app's container, for its page: where the engine is, its own page for the container
+/// ("Open in Proxmox"), what it knows that helps (its node, number, disk…), and why it can't be read now when it can't
+/// (the page then shows what was read last).
+/// </summary>
+public sealed record EngineDetails(string? Address, string? ConsoleUrl, IReadOnlyList<Engines.EngineFact> Facts, string? Problem);
 
 /// <summary>One app as its page needs it.</summary>
 /// <param name="Row">With Ports, EnvVars, Volumes, Domains and Networks loaded; null until adopted.</param>
 /// <param name="Details">DockerCli's read of the container; null when there's none.</param>
 /// <param name="Git">Deployments and status, for Git apps.</param>
 public sealed record AppView(AppSummary Summary, AppDefinition? Row, ContainerDetails? Details, JsonObject? Inspect, ContainerChange? LatestChange,
-    AppDetail? Git, ContainerAddresses? Addresses, AppAddresses? AppAddresses);
+    AppDetail? Git, ContainerAddresses? Addresses, AppAddresses? AppAddresses)
+{
+    /// <summary>What its engine says of it, when it's on another engine than this host's (<see cref="AppSummary.Engine"/>); null otherwise.</summary>
+    public EngineDetails? OnEngine { get; init; }
+}
 
 // ---- Settings ----
 
@@ -301,7 +354,18 @@ public sealed record EditAccess(string? Recreate, string? Live, string? Networks
 
 /// <param name="ContainerId">The container as loaded; null when there's none (the settings are the snapshot's).</param>
 public sealed record SettingsView(AppSummary App, string? ContainerId, ContainerSettings Container, AppOptions Options, GitOptions? Git,
-    EditAccess Access, ImageFacts? Image);
+    EditAccess Access, ImageFacts? Image)
+{
+    /// <summary>The server an app on a server runs on, as Settings › Engines names it; null for an app on this host.</summary>
+    public string? Server { get; init; }
+
+    /// <summary>
+    /// An app on a server: the volumes its container there has now, which its next deploy moves to the new one; a change that
+    /// would leave one behind is said where it's made (<see cref="Deploy.ServerRules.VolumesChange"/>). Null when it has no
+    /// container there yet, or its server couldn't be read.
+    /// </summary>
+    public IReadOnlyList<Engines.ServerVolume>? ServerVolumes { get; init; }
+}
 
 /// <summary>A change as the form holds it: as loaded, and as wanted. Only what differs is applied.</summary>
 public sealed record SettingsEdit(string? ContainerId, ContainerSettings Loaded, ContainerSettings Wanted, AppOptions LoadedOptions, AppOptions WantedOptions,

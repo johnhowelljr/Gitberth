@@ -481,6 +481,7 @@ public sealed partial class DeployPipeline
     {
         var services = (JsonObject)plan.Model["services"]!;
         var byCompose = new List<ComposeBuild>();
+        var can = await BuildsCanAsync(ct);
         foreach (var build in plan.Builds)
         {
             var args = await RunnerArgsAsync(app, dep, build, buildEnv, gitHubKeys, workDir, log);
@@ -492,9 +493,12 @@ public sealed partial class DeployPipeline
             await GatedAsync(log, async () =>
             {
                 log.Step(dep.NoCache ? $"Building {build.Service} ({build.Tag}) without the build cache" : $"Building {build.Service} ({build.Tag})");
-                var (list, env) = args.Value;
+                var (built, env) = args.Value;
+                // Its image lands in the engine; and it reaches the other containers by name where builds can (EngineBuilds).
+                var list = Engines.EngineBuilds.Landing(can, built);
                 var hosts = await docker.NetworkHostsAsync(CancellationToken.None);
-                var reach = list.Contains("--network") ? [] : (List<string>)["--network", "host", .. hosts.SelectMany(h => new[] { "--add-host", $"{h.Host}:{h.Ip}" })];
+                var reach = list.Contains("--network") || !Engines.EngineBuilds.ReachesContainers(can) ? []
+                    : (List<string>)["--network", "host", .. hosts.SelectMany(h => new[] { "--add-host", $"{h.Host}:{h.Ip}" })];
                 var context = list[^1];
                 List<string> Command(bool withReach) => [.. list.Take(list.Count - 1), .. withReach ? reach : [], context];
                 var result = await docker.RunAsync(Command(true), new ProcessOptions { Environment = env, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);

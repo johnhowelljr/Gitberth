@@ -146,6 +146,7 @@ builder.Services.AddSingleton<GitClient>();
 builder.Services.AddSingleton<DockerCalls>();
 builder.Services.AddHostedService<DockerCallLog>();
 builder.Services.AddSingleton<DockerCli>();
+builder.Services.AddSingleton<IDockerCli>(sp => sp.GetRequiredService<DockerCli>());
 // Gitberth's own container, as its helpers need it: its image, and where its data folder is on the Docker host.
 builder.Services.AddSingleton<SelfContainer>();
 // ---- Compose apps (1.3): a repo's Compose file, or a pasted one, deployed as one app with all its services.
@@ -207,6 +208,7 @@ builder.Services.AddSingleton<AppService>();
 builder.Services.AddSingleton<AppActions>();
 builder.Services.AddSingleton<WatchState>();
 builder.Services.AddSingleton<DockerApi>();
+builder.Services.AddSingleton<IDockerApi>(sp => sp.GetRequiredService<DockerApi>());
 // Every container's list, shared by the background loops and kept while Docker's events are followed (the event watcher's
 // stream): the down watcher and the keep-running check take it as it is; Health's stats, the logs and unhealthy restarts
 // through DockerApi.
@@ -229,6 +231,25 @@ builder.Services.AddSingleton(sp => new Lazy<HostPortMap>(sp.GetRequiredService<
 builder.Services.AddSingleton(sp => new Lazy<AppActions>(sp.GetRequiredService<AppActions>));
 // Changing a standalone container's ports: the recreate engine, and what it asks of Docker and of the host.
 builder.Services.AddSingleton<IContainerEngine, DockerEngine>();
+// The engines apps run on, each reached through the same Docker-shaped faces (IDockerApi, IDockerCli): the home engine,
+// the Docker (or Podman) Gitberth itself runs on, over the clients above; and the Proxmox servers added in Settings ›
+// Engines (the Engines table, read at start and after each change there).
+builder.Services.AddSingleton<Gitberth.Engines.HomeEngine>();
+builder.Services.AddSingleton<Gitberth.Engines.EngineRegistry>();
+builder.Services.AddSingleton<Gitberth.Engines.IEngines>(sp => sp.GetRequiredService<Gitberth.Engines.EngineRegistry>());
+builder.Services.AddSingleton<Gitberth.Engines.IEngine>(sp => sp.GetRequiredService<Gitberth.Engines.IEngines>().Home);
+builder.Services.AddSingleton<Gitberth.Engines.EngineSettings>();
+// Another engine's containers: started, stopped and restarted only on their owner's click (Apps.EngineContainerActions), and their
+// events followed the way the home engine's are, so their lists are kept between changes.
+builder.Services.AddSingleton<EngineContainerActions>();
+builder.Services.AddSingleton<Gitberth.Engines.EngineFollower>();
+// Gitberth's own apps on servers: their deploys (with the agent Gitberth's image carries), the keep-running check's starts,
+// their removal and where they're reached, only ever through the containers Gitberth made for them there.
+builder.Services.AddSingleton<ServerApps>();
+builder.Services.AddSingleton<IAgentFiles, AgentFiles>();
+// The keys of Gitberth's agents in those containers, which each server's engine reaches their logs, terminal, files and
+// health with (from the database, never logged).
+builder.Services.AddSingleton<Gitberth.Engines.IAgentKeys, AgentKeys>();
 builder.Services.AddSingleton<HostHelpers>();
 builder.Services.AddSingleton<IHostPortProbe>(sp => sp.GetRequiredService<HostHelpers>());
 builder.Services.AddSingleton<ILanCheck>(sp => sp.GetRequiredService<HostHelpers>());
@@ -376,6 +397,7 @@ builder.Services.AddHostedService<RemovalRetry>();
 // Before the event watcher, so it hears the watcher's first events.
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ContainerAlerts>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ContainerEventWatcher>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Gitberth.Engines.EngineFollower>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ContainerStatsCollector>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<CronScheduler>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RestartScheduler>());
@@ -416,6 +438,7 @@ await app.Services.GetRequiredService<RestartSchedules>().LoadAsync();
 await app.Services.GetRequiredService<NotificationSettings>().LoadAsync();
 await app.Services.GetRequiredService<Gitberth.Audit.AuditSettings>().LoadAsync();
 await app.Services.GetRequiredService<Gitberth.Logs.LogSettings>().LoadAsync();  // [builder B, logs that last]
+await app.Services.GetRequiredService<Gitberth.Engines.EngineRegistry>().LoadAsync();  // the Proxmox servers, from the Engines table
 
 // The docs and the tips are part of the build: what's wrong with them stops a developer's Gitberth at once (the unit tests
 // hold them to the same), and a release says it in the log and shows what it can.

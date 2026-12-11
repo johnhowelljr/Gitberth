@@ -15,7 +15,7 @@ namespace Gitberth.Railpack;
 /// refuse, should a Railpack ever pass its environment on to mise (0.43.0 gives mise one of its own). Outside a container
 /// (a developer's machine) the CLI runs as it is.
 /// </summary>
-public sealed partial class RailpackPlanner(DockerCli docker, SelfContainer self, GitberthOptions options, ILogger<RailpackPlanner> logger) : IRailpackPlanner
+public sealed partial class RailpackPlanner(IDockerCli docker, SelfContainer self, GitberthOptions options, ILogger<RailpackPlanner> logger) : IRailpackPlanner
 {
     /// <summary>
     /// Values left out of prepare and the build: every Railpack build step gets every value as a variable, and these would

@@ -10,6 +10,7 @@ using Gitberth.Data;
 using Gitberth.Deploy;
 using Gitberth.Docker;
 using Gitberth.Domains;
+using Gitberth.Engines;
 using Gitberth.Health;
 using Gitberth.Network;
 using Gitberth.Notifications;
@@ -92,7 +93,8 @@ public sealed class AppKeeper(
     TimeProvider? time = null,
     ExpectedChanges? expected = null,
     Backup.RestoreGate? restoreGate = null,
-    ContainerSnapshot? containers = null) : BackgroundService
+    ContainerSnapshot? containers = null,
+    ServerApps? servers = null) : BackgroundService
 {
     private readonly ContainerSnapshot _containers = containers
         ?? new ContainerSnapshot(async ct => DockerApi.ParseContainers((await engine.ListContainersAsync(ct)).ToJsonString()));
@@ -460,6 +462,7 @@ public sealed class AppKeeper(
     private async Task<Look> LookAsync(Seen s, CancellationToken ct)
     {
         var app = s.App;
+        if (app.OnServer) return await LookOnServerAsync(s, ct);
         if (s.Kind == KeepKind.Compose && s.World.Services.GetValueOrDefault(app.Id) is { Count: > 0 } services)
             return await LookAtServicesAsync(s, services, ct);
         var box = s.Boxes.FirstOrDefault(b => b.Name == app.ContainerName);
@@ -513,6 +516,65 @@ public sealed class AppKeeper(
         if (start.Count > 0)
             return new Look(new KeepVerdict(KeepAction.BringBack, why, 6), web?.ContainerId, web?.StartedAt, web?.FinishedAt, start, Restarts: web?.Restarts ?? 0);
         return wait ?? left ?? web ?? new Look(new KeepVerdict(KeepAction.None));
+    }
+
+    // When each app on a server was first seen down, by its ID: brought back once it's been down for the grace.
+    private readonly Dictionary<int, DateTime> _serverDownSince = [];
+
+    /// <summary>
+    /// An app on a server: its container with the app's name there, read through its engine (its own reboots are the
+    /// server's: it starts at boot). Proxmox keeps no exit code, so a stop isn't told from a crash: one meant to run that
+    /// doesn't is started again once two looks the grace apart find it down. A missing one is made again by a deploy, as a
+    /// Git app's is; one never deployed is left, and so is one whose first deploy kept it stopped after it failed its checks
+    /// (<see cref="ServerApps.NeverWorkedAsync"/>). A server that doesn't answer, or isn't in Settings › Engines any more, is
+    /// no reason to stop the pass: its apps are looked at again next time.
+    /// </summary>
+    private async Task<Look> LookOnServerAsync(Seen s, CancellationToken ct)
+    {
+        var app = s.App;
+        if (servers is null) return new Look(new KeepVerdict(KeepAction.None), Own: false);
+        ServerContainer? current;
+        try
+        {
+            current = await servers.CurrentAsync(app, ct);
+        }
+        catch (Exception ex) when (ex is EngineException or InvalidOperationException or HttpRequestException or TimeoutException)
+        {
+            logger.LogDebug(ex, "The keep-running check can't see {Container} on its server for now", app.ContainerName);
+            return new Look(new KeepVerdict(KeepAction.None), Own: false);
+        }
+        if (current is null)
+        {
+            _serverDownSince.Remove(app.Id);
+            return app.CurrentImage is null ? new Look(new KeepVerdict(KeepAction.None), Own: false) : Missing(app.ContainerName, s.Now);
+        }
+        _missingSince.Remove(app.ContainerName);
+        var id = current.Vmid.ToString(CultureInfo.InvariantCulture);
+        if (current.Running)
+        {
+            _serverDownSince.Remove(app.Id);
+            return new Look(new KeepVerdict(KeepAction.None, Rule: 1), id);
+        }
+        // Its first deploy there kept it stopped because it failed its checks, and the app never had one that worked: it's left
+        // as it is (as a Git app is that was never deployed) until someone starts it or deploys again.
+        bool neverWorked;
+        try
+        {
+            neverWorked = await servers.NeverWorkedAsync(app, ct);
+        }
+        catch (Exception ex) when (ex is EngineException or InvalidOperationException or HttpRequestException or TimeoutException)
+        {
+            logger.LogDebug(ex, "The keep-running check can't see {Container} on its server for now", app.ContainerName);
+            return new Look(new KeepVerdict(KeepAction.None), Own: false);
+        }
+        if (neverWorked)
+        {
+            _serverDownSince.Remove(app.Id);
+            return new Look(new KeepVerdict(KeepAction.None), Own: false);
+        }
+        if (!_serverDownSince.TryGetValue(app.Id, out var since)) _serverDownSince[app.Id] = since = s.Now;
+        var why = new KeepReason(KeepCause.ServerDown);
+        return new Look(new KeepVerdict(s.Now - since >= Grace ? KeepAction.BringBack : KeepAction.Wait, why, 12), id, FinishedAt: since);
     }
 
     // Missing: made again once two looks a pass apart both found it gone.

@@ -22,7 +22,7 @@ namespace Gitberth.Health;
 public sealed class ResourceAlerts(
     ContainerStatsCollector stats,
     HealthRules rules,
-    DockerApi docker,
+    IDockerApi docker,
     Notifier notifier,
     ActivityLog activity,
     AttentionBoard board,

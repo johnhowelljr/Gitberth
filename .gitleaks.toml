@@ -22,4 +22,6 @@ regexes = [
     '''gbt_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcdef''',             # a test's API token: the alphabet in order
     '''^t\.TwoKeyMap=void$''',                                          # not a value: minified code in the vendored xterm.js (t.FourKeyMap=t.TwoKeyMap=void 0)
     '''^E2E_FROM_BITBUCKET$''',                                         # not a value: a test's variable name (a Bitbucket repository variable's key)
+    '''0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef''',  # a test's agent key: the hex digits in order, four times
+    '''0c1d2e3f-4a5b-4c6d-8e7f-001122334455''',                         # the Proxmox stand-in's token secret (a test's)
 ]

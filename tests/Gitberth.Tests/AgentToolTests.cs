@@ -597,6 +597,7 @@ internal sealed class AgentsRig : IDisposable
         s.AddSingleton(rig.Protector);
         s.AddSingleton(rig.Cli);
         s.AddSingleton(rig.Api);
+        s.AddSingleton<IDockerCli>(rig.Cli);
         s.AddSingleton(rig.Domains);
         s.AddSingleton(rig.Apps);
         s.AddSingleton(rig.Book);

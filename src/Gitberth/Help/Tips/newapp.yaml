@@ -727,3 +727,58 @@ newapp.templates.install:
     Makes it a Compose app with its database and secrets, adds the domain if you gave one, then pulls and starts it.
     Afterwards it's an app like any other.
   more: guides/templates#what-install-does
+
+# ---- Runs on: a server from Settings › Engines (Components/NewApp/RunsOnField.razor) ----
+
+newapp.runs-on:
+  title: Runs on
+  text: >-
+    Where the new app runs: on this host, next to Gitberth, or on a Proxmox server from **Settings › Engines** that runs
+    Gitberth's apps: Proxmox VE 9.1 or later, which makes a container from an image (an older one shows off, with why).
+    On a server it gets a container of its own, at its own address on your LAN. It can't move later yet.
+
+newapp.runs-on.here:
+  title: This host
+  text: >-
+    In this host's engine, next to Gitberth, on its shared network: its ports can be published on this host's address.
+
+newapp.runs-on.server:
+  title: A server
+  text: >-
+    In a container of its own on this Proxmox server, with Gitberth's agent as its first process: its logs, terminal and
+    files work as here. Its image is built or pulled on this host and shipped there at each deploy.
+
+newapp.cfg.server-container:
+  title: Its container there
+  text: >-
+    The name its container gets on the server. Gitberth's own containers there take numbers in the range set in
+    **Settings › Engines**, and nothing else there is touched.
+
+newapp.cfg.shipped:
+  title: Shipped to its server
+  text: >-
+    Each deploy takes the image on this host for linux/amd64 (a registry's is pulled here first), adds Gitberth's agent to
+    it and ships it to the server as a template, which the new container is made from.
+
+newapp.cfg.server-restart:
+  title: Starts with its server
+  text: >-
+    A server's container starts when the server does, and Gitberth's keep-running check starts it again when it stops by
+    itself. Stop it from its page to keep it down.
+
+newapp.create-on-server:
+  title: Create and deploy
+  text: >-
+    Saves the app with these settings and starts its first deploy: its image (a registry's is pulled here first) gets
+    Gitberth's agent and is shipped to the server, where its container is made and started. Its page follows the deploy.
+
+newapp.preview.runs-on:
+  title: Runs on
+  text: >-
+    The server it runs on, in a container of its own. Nothing of it is published on this host.
+
+newapp.review.runs-on:
+  title: Runs on
+  text: >-
+    The server from **Settings › Engines** it's made on. Its address there is its own, from your LAN's DHCP, and every
+    deploy keeps it.

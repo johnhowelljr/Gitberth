@@ -232,6 +232,25 @@ connect by name; on `gitberth-lan`, the address is its own LAN address and stays
 the list says so. A deploy's temporary container is tagged **Deploy of …**, and a stopped one **Stopped**. The first 12
 show; **Show all …** lists the rest.
 
+## Apps on a Proxmox server
+
+An app Gitberth deploys to a [Proxmox VE server](proxmox-servers.md) gets an address of its own on your LAN, which your
+LAN's DHCP gives its container there, and keeps it across deploys (see [Its address](proxmox-servers.md#its-address)).
+Devices reach it at that address, on every port it listens on. Nothing of it is published on this host, and it's on no
+Docker network: other apps reach it at its address, not by name.
+
+Its **Network** tab has three cards:
+
+- **How it's reached**: its own address, with each port it listens on (the web one marked **Web**). The line under it
+  says it has no networks of its own on the server and nothing published on this host.
+- **Ports**: the ports its program listens on, and which one is the web port, with **Add port**. **Apply** saves them; a
+  change of port starts a deploy without a build while the app runs, which replaces its container for a few seconds.
+  **Save for next deploy** saves it for later. Moving the web marker restarts nothing.
+- **Domains**: as for any app, routed to its own address (see [Domains](domains.md#how-traffic-reaches-the-app)).
+
+Unlike an [own LAN address](#give-a-container-its-own-lan-address) from this host, a server's container is another
+device on the LAN: this host and its cloudflared reach it, when this host reaches that network.
+
 ## Related
 
 - [Domains](domains.md)

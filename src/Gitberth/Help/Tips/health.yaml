@@ -158,3 +158,10 @@ health.waffle:
     One square per app: filled green while it runs, a hollow ring when it's stopped, orange with a rounded top when it's
     in trouble. The counts are written next to it.
   more: guides/manage-apps#the-apps-list
+
+health.engine:
+  title: A server's containers
+  text: >-
+    The containers of a Proxmox server from **Settings › Engines**, read through it every 5 seconds: their CPU, memory
+    and network, kept as this host's are. Their starts, stops and restarts aren't counted here, and Health alerts don't
+    watch them: those are for this host's apps. Their own Proxmox settings stay Proxmox's.

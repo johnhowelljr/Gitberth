@@ -28,10 +28,40 @@ RUN --mount=type=cache,id=nuget,target=/root/.nuget/packages,sharing=locked \
     && test -f /app/wwwroot/_framework/blazor.web.js \
     && test -f /app/wwwroot/_content/MudBlazor/MudBlazor.min.css
 
+# Gitberth's agent (src/Gitberth.Agent), which Gitberth adds to every image it ships to a Proxmox server and runs there as
+# the container's first process: one static file (Native AOT, musl, nothing loaded at run time), so it runs on any
+# image, musl's or glibc's. Built for x64, what Proxmox hosts run (arm64 later), from the same package cache as the build
+# above. The stage runs on the builder's own platform, so no builder needs another's emulation: an amd64 builder (the
+# release's) builds it, for every platform of the image; another leaves it out, and the image is built without it.
+# Static linking needs clang and musl's static C library (build-base); no zlib of the system's: .NET's runtime pack links
+# its own (zlib-ng).
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0-alpine AS agent
+ARG BUILDARCH
+RUN if [ "$BUILDARCH" = amd64 ]; then apk add --no-cache clang build-base; fi
+WORKDIR /src
+COPY src/Gitberth.Agent/ src/Gitberth.Agent/
+ARG GITBERTH_VERSION=
+RUN --mount=type=cache,id=nuget,target=/root/.nuget/packages,sharing=locked \
+    mkdir -p /agent \
+    && if [ "$BUILDARCH" != amd64 ]; then echo "No agent in this image: it's built on an amd64 builder, and this one is $BUILDARCH."; exit 0; fi \
+    && version="${GITBERTH_VERSION#v}" \
+    && case "$version" in [0-9]*.[0-9]*.[0-9]*) ;; *) version= ;; esac \
+    && dotnet publish src/Gitberth.Agent/Gitberth.Agent.csproj -c Release -r linux-musl-x64 -o /tmp/agent ${version:+-p:Version=$version} \
+    && mkdir /agent/linux-amd64 && cp /tmp/agent/gitberth-agent /agent/linux-amd64/ \
+    && test -x /agent/linux-amd64/gitberth-agent
+
 # Static docker CLI (official image) + the buildx plugin (installed the way the buildx docs describe).
 # Gitberth drives the host's Docker Engine through the mounted socket; the CLI negotiates the API version.
 # Pinned to Docker 29's CLI: `network connect --gw-priority` needs a CLI from Docker 28 on.
 FROM docker:29-cli AS docker-cli
+
+# The buildx plugin, pinned (Docker Hub's tag has no v), by its index's digest too: Railpack's builds go through its remote
+# driver and --load. And the Compose plugin, pinned: Gitberth deploys apps that come as a Compose file (a repo's
+# compose.yaml, a pasted one) with `docker compose` itself, so they don't depend on what the host has installed. Each is a
+# named stage with its full name, so Podman's builder (Buildah) finds them too: it doesn't take an image's tag and digest
+# straight in COPY --from.
+FROM docker.io/docker/buildx-bin:0.39.1@sha256:65035f720fc63f266620394a62edcde2318b3611ceb50b77af984578d011a0d6 AS buildx-bin
+FROM docker.io/docker/compose-bin:v5.7.1 AS compose-bin
 
 # Railpack (Railway's builder, MIT), for the projects Gitberth doesn't build itself: its CLI plans a build (railpack
 # prepare). It's the binary of Railpack's own frontend image, pinned by digest, so the plan and the frontend that builds
@@ -54,11 +84,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git openssh-client ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
-# Pinned (Docker Hub's tag has no v), by its index's digest too: Railpack's builds go through its remote driver and --load.
-COPY --from=docker/buildx-bin:0.39.1@sha256:65035f720fc63f266620394a62edcde2318b3611ceb50b77af984578d011a0d6 /buildx /usr/libexec/docker/cli-plugins/docker-buildx
-# The Compose plugin, pinned: Gitberth deploys apps that come as a Compose file (a repo's compose.yaml, a pasted one)
-# with `docker compose` itself, so they don't depend on what the host has installed.
-COPY --from=docker/compose-bin:v5.7.1 /docker-compose /usr/libexec/docker/cli-plugins/docker-compose
+COPY --from=buildx-bin /buildx /usr/libexec/docker/cli-plugins/docker-buildx
+COPY --from=compose-bin /docker-compose /usr/libexec/docker/cli-plugins/docker-compose
 # Railpack's CLI and its mise (RailpackRelease). CI=1 keeps mise from asking its site for a newer mise.
 COPY --from=railpack /railpack /usr/local/bin/railpack
 RUN --mount=type=bind,from=mise,target=/mnt/mise \
@@ -69,6 +96,9 @@ RUN --mount=type=bind,from=mise,target=/mnt/mise \
     && railpack --version | grep -qF 0.43.0
 WORKDIR /app
 COPY --from=build /app .
+# The agent, for the images Gitberth ships to Proxmox servers, by their platform (linux-amd64; none from a builder of
+# another platform's, see the agent's stage).
+COPY --from=agent /agent/ /app/agent/
 # The license travels with every copy of the image, forks' included, and so do the notices of what it ships of others'.
 COPY LICENSE.md THIRD-PARTY-NOTICES.md ./
 LABEL org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0"

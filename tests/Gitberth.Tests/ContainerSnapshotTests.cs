@@ -289,6 +289,8 @@ public sealed class ContainerSnapshotTests
     [InlineData("""{"Type":"container","Action":"health_status: unhealthy","Actor":{"ID":"a1"}}""", "a1", "health_status")]
     [InlineData("""{"Type":"container","Action":"exec_start: sh -c true","Actor":{"ID":"a1"}}""", "a1", "exec_start")]
     [InlineData("""{"status":"destroy","id":"a1"}""", "a1", "destroy")]
+    // Podman's removal, as its Docker-compatible stream says it: Docker's destroy.
+    [InlineData("""{"Type":"container","Action":"remove","Actor":{"ID":"a1","Attributes":{"image":"docker.io/library/redis:8","name":"cache"}},"status":"remove"}""", "a1", "destroy")]
     public void Each_line_of_the_event_stream_is_read_as_a_containers_change(string line, string id, string action) =>
         Assert.Equal<(string, string)?>((id, action), ContainerSnapshot.ChangeOf(line));
 

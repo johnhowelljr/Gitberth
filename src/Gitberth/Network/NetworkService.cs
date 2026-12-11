@@ -129,7 +129,7 @@ public sealed record NetworkChange(string? Error, string? Done = null, string? W
 /// The port changes: a container one of them hasn't settled is neither joined nor taken off a network meanwhile. It
 /// depends on ContainerService, which depends on this service, so it comes when it's first needed.
 /// </param>
-public sealed partial class NetworkService(DockerApi api, IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options,
+public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options,
     ContainerLocks? containerLocks = null, AppLocks? appLocks = null, Lazy<PortChanger>? changer = null, Audit.AuditLog? audit = null)
 {
     public const string ComposeProjectLabel = "com.docker.compose.project";
@@ -694,6 +694,7 @@ public sealed partial class NetworkService(DockerApi api, IDbContextFactory<Gitb
     {
         (JoinPlan, string) Refused(string why) => (new JoinPlan(why, null, []), network);
         if (t.Inspect is null && t.App is null) return Refused($"There's no container called {t.Name}.");
+        if (t.App is { OnServer: true } onServer) return Refused(ServerRules.NotOnServer(onServer.Name, "Docker networks"));
         if (await UnsettledAsync(t, ct) is { } busy) return Refused(busy);
         if (Untouchable(t) is { } untouchable) return Refused(untouchable);
         if (await ModeRefusalAsync(t, joining: true, ct) is { } mode) return Refused(mode);
@@ -791,6 +792,7 @@ public sealed partial class NetworkService(DockerApi api, IDbContextFactory<Gitb
     private async Task<string?> LanRefusalAsync(Target t, CancellationToken ct)
     {
         if (t.Inspect is null && t.App is null) return $"There's no container called {t.Name}.";
+        if (t.App is { OnServer: true } onServer) return $"{onServer.Name} runs on a server, where its container has an address of its own on your LAN already.";
         if (Untouchable(t) is { } untouchable) return untouchable;
         if (IsSelf(t)) return "Gitberth's own container keeps to the host's address: its page is there.";
         if (t.Mode == "host") return $"{t.Title} uses the host's network, so it's on the host's own address.";

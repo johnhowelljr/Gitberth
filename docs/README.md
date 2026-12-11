@@ -1,6 +1,6 @@
 # Gitberth documentation
 
-Gitberth runs apps in Docker on your home server and gives every container on the host one place to be managed: a web page where you add apps, change their settings, watch them run and keep them up to date. Apps come from a GitHub repo or a GitLab project (built for you and redeployed on every push, with Compose when it has a Compose file), a folder you upload, a registry image, an image already on the host, a `docker run` command or Compose file you paste, or a template.
+Gitberth runs apps in Docker (or Podman) on your home server, and in containers of their own on the Proxmox VE servers you add, and gives every container on them one place to be managed: a web page where you add apps, change their settings, watch them run and keep them up to date. Apps come from a GitHub repo or a GitLab project (built for you and redeployed on every push, with Compose when it has a Compose file), a folder you upload, a registry image, an image already on the host, a `docker run` command or Compose file you paste, or a template.
 
 These pages are built into Gitberth too: click **?** in its top bar, or **Help** at the foot of its sidebar (see
 [Get help in Gitberth](getting-started/first-steps.md#get-help-in-gitberth)). Their examples and screenshots come from a
@@ -12,7 +12,7 @@ demo server, `homelab` at `192.168.50.10`; yours show your own host's name and a
 
 | | |
 |---|---|
-| [Install Gitberth](getting-started/install.md) | Create the LXC on Proxmox, install Docker, start Gitberth and sign in. |
+| [Install Gitberth](getting-started/install.md) | Create the LXC on Proxmox, install Docker, start Gitberth and sign in; or run it on Podman. |
 | [First steps](getting-started/first-steps.md) | A tour of the pages, getting help inside Gitberth, connecting GitHub, and your first app. |
 
 ## Add an app
@@ -33,6 +33,7 @@ demo server, `homelab` at `192.168.50.10`; yours show your own host's name and a
 | | |
 |---|---|
 | [Manage apps](guides/manage-apps.md) | The Apps list, an app's page, starting and stopping, changing settings, removing. |
+| [Proxmox VE servers](guides/proxmox-servers.md) | A Proxmox server's containers in Apps, and apps deployed there, each in a container of its own with Gitberth's agent. |
 | [Environment variables](guides/environment-variables.md) | Variables and secrets, and the ones Gitberth adds. |
 | [Deploys and rollbacks](guides/deploys-and-rollbacks.md) | Automatic deploys from Git, the deploy log, and going back to an earlier build. |
 | [Preview deployments](guides/previews.md) | A preview of every pull request or branch, variables for production or previews, and Promote. |
@@ -93,5 +94,6 @@ demo server, `homelab` at `192.168.50.10`; yours show your own host's name and a
 | | |
 |---|---|
 | [Architecture](concepts/architecture.md) | The pieces and how they fit together. |
+| [Engines](concepts/engines.md) | This host's Docker or Podman and the Proxmox servers: what each can do, Podman's differences, and Gitberth's agent. |
 | [How deploys work](concepts/how-deploys-work.md) | What happens, step by step, during a deploy, an update and a settings change. |
-| [Security](concepts/security.md) | Sign-in, secrets, the Docker socket, and putting Gitberth behind a domain. |
+| [Security](concepts/security.md) | Sign-in, secrets, the Docker socket, Proxmox servers and the agent, and putting Gitberth behind a domain. |

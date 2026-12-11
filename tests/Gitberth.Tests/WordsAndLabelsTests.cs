@@ -111,7 +111,7 @@ public sealed class WordsAndLabelsTests : IDisposable
     public void The_settings_index_names_each_section_by_its_title()
     {
         Assert.Equal(["GitHub access", "GitHub integration", "GitLab", "Git hosts", "Notifications", "Registries", "Updates", "Domains", "Uptime and status page", "Health alerts",
-                "Keep apps running", "Logs", "Network", "Own LAN addresses", "Deploys", "Shared variables", "Disk", "Databases", "Automatic backups", "Save and restore", "Admin password", "AI agents and API",
+                "Keep apps running", "Logs", "Engines", "Network", "Own LAN addresses", "Deploys", "Shared variables", "Disk", "Databases", "Automatic backups", "Save and restore", "Admin password", "AI agents and API",
                 "Audit log", "System"],
             SettingsPage.Toc.Select(t => t.Text));
         // Each entry has its own section and tip: keep and disk are the sections the keep-running check and the disk cleanup fill.

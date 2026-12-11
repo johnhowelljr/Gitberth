@@ -425,6 +425,22 @@ public sealed class AppCatalogTests : IDisposable
     }
 
     [Fact]
+    public async Task Syncing_keeps_the_tag_a_row_follows_when_podman_writes_it_in_full()
+    {
+        // Podman's inspect says docker.io/library/redis:7 for the redis:7 the app was made from: the same tag, so the row
+        // keeps it as it was written. A tag changed outside Gitberth is followed from then on, as the engine names it.
+        _rig.Engine.AddLike("sample-index", "podcache", configImage: "docker.io/library/redis:7");
+        var id = await _rig.AddAsync(new AppDefinition { Name = "podcache", Slug = "podcache", Source = AppSource.Existing, Container = "podcache", ImageRef = "redis:7" });
+
+        await _rig.Catalog.SyncAsync(id);
+        Assert.Equal("redis:7", (await _rig.RowAsync(a => a.Id == id))!.ImageRef);
+
+        _rig.Engine.Inspect("podcache")["Config"]!["Image"] = "docker.io/library/redis:8";
+        await _rig.Catalog.SyncAsync(id);
+        Assert.Equal("docker.io/library/redis:8", (await _rig.RowAsync(a => a.Id == id))!.ImageRef);
+    }
+
+    [Fact]
     public async Task Two_syncs_of_one_app_at_once_take_turns()
     {
         // A change's end is followed twice (its settings' follow-up and AppSync): the second sync waits for the first, so

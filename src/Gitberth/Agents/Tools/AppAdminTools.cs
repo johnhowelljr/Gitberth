@@ -133,6 +133,9 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
         }
         if (view.Row is { Deployed: true } row)
         {
+            // An app on a server keeps its data in its containers' volumes there, which go with them: asked for, or refused.
+            if (!remove_volumes && await actions.KeepsDataOnServerAsync(row, ct) is { } kept)
+                throw ToolError.Conflict($"{kept} Pass remove_volumes: true to delete it with them, or keep it.");
             var report = await actions.DeleteAsync(row.Id, remove_images, remove_volumes, remove_databases);
             var trouble = report.Notes.Where(n => n.Problem).Select(n => n.Text).ToList();
             return new
@@ -758,7 +761,7 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
             throw ToolError.Conflict(loaded.Access.Recreate ?? $"Gitberth doesn't change {title}'s image.");
         var wanted = image.Trim();
         if (Images.ImageReference.Parse(wanted) is null) throw new ToolError(Images.ImageService.NotAReference(wanted));
-        if (wanted == loaded.Container.Image || await images.InspectAsync(wanted, ct) is not null) return wanted;
+        if (Images.ImageReference.Same(wanted, loaded.Container.Image) || await images.InspectAsync(wanted, ct) is not null) return wanted;
         var pull = images.StartPull(wanted, registryId: loaded.Options.RegistryId);
         if (await AgentContext.WaitAsync(pull.Completion, ct) is not { } pulled)
             throw ToolError.Conflict($"Still pulling {wanted} after 10 minutes: call again once it's pulled (list_images shows it then).");

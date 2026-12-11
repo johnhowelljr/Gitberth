@@ -26,7 +26,7 @@ from types import SimpleNamespace
 import pytest
 
 from e2e import config
-from e2e.engine import docker
+from e2e.engine import docker, familiar
 from e2e.net import get
 from e2e.wait import until
 
@@ -94,7 +94,7 @@ def updaters(engine):
 def go_back(engine, gitberth, w):
     """Gitberth back on gitberth:e2e: the updater of that image, run by the scenario with a plan of its own."""
     me = engine.inspect(SELF)
-    if me is None or me["Config"]["Image"] == "gitberth:e2e":
+    if me is None or familiar(me["Config"]["Image"]) == "gitberth:e2e":
         return
     network = me["HostConfig"]["NetworkMode"]
     plan = {

@@ -11,7 +11,7 @@ namespace Gitberth.Compose;
 /// mounts are the host's paths, and Gitberth runs in a container (<see cref="SelfContainer"/>).
 /// </summary>
 /// <param name="self">Gitberth's own container, as Program.cs gives it; made over <paramref name="docker"/> when not given.</param>
-public sealed class ComposeRunner(DockerCli docker, GitberthOptions options, ILogger<ComposeRunner> logger, SelfContainer? self = null)
+public sealed class ComposeRunner(IDockerCli docker, GitberthOptions options, ILogger<ComposeRunner> logger, SelfContainer? self = null)
 {
     /// <summary>The label value of the helper a preview's Compose file is read in.</summary>
     public const string HelperKind = "compose";

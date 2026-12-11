@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Gitberth.Docker;
 using Gitberth.Images;
 using Gitberth.Network;
@@ -38,10 +39,33 @@ public sealed record ContainerHealth(
     public string? Id { get; init; }
 }
 
+/// <param name="Containers">This host's containers: what the host's figures, the health alerts and the agents' tools go by.</param>
 public sealed record HealthSnapshot(DateTime? SampledAt, string? Error, DockerHostInfo? Host, IReadOnlyList<ContainerHealth> Containers)
 {
     public static readonly HealthSnapshot Empty = new(null, null, null, []);
+
+    /// <summary>
+    /// Each other engine's containers (a Proxmox server's), each named by its app's key (pve-1~web), read beside this host's:
+    /// kept apart from <see cref="Containers"/>, so nothing that goes by this host's containers counts them.
+    /// </summary>
+    public IReadOnlyList<EngineReadings> Engines { get; init; } = [];
+
+    /// <summary>
+    /// The container an app's key names: this host's by its name, another engine's by its key (pve-1~web). The two never
+    /// meet: a key of another engine's has a "~", which no name of this host's has.
+    /// </summary>
+    public ContainerHealth? Find(string key) => Gitberth.Engines.EngineKeys.IsOther(key)
+        ? Engines.SelectMany(e => e.Containers).FirstOrDefault(c => c.Name == key)
+        : Containers.FirstOrDefault(c => c.Name == key);
 }
+
+/// <summary>
+/// Another engine's containers as the sampler last read them: running ones with their readings, and stopped ones while they
+/// have readings from the last hours; each named by its app's key. <see cref="Error"/> says why the engine couldn't be read
+/// in the last round, when it couldn't (its last readings stay).
+/// </summary>
+public sealed record EngineReadings(string EngineId, string Name, Gitberth.Engines.EngineKind Kind, DateTime? SampledAt, string? Error,
+    IReadOnlyList<ContainerHealth> Containers);
 
 /// <summary>
 /// Reads every running container's counters every 5 seconds and keeps the last 6 hours, in memory and on disk
@@ -51,15 +75,23 @@ public sealed record HealthSnapshot(DateTime? SampledAt, string? Error, DockerHo
 /// The counters come from the host's cgroup files, through the stats helper (<see cref="HostStats"/>), which costs Docker
 /// no calls; a container the helper has no reading of (no helper, or one that can't read here) is read through Docker's
 /// stats API, one call each, as the helper's readings are the same counters Docker's API reads.
+/// <para>
+/// Each other engine's containers (a Proxmox server's) are read too, every 5 seconds, through that engine's own stats
+/// (<see cref="IDockerApi.GetStatsAsync"/>) and under their apps' keys (pve-1~web), in a round of their own beside this
+/// host's: each engine with its own time limit (<see cref="EngineWait"/>), so one that's slow or down never holds up this
+/// host's readings. They're kept apart (<see cref="HealthSnapshot.Engines"/>), saved with the rest for the longer charts.
+/// </para>
 /// </summary>
 /// <param name="self">Gitberth's own container, whose image the stats helper runs; none (tests): Docker's API alone.</param>
+/// <param name="engines">The engines, whose other ones' containers are read too; none in tests of this host's alone.</param>
 public sealed class ContainerStatsCollector(
-    DockerApi docker,
+    IDockerApi docker,
     HealthSettings settings,
     StatsStore store,
     ContainerEventWatcher events,
     ILogger<ContainerStatsCollector> logger,
-    SelfContainer? self = null) : BackgroundService
+    SelfContainer? self = null,
+    Gitberth.Engines.IEngines? engines = null) : BackgroundService
 {
     public static readonly TimeSpan Interval = TimeSpan.FromSeconds(5);
 
@@ -90,6 +122,19 @@ public sealed class ContainerStatsCollector(
     // The containers the stats helper has no reading of while it reads others: said once each, at Debug. Only the sampling
     // loop touches this.
     private readonly HashSet<string> _notFromHost = new(StringComparer.Ordinal);
+    // Each other engine's tracks, by the engine's ID, then by app key (pve-1~web): only that engine's part of a round touches its own.
+    private readonly ConcurrentDictionary<string, Dictionary<string, Track>> _engineTracks = new(StringComparer.Ordinal);
+    // Each other engine's address as its containers were last read, by its ID: one removed in Settings › Engines, or now at
+    // another address (another machine, maybe, under the same ID), has what was read of it forgotten. Only the other
+    // engines' rounds touch this.
+    private readonly Dictionary<string, string?> _engineAddresses = new(StringComparer.Ordinal);
+    // The other engines' last round, which this host's rounds publish along with their own.
+    private IReadOnlyList<EngineReadings> _engineReadings = [];
+    // This host's round and the other engines' each publish: one at a time.
+    private readonly Lock _publishing = new();
+
+    /// <summary>How long one engine's part of the other engines' round may take: past it, its last readings stay and it says so.</summary>
+    internal TimeSpan EngineWait { get; set; } = TimeSpan.FromSeconds(4);
 
     /// <summary>
     /// The host's cgroup files, through the stats helper: none outside Gitberth's own container (in tests unless one is
@@ -116,8 +161,9 @@ public sealed class ContainerStatsCollector(
     {
         var now = DateTime.UtcNow;
         if (!ChartRanges.Stored(range))
-            return Current.Containers.Where(c => container is null || c.Name == container)
-                .ToDictionary(c => c.Name, c => range == ChartRange.Hour ? c.Recent : c.History, StringComparer.Ordinal);
+            return Current.Containers.Concat(Current.Engines.SelectMany(e => e.Containers)).Where(c => container is null || c.Name == container)
+                .GroupBy(c => c.Name, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => range == ChartRange.Hour ? g.First().Recent : g.First().History, StringComparer.Ordinal);
         try
         {
             var rolled = await store.LoadRolledAsync(range != ChartRange.Day, now - ChartRanges.Window(range), container, ct);
@@ -150,22 +196,62 @@ public sealed class ContainerStatsCollector(
         try
         {
             await RestoreAsync(stoppingToken);
-            using var timer = new PeriodicTimer(Interval);
-            do
+            // The other engines' rounds go on beside this host's, so neither waits for the other; both end at Gitberth's stop.
+            var others = engines is null ? Task.CompletedTask : SampleEnginesLoopAsync(stoppingToken);
+            try
             {
-                try
+                using var timer = new PeriodicTimer(Interval);
+                do
                 {
-                    await SampleAsync(stoppingToken);
+                    try
+                    {
+                        await SampleAsync(stoppingToken);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        logger.LogWarning(ex, "Reading container stats failed");
+                    }
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    logger.LogWarning(ex, "Reading container stats failed");
-                }
+                while (await NextTickAsync(timer, stoppingToken));
             }
-            while (await timer.WaitForNextTickAsync(stoppingToken));
+            finally
+            {
+                await others;
+            }
         }
         catch (OperationCanceledException)
         {
+        }
+    }
+
+    // The other engines' rounds, every Interval until Gitberth stops: a round that fails is said, and the next goes on.
+    private async Task SampleEnginesLoopAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(Interval);
+        do
+        {
+            try
+            {
+                await SampleEnginesAsync(ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Reading the other engines' stats failed");
+            }
+        }
+        while (await NextTickAsync(timer, ct));
+    }
+
+    // The next round's tick; false once Gitberth stops.
+    private static async Task<bool> NextTickAsync(PeriodicTimer timer, CancellationToken ct)
+    {
+        try
+        {
+            return await timer.WaitForNextTickAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return false;
         }
     }
 
@@ -177,7 +263,7 @@ public sealed class ContainerStatsCollector(
     }
 
     // The readings saved before Gitberth last stopped, so the charts carry on where they were.
-    private async Task RestoreAsync(CancellationToken ct)
+    internal async Task RestoreAsync(CancellationToken ct)
     {
         try
         {
@@ -186,7 +272,11 @@ public sealed class ContainerStatsCollector(
             {
                 var track = new Track { LastUp = points[^1].Time };
                 track.Points.AddRange(points);
-                _tracks[name] = track;
+                // Another engine's container's (pve-1~web) go with that engine's, never among this host's.
+                if (Gitberth.Engines.EngineKeys.TryParse(name, out var engineId, out _))
+                    _engineTracks.GetOrAdd(engineId, _ => new Dictionary<string, Track>(StringComparer.Ordinal))[name] = track;
+                else if (!Gitberth.Engines.EngineKeys.IsOther(name))
+                    _tracks[name] = track;
             }
             if (saved.Count > 0)
                 logger.LogInformation("Restored {Points} readings of {Containers} containers", saved.Sum(s => s.Value.Count), saved.Count);
@@ -473,15 +563,163 @@ public sealed class ContainerStatsCollector(
         return new StatsPoint(current.At, cpu, rx, tx, b.MemoryBytes > 0 ? b.MemoryBytes : null);
     }
 
+    // This host's round: its snapshot, with the other engines' last round.
     private void Publish(HealthSnapshot snapshot)
     {
-        Current = snapshot;
+        lock (_publishing) Current = snapshot with { Engines = _engineReadings };
+        Tell();
+    }
+
+    // The other engines' round: this host's last snapshot, with these.
+    private void PublishEngines(IReadOnlyList<EngineReadings> readings)
+    {
+        lock (_publishing)
+        {
+            _engineReadings = readings;
+            Current = Current with { Engines = readings };
+        }
+        Tell();
+    }
+
+    private void Tell()
+    {
         // One broken subscriber (say, a page whose connection just dropped) must not stop sampling.
         foreach (var handler in Updated?.GetInvocationList() ?? [])
         {
             try { ((Action)handler)(); }
             catch (Exception ex) { logger.LogDebug(ex, "A health page failed to refresh"); }
         }
+    }
+
+    /// <summary>
+    /// One round of the other engines (a Proxmox server's containers): every engine beside the others, each with its own
+    /// time limit (<see cref="EngineWait"/>), through its own list and stats, published as <see cref="HealthSnapshot.Engines"/>
+    /// and saved with this host's readings. An engine that's slow or can't be read keeps its last readings, and says why.
+    /// </summary>
+    internal async Task SampleEnginesAsync(CancellationToken ct)
+    {
+        var others = engines is null ? [] : engines.All.Where(e => !ReferenceEquals(e, engines.Home) && e.Id != Gitberth.Engines.HomeEngine.HomeId).ToList();
+        if (others.Count == 0 && _engineReadings.Count == 0 && _engineTracks.IsEmpty && _engineAddresses.Count == 0) return;
+        // A server removed in Settings › Engines, or moved to another address: what was read of it goes, on disk too, so none
+        // of it shows under a server that's added with its ID next, or under the machine it points at now.
+        var gone = _engineTracks.Keys.Concat(_engineAddresses.Keys).Distinct(StringComparer.Ordinal)
+            .Where(id => others.FirstOrDefault(e => e.Id == id) is not { } now || _engineAddresses.TryGetValue(id, out var was) && was != now.Address)
+            .ToList();
+        foreach (var id in gone) await ForgetAsync(id, ct);
+        foreach (var e in others) _engineAddresses[e.Id] = e.Address;
+        var before = _engineReadings.Where(r => !gone.Contains(r.EngineId)).ToDictionary(r => r.EngineId, StringComparer.Ordinal);
+        var rounds = await Task.WhenAll(others.Select(e => SampleEngineAsync(e, before.GetValueOrDefault(e.Id), ct)));
+        PublishEngines([.. rounds.Select(r => r.Readings)]);
+        var fresh = rounds.SelectMany(r => r.Fresh).ToList();
+        if (fresh.Count == 0) return;
+        try
+        {
+            await store.AddPointsAsync(fresh, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug(ex, "Couldn't save the other engines' readings");
+        }
+    }
+
+    // What was read of a server: its tracks, its address, and its readings and roll-ups in stats.db (pve-1~…).
+    private async Task ForgetAsync(string engineId, CancellationToken ct)
+    {
+        _engineTracks.TryRemove(engineId, out _);
+        _engineAddresses.Remove(engineId);
+        try
+        {
+            await store.ForgetAsync(Gitberth.Engines.EngineKeys.Of(engineId, ""), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug(ex, "Couldn't forget the readings of the engine {Engine}", engineId);
+        }
+    }
+
+    // One engine's part of the round: its containers as its own list has them (kept between its events while they're
+    // followed), each running one's reading through its own stats, beside the others; stopped ones while they have
+    // readings to show. Named by their apps' keys, never by their own names.
+    private async Task<(EngineReadings Readings, List<(string Container, StatsPoint Point)> Fresh)> SampleEngineAsync(
+        Gitberth.Engines.IEngine engine, EngineReadings? before, CancellationToken ct)
+    {
+        var tracks = _engineTracks.GetOrAdd(engine.Id, _ => new Dictionary<string, Track>(StringComparer.Ordinal));
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(EngineWait);
+        List<RunningContainer> listed;
+        try
+        {
+            listed = [.. await engine.Containers.ListAsync(ContainerSnapshot.Followed, CancellationToken.None).WaitAsync(limit.Token)];
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            // Its last readings stay on screen; the error says they're stale.
+            var error = ex is OperationCanceledException
+                ? $"{engine.Name} didn't answer within {Gitberth.Apps.AppCatalog.Seconds(EngineWait)}."
+                : Reason(ex);
+            return (new EngineReadings(engine.Id, engine.Name, engine.Kind, before?.SampledAt, error, before?.Containers ?? []), []);
+        }
+
+        var skipped = settings.Skipped;
+        var shown = listed.Where(c => IsUp(c.State) || tracks.ContainsKey(Key(c))).ToList();
+        var readings = new (StatsReading? Reading, DateTime At)[shown.Count];
+        var wanted = Enumerable.Range(0, shown.Count).Where(i => shown[i].State == "running" && !skipped.Contains(Key(shown[i]))).ToList();
+        try
+        {
+            await Parallel.ForEachAsync(wanted, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = limit.Token },
+                async (i, token) =>
+                {
+                    try
+                    {
+                        readings[i] = (await engine.Api.GetStatsAsync(shown[i].Id, token), DateTime.UtcNow);
+                    }
+                    catch (Exception ex) when (!token.IsCancellationRequested)
+                    {
+                        logger.LogDebug(ex, "No stats for {Container} on {Engine}", shown[i].Name, engine.Name);
+                    }
+                });
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // Out of time: the readings that came in count, the rest wait for the next round.
+        }
+
+        var now = DateTime.UtcNow;
+        var fresh = new List<(string Container, StatsPoint Point)>();
+        var containers = new List<ContainerHealth>(shown.Count);
+        for (var i = 0; i < shown.Count; i++)
+        {
+            var c = shown[i];
+            var key = Key(c);
+            tracks.TryGetValue(key, out var track);
+            if (skipped.Contains(key) || !IsUp(c.State))
+            {
+                track?.Trim(now - Kept);
+                containers.Add(new ContainerHealth(key, c.Image, c.State, c.Status, null, null, !skipped.Contains(key), null, null,
+                    Recent(track, now), History(track, now), [], []) { Id = c.Id });
+                continue;
+            }
+            if (track is null) tracks[key] = track = new Track();
+            if (readings[i] is { Reading: { } reading, At: var at } && !IsPlaceholder(reading))
+            {
+                var sample = new RawSample(c.Id, at, reading);
+                if (track.Last is { } last && Rate(last, sample) is { } point)
+                {
+                    track.Points.Add(point);
+                    fresh.Add((key, point));
+                }
+                track.Last = sample;
+            }
+            track.LastUp = now;
+            track.Trim(now - Kept);
+            var current = track.Last is { } l && l.ContainerId == c.Id && now - l.At <= MaxGap ? l.Reading : null;
+            containers.Add(new ContainerHealth(key, c.Image, c.State, c.Status, null, null, true, current?.MemoryBytes, current?.MemoryLimit,
+                Recent(track, now), History(track, now), [], []) { Id = c.Id });
+        }
+        foreach (var gone in tracks.Where(t => now - t.Value.LastUp > Kept).Select(t => t.Key).ToList()) tracks.Remove(gone);
+        return (new EngineReadings(engine.Id, engine.Name, engine.Kind, now, null, containers), fresh);
+
+        string Key(RunningContainer c) => Gitberth.Engines.EngineKeys.Of(engine.Id, c.Name);
     }
 
     private static string Reason(Exception ex)

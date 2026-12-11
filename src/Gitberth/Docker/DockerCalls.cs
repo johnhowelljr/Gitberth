@@ -226,3 +226,13 @@ internal sealed class CountingHandler(DockerCalls calls) : DelegatingHandler
         return base.SendAsync(request, cancellationToken);
     }
 }
+
+/// <summary>Every request carries the key: Authorization: Bearer &lt;key&gt; (a Gitberth agent's). The key goes nowhere else.</summary>
+internal sealed class BearerHandler(string key) : DelegatingHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key);
+        return base.SendAsync(request, cancellationToken);
+    }
+}

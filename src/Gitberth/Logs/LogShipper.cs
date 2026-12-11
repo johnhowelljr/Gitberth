@@ -29,7 +29,7 @@ public sealed class DrainException(string message, bool retry) : Exception(messa
 /// notification goes out, and another once it works again.
 /// </summary>
 public sealed class LogShipper(LogSettings settings, IHttpClientFactory http, ILogger<LogShipper> logger, Notifier? notifier = null,
-    DockerApi? docker = null) : BackgroundService
+    IDockerApi? docker = null) : BackgroundService
 {
     public const string ClientName = "logdrain";
     public const int MaxQueue = 20_000, BatchSize = 500;
@@ -42,7 +42,7 @@ public sealed class LogShipper(LogSettings settings, IHttpClientFactory http, IL
     private readonly IHttpClientFactory _http = http;
     private readonly ILogger<LogShipper> _logger = logger;
     private readonly Notifier? _notifier = notifier;
-    private readonly DockerApi? _docker = docker;
+    private readonly IDockerApi? _docker = docker;
     private readonly ConcurrentDictionary<string, DrainWorker> _workers = new(StringComparer.Ordinal);
     // The workers' lifetime: Gitberth's, ended when it stops. They may start before ExecuteAsync runs (the first line).
     private readonly CancellationTokenSource _life = new();

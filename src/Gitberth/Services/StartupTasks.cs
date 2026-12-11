@@ -17,7 +17,7 @@ namespace Gitberth.Services;
 /// <param name="audit">Where an interrupted deploy's end is recorded, against the one who asked for it; none in older tests.</param>
 public sealed class StartupTasks(
     IDbContextFactory<GitberthDb> dbFactory,
-    DockerCli docker,
+    IDockerCli docker,
     AppLocks locks,
     AppActions actions,
     DeployPipeline pipeline,
@@ -109,12 +109,15 @@ public sealed class StartupTasks(
 
         // Git apps: their deploys' containers. Any other app's missing container is created again from its saved settings
         // once the changes a restart cut short are settled (SettleAsync). Not while a restore runs: it deploys them itself,
-        // at the commit each ran rather than its branch's tip.
+        // at the commit each ran rather than its branch's tip. An app on a server has its container there, which starts
+        // with its server: nothing of this host's stands for it.
         List<AppDefinition> apps = [];
         if (restoreGate?.Holding == true) logger.LogInformation("A restore is running: it brings the apps back itself");
         else
             await using (var db = await dbFactory.CreateDbContextAsync(stoppingToken))
-                apps = await db.Apps.AsNoTracking().Where(a => a.Source == AppSource.Git || a.Source == AppSource.Compose || a.Source == AppSource.Upload).ToListAsync(stoppingToken);
+                apps = await db.Apps.AsNoTracking()
+                    .Where(a => (a.Source == AppSource.Git || a.Source == AppSource.Compose || a.Source == AppSource.Upload) && a.EngineId == null)
+                    .ToListAsync(stoppingToken);
         foreach (var app in apps)
         {
             // A Compose app with a service's container missing comes back with its current release (or, with none kept, a deploy).
@@ -215,7 +218,7 @@ public sealed class StartupTasks(
         {
             apps = await db.Apps.AsNoTracking()
                 .Where(a => (a.Source == AppSource.Registry || a.Source == AppSource.Local || a.Source == AppSource.Manual)
-                    && a.DesiredState == DesiredState.Running && a.SpecProtected != null && a.ContainerId != null)
+                    && a.DesiredState == DesiredState.Running && a.SpecProtected != null && a.ContainerId != null && a.EngineId == null)
                 .ToListAsync(ct);
             if (apps.Count == 0) return;
             changing = (await db.ContainerChanges.AsNoTracking()

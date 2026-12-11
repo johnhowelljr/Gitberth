@@ -310,6 +310,27 @@ public class ImageServiceTests : IDisposable
         Assert.Equal(1, list.Single(i => i.Id == "sha256:fff").Containers);
     }
 
+    [Fact]
+    public void Podmans_names_in_full_are_listed_as_docker_writes_them_and_gitberths_builds_are_known()
+    {
+        // Podman 6's GET /images/json: every name with its registry (docker.io/…), its own builds' included.
+        var images = JsonNode.Parse("""
+            [
+              {"Id":"sha256:aaa","RepoTags":["docker.io/library/postgres:18","docker.io/library/postgres:latest"],"RepoDigests":["docker.io/library/postgres@sha256:1"],"Created":1761615024,"Size":456000000},
+              {"Id":"sha256:ddd","RepoTags":["docker.io/gitberth/kanban:0d1f2e3"],"RepoDigests":["docker.io/gitberth/kanban@sha256:2"],"Created":1762100000,"Size":90000000},
+              {"Id":"sha256:eee","RepoTags":["docker.io/library/gitberth:e2e"],"RepoDigests":[],"Created":1762200000,"Size":300000000},
+              {"Id":"sha256:ggg","RepoTags":["ghcr.io/acme/api:2"],"RepoDigests":[],"Created":1762300000,"Size":1000}
+            ]
+            """)!.AsArray();
+
+        var list = ImageService.ParseLocal(images, new JsonArray());
+
+        Assert.Equal(["postgres:18", "postgres:latest"], list.Single(i => i.Id == "sha256:aaa").Tags);
+        Assert.Equal(["gitberth/kanban:0d1f2e3"], list.Single(i => i.Id == "sha256:ddd").Tags);
+        Assert.Equal(["ghcr.io/acme/api:2"], list.Single(i => i.Id == "sha256:ggg").Tags);
+        Assert.Equal(["sha256:ddd", "sha256:eee"], list.Where(i => i.BuiltByGitberth).Select(i => i.Id).Order());
+    }
+
     [Theory]
     [InlineData(3_330_000_000L, 264_000_000_000L, true, true, "Only 3.1 GB free on Docker's disk. Free some space first.")]
     [InlineData(12_000_000_000L, 200_000_000_000L, false, true, "Only 11.2 GB free on Docker's disk.")]

@@ -71,7 +71,8 @@ registry sign-in (see [Tokens and sign-ins](../guides/troubleshooting.md#tokens-
 
 **Apps** lists every container on the host, whoever started it: the ones Gitberth built from GitHub or GitLab, images
 you started from Gitberth, Compose apps, and containers started some other way, such as a database you ran by hand. Each
-one is an app you can open, start, stop and change.
+one is an app you can open, start, stop and change. A [Proxmox VE server](../guides/proxmox-servers.md) you add in
+**Settings › Engines** puts its containers in the list too.
 
 ![The Apps list with apps from GitHub, registries and by hand](../images/apps-list.webp)
 
@@ -92,7 +93,7 @@ The tabs sit below it: **Overview**, **Environment**, **Network**, **Previews** 
 - **Audit log** lists every change to Gitberth and its apps: who made it, from where, and how it ended. See
   [Audit log](../guides/audit-log.md).
 - **Settings** holds GitHub and GitLab access, notifications, registry sign-ins, update checks, domains, uptime checks
-  and the status page, the network, deploys, apps' databases, your password, tokens for AI agents, and the audit log's
+  and the status page, the engines apps run on, the network, deploys, apps' databases, your password, tokens for AI agents, and the audit log's
   settings. See [Gitberth's settings](../reference/gitberth-settings.md).
 
 ## Connect GitHub

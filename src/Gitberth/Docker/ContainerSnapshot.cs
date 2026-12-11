@@ -272,7 +272,8 @@ public sealed class ContainerSnapshot
             var action = Text(root, "Action") is { Length: > 0 } a ? a : Text(root, "status");
             var id = root.TryGetProperty("Actor", out var actor) && Text(actor, "ID") is { Length: > 0 } i ? i : Text(root, "id");
             if (action.IndexOf(':') is >= 0 and var colon) action = action[..colon];
-            return id.Length > 0 && action.Length > 0 ? (id, action.Trim()) : null;
+            // By Docker's name: Podman says a container's removal is "remove", where Docker says "destroy".
+            return id.Length > 0 && action.Length > 0 ? (id, Engines.EngineEvents.DockerAction("container", action.Trim())) : null;
         }
         catch (JsonException)
         {

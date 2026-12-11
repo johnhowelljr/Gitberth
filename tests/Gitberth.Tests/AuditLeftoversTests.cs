@@ -66,8 +66,10 @@ public sealed class AuditLeftoversTests : IDisposable
         Assert.Equal([("volume", false, "data")], Cli("volume", "create", "data"));
         Assert.Equal([("volume", true, "")], Cli("volume", "create"));
         Assert.Equal([("volume", true, "")], Cli("volume", "prune", "-f"));
-        // Without -p, Compose may touch anything of each kind.
-        Assert.Equal([("container", true, ""), ("network", true, ""), ("volume", true, ""), ("image", true, "")], Cli("compose", "up", "-d"));
+        // Without -p, Compose may touch anything of each kind; and a build makes buildx's own builder where BuildKit isn't the
+        // engine's own (Podman).
+        Assert.Equal([("container", true, ""), ("network", true, ""), ("volume", true, ""), ("image", true, ""),
+            ("container", false, "buildx_buildkit_default"), ("volume", false, "buildx_buildkit_default_state")], Cli("compose", "up", "-d"));
         // After --, everything is a name, dashes and all; a run without --name expects any container.
         Assert.Equal([("container", false, "-odd,web")], Cli("rm", "--", "-odd", "web"));
         Assert.Equal(("container", true, ""), Cli("run", "-d", "nginx")[0]);

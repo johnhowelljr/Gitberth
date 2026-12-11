@@ -4,7 +4,8 @@ Gitberth is one container that runs next to the apps it manages. This page sets 
 starts Gitberth from its Compose file and signs you in. When you're done, Gitberth answers at
 `http://192.168.50.10:8080` (your container's address in place of `192.168.50.10`).
 
-The examples use a container called `homelab` at `192.168.50.10`.
+The examples use a container called `homelab` at `192.168.50.10`. To run Gitberth on Podman instead of Docker, see
+[On Podman instead of Docker](#on-podman-instead-of-docker).
 
 ## Before you start
 
@@ -172,6 +173,38 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 To update a Gitberth you built, run `git pull` and the same `docker compose` command again. [Updating
 Gitberth](../guides/updating-gitberth.md) covers both ways of installing it.
 
+## On Podman instead of Docker
+
+Gitberth runs on Podman running as root (rootful), which serves Docker's API on a socket of its own: Gitberth's container
+gets that socket where it would get Docker's. The installer sets up Docker only, and stops on a machine whose `docker`
+command is Podman's, so set it up by hand:
+
+1. Start Podman's API service as root. With systemd, `systemctl enable --now podman.socket` makes it listen on
+   `/run/podman/podman.sock`.
+2. Make sure Podman keeps containers' output, which the **Logs** tab reads. The `journald` log driver does on a host
+   where journald runs; `k8s-file` does anywhere: set `log_driver = "k8s-file"` under `[containers]` in
+   `/etc/containers/containers.conf`, as Gitberth's own Podman test rig does.
+3. Get the compose file and `.env` as in [step 4](#4-get-the-compose-file-and-the-settings-file) and fill in `.env` as in
+   [step 5](#5-fill-in-env). In `docker-compose.yml`, change the socket line under `volumes:`, so Gitberth finds Podman's
+   socket where it looks for Docker's:
+
+   ```yaml
+       volumes:
+         - /run/podman/podman.sock:/var/run/docker.sock
+         - gitberth-data:/data
+   ```
+
+4. Start it with a Compose that talks to Podman's socket, such as Docker's CLI with its Compose plugin:
+
+   ```bash
+   DOCKER_HOST=unix:///run/podman/podman.sock docker compose up -d
+   ```
+
+5. [Sign in](#7-sign-in). **Settings › Engines** shows **Podman** and its version for this host.
+
+What works differently on Podman, and what doesn't work there yet, is in [Engines](../concepts/engines.md#podman).
+Rootless Podman isn't supported yet.
+
 ## If something's wrong
 
 - **Run the installer.** It's safe on an install that's already there, made by it or by hand: it keeps your settings
@@ -182,7 +215,7 @@ Gitberth](../guides/updating-gitberth.md) covers both ways of installing it.
   updating (see [Before you start](#before-you-start)). Otherwise nesting is probably off: on the Proxmox host run
   `pct set <id> --features nesting=1,keyctl=1`, then restart the LXC. The installer tells the two apart for you.
 - **The dashboard says Docker can't be read.** Gitberth can't reach the Docker socket. Check that the `volumes:` section of
-  `docker-compose.yml` still mounts `/var/run/docker.sock`.
+  `docker-compose.yml` still mounts `/var/run/docker.sock` (on Podman, Podman's socket there).
 - **App addresses show the wrong host.** Set `GITBERTH_PUBLIC_HOST`, or set the address in **Settings** › **Network**.
 
 [Troubleshooting](../guides/troubleshooting.md) has more.

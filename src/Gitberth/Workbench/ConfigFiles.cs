@@ -118,6 +118,7 @@ public sealed partial class ConfigFiles(IDbContextFactory<GitberthDb> dbFactory,
         {
             return new ConfigOutcome(false, ex.Message);
         }
+        if (app.OnServer) return new ConfigOutcome(false, Deploy.ServerRules.NotOnServer(app.Name, "config files"));
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var service = app.IsCompose && input.Service is { Length: > 0 } svc && svc != app.WebService ? svc : null;
         if (await db.ConfigFiles.AnyAsync(f => f.AppId == app.Id && f.Path == path && f.Id != (id ?? 0), ct))

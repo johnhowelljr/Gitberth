@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Gitberth's agent: the first process of every container Gitberth deploys to a Proxmox server. It starts the app, keeps its
+    output, and speaks Docker's Engine API for that one container (logs, exec, terminal, files, archive, health), so
+    Gitberth's own Docker client works on it unchanged. Published as one static file for linux-musl-x64 (Gitberth's
+    Dockerfile, stage "agent"), which runs on any Linux image: musl's or glibc's.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>gitberth-agent</AssemblyName>
+    <RootNamespace>Gitberth.Agent</RootNamespace>
+    <!-- Gitberth's own release number: the Dockerfile passes a release's tag over it, as it does for Gitberth. -->
+    <Version>1.12.6</Version>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <InvariantTimezone>true</InvariantTimezone>
+    <!-- Native AOT, trimmed, statically linked: no runtime, no ICU, no OpenSSL, nothing loaded at run time. -->
+    <PublishAot>true</PublishAot>
+    <StaticExecutable>true</StaticExecutable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <EventSourceSupport>false</EventSourceSupport>
+    <DebuggerSupport>false</DebuggerSupport>
+    <UseSystemResourceKeys>false</UseSystemResourceKeys>
+    <!-- Every trim or AOT warning is an error: the static file must work as the tests saw the code work. -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IlcTreatWarningsAsErrors>true</IlcTreatWarningsAsErrors>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- A static program can't load libraries: the C library's calls are bound when it's linked. -->
+    <DirectPInvoke Include="libc" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Gitberth.Tests" />
+  </ItemGroup>
+
+</Project>

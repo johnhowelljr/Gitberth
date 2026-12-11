@@ -3,6 +3,7 @@
 An app can have a Postgres database or a Redis of its own, added from its page, like a database integration on Vercel.
 Gitberth makes the database and its login, and puts the connection string in a variable the app reads, such as
 `DATABASE_URL`. Each [preview](previews.md) gets its own, empty or a copy of production's, and loses it when it goes.
+An app on a [Proxmox server](proxmox-servers.md) can't have one yet.
 
 ```mermaid
 flowchart TD

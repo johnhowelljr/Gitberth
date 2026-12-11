@@ -22,7 +22,7 @@ namespace Gitberth.Agents.Tools;
 /// deploys and their logs, its previews. Every tool here reads; none changes anything.
 /// </summary>
 [McpServerToolType]
-public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettingsService settings, AppService apps, DockerCli docker,
+public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettingsService settings, AppService apps, IDockerCli docker,
     ContainerStatsCollector stats, PreviewService previews, DatabaseService databases, DeployHooks hooks, CronScheduler crons,
     UpdateService updates, UptimeMonitor uptime, UptimeSettings uptimeSettings, ComposeApps compose, AppActions actions,
     SharedVariables.SharedVariableService? shared = null)

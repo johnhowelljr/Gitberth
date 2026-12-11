@@ -15,7 +15,7 @@ namespace Gitberth.Data.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.15");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.16");
 
             modelBuilder.Entity("Gitberth.Data.ActivityEntry", b =>
                 {
@@ -165,6 +165,9 @@ namespace Gitberth.Data.Migrations
                     b.Property<string>("DownPageMessage")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("EngineId")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("HealthCheckPath")
                         .HasColumnType("TEXT");
 
@@ -172,6 +175,9 @@ namespace Gitberth.Data.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<string>("ImageRef")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LanMac")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("LastAttemptedCommit")
@@ -229,6 +235,9 @@ namespace Gitberth.Data.Migrations
 
                     b.Property<bool>("ProtectPreviews")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("ProtectedAgentKey")
+                        .HasColumnType("TEXT");
 
                     b.Property<bool>("RebuildPending")
                         .HasColumnType("INTEGER");
@@ -712,6 +721,65 @@ namespace Gitberth.Data.Migrations
                     b.HasKey("Hostname");
 
                     b.ToTable("DomainRemovals", (string)null);
+                });
+
+            modelBuilder.Entity("Gitberth.Data.EngineDefinition", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Address")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Bridge")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DiskStorage")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Fingerprint")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Node")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ProtectedTokenSecret")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TemplateStorage")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TokenId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("VmidFrom")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("VmidTo")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("Engines", (string)null);
                 });
 
             modelBuilder.Entity("Gitberth.Data.EnvVar", b =>

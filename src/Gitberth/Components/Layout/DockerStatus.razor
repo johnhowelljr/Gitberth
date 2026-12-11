@@ -1,5 +1,5 @@
 @implements IDisposable
-@inject DockerCli Docker
+@inject IDockerCli Docker
 
 @* The engine's version, or that it can't be reached; its tip says what that means, with the engine's and CLI's versions or the error. *@
 <span class="gb-engine @(ok ? "gb-engine--ok" : "gb-engine--down")" data-tip="@(Tip ?? "topbar.docker")" data-tip-detail="@detail">

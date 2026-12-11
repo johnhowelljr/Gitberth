@@ -18,7 +18,7 @@ namespace Gitberth.Network;
 /// start went by unheard. A network taken off one by hand stays off until its next start, as its Networks card says.
 /// What was kept for a container that's gone at two looks in a row is forgotten.
 /// </summary>
-public sealed class NetworkKeeper(NetworkService network, DockerApi api, ContainerEventWatcher events, ContainerLocks locks,
+public sealed class NetworkKeeper(NetworkService network, IDockerApi api, ContainerEventWatcher events, ContainerLocks locks,
     IDbContextFactory<GitberthDb> dbFactory, ILogger<NetworkKeeper> logger, Backup.RestoreGate? restoreGate = null) : BackgroundService
 {
     public static readonly TimeSpan Every = TimeSpan.FromMinutes(10);

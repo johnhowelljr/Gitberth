@@ -306,8 +306,9 @@
             <ScheduledJobsCard AppId="appId" />
         }
 
-        @* [builder B, B2] Its scheduled commands, for every app but Gitberth's own containers and previews. *@
-        @if (CommandJobsCard.Shows(View)) { <CommandJobsCard View="View" Changed="Changed" /> }
+        @* [builder B, B2] Its scheduled commands, for every app but Gitberth's own containers and previews (and an app on a
+           server, where none run yet: its Settings tab says so). *@
+        @if (CommandJobsCard.Shows(View) && View.Row is not { OnServer: true }) { <CommandJobsCard View="View" Changed="Changed" /> }
     </div>
 </div>
 

@@ -26,7 +26,7 @@ public sealed partial class RegistryService
     private readonly SecretProtector _protector;
     private readonly IImageEngine _engine;
 
-    public RegistryService(IDbContextFactory<GitberthDb> dbFactory, SecretProtector protector, DockerApi api, Audit.AuditLog? audit = null)
+    public RegistryService(IDbContextFactory<GitberthDb> dbFactory, SecretProtector protector, IDockerApi api, Audit.AuditLog? audit = null)
         : this(dbFactory, protector, (IImageEngine)api, audit)
     {
     }

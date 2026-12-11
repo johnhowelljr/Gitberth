@@ -22,7 +22,7 @@ namespace Gitberth.Keeper;
 /// Activity, the audit log (as Gitberth, through the keep-running check) and notifications (UnhealthyRestarted).
 /// </summary>
 public sealed class UnhealthyRestarts(
-    DockerApi docker,
+    IDockerApi docker,
     HealthRules rules,
     AppActions actions,
     ContainerLocks locks,

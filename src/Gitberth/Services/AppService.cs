@@ -21,7 +21,7 @@ namespace Gitberth.Services;
 public sealed partial class AppService(
     IDbContextFactory<GitberthDb> dbFactory,
     SecretProtector protector,
-    DockerCli docker,
+    IDockerCli docker,
     SettingsService settings,
     HealthSettings health,
     DomainService domains,
@@ -32,7 +32,8 @@ public sealed partial class AppService(
     HostPortMap? hostPorts = null,
     NetworkService? network = null,
     Notifications.NotificationSettings? notify = null,
-    Audit.AuditLog? audit = null)
+    Audit.AuditLog? audit = null,
+    Engines.IEngines? engines = null)
 {
     public static readonly string[] RestartPolicies = ["unless-stopped", "always", "on-failure", "no"];
 
@@ -186,6 +187,19 @@ public sealed partial class AppService(
         if (appId is null)
             foreach (var problem in await ValidatePortsAsync(null, m.Ports, ct: ct))
                 if (!errors.Contains(problem.Message)) errors.Add(problem.Message);
+        // A new app on a server (New app's Runs on): one container of its own there, with volumes of its own, and nothing its
+        // first deploy there would refuse (its limits, its restart policy, a variable the server can't keep).
+        var newOnServer = appId is null ? m.EngineId : null;
+        if (newOnServer is { } engineId)
+        {
+            if (await ServerProblemAsync(engineId, ct) is { } server) errors.Add(server);
+            if (m.ComposeFile is { Length: > 0 }) errors.Add(ComposeOnServer);
+            if (m.Volumes.FirstOrDefault(v => VolumeNames.IsBind(v.Source.Trim())) is { } bind)
+                errors.Add($"{bind.Source.Trim()} is a folder of this host, which a server can't mount: give it a volume of its own.");
+            var limits = (m.Limits ?? new ContainerSettings()) with { Restart = new RestartSetting(m.RestartPolicy) };
+            if (m.ComposeFile is not { Length: > 0 } && ServerRules.NotCarried(limits) is { Count: > 0 } notCarried)
+                errors.Add(ServerRules.NotOnNewServer([.. notCarried.Select(n => n.What)]));
+        }
 
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var e in m.Env.Where(e => !string.IsNullOrWhiteSpace(e.Key)))
@@ -193,6 +207,7 @@ public sealed partial class AppService(
             var key = e.Key.Trim();
             if (!EnvRules.IsValidKey(key)) errors.Add($"'{key}' isn't a valid variable name (letters, digits and _; it can't start with a digit).");
             else if (!keys.Add(key)) errors.Add($"The variable {key} is listed twice.");
+            else if (newOnServer is { } on && VariableProblem(on, key, e.Value ?? "") is { } variable) errors.Add(variable);
             // New app's and create_app's: a RAILPACK_ value goes into Railpack's plan and the image, so it can't be secret.
             if (Railpack.RailpackSettings.IsSecret(key, e.Value ?? "", e.IsSecret)) errors.Add(Railpack.RailpackText.SecretSetting(key));
         }
@@ -239,8 +254,9 @@ public sealed partial class AppService(
         }
         var main = app is null ? null : DomainService.MainOf(app.Domains);
         var hostnames = app is null ? [] : app.Domains.OrderBy(d => d.Hostname == main ? 0 : 1).ThenBy(d => d.Id).Select(d => d.Hostname).ToList();
-        // Finding the tunnel reads Docker, so it's only asked when it matters.
-        var tunnelOnHost = hostnames.Count > 0 && rows.Any(r => r.IsWeb && r.Access == PortAccess.Internal) && await TunnelOnHostAsync(ct);
+        // Finding the tunnel reads Docker, so it's only asked when it matters. An app on a server is reached at its own
+        // address there, wherever cloudflared runs: nothing of it is published on this host.
+        var tunnelOnHost = app is not { OnServer: true } && hostnames.Count > 0 && rows.Any(r => r.IsWeb && r.Access == PortAccess.Internal) && await TunnelOnHostAsync(ct);
         IReadOnlyList<HostPortUse> uses = [];
         if (hostPorts is not null && rows.Any(r => r.Access != PortAccess.Internal))
         {
@@ -312,10 +328,49 @@ public sealed partial class AppService(
         return labels;
     }
 
+    /// <summary>Why a new app's container can't go to a Compose app on a server, as New app and its checks say it.</summary>
+    public const string ComposeOnServer = "Compose apps run on this host only: a server runs one container per app.";
+
+    /// <summary>
+    /// Why a new app can't run on the server with this ID: it isn't in Settings › Engines (any more), or it doesn't run
+    /// Gitberth's apps. Null when it can.
+    /// </summary>
+    public string? ServerProblem(string engineId) =>
+        engines?.Get(engineId) is not { } engine || ReferenceEquals(engine, engines.Home)
+            ? "That server isn't in Settings › Engines any more: pick where it runs again."
+            : engine.Can.HasFlag(Engines.EngineCan.Creates) ? null : $"{engine.Name} doesn't run Gitberth's apps: pick another server, or this host.";
+
+    /// <summary>
+    /// <see cref="ServerProblem"/>, with what the server itself says: one whose version makes no app containers is said
+    /// (<see cref="Engines.IEngineDeploys.WhyNotAppsAsync"/>). Null when a new app can run there.
+    /// </summary>
+    public async Task<string?> ServerProblemAsync(string engineId, CancellationToken ct = default) =>
+        engines?.Get(engineId) is { Deploys: { } deploys } engine && !ReferenceEquals(engine, engines.Home) && await deploys.WhyNotAppsAsync(ct) is { } why
+            ? $"{why.TrimEnd('.')}: pick another server, or this host."
+            : ServerProblem(engineId);
+
+    /// <summary>
+    /// Why a variable can't go to the server with this ID as it is, by its name and never its value, ending with
+    /// <paramref name="fix"/> (New app's when none is given: it can still be kept on this host); null when it can (and for a
+    /// server that isn't there any more, which <see cref="ServerProblem"/> says).
+    /// </summary>
+    public string? VariableProblem(string engineId, string name, string value, bool fromImage = false, string? fix = null) =>
+        engines?.Get(engineId) is { Deploys: { } deploys } && deploys.EnvProblem(name, value) is { } why
+            ? $"{ServerRules.Variable(name, deploys.Name, why, fromImage)} {fix ?? (fromImage ? "Give it a value of its own, or keep it on this host." : "Change it, or keep it on this host.")}"
+            : null;
+
+    /// <summary>A server as Settings › Engines names it; its ID when it isn't there any more.</summary>
+    public string ServerName(string engineId) => engines?.Get(engineId)?.Name ?? engineId;
+
+    // A new app's server, checked: null for this host.
+    private async Task<string?> ServerOfAsync(AppSettingsModel m, CancellationToken ct) =>
+        m.EngineId is not { } id ? null : await ServerProblemAsync(id, ct) is { } problem ? throw new InvalidOperationException(problem) : id;
+
     /// <summary>Adds the app with its settings and ports, under the network name <see cref="ChooseSlugAsync"/> gives it.</summary>
     /// <param name="repo">A GitHub repository, or a project on Gitberth's GitLab.</param>
     public async Task<int> CreateAsync(RepoRef repo, AppSettingsModel m, DetectionResult? detection, CancellationToken ct = default)
     {
+        var engineId = await ServerOfAsync(m, ct);
         var slug = (await ChooseSlugAsync(m.Name, ct)).Slug;
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var app = new AppDefinition
@@ -329,6 +384,7 @@ public sealed partial class AppService(
             DetectedKind = detection?.Kind.ToString(),
             DetectedSummary = detection?.Title,
             DetectedPort = detection?.ContainerPort,
+            EngineId = engineId,
         };
         Apply(app, m);
         // Deployed with Compose: its Compose file's services as one app, its container its web service's.
@@ -368,8 +424,10 @@ public sealed partial class AppService(
             }
             else if (detection is not null) changes.Add(new("Detected", null, detection.Title));
             if (app.EnvVars.Count > 0) changes.Add(new("Variables", null, string.Join(", ", app.EnvVars.Select(v => v.Key).Order(StringComparer.Ordinal))));
+            if (app.EngineId is { } on) changes.Add(new("Runs on", null, ServerName(on)));
             audit.Record(new Audit.AuditEntry("app.created", app.ComposeFile is { } compose
                 ? $"Created {app.Name} from {source} ({app.Branch}), deployed with Compose from {compose}."
+                : app.EngineId is { } server ? $"Created {app.Name} from {source} ({app.Branch}), to run on {ServerName(server)}."
                 : $"Created {app.Name} from {source} ({app.Branch}).")
             {
                 AppId = app.Id, AppName = app.Name, Container = app.ContainerName, Changes = changes,
@@ -682,6 +740,8 @@ public sealed partial class AppService(
             app = await db.Apps.Include(a => a.Ports).Include(a => a.EnvVars).Include(a => a.Volumes).Include(a => a.Networks).AsSplitQuery()
                 .FirstOrDefaultAsync(a => a.Id == appId, ct) ?? throw new InvalidOperationException("That app no longer exists.");
             if (!app.Deployed) throw new InvalidOperationException($"{app.Name} isn't a Git app: its settings live in its container.");
+            // An image app on a server changes its image too: the next deploy pulls it.
+            fields = GitAppSettings.Changed(edit.Loaded, edit.Wanted, GitAppSettings.ReadOnlyFor(app));
             var keysBefore = RuntimeKeys(app, protector, options.Network);
             var buildBefore = Fingerprint(app, protector, options.Network).Build;
             GitAppSettings.Apply(app, edit.Wanted, fields, protector);
@@ -693,7 +753,7 @@ public sealed partial class AppService(
             ApplyOptions(app, edit.LoadedOptions, edit.WantedOptions);
             var keysAfter = RuntimeKeys(app, protector, options.Network);
             recreate = keysBefore.Recreate != keysAfter.Recreate;
-            rebuild = buildBefore != Fingerprint(app, protector, options.Network).Build;
+            rebuild = buildBefore != Fingerprint(app, protector, options.Network).Build || fields.Contains(SettingField.Image);
             if (keysBefore.Live != keysAfter.Live) liveChanged.UnionWith(fields.Where(SettingFields.Live.Contains));
             if (app.CurrentImage is not null)
             {

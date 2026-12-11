@@ -54,7 +54,12 @@
 # Variables:
 #   E2E_INSTANCE=b|c   another rig beside the first, so two runs never share one Gitberth: gitberth-e2e-b on gbe2e-lan-b
 #                      (192.168.71.0/24, UI on port 18093), or gitberth-e2e-c (192.168.72.0/24, port 18094)
+#   E2E_INSTANCE=p     the Podman rig: gitberth-e2e-p on gbe2e-lan-p (192.168.73.0/24, port 18095), whose engine is
+#                      rootful Podman serving Docker's API (rig/podman, built here as gbe2e-podman when it's missing)
 #   E2E_KEEP=1         leave the apps the scenarios made in place
+#   E2E_STDIN=1        run.sh test: what's piped into run.sh goes to the scenarios' runner as its stdin, read once into
+#                      its memory (scenarios/e2e/given.py: NAME=value lines), never into a variable, a file or a command
+#                      line: a secret a scenario needs, such as a Proxmox server's token (test_51_server_app)
 #   E2E_TIMINGS        test (the default: the rig's shorter waits, listed in rig/compose.e2e.yml) or production (as an
 #                      install runs); E2E_TEST_TIMINGS, when set, is passed on as the waits themselves
 #   E2E_TEMPLATES=a,b  the template smoke's templates (empty: every template)
@@ -80,7 +85,8 @@ case "$INSTANCE" in
   '') NET_N=70; PORT_N=18092 ;;
   b) NET_N=71; PORT_N=18093 ;;
   c) NET_N=72; PORT_N=18094 ;;
-  *) echo "[e2e] E2E_INSTANCE is b or c, or unset for the first rig" >&2; exit 2 ;;
+  p) NET_N=73; PORT_N=18095 ;;
+  *) echo "[e2e] E2E_INSTANCE is b, c or p (Podman), or unset for the first rig" >&2; exit 2 ;;
 esac
 SUFFIX=${INSTANCE:+-$INSTANCE}
 RIG=gitberth-e2e$SUFFIX
@@ -91,7 +97,7 @@ LAN_GATEWAY=${E2E_LAN_GATEWAY:-192.168.$NET_N.1}
 RIG_IP=${E2E_RIG_IP:-192.168.$NET_N.10}
 UI_PORT=${E2E_UI_PORT:-$PORT_N}
 RIG_HOSTNAME=${E2E_HOSTNAME:-gbe2e-host}
-DIND_IMAGE=${E2E_DIND_IMAGE:-docker:29-dind}
+if [ "$INSTANCE" = p ]; then DIND_IMAGE=${E2E_DIND_IMAGE:-gbe2e-podman}; else DIND_IMAGE=${E2E_DIND_IMAGE:-docker:29-dind}; fi
 DIND_ARGS=${E2E_DIND_ARGS:-}
 TAB=$(printf '\t')
 W=""
@@ -142,6 +148,7 @@ hold() {
         a) exec 7>>"$f"; flock -n 7 || busy "$l" ;;
         b) exec 8>>"$f"; flock -n 8 || busy "$l" ;;
         c) exec 9>>"$f"; flock -n 9 || busy "$l" ;;
+        p) exec 6>>"$f"; flock -n 6 || busy "$l" ;;
       esac
     fi
     ! rig_busy "$r" || busy "$l"
@@ -161,12 +168,15 @@ lanes_of() {
 
 # ---- one rig
 
+# The rig's engine container is always removed with -v: its image may declare volumes of its own besides the one the rig
+# names (Podman's, gbe2e-podman, declares three), which would otherwise be left on the host each time. The named volume
+# stays where it's meant to: rm -v never removes a named one.
 engine() {
   # Its network is made again (and its engine with it: their volume stays) when it has another subnet than asked for.
   had=$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' "$LAN" 2>/dev/null || true)
   if [ -n "$had" ] && [ "$had" != "$LAN_SUBNET" ]; then
     say "the rig's network $LAN had the subnet $had; making it again with $LAN_SUBNET (the engine's volume stays)"
-    docker rm -f "$RIG" >/dev/null 2>&1 || true
+    docker rm -fv "$RIG" >/dev/null 2>&1 || true
     docker network rm "$LAN" >/dev/null
   fi
   docker network inspect "$LAN" >/dev/null 2>&1 \
@@ -176,11 +186,16 @@ engine() {
     had=$(docker container inspect -f '{{.Config.Image}}|{{index .Config.Labels "gbe2e.args"}}|{{.Config.Hostname}}' "$RIG")
     if [ "$had" != "$DIND_IMAGE|$DIND_ARGS|$RIG_HOSTNAME" ]; then
       say "the rig's engine had other settings ($had); starting it again with $DIND_IMAGE $DIND_ARGS as $RIG_HOSTNAME (its volume stays)"
-      docker rm -f "$RIG" >/dev/null
+      docker rm -fv "$RIG" >/dev/null
     fi
   fi
+  # The Podman rig's engine image is built here from rig/podman when it isn't on this host yet.
+  if [ "$INSTANCE" = p ] && [ "$DIND_IMAGE" = gbe2e-podman ] && ! docker image inspect gbe2e-podman >/dev/null 2>&1; then
+    say "building the Podman rig's engine image (gbe2e-podman, from tests/e2e/rig/podman)"
+    docker build -q --label gbe2e.rig=1 -t gbe2e-podman "$HERE/rig/podman" >/dev/null
+  fi
   if ! docker container inspect "$RIG" >/dev/null 2>&1; then
-    say "starting the rig's own Docker engine ($RIG, $RIG_IP on $LAN, UI on port $UI_PORT)"
+    say "starting the rig's own engine ($RIG, $DIND_IMAGE, $RIG_IP on $LAN, UI on port $UI_PORT)"
     # Its volume made first, so it carries the rig's label too.
     docker volume inspect "$VOLUME" >/dev/null 2>&1 || docker volume create --label gbe2e.rig=1 "$VOLUME" >/dev/null
     # The dind image hands arguments that start with - to dockerd: one word each, on purpose.
@@ -201,8 +216,8 @@ engine() {
 # earlier run's report) and the coverage build's (tests/coverage).
 sync_tree() {
   (cd "$ROOT" && tar --exclude=bin --exclude=obj --exclude=__pycache__ --exclude=.pytest_cache --exclude=tests/e2e/out \
-    -cf - Dockerfile .dockerignore LICENSE.md THIRD-PARTY-NOTICES.md docker-compose.yml docs src/Gitberth tests/e2e \
-    tests/coverage) \
+    -cf - Dockerfile .dockerignore LICENSE.md THIRD-PARTY-NOTICES.md docker-compose.yml docs src/Gitberth src/Gitberth.Agent \
+    tests/e2e tests/coverage) \
     | docker exec -i "$RIG" sh -c 'rm -rf /e2e/src.new && mkdir -p /e2e/src.new && tar -xf - -C /e2e/src.new && rm -rf /e2e/src && mv /e2e/src.new /e2e/src'
 }
 
@@ -226,7 +241,8 @@ inner() {
     test) [ -z "${E2E_TEST_TIMINGS+set}" ] || set -- -e "E2E_TEST_TIMINGS=$E2E_TEST_TIMINGS" "$@" ;;
     *) refuse "E2E_TIMINGS is test or production, not $E2E_TIMINGS" ;;
   esac
-  docker exec -e E2E_PUBLIC_HOST="$RIG_IP" -e E2E_KEEP="${E2E_KEEP:-}" -e E2E_TEMPLATES="${E2E_TEMPLATES:-}" \
+  # shellcheck disable=SC2086
+  docker exec ${INNER_STDIN:-} -e E2E_PUBLIC_HOST="$RIG_IP" -e E2E_KEEP="${E2E_KEEP:-}" -e E2E_TEMPLATES="${E2E_TEMPLATES:-}" \
     -e E2E_GITBERTH_IMAGE="${E2E_GITBERTH_IMAGE:-}" -e E2E_HIDE_RIG="${E2E_HIDE_RIG:-}" -e E2E_SHOTS_ONLY="${E2E_SHOTS_ONLY:-}" \
     -e E2E_COVERAGE="${E2E_COVERAGE:-}" -e E2E_COV_SDK="${E2E_COV_SDK:-}" -e E2E_UI_SAMPLES="${E2E_UI_SAMPLES:-}" "$@"
 }
@@ -235,8 +251,8 @@ inner() {
 
 # The copy, in the SDK container: the tree at /repo, read-only, to /src (the coverage build compiles at /src too).
 COPY_TREE='mkdir /src && tar -C /repo --exclude=./.git --exclude=./tests/e2e/out \
-  --exclude=./src/Gitberth/bin --exclude=./src/Gitberth/obj --exclude=./tests/Gitberth.Tests/bin \
-  --exclude=./tests/Gitberth.Tests/obj --exclude=./tests/Gitberth.UiTests/bin --exclude=./tests/Gitberth.UiTests/obj \
+  --exclude=./src/Gitberth/bin --exclude=./src/Gitberth/obj --exclude=./src/Gitberth.Agent/bin --exclude=./src/Gitberth.Agent/obj \
+  --exclude=./tests/Gitberth.Tests/bin --exclude=./tests/Gitberth.Tests/obj --exclude=./tests/Gitberth.UiTests/bin --exclude=./tests/Gitberth.UiTests/obj \
   -cf - . | tar -C /src -xf - && cd /src'
 
 # With coverage (E2E_COVERAGE=1): in Release, as the image is built, with coverlet's collector and the pinned SDK, and
@@ -856,7 +872,10 @@ case "${1:-}" in
     inner up
     inner reset
     rc=0
+    # E2E_STDIN=1: only this exec forwards run.sh's stdin (to the runner, through rig/inner.sh); nothing before it reads it.
+    [ "${E2E_STDIN:-}" != 1 ] || INNER_STDIN="-i -e E2E_STDIN=1"
     inner test "$@" || rc=$?
+    INNER_STDIN=
     # The run's junit.xml, report.txt and screenshots, whatever happened.
     mkdir -p "$HERE/out"
     docker cp "$RIG:/e2e/out/." "$HERE/out/$name" >/dev/null 2>&1 || true
@@ -903,7 +922,7 @@ case "${1:-}" in
       docker exec "$RIG" sh -c 'docker ps -aq | xargs -r docker rm -fv; docker volume ls -q | xargs -r docker volume rm -f;
         docker network prune -f' >/dev/null 2>&1 || true
       df=$(docker exec "$RIG" docker system df --format '{{.Type}}|{{.Size}}' 2>/dev/null) || df=""
-      docker rm -f "$RIG" >/dev/null 2>&1 || true
+      docker rm -fv "$RIG" >/dev/null 2>&1 || true
       docker network rm "$LAN" >/dev/null 2>&1 || true
       if [ -n "$df" ]; then
         kept=$(printf '%s\n' "$df" | awk -F'|' '
@@ -922,7 +941,7 @@ case "${1:-}" in
       fi
     else
       # Without --keep-images, or a rig whose engine didn't answer within a minute (a cache it can't empty isn't kept).
-      docker rm -f "$RIG" >/dev/null 2>&1 || true
+      docker rm -fv "$RIG" >/dev/null 2>&1 || true
       docker volume rm "$VOLUME" >/dev/null 2>&1 || true
       docker network rm "$LAN" >/dev/null 2>&1 || true
       say "removed $RIG, its volume $VOLUME and the network $LAN"

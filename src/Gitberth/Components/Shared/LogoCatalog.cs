@@ -98,13 +98,14 @@ public static partial class LogoCatalog
     /// <summary>Every slug the catalogue has a mark for.</summary>
     public static IReadOnlyCollection<string> Slugs => Marks.Keys;
 
-    /// <param name="image">The image as Docker shows it: postgres:18, cloudflare/cloudflared:latest, an ID.</param>
+    /// <param name="image">The image as Docker shows it: postgres:18, cloudflare/cloudflared:latest, an ID; "lxc" for a Proxmox
+    /// container made from no image, which goes by its name, as one without an image does.</param>
     /// <param name="name">The container's name (or the app's title).</param>
     /// <param name="kind">A Git app's detected kind (NextJs, Static, NodeServer…), or a Railpack app's summary (<see cref="KindOf"/>); null for others.</param>
     /// <param name="self">Gitberth's own container.</param>
     public static LogoChoice Resolve(string? image, string? name, string? kind = null, bool self = false)
     {
-        var repository = Repository(image);
+        var repository = image == global::Gitberth.Engines.Proxmox.ProxmoxShapes.Lxc ? null : Repository(image);
         if (self || (repository == "gitberth" && name is "gitberth")) return new(null, null, null, "#6f78fb", "#ffffff", Gitberth: true);
 
         // A project Railpack builds: its language's mark (Elixir, Gleam, Zig, C/C++, a shell script…).

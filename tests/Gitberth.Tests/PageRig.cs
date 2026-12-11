@@ -79,6 +79,14 @@ internal sealed class PageRig : BunitContext
     /// <summary>The audit log, in memory: what the page recorded.</summary>
     public Gitberth.Audit.AuditLog Audit { get; } = new();
 
+    /// <summary>
+    /// How Settings › Engines reads a server's certificate: the stand-in server's own (its fingerprint, as Proxmox would
+    /// show it), unless a test says otherwise.
+    /// </summary>
+    public Func<string, CancellationToken, Task<Gitberth.Engines.Proxmox.ProxmoxCertificate>> Certificate { get; set; } = (_, _) =>
+        Task.FromResult(new Gitberth.Engines.Proxmox.ProxmoxCertificate(Gitberth.Tests.Engines.Proxmox.ProxmoxStandIn.Fingerprint, "CN=pve.test", "CN=Proxmox Virtual Environment",
+            new DateTime(2027, 12, 18, 10, 38, 19, DateTimeKind.Utc)));
+
     /// <summary>MudBlazor's snackbars. Asking for it (or for any service) builds the services: register a test's own first.</summary>
     public ISnackbar Snackbar
     {
@@ -201,8 +209,24 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton(rig.Settings);
         services.AddSingleton(rig.Api);
         services.AddSingleton(rig.Cli);
+        // As Program.cs has them: the same instances, so a test's own DockerApi or DockerCli is what these give too.
+        services.AddSingleton<IDockerApi>(sp => sp.GetRequiredService<DockerApi>());
+        services.AddSingleton<IDockerCli>(sp => sp.GetRequiredService<DockerCli>());
         // Settings › System's Docker calls: none counted unless a test counts some.
         services.AddSingleton(new Gitberth.Docker.DockerCalls());
+        // The engines, as Program.cs has them: this host's, and the Proxmox servers a test adds (Rig.AddServerAsync), whose
+        // checks reach the rig's stand-in server and read the certificate the test gives (Certificate).
+        services.AddSingleton(rig.Home);
+        services.AddSingleton(rig.Engines);
+        services.AddSingleton<Gitberth.Engines.IEngines>(rig.Engines);
+        services.AddSingleton(rig.Servers);
+        services.AddSingleton(sp => new Gitberth.Engines.EngineSettings(rig.Db, rig.Protector, rig.Engines, Audit)
+        {
+            Handler = _ => rig.Proxmox,
+            ReadCertificate = (address, ct) => Certificate(address, ct),
+        });
+        services.AddSingleton<EngineContainerActions>();
+        services.AddSingleton<Gitberth.Engines.EngineFollower>();
         services.AddSingleton(rig.Domains);
         services.AddSingleton(rig.Health);
         services.AddSingleton(rig.Titles);

@@ -1,0 +1,84 @@
+@inject IEngines Engines
+
+@*
+    New app's "Runs on": this host (the default) or one of the servers in Settings › Engines that runs Gitberth's apps,
+    as radio cards. Shown only when there's such a server. Where the source can't go to a server (a Compose app), the
+    servers are there but off, and one line says why; so is a server whose version makes no app containers, once it has
+    said its version. Moving an app between engines comes later: this is a new app's.
+*@
+@if (Servers.Count > 0)
+{
+    <Field Label="Runs on" Tip="newapp.runs-on" Class="gb-runson" Help="@Help">
+        <div class="gb-choices gb-runson-choices" role="radiogroup" aria-label="Runs on">
+            @Choice(null, "This host", HostLine, Icons.Material.Outlined.Computer, Tip: "newapp.runs-on.here")
+            @foreach (var s in Servers)
+            {
+                @Choice(s.Id, s.Name, $"Proxmox at {s.Address}", Icons.Material.Outlined.Dns, Tip: "newapp.runs-on.server")
+            }
+        </div>
+    </Field>
+}
+
+@code {
+    /// <summary>The server picked (its ID in Settings › Engines); null for this host.</summary>
+    [Parameter] public string? Value { get; set; }
+    [Parameter] public EventCallback<string?> ValueChanged { get; set; }
+    /// <summary>Why this app can't run on a server (a Compose app): the servers are offered, off, with this line under them.</summary>
+    [Parameter] public string? Unavailable { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+
+    /// <summary>
+    /// The servers a new app can run on: those in Settings › Engines that Gitberth deploys its apps to. One whose version
+    /// makes no app containers is among them, shown off with why (<see cref="IEngineDeploys.WhyNotAppsAsync"/>).
+    /// </summary>
+    public static IReadOnlyList<IEngine> ServersOf(IEngines engines) =>
+        engines.All.Where(e => !ReferenceEquals(e, engines.Home) && e.Id != HomeEngine.HomeId && e.Deploys is not null).ToList();
+
+    private IReadOnlyList<IEngine> Servers => ServersOf(Engines);
+
+    // Why each server makes no apps' containers, by its ID, once it has said (its version); none until then.
+    private readonly Dictionary<string, string> notApps = new(StringComparer.Ordinal);
+
+    protected override async Task OnInitializedAsync()
+    {
+        var servers = Servers;
+        var said = await Task.WhenAll(servers.Select(s => s.Deploys!.WhyNotAppsAsync()));
+        for (var i = 0; i < servers.Count; i++)
+            if (said[i] is { } why) notApps[servers[i].Id] = why;
+    }
+
+    private string HostLine => $"Next to Gitberth, in {(Engines.Home.Kind == EngineKind.Podman ? "Podman" : "Docker")}";
+
+    private string? Help
+    {
+        get
+        {
+            if (Unavailable is { } why) return why;
+            var picked = Value is null ? null
+                : "It gets a container of its own there, at its own address on your LAN. Gitberth builds or pulls its image here and ships it.";
+            var off = Servers.Where(s => notApps.ContainsKey(s.Id)).Select(s => notApps[s.Id]).ToList();
+            return off.Count == 0 ? picked : string.Join(' ', picked is null ? off : [picked, .. off]);
+        }
+    }
+
+    // One choice; Tip is its tip's key, given by name so the tips' test finds it.
+    private RenderFragment Choice(string? id, string title, string sub, string icon, string Tip)
+    {
+        var on = Value == id;
+        var off = Disabled || id is not null && (Unavailable is not null || notApps.ContainsKey(id));
+        return @<button type="button" class="gb-choice gb-runson-choice @(on ? "on" : null)" role="radio" aria-checked="@(on ? "true" : "false")" disabled="@off"
+                        data-tip="@Tip" data-server="@(id ?? "here")" @onclick="() => PickAsync(id)">
+            <span class="gb-radio @(on ? "on" : null)"></span>
+            <span class="gb-runson-text">
+                <span class="gb-choice-title"><SvgIcon Icon="@icon" Size="sm" />@title</span>
+                <span class="gb-choice-sub">@sub</span>
+            </span>
+        </button>;
+    }
+
+    private async Task PickAsync(string? id)
+    {
+        if (id == Value) return;
+        await ValueChanged.InvokeAsync(id);
+    }
+}

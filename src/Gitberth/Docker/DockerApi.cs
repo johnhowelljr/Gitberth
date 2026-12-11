@@ -43,7 +43,7 @@ public sealed record DockerHostInfo(string Name, int Cpus, ulong MemoryBytes, st
 /// API 1.44 (Docker 25), and it never removes a volume. Images, pulls and registries are in its other part
 /// (DockerApi.Images.cs).
 /// </summary>
-public sealed partial class DockerApi : IDisposable
+public sealed partial class DockerApi : IDockerApi, IDisposable
 {
     /// <summary>The newest Engine API version Gitberth knows: Docker 29.9's.</summary>
     public static readonly Version NewestApi = new(1, 56);
@@ -94,6 +94,7 @@ public sealed partial class DockerApi : IDisposable
     private readonly SemaphoreSlim _versionGate = new(1, 1);
     private Version? _api;
     private string? _engine;
+    private string? _versionAnswer;
 
     /// <param name="expected">Where every change it makes is registered first, so the audit log knows the events as Gitberth's own.</param>
     /// <param name="calls">Where each call it makes is counted (Settings › System's Docker calls); none for the updater's own.</param>
@@ -109,12 +110,18 @@ public sealed partial class DockerApi : IDisposable
     private readonly DockerCalls? _calls;
 
     /// <summary>Talks to the engine through <paramref name="handler"/>: a stand-in engine, in tests.</summary>
-    internal DockerApi(string endpoint, HttpMessageHandler handler, DockerCalls? calls = null)
+    /// <param name="key">
+    /// A bearer key every call carries (Authorization: Bearer), both through the HTTP client and on the connections
+    /// written by hand (exec's start): a Gitberth agent's (<see cref="ForAgent"/>). None for an engine.
+    /// </param>
+    internal DockerApi(string endpoint, HttpMessageHandler handler, DockerCalls? calls = null, string? key = null)
     {
         Endpoint = endpoint;
         _calls = calls;
+        _key = key;
         Containers = ContainerSnapshot.OverAnswer(ct => SendAsync(HttpMethod.Get, "containers/json?all=true", ct: ct));
         var tcp = endpoint.StartsWith("tcp://", StringComparison.OrdinalIgnoreCase);
+        if (key is not null) handler = new BearerHandler(key) { InnerHandler = handler };
         // Over a socket the host name is never used; it only has to make a valid URL. Every request it sends is counted
         // on its way out, the event stream's and the log follows' included.
         _http = new HttpClient(calls is null ? handler : new CountingHandler(calls) { InnerHandler = handler })
@@ -122,6 +129,38 @@ public sealed partial class DockerApi : IDisposable
             BaseAddress = new Uri(tcp ? $"http://{endpoint["tcp://".Length..].TrimEnd('/')}/" : "http://docker/"),
             Timeout = Timeout.InfiniteTimeSpan,
         };
+    }
+
+    /// <summary>The port Gitberth's agent serves Docker's API on, in each container it runs.</summary>
+    public const int AgentPort = 7781;
+
+    // The agent's key, for the connections written by hand; null for an engine. Never logged, never in a message.
+    private readonly string? _key;
+
+    /// <summary>
+    /// How long a connection to an agent may take before Gitberth gives up on it: its container is on the LAN, so one that
+    /// doesn't take it by then is down or somewhere else (its address changed), not slow.
+    /// </summary>
+    public static readonly TimeSpan AgentConnectWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// The Docker API of one container Gitberth's agent runs (src/Gitberth.Agent): tcp://<paramref name="address"/>:7781,
+    /// every call with the container's <paramref name="key"/>. The agent answers its logs, exec, terminal, files and
+    /// archive; the rest is its engine's. Straight to the address, never through a proxy; a connection the address doesn't
+    /// take within <see cref="AgentConnectWait"/> is given up on.
+    /// </summary>
+    public static DockerApi ForAgent(string address, string key, DockerCalls? calls = null) => ForAgent(address, key, AgentPort, calls);
+
+    /// <summary>As <see cref="ForAgent(string, string, DockerCalls?)"/>, on another port (the tests' own agents).</summary>
+    internal static DockerApi ForAgent(string address, string key, int port, DockerCalls? calls = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(address);
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        // It goes in a header line written by hand: printable ASCII only (the message never says what it was).
+        if (key.Any(c => c is <= ' ' or > '~')) throw new ArgumentException("The agent's key has characters a header can't carry.", nameof(key));
+        var host = System.Net.IPAddress.TryParse(address, out var ip) && ip.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{address}]" : address;
+        return new DockerApi($"tcp://{host}:{port.ToString(CultureInfo.InvariantCulture)}", new SocketsHttpHandler { UseProxy = false, ConnectTimeout = AgentConnectWait },
+            calls, key);
     }
 
     /// <summary>The engine's address, in DOCKER_HOST form.</summary>
@@ -148,6 +187,7 @@ public sealed partial class DockerApi : IDisposable
             var answer = await SendCoreAsync(HttpMethod.Get, "version", null, DefaultTimeout, ct);
             var api = Negotiate(answer);
             _engine = EngineVersionOf(answer);
+            _versionAnswer = answer;
             return _api = api;
         }
         finally
@@ -161,6 +201,16 @@ public sealed partial class DockerApi : IDisposable
     {
         await ApiVersionAsync(ct);
         return _engine ?? "";
+    }
+
+    /// <summary>
+    /// GET /version's answer as the engine gave it, from the one ask <see cref="ApiVersionAsync"/> makes (no call of its own
+    /// once that's answered): its components say which engine it is, such as Podman's "Podman Engine".
+    /// </summary>
+    public async Task<string> VersionAnswerAsync(CancellationToken ct = default)
+    {
+        await ApiVersionAsync(ct);
+        return _versionAnswer ?? "";
     }
 
     /// <summary>

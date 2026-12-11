@@ -65,10 +65,12 @@ public sealed record BridgeCheck(bool Ok, string? Why)
 /// Every container as last listed, shared with the loops, where <see cref="TidyBridgesAsync"/> looks for a deploy's leftovers
 /// every watcher pass at no cost while nothing changes; without it (in tests) the docker CLI lists them each time.
 /// </param>
+/// <param name="servers">The apps on servers: their engines, identities and swaps; without it no app is deployed to a server.</param>
+/// <param name="agentFiles">Where Gitberth's agent is, which a server's image gets; without it, the one in Gitberth's own image.</param>
 public sealed partial class DeployPipeline(
     IDbContextFactory<GitberthDb> dbFactory,
     GitClient git,
-    DockerCli docker,
+    IDockerCli docker,
     ProjectAnalyzer analyzer,
     AppLocks locks,
     LiveLogHub hub,
@@ -95,7 +97,10 @@ public sealed partial class DeployPipeline(
     ReleaseCommands? commands = null,
     Workbench.ConfigFiles? configFiles = null,
     SharedVariables.SharedStore? sharedVariables = null,
-    ContainerSnapshot? containers = null)
+    ContainerSnapshot? containers = null,
+    Engines.IEngines? engines = null,
+    ServerApps? servers = null,
+    IAgentFiles? agentFiles = null)
 {
     // How long a report may hold a deploy up: GitHub being slow never delays the next deploy for long.
     private static readonly TimeSpan ReportTimeout = TimeSpan.FromSeconds(10);
@@ -107,6 +112,12 @@ public sealed partial class DeployPipeline(
     private readonly SemaphoreSlim _buildGate = new(1, 1);
     // Held from choosing a spare port until a container publishes it, so two deploys never pick the same one.
     private readonly SemaphoreSlim _spareGate = new(1, 1);
+
+    /// <summary>What a build's log says where builds can't reach the other containers by name (see <see cref="Engines.EngineBuilds.ReachesContainers"/>).</summary>
+    internal const string NoReachLine = "This engine has no BuildKit of its own, so the build runs in a BuildKit container and can't reach the other containers by name.";
+
+    // What the engine builds run on can do, which decides how a build's image lands in it (Engines.EngineBuilds).
+    private Task<Engines.EngineCan> BuildsCanAsync(CancellationToken ct) => Engines.EngineBuilds.CanAsync(engines, ct);
 
     /// <summary>
     /// The name endings of the container a new version starts in next to the old one (see <see cref="SwapWithBridgeAsync"/>),
@@ -231,6 +242,19 @@ public sealed partial class DeployPipeline(
             await db.SaveChangesAsync(CancellationToken.None);
         }
 
+        // An app on a server: its engine, or why it can't go there yet, before anything is built.
+        var (server, refused) = await ServerRefusalAsync(db, app, parent);
+        if (refused is not null)
+        {
+            dep.Status = DeployStatus.Failed;
+            dep.Error = refused;
+            dep.FinishedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync(CancellationToken.None);
+            hub.Close(request.DeploymentId);
+            Audited(app, dep, null);
+            return;
+        }
+
         // Empty values mean "not set", so a suggested-but-unfilled variable never overrides the app's own default. Production
         // gets the app's values for every deploy and for production; a preview its parent's for every deploy and for previews.
         var env = Apps.EnvScopes.ForDeploy((parent ?? app).EnvVars, preview: parent is not null)
@@ -273,6 +297,8 @@ public sealed partial class DeployPipeline(
         string? databasesStamp = null;
         // The image this deploy built is Railpack's: the audit log says so.
         var builtWithRailpack = false;
+        // Its new container on its server passed its checks and runs as the app.
+        var passedOnServer = false;
         try
         {
             // The repo's variables in GitHub come first; the app's own values in Gitberth win. Like on Vercel, the GitHub
@@ -398,8 +424,9 @@ public sealed partial class DeployPipeline(
             {
                 // Railpack's settings configure its build whatever their mark: a RAILPACK_ value saved before that rule still gets there.
                 var railpackValues = runtimeEnv.Where(e => EnvRules.IsRailpackKey(e.Key)).ToList();
-                prepared = request.Build
-                    ? await BuildAsync(db, app, dep, buildEnv, gitHubKeys, vercelFor, runtimeEnv.Select(e => e.Key).ToList(), railpackValues, fetch, workDir, log, ct)
+                // An image app on a server pulls its image where a Git app builds its own.
+                prepared = request.Build && server is not null && !app.Built ? await PullAsync(app, dep, log, ct)
+                    : request.Build ? await BuildAsync(db, app, dep, buildEnv, gitHubKeys, vercelFor, runtimeEnv.Select(e => e.Key).ToList(), railpackValues, fetch, workDir, log, ct)
                     : await PrepareImageAsync(app, request, dep, log);
                 builtWithRailpack = request.Build && prepared.Railpack;
 
@@ -415,7 +442,7 @@ public sealed partial class DeployPipeline(
                     log.Line("Vercel's variables are turned off for this app.");
                 }
                 var owners = await VolumeOwners.LoadAsync(db, CancellationToken.None);
-                await KeepDeclaredVolumesAsync(db, app, prepared.Image, owners, log);
+                await KeepDeclaredVolumesAsync(db, app, prepared.Image, owners, log, server?.Deploys.Name);
                 // A preview never starts on another app's volume, nor another app on a preview's: the data would be both's, and
                 // removing the preview would delete it. Saves and the names above keep it from happening; this is the last word.
                 if (owners.SharedWithPreview(app, app.Volumes) is { } sharedNow) throw new DeployException(SharedVolume(app, sharedNow));
@@ -423,17 +450,27 @@ public sealed partial class DeployPipeline(
                 // An image Railpack built listens on PORT: the web container port, given now, so a port change needs no build.
                 var unported = runtimeEnv;
                 if (prepared.Railpack) runtimeEnv = WithRailpackPort(unported, PortsFor(app, prepared.Port), log);
-                // A new version's release command (B2) runs before it takes over; one that fails keeps the running version.
-                if (ReleaseCommands.Runs(app, request.Build, prepared.Image)) await ReleaseAsync(app, prepared.Image, runtimeEnv, prepared.Railpack, log, ct);
-                outcome = await SwapAsync(app, prepared.Image, runtimeEnv, PortsFor(app, prepared.Port), (dep.Id, dep.Trigger), log, ct,
-                    railpack: prepared.Railpack, mayMove: prepared.Railpack);
-                // It listens on one other port: the web port moves there, and the swap runs once more (plan D4).
-                if (outcome.ListensOn is int moved && PortRules.WebOf(PortsFor(app, prepared.Port)) is { } was)
+                if (server is { } on)
                 {
-                    log.Step(Railpack.RailpackText.PortMoves(moved, was.ContainerPort));
-                    prepared = prepared with { Port = moved, DetectedPort = moved };
-                    runtimeEnv = WithRailpackPort(unported, PortsFor(app, moved), log);
-                    outcome = await SwapAsync(app, prepared.Image, runtimeEnv, PortsFor(app, moved), (dep.Id, dep.Trigger), log, ct, railpack: true, mayMove: false);
+                    // On a server: Gitberth's agent added, the image shipped there, and its container swapped (no release
+                    // command: refused before the build).
+                    outcome = await ServerDeployAsync(app, prepared, runtimeEnv, PortsFor(app, prepared.Port), (dep.Id, dep.Trigger), on, workDir, log, ct);
+                    passedOnServer = outcome.Ok;
+                }
+                else
+                {
+                    // A new version's release command (B2) runs before it takes over; one that fails keeps the running version.
+                    if (ReleaseCommands.Runs(app, request.Build, prepared.Image)) await ReleaseAsync(app, prepared.Image, runtimeEnv, prepared.Railpack, log, ct);
+                    outcome = await SwapAsync(app, prepared.Image, runtimeEnv, PortsFor(app, prepared.Port), (dep.Id, dep.Trigger), log, ct,
+                        railpack: prepared.Railpack, mayMove: prepared.Railpack);
+                    // It listens on one other port: the web port moves there, and the swap runs once more (plan D4).
+                    if (outcome.ListensOn is int moved && PortRules.WebOf(PortsFor(app, prepared.Port)) is { } was)
+                    {
+                        log.Step(Railpack.RailpackText.PortMoves(moved, was.ContainerPort));
+                        prepared = prepared with { Port = moved, DetectedPort = moved };
+                        runtimeEnv = WithRailpackPort(unported, PortsFor(app, moved), log);
+                        outcome = await SwapAsync(app, prepared.Image, runtimeEnv, PortsFor(app, moved), (dep.Id, dep.Trigger), log, ct, railpack: true, mayMove: false);
+                    }
                 }
             }
             if (!outcome.Ok && lifetime.ApplicationStopping.IsCancellationRequested)
@@ -552,6 +589,14 @@ public sealed partial class DeployPipeline(
         }
         finally
         {
+            // A server's new container that passed its checks runs as the app, the one before it stopped: what failed after
+            // that is said, but the deploy stays one that worked, or the next look at the app would put the one before back.
+            if (passedOnServer && dep.Status != DeployStatus.Succeeded)
+            {
+                log.Line($"warning: the new container works and runs as the app, but this deploy didn't finish recording it: {dep.Error ?? dep.Status.ToString()}");
+                dep.Status = DeployStatus.Succeeded;
+                dep.Error = null;
+            }
             dep.FinishedAt = DateTime.UtcNow;
             await SaveOutcomeAsync(db, dep, app);
             hub.Close(dep.Id);
@@ -679,9 +724,10 @@ public sealed partial class DeployPipeline(
     /// empty anonymous volume and leaves the old one's behind. Saved on its own, at once, so the rest of the app's changes
     /// still wait for the swap to work; read back into this deploy's copy, so what it runs matches what's saved. A name
     /// another app has, or that a preview of this one would then share (<see cref="VolumeOwners.ClashOf"/>), gets a number;
-    /// so does a preview's new one that Docker has already, which holds another app's data, or a removed app's.
+    /// so does a preview's new one that Docker has already, which holds another app's data, or a removed app's. An app on a
+    /// server (<paramref name="onServer"/>, its name) gets it as a volume of its new container there, made by the swap.
     /// </summary>
-    private async Task KeepDeclaredVolumesAsync(GitberthDb db, AppDefinition app, string image, VolumeOwners owners, DeployLog log)
+    private async Task KeepDeclaredVolumesAsync(GitberthDb db, AppDefinition app, string image, VolumeOwners owners, DeployLog log, string? onServer = null)
     {
         var declared = await docker.ImageVolumesAsync(image, CancellationToken.None);
         // A path the app has a tmpfs at is mounted already (a preview's are its parent's, copied before this).
@@ -702,7 +748,9 @@ public sealed partial class DeployPipeline(
         // A query, not the navigation's Load, which skips a collection that's loaded already: tracked, they join app.Volumes.
         await db.Volumes.Where(v => v.AppId == app.Id).LoadAsync(CancellationToken.None);
         foreach (var v in added)
-            log.Line($"The image declares VOLUME {v.Target}: it's kept in the volume {VolumeNames.Resolve(app.Slug, v.Source)}, so its data stays from one deploy to the next (Settings › Volumes).");
+            log.Line(onServer is null
+                ? $"The image declares VOLUME {v.Target}: it's kept in the volume {VolumeNames.Resolve(app.Slug, v.Source)}, so its data stays from one deploy to the next (Settings › Volumes)."
+                : $"The image declares VOLUME {v.Target}: the app gets a volume there (Settings › Volumes), made with its new container on {onServer}, so its data stays from one deploy to the next once it's made.");
     }
 
     /// <summary>Why a deploy stops when a preview would share a volume with another app (<see cref="VolumeOwners.SharedWithPreview"/>).</summary>
@@ -1165,11 +1213,12 @@ public sealed partial class DeployPipeline(
 
         var tag = $"{app.ImageRepository}:{commit.Sha[..7]}";
         dep.ImageTag = tag;
-        var args = new List<string>
-        {
+        var can = await BuildsCanAsync(ct);
+        var args = Engines.EngineBuilds.Landing(can,
+        [
             "build", "--progress=plain", "-f", dockerfilePath, "-t", tag,
             "--label", $"gitberth.app={app.Slug}", "--label", $"gitberth.commit={commit.Sha}",
-        };
+        ]);
         // Every step runs again, and the base images are pulled: for a build the cache got wrong, or a base image that moved.
         if (dep.NoCache) args.AddRange(["--no-cache", "--pull"]);
         // The port the image's app listens on: its web port.
@@ -1190,11 +1239,12 @@ public sealed partial class DeployPipeline(
             await SetStatusAsync(db, dep, DeployStatus.Building);
             log.Step(dep.NoCache ? $"Building {tag} without the build cache: every step runs again, and the base images are pulled" : $"Building {tag}");
             // A build can't join Gitberth's network, so it runs on the host's network with every container on Gitberth's
-            // network added by name: the build reaches the same database or API the app uses when it runs.
+            // network added by name: the build reaches the same database or API the app uses when it runs. Not on an engine
+            // without BuildKit of its own, where the build runs in a BuildKit container.
             var hosts = await docker.NetworkHostsAsync(CancellationToken.None);
-            if (hosts.Count > 0) log.Line("Reachable by name while building: " + string.Join(", ", hosts.Select(h => h.Host)));
+            var reachable = Engines.EngineBuilds.ReachesContainers(can);
+            if (hosts.Count > 0) log.Line(reachable ? "Reachable by name while building: " + string.Join(", ", hosts.Select(h => h.Host)) : NoReachLine);
             List<string> reach = ["--network", "host", .. hosts.SelectMany(h => new[] { "--add-host", $"{h.Host}:{h.Ip}" })];
-            var reachable = true;
             Task<ProcessResult> Build() => docker.RunAsync(reachable ? [.. args, .. reach, context] : [.. args, context],
                 new ProcessOptions { Environment = processEnv, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);
             var result = await Build();
@@ -1555,11 +1605,12 @@ public sealed partial class DeployPipeline(
     /// After the swap, whichever way it went: the app's domains go back to it, once cloudflared runs that. When no container
     /// of it runs now (the restore failed too), they stay on the down page as for any app whose container is down.
     /// </summary>
-    private async Task HideDownPageAsync(AppDefinition app, DeployLog log)
+    /// <param name="running">Whether the app's container runs now, when the swap knows (a server's); else Docker is asked.</param>
+    private async Task HideDownPageAsync(AppDefinition app, DeployLog log, bool? running = null)
     {
         try
         {
-            if (await docker.InspectStateAsync(app.ContainerName) is not { Running: true }) downStates!.Set(app.Id, DownReason.NotRunning);
+            if (!(running ?? await docker.InspectStateAsync(app.ContainerName) is { Running: true })) downStates!.Set(app.Id, DownReason.NotRunning);
             downStates!.EndUpdate(app.Id);
             var since = DateTime.UtcNow;
             var report = await domains.SyncAsync(CancellationToken.None);
@@ -2088,6 +2139,14 @@ public sealed partial class DeployPipeline(
                 : "The web port isn't published, and Gitberth runs outside Docker here, so the health URL check is skipped.");
             return null;
         }
+        return await HealthAtAsync(app, host, number, async () => await docker.InspectStateAsync(container) is { Running: true }, log, ct, asLocalhost);
+    }
+
+    /// <summary>The app's health URL at host:port, while <paramref name="running"/> says it runs; null once it answers (or there's none).</summary>
+    private async Task<string?> HealthAtAsync(AppDefinition app, string host, int number, Func<Task<bool>> running, DeployLog log, CancellationToken ct,
+        bool asLocalhost = false)
+    {
+        if (string.IsNullOrWhiteSpace(app.HealthCheckPath)) return null;
         var path = app.HealthCheckPath.StartsWith('/') ? app.HealthCheckPath : "/" + app.HealthCheckPath;
         var url = $"http://{host}:{number}{path}";
         log.Step($"Checking {url}{(asLocalhost ? " (as localhost)" : "")}");
@@ -2113,8 +2172,7 @@ public sealed partial class DeployPipeline(
             {
                 last = ex.Message;
             }
-            var current = await docker.InspectStateAsync(container);
-            if (current is null || !current.Running) return "The new container exited during the health check.";
+            if (!await running()) return "The new container exited during the health check.";
             await Task.Delay(2000, CancellationToken.None);
         }
         return $"Health check failed for {url}: {last}";

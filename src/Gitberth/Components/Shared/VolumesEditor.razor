@@ -2,7 +2,7 @@
 {
     <div class="gb-rows">
         <div class="gb-edrow gb-edrow--vol gb-edrow-head">
-            <span><Tip Key="app.settings.volumes.source">Volume name or host folder</Tip></span>
+            <span><Tip Key="app.settings.volumes.source">@(Server is null ? "Volume name or host folder" : "Volume name")</Tip></span>
             <span><Tip Key="app.settings.volumes.target">Path in the container</Tip></span>
             <span><Tip Key="app.settings.volumes.mode">Read-only</Tip></span>
             <span></span>
@@ -10,8 +10,8 @@
         @foreach (var row in Rows)
         {
             <div class="gb-edrow gb-edrow--vol" @key="row">
-                <MudTextField T="string" @bind-Value="row.Source" Variant="Variant.Outlined" Margin="Margin.Dense" Placeholder="data  or  /srv/myapp"
-                              Class="gb-mono-input" HelperText="@Describe(row.Source)" />
+                <MudTextField T="string" @bind-Value="row.Source" Variant="Variant.Outlined" Margin="Margin.Dense" Placeholder="@(Server is null ? "data  or  /srv/myapp" : "data")"
+                              Class="gb-mono-input" HelperText="@Describe(row.Source)" Error="@(Server is not null && VolumeNames.IsBind(row.Source?.Trim() ?? ""))" />
                 <MudTextField T="string" @bind-Value="row.Target" Variant="Variant.Outlined" Margin="Margin.Dense" Placeholder="/app/data" Class="gb-mono-input" />
                 <div class="gb-edrow-check"><MudCheckBox T="bool" @bind-Value="row.ReadOnly" Size="Size.Small" Color="Color.Primary" /></div>
                 <MudIconButton Icon="@Icons.Material.Outlined.DeleteOutline" Size="Size.Small" Class="gb-edrow-delete" OnClick="() => Rows.Remove(row)" aria-label="Remove" data-tip-text="Remove" />
@@ -30,11 +30,15 @@ else
 @code {
     [Parameter, EditorRequired] public List<VolumeRow> Rows { get; set; } = [];
     [Parameter] public string Slug { get; set; } = "app";
+    /// <summary>The server a new app on a server runs on: each volume is a disk of its own there, never a folder of this host.</summary>
+    [Parameter] public string? Server { get; set; }
 
     private string? Describe(string? source)
     {
         var s = source?.Trim();
         if (string.IsNullOrEmpty(s)) return null;
+        if (Server is not null)
+            return VolumeNames.IsBind(s) ? $"A folder of this host can't be mounted on {Server}: give it a name." : $"A disk of its own on {Server}";
         return VolumeNames.IsBind(s)
             ? "Folder on the host"
             : $"Docker volume {VolumeNames.Resolve(Slug.Length == 0 ? "app" : Slug, s)}";

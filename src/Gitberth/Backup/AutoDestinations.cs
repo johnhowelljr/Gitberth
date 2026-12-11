@@ -41,7 +41,9 @@ public sealed class DestinationException(string message, Exception? inner = null
 /// The destination automatic backups' settings name, opened for one run (or one test, or one listing): its helper is made
 /// when first needed and removed when it's disposed.
 /// </summary>
-public sealed class AutoDestinations(IBackupEngine engine, DockerCli docker, SecretProtector protector, IHttpClientFactory http, GitberthOptions options)
+/// <param name="engines">What the engine the transfer image is built on can do (Engines.EngineBuilds); Docker's without them (tests).</param>
+public sealed class AutoDestinations(IBackupEngine engine, IDockerCli docker, SecretProtector protector, IHttpClientFactory http, GitberthOptions options,
+    Engines.IEngines? engines = null)
 {
     /// <summary>The helpers' label value: removed at start if one was left behind.</summary>
     public const string HelperKind = "backup-dest";
@@ -56,14 +58,19 @@ public sealed class AutoDestinations(IBackupEngine engine, DockerCli docker, Sec
     internal const string TransferDockerfile = "FROM alpine:3.21\nRUN apk add --no-cache samba-client curl\nLABEL gitberth.helper=transfer\n";
 
     /// <summary>The SMB and FTP helper's image, built when this host hasn't got it.</summary>
-    internal static async Task EnsureTransferImageAsync(IBackupEngine engine, DockerCli docker, CancellationToken ct)
+    /// <param name="builds">What the engine can do, which says how the image lands in it (Engines.EngineBuilds); Docker's when null.</param>
+    internal static async Task EnsureTransferImageAsync(IBackupEngine engine, IDockerCli docker, Engines.EngineCan? builds, CancellationToken ct)
     {
         if (await engine.InspectImageAsync(TransferImage, ct) is not null) return;
-        var built = await docker.RunAsync(["build", "-t", TransferImage, "--label", $"{HostScanHelper.Label}=transfer", "-"],
+        var built = await docker.RunAsync(TransferBuildArgs(builds ?? Engines.HomeEngine.CanOf(Engines.EngineKind.Docker)),
             new ProcessOptions { Stdin = TransferDockerfile }, ct);
         if (!built.Ok)
             throw new DestinationException($"Gitberth couldn't build its SMB and FTP helper from Alpine (it needs to reach Docker Hub and Alpine's packages): {Helper.FirstLine(built.ErrorText)}.");
     }
+
+    /// <summary>The transfer image's docker build, its Dockerfile on standard input, on an engine that can do <paramref name="builds"/>.</summary>
+    internal static List<string> TransferBuildArgs(Engines.EngineCan builds) =>
+        Engines.EngineBuilds.Landing(builds, ["build", "-t", TransferImage, "--label", $"{HostScanHelper.Label}=transfer", "-"]);
 
     /// <summary>A helper of the transfer image, asleep for its execs, on the default bridge (it reaches the LAN).</summary>
     internal static JsonObject TransferBody() => new()
@@ -92,10 +99,12 @@ public sealed class AutoDestinations(IBackupEngine engine, DockerCli docker, Sec
             case AutoDestinationKind.Smb:
                 if (AutoBackupRules.SmbProblem(c.SmbShare, c.SmbUser, c.SmbDomain) is { } wrong) throw new DestinationException(wrong);
                 var (service, folder) = AutoBackupRules.SmbTarget(c.SmbShare)!.Value;
-                return new SmbDestination(engine, docker, service, folder, c.SmbUser ?? "", Secret(c.SmbPassword), c.SmbDomain);
+                return new SmbDestination(engine, docker, service, folder, c.SmbUser ?? "", Secret(c.SmbPassword), c.SmbDomain,
+                    await Engines.EngineBuilds.CanAsync(engines, ct));
             case AutoDestinationKind.Ftp:
                 if (AutoBackupRules.FtpProblem(c.FtpAddress, c.FtpUser) is { } off) throw new DestinationException(off);
-                return new FtpDestination(engine, docker, AutoBackupRules.Ftp(c.FtpAddress)!, c.FtpUser!.Trim(), Secret(c.FtpPassword));
+                return new FtpDestination(engine, docker, AutoBackupRules.Ftp(c.FtpAddress)!, c.FtpUser!.Trim(), Secret(c.FtpPassword),
+                    await Engines.EngineBuilds.CanAsync(engines, ct));
             default:
                 if (AutoBackupRules.S3Problem(c) is { } problem) throw new DestinationException(problem);
                 return new S3Destination(http.CreateClient(S3Client.ClientName), S3Target.Of(c), c.S3AccessKey!.Trim(), Secret(c.S3Secret));
@@ -312,18 +321,21 @@ internal sealed class FolderDestination : IBackupDestination
 internal sealed partial class SmbDestination : IBackupDestination
 {
     private readonly IBackupEngine _engine;
-    private readonly DockerCli _docker;
+    private readonly IDockerCli _docker;
     private readonly string _service;
     private readonly string? _folder;
     private readonly string _user;
     private readonly string _password;
     private readonly string? _domain;
+    private readonly Engines.EngineCan? _builds;
     private readonly Helper _helper;
     private bool _ready;
 
-    public SmbDestination(IBackupEngine engine, DockerCli docker, string service, string? folder, string user, string password, string? domain)
+    /// <param name="builds">What the engine can do, for the transfer image's build; Docker's when null.</param>
+    public SmbDestination(IBackupEngine engine, IDockerCli docker, string service, string? folder, string user, string password, string? domain,
+        Engines.EngineCan? builds = null)
     {
-        (_engine, _docker, _service, _folder, _user, _password, _domain) = (engine, docker, service, folder, user, password, domain);
+        (_engine, _docker, _service, _folder, _user, _password, _domain, _builds) = (engine, docker, service, folder, user, password, domain, builds);
         _helper = new Helper(engine, _ => AutoDestinations.TransferBody());
     }
 
@@ -335,7 +347,7 @@ internal sealed partial class SmbDestination : IBackupDestination
         if (_ready) return;
         if (string.IsNullOrEmpty(_user)) throw new DestinationException("Enter the user name for the share.");
         if (AutoBackupRules.SmbPasswordProblem(_password) is { } bad) throw new DestinationException(bad);
-        await AutoDestinations.EnsureTransferImageAsync(_engine, _docker, ct);
+        await AutoDestinations.EnsureTransferImageAsync(_engine, _docker, _builds, ct);
         var auth = $"username={_user}\npassword={_password}\n" + (string.IsNullOrEmpty(_domain) ? "" : $"domain={_domain}\n");
         var r = await _helper.ExecAsync(["sh", "-c", "umask 077; cat > /tmp/auth"], new MemoryStream(Encoding.UTF8.GetBytes(auth)), null, ct);
         if (!r.Ok) throw new DestinationException($"The SMB helper didn't start: {Helper.FirstLine(r.StdErr)}.");
@@ -485,16 +497,18 @@ public sealed record FtpTarget(string Scheme, string Host, int? Port, string Fol
 internal sealed partial class FtpDestination : IBackupDestination
 {
     private readonly IBackupEngine _engine;
-    private readonly DockerCli _docker;
+    private readonly IDockerCli _docker;
     private readonly FtpTarget _target;
     private readonly string _user;
     private readonly string _password;
+    private readonly Engines.EngineCan? _builds;
     private readonly Helper _helper;
     private bool _ready;
 
-    public FtpDestination(IBackupEngine engine, DockerCli docker, FtpTarget target, string user, string password)
+    /// <param name="builds">What the engine can do, for the transfer image's build; Docker's when null.</param>
+    public FtpDestination(IBackupEngine engine, IDockerCli docker, FtpTarget target, string user, string password, Engines.EngineCan? builds = null)
     {
-        (_engine, _docker, _target, _user, _password) = (engine, docker, target, user, password);
+        (_engine, _docker, _target, _user, _password, _builds) = (engine, docker, target, user, password, builds);
         _helper = new Helper(engine, _ => AutoDestinations.TransferBody());
     }
 
@@ -510,7 +524,7 @@ internal sealed partial class FtpDestination : IBackupDestination
     {
         if (_ready) return;
         if (AutoBackupRules.FtpPasswordProblem(_password) is { } bad) throw new DestinationException(bad);
-        await AutoDestinations.EnsureTransferImageAsync(_engine, _docker, ct);
+        await AutoDestinations.EnsureTransferImageAsync(_engine, _docker, _builds, ct);
         var r = await _helper.ExecAsync(["sh", "-c", "umask 077; cat > /tmp/netrc"], new MemoryStream(Encoding.UTF8.GetBytes(Netrc(_target.Host, _user, _password))), null, ct);
         if (!r.Ok) throw new DestinationException($"The FTP helper didn't start: {Helper.FirstLine(r.StdErr)}.");
         _ready = true;

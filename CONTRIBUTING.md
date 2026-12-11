@@ -18,7 +18,8 @@ Questions about licensing go to business@objectstate.com.
   every request (`NetworkGuard`; git over ssh is refused outright), and `NetworkGuardTests`, which runs after the rest,
   fails when a test tried, saying where it was going. A test that needs a host's answers gets a stand-in: a
   `GitClient` with a `Runner`, an `HttpClient` on `FakeHttp`.
-- The end-to-end tests run Gitberth in a Docker engine of its own against stand-ins for GitHub and Cloudflare. Testing a
+- The end-to-end tests run Gitberth in a Docker engine of its own (or a rootful Podman one, `E2E_INSTANCE=p`) against
+  stand-ins for GitHub and Cloudflare. Testing a
   change takes 10 minutes in all: on a Docker host that allows privileged containers, `sh tests/e2e/run.sh impact`
   runs the unit tests, then the scenario tests your change touches and a short smoke, as many as fit, and lists what
   it left for the full suite. `sh tests/e2e/run.sh plan` shows which, and why. From Windows,
@@ -27,6 +28,39 @@ Questions about licensing go to business@objectstate.com.
   `sh tests/e2e/run.sh coverage --lanes 2` measures it too, line by line (tests/e2e/README.md, "Coverage").
 - Moving code or adding a feature area may need a rule in `tests/e2e/impact.toml`; `python3 tests/e2e/impact.py check`
   checks the map.
+
+### Engines and their contract tests
+
+Gitberth reaches every engine through one Docker-shaped middle layer (`src/Gitberth/Engines`): this host's Docker or
+Podman, and Proxmox VE servers. `ArchitectureTests` keeps the engines' own clients inside `Docker/` and `Engines/`. The
+engine contract (`tests/Gitberth.Tests/Engines/Contract`) is one set of tests every engine must pass, against a real one:
+containers made, started, stopped, renamed and inspected, their environment, ports and addresses, volumes, commands,
+files, logs, stats and events, and errors such as a name that's taken. A plain `dotnet test` skips them all: each class
+runs only when its engine is named, and each test is skipped on an engine that can't do what it needs (the engine's
+`Can`).
+
+- **Docker or Podman** (`HomeEngineContractTests`): `GITBERTH_CONTRACT_ENDPOINT` names the engine as `DOCKER_HOST` would
+  (`unix:///var/run/docker.sock`), and `GITBERTH_CONTRACT_KIND=podman` says it's Podman (Docker otherwise). The docker CLI
+  must be on the PATH. Over `tcp://`, the engine must be on this machine's loopback: the unit tests' network guard
+  refuses every other host. The tests make their own containers and volumes there, and remove them.
+- **Gitberth's agent** (`AgentContractTests`): the published agent as the first process of throwaway containers that
+  run the sample app its class describes, reached only through Gitberth's own Docker client with their key.
+  `GITBERTH_AGENT_CONTRACT` names them (`image=host` pairs, such as an Alpine and a Debian one),
+  `GITBERTH_AGENT_CONTRACT_KEY` is their key, and `GITBERTH_AGENT_CONTRACT_DOCKER` the Docker engine they run on.
+- **A Proxmox test server** (`ProxmoxContractTests`, and `ProxmoxDeployContractTests` for deploys): they need an API
+  token, which they read from a file of `PVE_TOKEN_ID=` and `PVE_TOKEN_SECRET=` lines that `GITBERTH_CONTRACT_PROXMOX`
+  names (keep it outside the tree, readable only by you; the tests never print it), and the server's address in
+  `GITBERTH_CONTRACT_PROXMOX_ADDRESS` (`host:port`). `GITBERTH_CONTRACT_PROXMOX_NODE`, `_TEMPLATES`, `_DISKS` and
+  `_BRIDGE` pick the node (the first online one), the storages (`local` and `local-lvm`) and the bridge (`vmbr0`). The
+  deploy tests also need `GITBERTH_CONTRACT_PROXMOX_IMAGE`: a `docker save` archive of the sample app with the agent
+  layer, as their class describes. Without the token and the address, they're skipped.
+
+**Tests on a Proxmox server touch only what they made.** Use a test server, never one whose guests matter. Every
+container a test makes takes a free number from 9000 to 9099, and goes at the end, with its disks and templates,
+whatever happened; a test changes no other guest. The contract's containers are tagged `gitberth-test` and named
+`gbcontract-…` and `gb-gbc-…`, their templates `gbcontract-…` and `gitberth-gbc-…`. Scenario 51 of the end-to-end tests,
+an app deployed to a server, uses the same numbers, with names starting `gb-gbe2e-` and templates `gitberth-gbe2e-`,
+and takes its token on stdin: see tests/e2e/README.md. Keep 9000 to 9099 free on the test server for them.
 
 ### Waiting in tests
 

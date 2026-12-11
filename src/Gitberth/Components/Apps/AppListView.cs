@@ -28,7 +28,7 @@ public static class AppSearch
     {
         if (int.TryParse(term, NumberStyles.None, CultureInfo.InvariantCulture, out var port))
             return app.Chips.Any(c => c.HostPort == port || c.ContainerPort == port) || Contains(app.Title, term) || Contains(app.Key, term);
-        return Contains(app.Title, term) || Contains(app.Key, term) || Contains(app.Image, term) || Contains(app.Repo, term)
+        return Contains(app.Title, term) || Contains(app.Key, term) || Contains(app.Image, term) || Contains(app.Repo, term) || Contains(app.Engine?.Name, term)
             || app.Chips.Any(c => Contains(c.Label, term) || Contains(c.Value, term) || Contains(c.Tooltip, term));
     }
 
@@ -130,8 +130,11 @@ public sealed record AppGroup(string Id, string Title, string? Tag, string Icon,
     /// <summary>Not running, for whatever reason: the apps the Stopped filter shows, so the two counts agree (those in trouble are among them).</summary>
     public int StoppedCount => Apps.Count(a => AppFacts.Passes(a, StatusFilter.Stopped));
 
-    /// <summary>The apps that are stopped on purpose, which "Start N stopped" starts (crashed ones are left to look at first).</summary>
-    public IEnumerable<AppSummary> Startable => Apps.Where(a => a.State is AppState.Stopped or AppState.Created);
+    /// <summary>
+    /// The apps that are stopped on purpose, which "Start N stopped" starts (crashed ones are left to look at first). Never another
+    /// engine's container: Gitberth starts one of those only on its own Start.
+    /// </summary>
+    public IEnumerable<AppSummary> Startable => Apps.Where(a => a.State is AppState.Stopped or AppState.Created && a.Engine is null);
 }
 
 /// <summary>A stack inside a big group: Node.js, Python, Go…, with the logo of its runtime.</summary>
@@ -186,15 +189,15 @@ public static class AppGrouping
     private static List<AppGroup> ByPrefix(IReadOnlyList<AppSummary> apps)
     {
         // Gitberth's own apps (gb-…) never make a prefix group: they're apps, not a family.
-        var prefixes = apps.Select(a => PrefixOf(a.Container)).Where(p => p is not null and not "gb")
+        var prefixes = apps.Select(a => PrefixOf(a.Name)).Where(p => p is not null and not "gb")
             .GroupBy(p => p!).Where(g => g.Count() >= MinPrefixGroup).Select(g => g.Key).ToHashSet();
-        var loose = apps.Where(a => PrefixOf(a.Container) is not { } p || !prefixes.Contains(p)).ToList();
+        var loose = apps.Where(a => PrefixOf(a.Name) is not { } p || !prefixes.Contains(p)).ToList();
         var groups = new List<AppGroup>();
         if (loose.Count > 0)
             groups.Add(new AppGroup("none", prefixes.Count == 0 ? "All apps" : "No group", null, MudBlazor.Icons.Material.Outlined.Inbox, loose, []));
         foreach (var prefix in prefixes.OrderBy(p => p, StringComparer.Ordinal))
         {
-            var members = apps.Where(a => PrefixOf(a.Container) == prefix).ToList();
+            var members = apps.Where(a => PrefixOf(a.Name) == prefix).ToList();
             groups.Add(new AppGroup($"prefix:{prefix}", $"{prefix}-*", "Name prefix", MudBlazor.Icons.Material.Outlined.Category, members, Stacks(members)));
         }
         return groups;
@@ -203,7 +206,7 @@ public static class AppGrouping
     private static List<AppStack> Stacks(List<AppSummary> members)
     {
         if (members.Count < MinForStacks) return [];
-        var stacks = members.GroupBy(a => StackOf(a.Container))
+        var stacks = members.GroupBy(a => StackOf(a.Name))
             .Select(g => new AppStack($"stack:{g.Key.Title}", g.Key.Title, g.Key.Slug, g.ToList()))
             .OrderBy(s => s.Title == "Other" ? 1 : 0).ThenByDescending(s => s.Apps.Count).ThenBy(s => s.Title, StringComparer.Ordinal)
             .ToList();

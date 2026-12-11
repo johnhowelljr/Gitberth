@@ -258,6 +258,20 @@ public sealed class ContainerSettingsJsonTests
         Assert.DoesNotContain(field, SettingsDiff.Changed(wanted, ContainerSettingsJson.ReadBody(body, image)));
     }
 
+    [Fact]
+    public void An_image_named_as_podman_writes_it_is_no_change()
+    {
+        // Podman's inspect says docker.io/library/postgres:… for the postgres:… a container was made from: the same image
+        // picked again, either way round, changes nothing; another tag does.
+        var live = ContainerSettingsJson.Read(DockerFixtures.Inspect("postgres"), ImageOf("postgres"));
+        var podman = live with { Image = Gitberth.Images.ImageReference.Parse(live.Image)!.Canonical };
+        Assert.NotEqual(live.Image, podman.Image);
+
+        Assert.DoesNotContain(SettingField.Image, SettingsDiff.Changed(podman, live));
+        Assert.DoesNotContain(SettingField.Image, SettingsDiff.Changed(live, podman));
+        Assert.Equal([SettingField.Image], SettingsDiff.Changed(podman, live with { Image = "postgres:19" }));
+    }
+
     // The paths whose values differ: Config's keys at the top, HostConfig's as HostConfig.Key, and NetworkingConfig whole.
     private static List<string> Differences(JsonObject a, JsonObject b)
     {

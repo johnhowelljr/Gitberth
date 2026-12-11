@@ -89,12 +89,19 @@ public sealed class DeployBuildLeftoversTests : IDisposable
     {
         Directory.CreateDirectory(_options.LogsDir);
         Directory.CreateDirectory(_options.WorkDir);
+        _pipeline = Pipeline();
+    }
+
+    // The pipeline over the fake docker CLI, on the engines given (none: Docker, as the other tests have it).
+    private DeployPipeline Pipeline(Gitberth.Engines.IEngines? engines = null)
+    {
         var settings = new SettingsService(_db, _protector);
         var cli = new DockerCli(_options) { Runner = _docker.RunAsync };
         var http = new NoHttp();
         var domains = new DomainService(_db, settings, new CloudflareApi(http), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
-        _pipeline = new DeployPipeline(_db, new GitClient(_options, settings) { Runner = GitAsync }, cli, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(),
-            _protector, _options, http, new RepoVariables(new GitHubApi(http), settings), domains, new WatchState(), new Lifetime(), NullLogger<DeployPipeline>.Instance);
+        return new DeployPipeline(_db, new GitClient(_options, settings) { Runner = GitAsync }, cli, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(),
+            _protector, _options, http, new RepoVariables(new GitHubApi(http), settings), domains, new WatchState(), new Lifetime(), NullLogger<DeployPipeline>.Instance,
+            engines: engines);
     }
 
     public void Dispose()
@@ -145,5 +152,33 @@ public sealed class DeployBuildLeftoversTests : IDisposable
         Assert.Contains("GIT_TAG=v1.2", _docker.Builds[1]);
         // A build that failed moves nothing: the web port stays until a version on the new one runs.
         Assert.Equal(3000, (await after.Ports.AsNoTracking().SingleAsync(p => p.AppId == app.Id)).ContainerPort);
+    }
+
+    [Fact]
+    public async Task On_podman_a_build_loads_its_image_and_never_asks_for_the_hosts_network()
+    {
+        // Podman has no BuildKit of its own: buildx builds in a BuildKit container, whose image must be loaded into Podman,
+        // and whose host network isn't the host's (buildx's refuses it anyway). So: --load, and no second try without it.
+        var app = await _db.AddAsync(new AppDefinition { Name = "api", Slug = "api", Owner = "acme", Repo = "api", Branch = "main", VercelVariables = false });
+        int id;
+        await using (var db = _db.CreateDbContext())
+        {
+            var dep = new Deployment { AppId = app.Id, Trigger = DeployTrigger.Manual };
+            db.Deployments.Add(dep);
+            await db.SaveChangesAsync();
+            id = dep.Id;
+        }
+
+        await Pipeline(Engines.TestEngines.Podman()).RunAsync(new DeployRequest(app.Id, id, Build: true), CancellationToken.None);
+
+        var log = await File.ReadAllTextAsync(DeployPaths.LogFile(_options, id));
+        var build = Assert.Single(_docker.Builds);
+        Assert.Equal(["build", "--load", "--progress=plain", "-f"], build.Take(4));
+        Assert.Equal($"gitberth/api:{Sha[..7]}", build[build.IndexOf("-t") + 1]);
+        Assert.DoesNotContain("--network", build);
+        Assert.DoesNotContain("--add-host", build);
+        Assert.Contains(DeployPipeline.NoReachLine, log);
+        Assert.DoesNotContain("Reachable by name while building", log);
+        Assert.DoesNotContain("doesn't let builds use its network", log);
     }
 }

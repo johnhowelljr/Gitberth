@@ -57,7 +57,7 @@ public sealed class ServerCreation
 /// </summary>
 /// <param name="images">Pulls the server's image first, so its create reads the image's ports and volumes.</param>
 /// <param name="creator">Creates the server as an app; null in tests that never create one.</param>
-public sealed class DatabaseServers(DockerCli docker, SettingsService settings, GitberthOptions options, ILogger<DatabaseServers> logger,
+public sealed class DatabaseServers(IDockerCli docker, SettingsService settings, GitberthOptions options, ILogger<DatabaseServers> logger,
     Lazy<ImageService>? images = null, Lazy<AppCreator>? creator = null, Audit.AuditLog? audit = null)
 {
     /// <summary>The image a server Gitberth sets up runs.</summary>

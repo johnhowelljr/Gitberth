@@ -1,8 +1,8 @@
 # Gitberth's settings
 
-The **Settings** page holds the settings for Gitberth as a whole: GitHub, GitLab and registry access, notifications, image updates, domains, uptime checks and the status page, keeping apps running, the network, deploys, Docker's disk, apps' databases, saving and restoring backups, the admin password, tokens for AI agents and the API, the audit log, and what this installation runs on. Open it from **Settings** at the bottom of the sidebar, or from the account menu (**A**) at the top right. Each app has its own settings on its page instead; see [App settings](app-settings.md).
+The **Settings** page holds the settings for Gitberth as a whole: GitHub, GitLab and registry access, notifications, image updates, domains, uptime checks and the status page, keeping apps running, the engines apps run on (this host's and Proxmox servers), the network, deploys, Docker's disk, apps' databases, saving and restoring backups, the admin password, tokens for AI agents and the API, the audit log, and what this installation runs on. Open it from **Settings** at the bottom of the sidebar, or from the account menu (**A**) at the top right. Each app has its own settings on its page instead; see [App settings](app-settings.md).
 
-The list on the left jumps to each section: **GitHub access**, **GitHub integration**, **GitLab**, **Git hosts**, **Notifications**, **Registries**, **Updates**, **Domains** (the **Domains (Cloudflare)** section), **Uptime and status page**, **Keep apps running**, **Network**, **Own LAN addresses**, **Deploys**, **Disk**, **Databases**, **Save and restore**, **Admin password**, **AI agents and API**, **Audit log** and **System**. Each section saves on its own, and every change is recorded in the [audit log](../guides/audit-log.md).
+The list on the left jumps to each section: **GitHub access**, **GitHub integration**, **GitLab**, **Git hosts**, **Notifications**, **Registries**, **Updates**, **Domains** (the **Domains (Cloudflare)** section), **Uptime and status page**, **Keep apps running**, **Engines**, **Network**, **Own LAN addresses**, **Deploys**, **Disk**, **Databases**, **Save and restore**, **Admin password**, **AI agents and API**, **Audit log** and **System**. Each section saves on its own, and every change is recorded in the [audit log](../guides/audit-log.md).
 
 ![The Settings page](../images/settings.webp)
 
@@ -259,7 +259,41 @@ A notification, an entry in the app's Activity, and a banner on the dashboard wh
 | **Memory above** and **For** | The same for memory, against its memory limit, or the host's memory. | 90% for 5 minutes |
 | **Save** | Saves the four numbers and the switch. | |
 
-The line under the fields names the apps that are high now, and how many have numbers of their own or no alerts (each app's **Settings** tab, **Health alerts and restarts**). Every change is recorded in the audit log.
+The line under the fields names the apps that are high now, and how many have numbers of their own or no alerts (each app's **Settings** tab, **Health alerts and restarts**). A Proxmox server's containers aren't watched, Gitberth's apps there included. Every change is recorded in the audit log.
+
+## Engines
+
+Where apps run: this host's engine, and the Proxmox VE servers whose containers show in **Apps** and where Gitberth can
+deploy apps. See [Engines](../concepts/engines.md) and [Proxmox VE servers](../guides/proxmox-servers.md).
+
+The first row, **This host**, is read-only: **Docker** or **Podman** and its version, **where Gitberth itself runs and
+builds**. Each server added below it shows its name, address and node, how it is (**connected**, **can't be read now**,
+what **Test** found, or **needs its token's secret again**), and when it was added.
+
+| Field or button | What it does | Default |
+|---|---|---|
+| **Add a Proxmox server** | Opens the form below, in two steps. | |
+| **Address** | The server's IP address or name, as this host reaches it, with its port when it isn't Proxmox's 8006. | |
+| **Read its certificate** | Asks the address for its certificate without trusting it, and shows its **Fingerprint** (SHA-256), **Subject**, **Issuer** and **Expires**, to compare with Proxmox's own (the node's **System › Certificates**). | |
+| **It's my server's** | Pins that fingerprint: Gitberth trusts no other certificate at this address. **Change** goes back to the address. | |
+| **API token ID** | The token Gitberth signs in with, as Proxmox shows it under **Datacenter › Permissions › API Tokens**: `user@realm!name`. | |
+| **Secret** | The token's secret, kept encrypted and never shown again. Sent only to the address it was saved for. When editing, empty keeps the saved one (a new address needs it again). | |
+| **Check** | Signs in with the token over the pinned certificate, and lists each node's storages and bridges. Nothing is saved. | |
+| **Node** | The node Gitberth's own containers go on. Containers on every node show in **Apps**. | The first node online |
+| **Template storage** | A storage that holds container templates (`vztmpl`), where the images Gitberth ships go. | The node's first |
+| **Disk storage** | A storage that holds container disks (`rootdir`), where Gitberth's own containers' disks go. | The node's first |
+| **Bridge** | The bridge Gitberth's own containers join, and get their own LAN address through. | The node's first |
+| **Container numbers** | The numbers (VMIDs) Gitberth's own containers take there, from 100 up: the only ones it makes or changes. It starts, stops or restarts any other only when you click. | 9000 to 9099 |
+| **Name** | What Gitberth calls the server, on its containers' mark in **Apps**. | `Proxmox` and its address |
+| **Add the server** (**Save** when editing) | Checks the server once more with what's picked, then keeps it, its secret encrypted. Nothing is saved when a check fails. | |
+| **Test** | Signs in with the saved token and certificate, and says its Proxmox VE version and how many containers it has. | |
+| **Edit** | The same form with what's saved, never the secret. | |
+| **Remove** | Asks first, then forgets the server and its token. Its containers stay on it as they are, and leave Gitberth's lists. | |
+
+Two servers can't have the same address. While Gitberth's apps run on a server, it can't be removed, and its node, its
+template storage, its address (but to the same server's) and a container number range that leaves one of their
+containers out can't change: the message names the apps. Every change, and every **Test**, is recorded in the audit log,
+never the secret.
 
 ## Network
 

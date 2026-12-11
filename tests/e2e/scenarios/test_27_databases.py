@@ -25,7 +25,7 @@ from types import SimpleNamespace
 from urllib.parse import unquote, urlsplit
 
 from e2e.audit import last_id, no_network_change_outside, since
-from e2e.engine import DockerError, docker
+from e2e.engine import DockerError, docker, familiar
 from e2e.wait import until
 from test_02_pull_request_previews import PULLS_EVERY, open_pull, wait_deployed
 from test_14_instant_deploys import COPY_SPY
@@ -148,7 +148,7 @@ def test_an_app_and_its_previews_get_databases_of_their_own(page, gitberth, gith
     # ---- Settings › Databases: a server, set up as an app, the default by itself.
     create_server(gitberth, page, engine)
     server = engine.wait_running(SERVER)
-    assert server["Config"]["Image"] == "postgres:18", server["Config"]["Image"]
+    assert familiar(server["Config"]["Image"]) == "postgres:18", server["Config"]["Image"]
     assert "postgres" in server["NetworkSettings"]["Networks"]["gitberth"]["Aliases"], server["NetworkSettings"]["Networks"]
     assert not any(server["HostConfig"].get("PortBindings") or {}), server["HostConfig"].get("PortBindings")
     labels = engine.labels(SERVER)

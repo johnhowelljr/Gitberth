@@ -65,7 +65,7 @@ public sealed record TemplateInstalled(bool Ok, string Message, int? AppId = nul
 /// <param name="docker">Lists Docker's volumes: an earlier install's left behind keep its name taken. Null in tests that don't.</param>
 /// <param name="options">Where an earlier install's kept folder would be. Null in tests that don't.</param>
 public sealed class TemplateInstaller(TemplateCatalog catalog, ComposeApps compose, AppService apps, AppActions actions, DatabaseService databases,
-    DatabaseServers servers, DomainService domains, ILogger<TemplateInstaller> logger, DockerCli? docker = null, GitberthOptions? options = null)
+    DatabaseServers servers, DomainService domains, ILogger<TemplateInstaller> logger, IDockerCli? docker = null, GitberthOptions? options = null)
 {
     /// <summary>What the template page says when a template needs Postgres and there's no server Gitberth can use at all.</summary>
     public const string NoServer = "It needs a Postgres server for its database, and there's none Gitberth can use yet.";

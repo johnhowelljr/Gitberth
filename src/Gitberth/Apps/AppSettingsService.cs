@@ -29,9 +29,9 @@ public sealed class AppSettingsService
     public AppSettingsService(AppCatalog catalog, AppService apps, Lazy<AppActions> actions, PortChanger changer, ContainerUpdater updater,
         IContainerEngine engine, AppLocks appLocks, DomainService domains, HealthSettings health, RestartSchedules restarts, SecretProtector protector,
         IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, ActivityLog activity, ILogger<AppSettingsService> logger,
-        Notifications.NotificationSettings? notify = null, Audit.AuditLog? audit = null)
-        : this(new AppSettingsHost(catalog, apps, actions, appLocks, domains, health, restarts, protector, dbFactory, options, activity, notify), changer, updater, engine, options,
-            logger, audit)
+        Notifications.NotificationSettings? notify = null, Audit.AuditLog? audit = null, ServerApps? servers = null)
+        : this(new AppSettingsHost(catalog, apps, actions, appLocks, domains, health, restarts, protector, dbFactory, options, activity, notify, servers), changer, updater, engine,
+            options, logger, audit)
     {
     }
 
@@ -49,19 +49,30 @@ public sealed class AppSettingsService
         _audit = audit;
     }
 
-    /// <summary>The app's record when Gitberth deploys it (a Git app, an uploaded one, or an inline Compose app), as its page has the app; null otherwise.</summary>
+    /// <summary>
+    /// The app's record when Gitberth deploys it (a Git app, an uploaded one, an inline Compose app, or any app on a server),
+    /// as its page has the app; null otherwise.
+    /// </summary>
     private static AppDefinition? DeployedRow(AppView view) =>
-        view.Summary.Source is AppSource.Git or AppSource.Compose or AppSource.Upload ? view.Row : null;
+        view.Summary.Source is AppSource.Git or AppSource.Compose or AppSource.Upload || view.Row is { OnServer: true } ? view.Row : null;
 
     /// <summary>Null when there's no such app. Without a container, the settings are the snapshot's (ApplyKind.Snapshot).</summary>
     public async Task<SettingsView?> LoadAsync(string key, CancellationToken ct = default)
     {
         if (await _host.ViewAsync(key, ct) is not { } view) return null;
         var app = view.Summary;
-        // A Git app, or an inline Compose app: its record is the truth for its settings, and a deploy applies them.
+        // A Git app, or an inline Compose app: its record is the truth for its settings, and a deploy applies them. An app
+        // on a server is one too, whatever its source; its container's volumes there are read for the Volumes section.
         if (DeployedRow(view) is { } gitRow)
+        {
+            var server = gitRow.OnServer ? await _host.ServerAsync(gitRow, ct) : null;
             return new SettingsView(app, app.ContainerId, _host.GitContainer(gitRow), _host.GitAppOptions(gitRow), _host.GitOptions(gitRow),
-                new EditAccess(null, null, null, ViaDeploy: true, null, GitAppSettings.ReadOnly), null);
+                new EditAccess(null, null, null, ViaDeploy: true, null, GitAppSettings.ReadOnlyFor(gitRow)), null)
+            {
+                Server = server?.Name,
+                ServerVolumes = server?.Volumes,
+            };
+        }
         var options = await _host.OptionsAsync(key, ct);
         if (view.Inspect is { } inspect)
         {
@@ -104,6 +115,10 @@ public sealed class AppSettingsService
             : "Saved at once: nothing restarts.";
         var plan = new SettingsPlan { Key = key, Edit = edit, Lines = own, Problems = ownProblems, Consequence = consequence };
         if (fields.Count == 0) return plan;
+        // An app on a server: saved, and made live by a deploy (nothing changes live there); what a server can't run yet,
+        // and a volume change that would leave its data behind, are said before it's saved.
+        if (DeployedRow(view) is { OnServer: true } onServer)
+            return await PlanOnServerAsync(view, onServer, edit, fields, secrets, own, ownProblems, plan, ct);
         var deployed = DeployedRow(view) is not null;
         var context = await ContextAsync(deployed, ct);
         var problems = SettingsRules.Check(edit.Wanted, context).Where(p => p.Field is not { } f || fields.Contains(f)).Concat(LabelProblems(edit, fields))
@@ -295,12 +310,61 @@ public sealed class AppSettingsService
     // the app before the save, so the change stays pending until the next one.
     private const string UnderWay = "Saved for the next deploy: a deploy is already under way.";
 
+    /// <summary>
+    /// An app on a server's change: every field it carries is saved and made live by a deploy (a server changes nothing of a
+    /// running container yet, its memory and CPUs included); an image app's new image by a deploy that pulls it. What the
+    /// server can't run yet is refused before it's saved, and so is a volume change its next deploy would refuse
+    /// (<see cref="ServerRules.VolumesChange"/>). Its limits are checked against nothing of this host's.
+    /// </summary>
+    private async Task<SettingsPlan> PlanOnServerAsync(AppView view, AppDefinition row, SettingsEdit edit, IReadOnlySet<SettingField> fields, IReadOnlyList<string> secrets,
+        List<SettingLine> own, List<SettingProblem> ownProblems, SettingsPlan plan, CancellationToken ct)
+    {
+        var app = view.Summary;
+        var readOnly = GitAppSettings.ReadOnlyFor(row);
+        var problems = SettingsRules.Check(edit.Wanted, new SettingsContext(0, 0, new HashSet<string>(), GitApp: true))
+            .Where(p => p.Field is not { } f || fields.Contains(f)).Concat(LabelProblems(edit, fields)).Concat(ownProblems).ToList();
+        problems.AddRange(fields.Where(readOnly.Contains).Select(f => new SettingProblem(f,
+            f == SettingField.Image ? "Its image is built from its source." : "An app on a server has no network mode of its own.")));
+        var server = await _host.ServerAsync(row, ct);
+        var name = server?.Name ?? "its server";
+        // What the change brings that a server can't run (what was there already is the page's warning, not this change's).
+        var before = ServerRules.NotCarried(edit.Loaded).Select(n => n.What).ToHashSet(StringComparer.Ordinal);
+        if (ServerRules.NotCarried(edit.Wanted).Where(n => !before.Contains(n.What)).ToList() is { Count: > 0 } added)
+            problems.Add(new SettingProblem(added[0].Field, $"{name} can't run {ServerRules.Join(added.Select(n => n.What).ToList())} yet: take {(added.Count == 1 ? "it" : "them")} out, or its next deploy is refused."));
+        if (fields.Contains(SettingField.Mounts) && server?.Volumes is { } volumes && ServerRules.VolumesChange(name, volumes, edit.Wanted.Mounts) is { } volumeProblem)
+            problems.Add(new SettingProblem(SettingField.Mounts, volumeProblem));
+        // A variable its deploys there get (every deploy's and production's) that its server can't keep as it is: the ones this
+        // change brings or changes, named and never said (one there already is the page's warning, not this change's).
+        if (fields.Contains(SettingField.Env))
+        {
+            var had = edit.Loaded.Env.Select(e => (e.Key, e.Value, e.Scope)).ToHashSet();
+            foreach (var v in EnvScopes.ForDeploy(edit.Wanted.Env, preview: false).Where(v => !had.Contains((v.Key, v.Value, v.Scope))))
+                if (_host.VariableProblem(row, v.Key, v.Value) is { } variable)
+                    problems.Add(new SettingProblem(SettingField.Env, variable));
+        }
+        var pulls = fields.Contains(SettingField.Image) && GitAppSettings.PullsOnServer(row);
+        var lines = SettingsDiff.Lines(edit.Loaded, edit.Wanted, fields, secrets, f => f == SettingField.Image ? ApplyKind.Rebuild : ApplyKind.Deploy);
+        var previewsOnly = fields.Count == 1 && fields.Contains(SettingField.Env) && SameForProduction(edit.Loaded.Env, edit.Wanted.Env);
+        return plan with
+        {
+            Lines = [.. lines, .. own],
+            Problems = problems,
+            Consequence = previewsOnly ? "No restart."
+                : !app.Running ? "Saved. It applies with the next deploy."
+                : await _host.DeployActiveAsync(row.Id, ct) ? UnderWay
+                : pulls ? $"Applies with a deploy that pulls the new image: a few seconds offline while its container on {name} is replaced."
+                : $"Applies with a deploy without a build: a few seconds offline while its container on {name} is replaced.",
+        };
+    }
+
     // A Git app: the database first (its deploys use it), then its limits live when it runs and no deploy is under way.
+    // An app on a server takes nothing live: what changed waits for a deploy, started now when it runs.
     private async Task<SettingsOutcome> ApplyGitAsync(AppSummary app, AppDefinition row, SettingsEdit edit, IReadOnlySet<SettingField> fields, ApplyTiming timing,
         CancellationToken ct)
     {
         var saved = await _host.SaveGitAsync(row.Id, edit, ct);
         if (saved.Problems.Count > 0) return new SettingsOutcome(false, saved.Problems[0].Message, Problems: saved.Problems);
+        if (row.OnServer) return await ApplyOnServerAsync(app, row, edit, fields, saved, timing, ct);
         var messages = new List<string>();
         LiveResult? live = null;
         if (saved.LiveChanged.Count > 0)
@@ -336,6 +400,29 @@ public sealed class AppSettingsService
                 $"{Capital(SettingsDiff.Summary(edit.Loaded, edit.Wanted, queued))}: saved for {(deployment is not null ? "a deploy without a build" : "the next deploy")}.",
                 ActivityTone.Neutral);
         return new SettingsOutcome(true, string.Join(' ', messages.Distinct()), DeploymentId: deployment);
+    }
+
+    // An app on a server's saved change: a new image is pulled by a deploy, anything else of its container's by a deploy
+    // without a build, started now when it runs (and no deploy is under way), else left for its next deploy with the
+    // pending banner up. Its memory and CPUs too: a server's container takes them when it's made.
+    private async Task<SettingsOutcome> ApplyOnServerAsync(AppSummary app, AppDefinition row, SettingsEdit edit, IReadOnlySet<SettingField> fields, GitSaved saved,
+        ApplyTiming timing, CancellationToken ct)
+    {
+        var pulls = saved.RebuildNeeded && GitAppSettings.PullsOnServer(row);
+        var recreate = saved.RecreateNeeded || saved.LiveChanged.Count > 0;
+        if (saved.LiveChanged.Count > 0 && !saved.RecreateNeeded) await _host.MarkPendingAsync(row.Id, ct);
+        string message;
+        int? deployment = null;
+        if (!recreate && !saved.RebuildNeeded) message = "Saved.";
+        else if (timing == ApplyTiming.Now && await _host.DeployActiveAsync(row.Id, ct)) message = UnderWay;
+        else if (timing == ApplyTiming.Now && pulls && (deployment = await _host.PullIfRunningAsync(row.Id, ct)) is not null) message = "Saved. A deploy pulls the new image and applies it.";
+        else if (timing == ApplyTiming.Now && !saved.RebuildNeeded && (deployment = await _host.ApplyIfRunningAsync(row.Id, ct)) is not null) message = "Saved. A deploy without a build applies it.";
+        else message = saved.RebuildNeeded && !pulls ? "Saved. The next deploy builds it with the change." : "Saved. It applies with the next deploy.";
+        if (fields.Count > 0)
+            await ActivityAsync(app.Container, row.Id, ActivityKind.Settings,
+                $"{Capital(SettingsDiff.Summary(edit.Loaded, edit.Wanted, fields))}: saved for {(deployment is not null ? pulls ? "a deploy that pulls it" : "a deploy without a build" : "the next deploy")}.",
+                ActivityTone.Neutral);
+        return new SettingsOutcome(true, message, DeploymentId: deployment);
     }
 
     // Once the change is over, however it ended: the row follows the container that holds the name (the new one, or the
@@ -552,13 +639,49 @@ internal interface IAppSettingsHost
     /// <summary>The tunnel brought in line, when the app has domains and they're on; null when there was nothing to do.</summary>
     Task<SyncReport?> SyncDomainsAsync(int appId, CancellationToken ct);
     Task ActivityAsync(string container, int? appId, ActivityKind kind, string text, ActivityTone tone, CancellationToken ct);
+
+    /// <summary>
+    /// An app on a server: its server's name, and the volumes its container there has now (null when it has none there yet,
+    /// or the server can't be read now). Null for an app on this host.
+    /// </summary>
+    Task<(string Name, IReadOnlyList<Engines.ServerVolume>? Volumes)?> ServerAsync(AppDefinition app, CancellationToken ct) =>
+        Task.FromResult<(string, IReadOnlyList<Engines.ServerVolume>?)?>(null);
+
+    /// <summary>
+    /// An app on a server: why a variable can't go to its server as it is, by its name and never its value, as a change
+    /// that would make its next deploy refuse it says it; null when it can.
+    /// </summary>
+    string? VariableProblem(AppDefinition app, string name, string value) => null;
+
+    /// <summary>A deploy that pulls an image app's new image when it runs (AppActions.PullIfRunningAsync); null when none started.</summary>
+    Task<int?> PullIfRunningAsync(int appId, CancellationToken ct) => Task.FromResult<int?>(null);
 }
 
 /// <summary>The seam over Gitberth's services: the catalog (A), the Git apps' records and deploys, domains and Activity.</summary>
 internal sealed class AppSettingsHost(AppCatalog catalog, AppService apps, Lazy<AppActions> actions, AppLocks appLocks, DomainService domains, HealthSettings health,
     RestartSchedules restarts, SecretProtector protector, IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, ActivityLog activity,
-    Notifications.NotificationSettings? notify = null) : IAppSettingsHost
+    Notifications.NotificationSettings? notify = null, ServerApps? servers = null) : IAppSettingsHost
 {
+    public async Task<(string Name, IReadOnlyList<Engines.ServerVolume>? Volumes)?> ServerAsync(AppDefinition app, CancellationToken ct)
+    {
+        if (!app.OnServer) return null;
+        var name = apps.ServerName(app.EngineId!);
+        if (servers is null) return (name, null);
+        try
+        {
+            return (name, (await servers.CurrentAsync(app, ct))?.Volumes);
+        }
+        catch (Exception ex) when (ex is EngineException or InvalidOperationException or HttpRequestException or TimeoutException)
+        {
+            return (name, null);
+        }
+    }
+
+    public Task<int?> PullIfRunningAsync(int appId, CancellationToken ct) => actions.Value.PullIfRunningAsync(appId, ct);
+
+    public string? VariableProblem(AppDefinition app, string name, string value) =>
+        app.EngineId is { } on ? apps.VariableProblem(on, name, value, fix: "Change it, or its next deploy is refused.") : null;
+
     public Task<AppView?> ViewAsync(string key, CancellationToken ct) => catalog.GetAsync(key, options.PublicHost ?? "", ct);
 
     public Task<AppDefinition> AdoptAsync(string container, CancellationToken ct) => catalog.AdoptAsync(container, ct);

@@ -90,7 +90,7 @@ public interface IDatabaseLog
 /// <param name="locks">Whether something is changing a container right now: waited for the same way.</param>
 public sealed class DatabaseService(
     IDbContextFactory<GitberthDb> dbFactory,
-    DockerCli docker,
+    IDockerCli docker,
     SecretProtector protector,
     DatabaseServers servers,
     GitberthOptions options,
@@ -291,6 +291,7 @@ public sealed class DatabaseService(
         var app = await AppAsync(key, ct);
         if (app is null) return new DatabaseDone(false, $"There's no app called {key}.");
         if (app.IsPreview) return new DatabaseDone(false, "A preview's databases follow its parent's: they're chosen in the parent's Settings › Previews.");
+        if (app.OnServer) return new DatabaseDone(false, Deploy.ServerRules.NotOnServer(app.Name, "databases from Settings › Databases"));
         var gate = _appGates.GetOrAdd(app.Id, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
         try

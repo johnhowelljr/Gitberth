@@ -1,5 +1,6 @@
 @implements IAsyncDisposable
-@inject DockerCli Docker
+@inject IDockerCli Docker
+@inject Gitberth.Engines.IEngines Engines
 
 <LogView Lines="lines" Title="@ContainerName" EmptyText="No output from the container yet.">
     <Toolbar>
@@ -20,6 +21,12 @@
     private const int MaxLines = 5000;
 
     [Parameter, EditorRequired] public string ContainerName { get; set; } = "";
+
+    /// <summary>The engine the container runs on when it isn't this host's (a Proxmox server: its agent gives the log); null for this host's.</summary>
+    [Parameter] public string? EngineId { get; set; }
+
+    /// <summary>What the engine is asked for the log by when it isn't the container's name (an app on a server's container's ID); null for its name.</summary>
+    [Parameter] public string? Target { get; set; }
 
     private readonly Lock gate = new();
     private readonly List<string> buffer = [];
@@ -42,13 +49,16 @@
         status = "Live";
         cts = new CancellationTokenSource();
         var token = cts.Token;
-        var args = new[] { "logs", "-f", "--timestamps", "--tail", tail.ToString(CultureInfo.InvariantCulture), ContainerName };
+        var args = new[] { "logs", "-f", "--timestamps", "--tail", tail.ToString(CultureInfo.InvariantCulture), Target ?? ContainerName };
+        // This host's docker logs, or the other engine's own (a Proxmox server's container, whose agent gives it).
+        var cli = EngineId is { } id ? Engines.Get(id)?.Cli : Docker;
         pump = Task.Run(async () =>
         {
             string final;
             try
             {
-                var r = await Docker.RunAsync(args, new ProcessOptions { OnLine = OnLine, MaxCapture = 8 * 1024 }, token);
+                var r = cli is null ? new ProcessResult(1, "", "Its server isn't in Settings › Engines any more.")
+                    : await cli.RunAsync(args, new ProcessOptions { OnLine = OnLine, MaxCapture = 8 * 1024 }, token);
                 final = r.Ok ? "The container stopped" : r.ErrorText;
             }
             catch (OperationCanceledException)

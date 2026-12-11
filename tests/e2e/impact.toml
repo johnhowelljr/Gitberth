@@ -145,6 +145,11 @@ factor = 0.75
 # app from an image, applied to both, changed and applied again, with scopes; then a picked restore of the image app.
 # Estimates: one test-app build, redis's image once per rig volume.
 "50" = { file = "test_50_shared_variables.py", minutes = 5, test_minutes = 4 }
+# An app on a Proxmox server (Engines, M4b2): the test server added in Settings › Engines, the test app made there from
+# New app (Runs on), its address, logs, terminal, files, a domain, a redeploy and its deletion, read back through the
+# server's API. It needs the server's token on its stdin (run.sh test with E2E_STDIN=1), which no tier passes: everywhere
+# else it's skipped at once, so no rule names it. test_minutes measured on rig c against the test server (M4b2).
+"51" = { file = "test_51_server_app.py", minutes = 6, test_minutes = 5 }
 
 [aliases]
 # The core smoke: sign in, and one app from GitHub deployed and answering. Always in an impact pass of a change outside

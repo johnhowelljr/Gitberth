@@ -95,6 +95,9 @@ public sealed class StartupRepairsTests
             Images = new ComposeImages(new Dictionary<string, string> { ["web"] = "nginx:1.27", ["worker"] = "acme/worker:1" }, new Dictionary<string, string>()).ToJson(),
         });
 
+        // far runs on a server: its container is there, never this host's, so a restart leaves it alone.
+        var far = await rig.AddAsync(new AppDefinition { Name = "far", Slug = "far", Owner = "acme", Repo = "far", CurrentImage = "gitberth/far:1", EngineId = "pve-1" });
+
         await RunAsync(new StartupTasks(rig.Db, Cli(rig), rig.AppLocks, rig.Actions, rig.Pipeline, rig.Options, NullLogger<StartupTasks>.Instance, audit: audit));
 
         await using var db = rig.Db.CreateDbContext();
@@ -106,6 +109,7 @@ public sealed class StartupRepairsTests
         Assert.Contains(kept, started);
         Assert.Contains(gone, started);
         Assert.Contains(shop, started);
+        Assert.DoesNotContain(far, started);
     }
 
     [Fact]

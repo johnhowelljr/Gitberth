@@ -24,7 +24,7 @@ public sealed partial class DeployPipeline
     private IRailpackPlanner Planner => railpack ?? NoPlanner;
 
     // Program.cs gives the one gitberth-buildkit; a pipeline made in a test has one of its own over its docker.
-    private RailpackBuildKit BuildKit => buildKit ?? (_ownBuildKit ??= new RailpackBuildKit(docker, options, NullLogger<RailpackBuildKit>.Instance));
+    private RailpackBuildKit BuildKit => buildKit ?? (_ownBuildKit ??= new RailpackBuildKit(docker, options, NullLogger<RailpackBuildKit>.Instance, engines: engines));
 
     /// <summary>How long the finishing build (Gitberth's labels and PORT on Railpack's image) may take.</summary>
     internal TimeSpan FinishTimeout { get; set; } = TimeSpan.FromMinutes(2);
@@ -163,12 +163,20 @@ public sealed partial class DeployPipeline
             log.Step(RailpackText.Finishing(web));
             Directory.CreateDirectory(Path.Combine(railpackDir, "finish"));
             await File.WriteAllTextAsync(Path.Combine(railpackDir, "finish", "Dockerfile"), FinishDockerfile(temporary, web), CancellationToken.None);
+            // It starts FROM the image Railpack's build loaded, which only the engine has: where BuildKit isn't the engine's
+            // own, a BuildKit container can't see it, so the engine's own builder finishes it.
+            var onEngine = Engines.EngineBuilds.OnEnginesBuilder(await BuildsCanAsync(ct), finish);
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
             limit.CancelAfter(FinishTimeout);
             ProcessResult finished;
             try
             {
-                finished = await docker.RunAsync(finish, new ProcessOptions { OnLine = log.Line, MaxCapture = 16 * 1024 }, limit.Token);
+                finished = await docker.RunAsync(onEngine ?? finish, new ProcessOptions
+                {
+                    Environment = onEngine is null ? null : Engines.EngineBuilds.EnginesBuilderEnvironment,
+                    OnLine = log.Line,
+                    MaxCapture = 16 * 1024,
+                }, limit.Token);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {

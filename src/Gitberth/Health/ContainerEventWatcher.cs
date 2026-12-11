@@ -10,7 +10,7 @@ namespace Gitberth.Health;
 /// hears of is passed on (<see cref="Started"/>): Gitberth joins a recreated container to its kept networks again, and
 /// checks a recreated stopped container's first start.
 /// </summary>
-public sealed class ContainerEventWatcher(DockerApi docker, StatsStore store, ILogger<ContainerEventWatcher> logger) : BackgroundService
+public sealed class ContainerEventWatcher(IDockerApi docker, StatsStore store, ILogger<ContainerEventWatcher> logger) : BackgroundService
 {
     /// <summary>An hour more than the charts show, to know how each container stood when they start.</summary>
     public static readonly TimeSpan Kept = ContainerStatsCollector.Kept + TimeSpan.FromHours(1);

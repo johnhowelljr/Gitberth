@@ -60,12 +60,26 @@ public sealed partial class DomainService
         var served = apps.Where(a => a.Domains.Count > 0 && PortRules.WebOf(a.Ports) is not null).ToList();
         if (served.Count == 0) return EdgePlan.None;
         string ContainerOf(AppDefinition app) => picked.TryGetValue(app.Id, out var p) ? p.Container : app.ContainerName;
-        var labels = await RoutesLabelsAsync(served.Select(ContainerOf).Distinct(StringComparer.Ordinal).ToList(), ct);
+        var labels = await RoutesLabelsAsync(served.Where(a => !a.OnServer).Select(ContainerOf).Distinct(StringComparer.Ordinal).ToList(), ct);
         var appSites = new Dictionary<int, List<EdgeSite>>();
         foreach (var app in served)
         {
-            if (!labels.TryGetValue(ContainerOf(app), out var json) || VercelRouting.Parse(json) is not { Any: true } rules) continue;
-            var upstream = $"http://{ContainerOf(app)}:{PortRules.WebOf(app.Ports)!.ContainerPort}";
+            string? json;
+            string upstream;
+            if (app.OnServer)
+            {
+                // On a server: the rules its image carries (the image is still on this host), to its own address there, while
+                // its container runs.
+                if (!picked.TryGetValue(app.Id, out var there) || app.CurrentImage is not { } image) continue;
+                json = await docker.ImageLabelAsync(image, ImageLabels.Routes, ct);
+                upstream = there.Service;
+            }
+            else
+            {
+                if (!labels.TryGetValue(ContainerOf(app), out json)) continue;
+                upstream = $"http://{ContainerOf(app)}:{PortRules.WebOf(app.Ports)!.ContainerPort}";
+            }
+            if (VercelRouting.Parse(json) is not { Any: true } rules) continue;
             appSites[app.Id] = app.Domains.Select(d => new EdgeSite(d.Hostname, null, upstream, rules)).ToList();
         }
         var edgeApps = appSites.Keys.ToHashSet();

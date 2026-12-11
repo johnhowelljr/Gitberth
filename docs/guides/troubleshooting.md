@@ -344,6 +344,31 @@ A domain marked **Not working** says why under its name; [When a domain isn't wo
 Notifications that don't arrive are covered in [Notifications](notifications.md#when-a-message-doesnt-arrive), and an
 app that's down for its uptime check in [Uptime checks](uptime-and-status-page.md#whats-checked).
 
+## Proxmox servers
+
+For a server in **Settings › Engines**, and apps deployed there. See [Proxmox VE servers](proxmox-servers.md).
+
+| Message | Cause | Fix |
+|---|---|---|
+| "… can't be read", a banner on **Apps** | The server is down or slow, refused the token, or its certificate isn't the one pinned. Its containers are left out until it answers; this host's apps aren't held up. | Click **Settings**, then **Test** on the server's row: it says what's wrong. |
+| **needs its token's secret again**, on the server's row | Gitberth's encryption keys changed (a restore without them, say), so the saved secret can't be read. | **Edit**, give the secret again, **Check**, then **Save**. |
+| "Couldn't read the certificate of …" or "… didn't answer within 10 seconds." | Gitberth can't reach the server's API at that address and port. | Check the address, and that this host reaches the server on port 8006 (or the port you gave). |
+| "Give the API token's ID as Proxmox shows it: user@realm!name, such as gitberth@pve!engine." | The token ID isn't in Proxmox's form. | Copy it from **Datacenter › Permissions › API Tokens**. |
+| "Give the API token's secret again: a saved one is only ever sent to the address it was saved for." | You changed the server's address while editing it. | Give the secret again. |
+| "Nothing was saved: … can't hold container templates." (or **container disks**, or "There's no bridge …") | The storage or bridge picked isn't one the node offers for that. | **Check** again and pick from the lists. |
+| "… runs on …, so its node can't change: …" (or its storage for templates, its address, its container numbers), or "… runs on …: delete it first, or Gitberth couldn't reach it any more." | Gitberth's apps run on that server, and the change would put their containers out of its reach. | Keep what the message names, or delete those apps first. |
+| "Its next deploy to … would be refused", a banner on an app's page | The app has something its server can't run yet. The banner says what. | Change it in **Settings**, then deploy. See [What doesn't reach a server yet](proxmox-servers.md#what-doesnt-reach-a-server-yet). |
+| "… runs Proxmox VE …, and Gitberth's apps need Proxmox VE 9.1 or later." | The server is too old to make a container from an image. | Update Proxmox VE on the server. |
+| "… is built for linux/arm64, and a Proxmox server runs linux/amd64 images only." | The image isn't for Intel/AMD, or a Git app was built on a Gitberth on an ARM host. | Use an image with a linux/amd64 build. |
+| "This Gitberth has no agent for Proxmox servers: it comes in Gitberth's image." | This Gitberth was built without its agent: an image built on a machine that isn't Intel/AMD, or Gitberth running outside its container. | Run Gitberth's published image, or build it on an Intel/AMD machine. |
+| "The variable … can't go to … as it is: …" | Proxmox keeps a container's variables as printable ASCII only. The message says what's wrong, never the value. | Change the variable in the app's **Environment** tab. |
+| "The new container got no address on the LAN within 60 seconds." | No DHCP server answered on the bridge's network. | Check that the bridge picked in **Settings › Engines** is on a LAN with DHCP. |
+| "Gitberth's agent in the new container didn't answer at …:7781 within 60 seconds." | This host can't reach the container's address, or a firewall drops port 7781. | Check that this host reaches the server's LAN, and Proxmox's firewall for the container. |
+| "Every container number Gitberth may use on … is taken. …" | No number in the server's range is free. | Free one, or widen **Container numbers** in **Settings › Engines**. |
+| "Container … (…) on … has the network card address …'s containers have (…), …" | Another container in the cluster has the app's network card address (one of its containers moved out of the range or to another node by hand, say). | Give that container another address, or delete it, then deploy again. |
+| "… has a volume at …, which the app's settings don't have any more, …" | A volume was taken out of the app's settings, or moved. Gitberth doesn't move a volume to another path or let one go on a server yet. | Put the volume back in **Settings › Volumes**, then deploy again. |
+| "Container … is gone from …, but … stayed there (still in use): delete it in Proxmox." | A disk was still busy when its container was destroyed. | Delete that disk in Proxmox's storage view. |
+
 ## Health page
 
 | Message | Cause | Fix |

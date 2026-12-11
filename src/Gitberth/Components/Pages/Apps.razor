@@ -2,6 +2,7 @@
 @implements IDisposable
 @inject AppCatalog Catalog
 @inject AppActions Actions
+@inject EngineContainerActions EngineActions
 @inject ContainerService Containers
 @inject AddressBook Book
 @inject ContainerStatsCollector Stats
@@ -13,7 +14,7 @@
 
 <PageTitle>Apps · Gitberth</PageTitle>
 
-<PageHead Title="Apps" Tip="apps.title" Lead="Every container on this host is an app here, whoever started it. Open one to change anything about it.">
+<PageHead Title="Apps" Tip="apps.title" Lead="@Lead">
     <Actions>
         <Btn Href="apps/new?from=paste" Icon="@Icons.Material.Outlined.ContentPaste" Tip="apps.paste">Paste docker run</Btn>
     </Actions>
@@ -22,6 +23,15 @@
 @if (list.DockerError is { } dockerError)
 {
     <Banner Tone="critical" Title="Docker can't be read" Tip="apps.docker-error">@dockerError.TrimEnd('.'). The list shows what Gitberth knows without it.</Banner>
+}
+
+@foreach (var problem in list.EngineProblems)
+{
+    @* Another engine that can't be read is said once, whatever the number of its containers; this host's list is all there. *@
+    <Banner Tone="warn" Icon="@Icons.Material.Outlined.Dns" Title="@($"{problem.Name} can't be read")" Tip="apps.engine-error">
+        <ChildContent>@problem.Message.TrimEnd('.'). Its containers show here again once it answers.</ChildContent>
+        <Actions><Btn Size="BtnSize.Sm" Href="settings#engines">Settings</Btn></Actions>
+    </Banner>
 }
 
 <HostStrip Apps="list.Apps" Snapshot="Stats.Current" Disk="disk" />
@@ -34,7 +44,7 @@
             <span class="gb-attn-logos">
                 @foreach (var app in Trouble.Take(4))
                 {
-                    <AppLogo Image="@app.Image" Name="@app.Container" Size="26" Kind="@kinds.GetValueOrDefault(app.Key)" />
+                    <AppLogo Image="@app.Image" Name="@app.Name" Size="26" Kind="@kinds.GetValueOrDefault(app.Key)" />
                 }
             </span>
         </Aside>
@@ -251,7 +261,7 @@ else
     <div class="gb-list-foot">
         <span>@Shown.Count of @list.Apps.Count apps</span>
         <span class="gb-sep"></span>
-        <span>Read @(readAt is { } at ? at.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) : "–") from Docker, every 5 s</span>
+        <span>Read @(readAt is { } at ? at.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) : "–") from @ReadFrom, every 5 s</span>
     </div>
 }
 
@@ -276,11 +286,19 @@ else
     private bool loaded, troubleDismissed;
     private string? bulk;
     private DateTime? readAt;
+    // Where the list was read: Docker, and the servers whose containers are in it ("Docker and Rack").
+    private string ReadFrom => Gitberth.Audit.AuditText.Join(["Docker", .. list.Apps.Select(a => a.Engine?.Name).OfType<string>().Distinct()]);
     private Timer? timer;
     private int refreshing;
     private string shownKey = "";
 
     private List<AppSummary> Trouble => list.Apps.Where(a => AppStatus.Of(a.State).Trouble).ToList();
+
+    // What the list is: this host's containers, and those of the servers whose containers are in it. A server's can't be
+    // changed from here the way this host's can, so the second sentence says only what's true of both.
+    private string Lead => list.Apps.Select(a => a.Engine?.Product).OfType<string>().Distinct().ToList() is { Count: > 0 } servers
+        ? $"Every container on this host and on {Gitberth.Audit.AuditText.Join(servers)} is an app here, whoever started it. Open one to see what it can do."
+        : "Every container on this host is an app here, whoever started it. Open one to change anything about it.";
 
     private string TroubleLine => AppFacts.Names(Trouble.Select(a => $"{a.Title} ({AppStatus.Of(a.State, a.StateText).Word.ToLowerInvariant()})").ToList(), 4) + ".";
 
@@ -397,7 +415,7 @@ else
     {
         try
         {
-            list = await Catalog.ListAsync(lanHost);
+            list = await Catalog.ListAsync(lanHost, badges: true, otherEngines: true);
             readAt = DateTime.UtcNow;
         }
         catch (Exception ex)
@@ -411,13 +429,13 @@ else
     }
 
     // Everything the page shows from Docker, to the second for the times it prints; a read that changes nothing sends nothing.
-    private string ViewKey() => string.Join('|', DateTime.UtcNow.ToString("yyyyMMddHHmm", CultureInfo.InvariantCulture), list.DockerError,
+    private string ViewKey() => string.Join('|', DateTime.UtcNow.ToString("yyyyMMddHHmm", CultureInfo.InvariantCulture), list.DockerError, string.Join(';', list.EngineProblems.Select(p => p.Message)),
         string.Join(';', list.Apps.Select(a => $"{a.Key},{a.Title},{a.State},{a.StateText},{a.Pinned},{a.Update?.Available},{a.MemoryBytes / 1048576},{a.CpuPercent:0.0},{string.Join(' ', a.Chips.Select(c => c.Label))}")),
         disk?.FreeBytes / 1_000_000_000);
 
     private RenderFragment Row(AppSummary app)
     {
-        var health = Stats.Current.Containers.FirstOrDefault(c => c.Name == app.Container);
+        var health = Stats.Current.Find(app.ReadingsKey);
         var cpu = health?.Recent.Select(p => p.Cpu).ToList() ?? [];
         return @<AppRow @key="app.Key" App="app" Kind="@kinds.GetValueOrDefault(app.Key)" Cpu="cpu" MemoryLimit="@health?.MemoryLimit"
                         HostMemory="@Stats.Current.Host?.MemoryBytes" OnAction="a => RunAsync(app, a)" />;
@@ -457,7 +475,7 @@ else
 
     private async Task RunAsync(AppSummary app, ContainerAction action)
     {
-        if (await AppCommands.RunAsync(app, action, Actions, Containers, Dialogs, Snackbar)) await LoadAsync();
+        if (await AppCommands.RunAsync(app, action, Actions, Containers, Dialogs, Snackbar, EngineActions)) await LoadAsync();
     }
 
     // "Start 17 stopped": the ones stopped on purpose, one after another; the crashed ones are left to look at first.

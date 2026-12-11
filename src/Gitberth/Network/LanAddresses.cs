@@ -223,7 +223,7 @@ public sealed record LanChange(string? Error, string? Done = null, string? Check
 /// </list>
 /// One test, address change or turn on or off at a time: two temporary networks can't share the interface.
 /// </summary>
-public sealed class LanAddresses(SettingsService settings, HostScanner scanner, DockerApi api, IContainerEngine engine, HostHelpers helpers,
+public sealed class LanAddresses(SettingsService settings, HostScanner scanner, IDockerApi api, IContainerEngine engine, HostHelpers helpers,
     NetworkService networks, IDbContextFactory<GitberthDb> dbFactory, ILogger<LanAddresses> logger, Audit.AuditLog? audit = null)
 {
     /// <summary>The network own LAN addresses are on.</summary>

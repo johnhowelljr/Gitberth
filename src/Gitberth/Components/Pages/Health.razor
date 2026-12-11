@@ -149,6 +149,29 @@ else
     }
 }
 
+@if (snapshot.SampledAt is { } sampled)
+{
+    @* Each other engine's containers (a Proxmox server's), as read through it: a group of their own under this host's. *@
+    var window = ChartRanges.Window(range);
+    @foreach (var engine in snapshot.Engines)
+    {
+        var rows = EngineRows(engine);
+        <div class="gb-alist gb-mt" role="list" aria-label="@($"Containers on {engine.Name}")" @key="engine.EngineId">
+            <div class="gb-grp">
+                <span class="gb-grp-icon"><SvgIcon Icon="@Icons.Material.Outlined.Dns" /></span>
+                <div class="gb-grow">
+                    <div class="gb-grp-title">@engine.Name<Tip Key="health.engine" /></div>
+                    <div class="gb-grp-meta" style="@(engine.Error is null ? null : "color:#ffd98a")">@EngineLine(engine)</div>
+                </div>
+            </div>
+            @foreach (var c in rows)
+            {
+                <div class="gb-hitem @(open.Contains(c.Name) ? "open" : null)" role="listitem" @key="c.Name">@Row(c, engine.SampledAt ?? sampled, window, engine)</div>
+            }
+        </div>
+    }
+}
+
 @code {
     private const string Collecting = "Collecting. The first point appears within 10 seconds.";
 
@@ -263,10 +286,23 @@ else
             || c.Image.Contains(query, StringComparison.OrdinalIgnoreCase))
         .ToList();
 
+    // Another engine's containers as its group lists them: running ones first, the busiest first (or by name), filtered by what's typed.
+    private List<ContainerHealth> EngineRows(EngineReadings engine) =>
+        engine.Containers.Where(c => query.Length == 0 || Title(c).Contains(query, StringComparison.OrdinalIgnoreCase) || c.Image.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || engine.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(c => c.IsUp ? 0 : 1)
+            .ThenByDescending(c => byName ? 0 : c.IsUp && c.Recent.Count > 0 ? c.Recent[^1].Cpu : -1)
+            .ThenBy(Title, StringComparer.OrdinalIgnoreCase).ToList();
+
+    // Its group's line: how many run, or why it can't be read now (its last readings stay).
+    private static string EngineLine(EngineReadings engine) => engine.Error is { } error
+        ? $"{error.TrimEnd('.')}. Its last readings stay until it answers."
+        : $"{engine.Containers.Count(c => c.IsUp)} running · read through it every 5 seconds";
+
     private NavApp? AppFor(ContainerHealth c) => c.AppSlug is { } slug && appsBySlug.TryGetValue(slug, out var app) ? app : null;
 
-    // The app's name, the title given to the container here, or its own name.
-    private string Title(ContainerHealth c) => AppFor(c)?.Name ?? Titles.For(c.Name) ?? c.Name;
+    // The app's name, the title given to the container here, or its own name; another engine's container by its own name, never its key.
+    private string Title(ContainerHealth c) => EngineKeys.IsOther(c.Name) ? EngineKeys.NameOf(c.Name) : AppFor(c)?.Name ?? Titles.For(c.Name) ?? c.Name;
 
     private static string TitleId(ContainerHealth c) => $"hc-title-{c.Name}";
 
@@ -295,20 +331,21 @@ else
     // What's inside a container's row (its .gb-hitem, keyed by its name, is in the list's own loops): keys in a fragment of
     // their own aren't siblings, so a row that changed place (Busiest first) was drawn anew, charts, an open reading and a
     // chart's focus and all; keyed siblings are moved.
-    private RenderFragment Row(ContainerHealth c, DateTime end, TimeSpan window)
+    private RenderFragment Row(ContainerHealth c, DateTime end, TimeSpan window, EngineReadings? on = null)
     {
         var title = Title(c);
         var latest = Latest(c, end);
         var expanded = open.Contains(c.Name);
         var cpu = c.Recent.Select(p => p.Cpu).ToList();
-        var limited = c.MemoryLimit is ulong limit && limit > 0 && snapshot.Host is { } host && limit < host.MemoryBytes;
+        // Another engine's container always has the memory its server gives it; this host's has a limit when it's under the host's.
+        var limited = c.MemoryLimit is ulong limit && limit > 0 && (on is not null || snapshot.Host is { } host && limit < host.MemoryBytes);
         return @<text>
             <div class="gb-hrow @(c.IsUp ? null : "gb-arow--stopped")">
                 <div class="gb-arow-name">
-                    <AppLogo Image="@c.Image" Name="@c.Name" Self="@(c.Name == "gitberth")" Dim="@(!c.IsUp)" />
+                    <AppLogo Image="@c.Image" Name="@(on is null ? c.Name : title)" Self="@(on is null && c.Name == "gitberth")" Dim="@(!c.IsUp)" />
                     <div class="gb-arow-text">
                         <a class="gb-arow-title" id="@TitleId(c)" href="@Href(c)">@title</a>
-                        <span class="gb-arow-sub" data-tip-text="@c.Image">@(title != c.Name ? $"{c.Name} · {c.Image}" : c.Image)</span>
+                        <span class="gb-arow-sub" data-tip-text="@c.Image">@(on is not null || title == c.Name ? c.Image : $"{c.Name} · {c.Image}")</span>
                     </div>
                 </div>
                 <div class="gb-c-st" style="display:flex;flex-direction:column;gap:3px;align-items:flex-start">
@@ -329,7 +366,8 @@ else
                     <span class="gb-num">@(c.MemoryBytes is { } bytes ? Format.Memory(bytes) : "–")@(limited ? $" of {Format.Memory(c.MemoryLimit!.Value)}" : "")</span>
                     <Meter Fraction="@(c.MemoryBytes is { } b && (limited ? c.MemoryLimit : snapshot.Host?.MemoryBytes) is ulong top and > 0 ? (double)b / top : null)" Limited="limited" />
                 </div>
-                <div class="gb-c-ev gb-t3" style="font-size:12.5px">@Summary(c, end - EventsWindow)</div>
+                @* Another engine's containers' starts, stops and restarts aren't followed here (the events are this host's Docker's): none are counted. *@
+                <div class="gb-c-ev gb-t3" style="font-size:12.5px">@(on is null ? Summary(c, end - EventsWindow) : "–")</div>
                 <div class="gb-arow-actions">
                     <button type="button" class="gb-grp-chev @(expanded ? null : "closed")" aria-expanded="@(expanded ? "true" : "false")" aria-controls="@($"hc-body-{c.Name}")"
                             aria-label="@(expanded ? $"Hide {title}'s charts" : $"Show {title}'s charts")" @onclick="() => Toggle(c.Name)">
@@ -339,12 +377,12 @@ else
             </div>
             @if (expanded)
             {
-                @Charts(c, title, end, window, latest)
+                @Charts(c, title, end, window, latest, other: on is not null)
             }
         </text>;
     }
 
-    private RenderFragment Charts(ContainerHealth c, string title, DateTime end, TimeSpan window, StatsPoint? latest)
+    private RenderFragment Charts(ContainerHealth c, string title, DateTime end, TimeSpan window, StatsPoint? latest, bool other = false)
     {
         var points = PointsOf(c);
         var times = points.Select(p => p.Time).ToArray();
@@ -358,9 +396,13 @@ else
             <div class="gb-row" style="flex-wrap:wrap;gap:8px 18px;margin-bottom:12px;font-size:12.5px">
                 <span class="gb-t3">@sinceLabel <strong class="gb-t1">@since</strong></span>
                 <span class="gb-grow"></span>
-                <span id="@GatherId(c)"><SwitchRow Title="Gather stats" Value="true" ValueChanged="v => SetGatheredAsync(c, v)" Tip="health.gather" /></span>
-                <RestartScheduleButton Container="@c.Name" Title="@title" Recreated="@(AppFor(c)?.Deployed == true)" />
-                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.DriveFileRenameOutline" OnClick="() => RenameAsync(c)" Tip="health.rename">Rename</Btn>
+                @* Another engine's container: nothing of Gitberth's own is kept for it (no stats switch, schedule or title), and nothing restarts it on a schedule. *@
+                @if (!other)
+                {
+                    <span id="@GatherId(c)"><SwitchRow Title="Gather stats" Value="true" ValueChanged="v => SetGatheredAsync(c, v)" Tip="health.gather" /></span>
+                    <RestartScheduleButton Container="@c.Name" Title="@title" Recreated="@(AppFor(c)?.Deployed == true)" />
+                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.DriveFileRenameOutline" OnClick="() => RenameAsync(c)" Tip="health.rename">Rename</Btn>
+                }
                 @if (asTable)
                 {
                     <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ShowChart" OnClick="() => ToggleTable(c.Name)">Charts</Btn>
@@ -562,7 +604,7 @@ else
 
     // With no limit set, Docker reports the host's memory as the limit.
     private string? MemoryLimit(ContainerHealth c) =>
-        c.MemoryLimit is { } limit && limit > 0 && snapshot.Host is { } host && limit < host.MemoryBytes ? $" of {Format.Memory(limit)} limit" : null;
+        c.MemoryLimit is { } limit && limit > 0 && (EngineKeys.IsOther(c.Name) || snapshot.Host is { } host && limit < host.MemoryBytes) ? $" of {Format.Memory(limit)} limit" : null;
 
     // "Up 3 hours (healthy)" gives 3 hours (the label already says healthy); "Exited (0) 5 minutes ago" gives 5 minutes ago.
     private static (string Label, string Value) Since(ContainerHealth c)

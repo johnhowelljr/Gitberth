@@ -161,6 +161,18 @@ public static class GitAppSettings
     /// <summary>Fields a Git app never edits: Image (built from the repo) and NetworkMode (always the shared network).</summary>
     public static readonly IReadOnlySet<SettingField> ReadOnly = new HashSet<SettingField> { SettingField.Image, SettingField.NetworkMode };
 
+    // An image app on a server: its image is its own to change (the next deploy pulls it); a server has no network modes.
+    private static readonly IReadOnlySet<SettingField> ImageOnServer = new HashSet<SettingField> { SettingField.NetworkMode };
+
+    /// <summary>
+    /// The fields this app never edits: <see cref="ReadOnly"/>, but an image app on a server (a registry's, a local or a hand
+    /// made one) changes its image, which its next deploy pulls.
+    /// </summary>
+    public static IReadOnlySet<SettingField> ReadOnlyFor(AppDefinition app) => PullsOnServer(app) ? ImageOnServer : ReadOnly;
+
+    /// <summary>An app on a server whose image is pulled, not built: its image is <see cref="AppDefinition.ImageRef"/>.</summary>
+    public static bool PullsOnServer(AppDefinition app) => app.OnServer && !app.Built && !app.IsCompose;
+
     /// <summary>The resource limits as the forms' Resources fields set them: memory, CPUs (and their priority), processes, shared memory.</summary>
     public static readonly IReadOnlySet<SettingField> Resources = new HashSet<SettingField>
         { SettingField.Memory, SettingField.Cpu, SettingField.PidsLimit, SettingField.ShmSize };
@@ -183,7 +195,8 @@ public static class GitAppSettings
             .ToList();
         return new ContainerSettings
         {
-            Image = app.CurrentImage ?? "",
+            // An image app on a server runs the image its settings name, pulled by each deploy.
+            Image = (PullsOnServer(app) ? app.ImageRef ?? app.CurrentImage : app.CurrentImage) ?? "",
             Entrypoint = x.Entrypoint,
             Command = x.Command,
             WorkingDir = x.WorkingDir,
@@ -318,6 +331,8 @@ public static class GitAppSettings
                     break;
                 case SettingField.Stop: x = x with { StopSignal = settings.StopSignal, StopTimeout = settings.StopTimeoutSeconds }; break;
                 case SettingField.Terminal: x = x with { Tty = settings.Tty, OpenStdin = settings.OpenStdin }; break;
+                // An image app on a server: the image its next deploy pulls.
+                case SettingField.Image when PullsOnServer(app) && settings.Image.Trim().Length > 0: app.ImageRef = settings.Image.Trim(); break;
                 // Image (built from the repo) and NetworkMode (the shared network) are never a Git app's to set.
             }
         }
@@ -342,8 +357,11 @@ public static class GitAppSettings
     /// The fields whose values differ between two settings, compared by content. Only what a Git app stores counts: the
     /// image and the network mode never change through its settings, and labels compare without Gitberth's own.
     /// </summary>
-    public static IReadOnlySet<SettingField> Changed(ContainerSettings before, ContainerSettings after) =>
-        Enum.GetValues<SettingField>().Where(f => !ReadOnly.Contains(f) && Key(before, f) != Key(after, f)).ToHashSet();
+    public static IReadOnlySet<SettingField> Changed(ContainerSettings before, ContainerSettings after) => Changed(before, after, ReadOnly);
+
+    /// <summary>The same, leaving out the fields <paramref name="readOnly"/> names (<see cref="ReadOnlyFor"/>'s for the app).</summary>
+    public static IReadOnlySet<SettingField> Changed(ContainerSettings before, ContainerSettings after, IReadOnlySet<SettingField> readOnly) =>
+        Enum.GetValues<SettingField>().Where(f => !readOnly.Contains(f) && Key(before, f) != Key(after, f)).ToHashSet();
 
     // A field's value as text, for comparing it.
     private static string Key(ContainerSettings s, SettingField field) => field switch

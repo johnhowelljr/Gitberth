@@ -1,6 +1,8 @@
 @*
     An app's resource limits as fields: memory, CPUs, shared memory, CPU priority and the process limit. The Settings tab's
-    Resources section and New app's "Restart & resources" (create mode: no "Changed" marks) both use it.
+    Resources section and New app's "Restart & resources" (create mode: no "Changed" marks) both use it. An app on a server
+    has its memory and CPUs only, of its server's: a server's container takes them when it's made. What a server can't run
+    that's set all the same (picked before the server was, or saved before) is said, with a button that clears it.
 *@
 <div class="gb-fgrid">
     <Field Label="Memory limit" Tip="app.settings.memory" Changed="@Is(SettingField.Memory)" Was="@MemoryWords(Draft.Loaded.Resources.MemoryBytes)" OnUndo="() => Set(Draft.UndoMemory)"
@@ -19,9 +21,11 @@
         <label class="gb-input @(Is(SettingField.Cpu) ? "gb-input--changed" : null)">
             <input type="number" min="0" step="0.25" placeholder="No limit" aria-label="CPU limit" readonly="@RO(SettingField.Cpu)"
                    @bind="Draft.Cpus" @bind:event="oninput" @bind:after="Notify" />
-            <span class="gb-input-suffix">of @HostCpus CPUs</span>
+            <span class="gb-input-suffix">@(Server is null ? $"of {HostCpus} CPUs" : "CPUs")</span>
         </label>
     </Field>
+    @if (Server is null)
+    {
     <Field Label="Shared memory" Tip="app.settings.shm" Changed="@Is(SettingField.ShmSize)" Help="/dev/shm. Databases and browsers use it.">
         <label class="gb-input @(Is(SettingField.ShmSize) ? "gb-input--changed" : null)">
             <input type="number" min="0" placeholder="64" aria-label="Shared memory" readonly="@RO(SettingField.ShmSize)" @bind="Draft.ShmMiB" @bind:event="oninput" @bind:after="Notify" />
@@ -39,9 +43,27 @@
         <input type="number" min="-1" class="gb-input @(Is(SettingField.PidsLimit) ? "gb-input--changed" : null)" placeholder="No limit" aria-label="Process limit"
                readonly="@RO(SettingField.PidsLimit)" @bind="Draft.PidsLimit" @bind:event="oninput" @bind:after="Notify" />
     </Field>
+    }
 </div>
+@if (Server is not null && NotOnServer is { Count: > 0 } notOnServer)
+{
+    <div class="gb-server-warn gb-server-limits" role="alert" data-tip="app.settings.server-limits">
+        <SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" />
+        <span>@Server can't run @ServerRules.Join(notOnServer) yet: clear @(notOnServer.Count == 1 ? "it" : "them"), @(Create ? "or keep it on this host." : "or its next deploy is refused.")</span>
+        <Btn Size="BtnSize.Sm" OnClick="ClearForServer" Tip="app.settings.server-limits-clear">Clear @(notOnServer.Count == 1 ? "it" : "them")</Btn>
+    </div>
+}
+@if (Server is not null && !Create)
+{
+    <p class="gb-server-note" data-tip="app.settings.server-resources"><SvgIcon Icon="@Icons.Material.Outlined.Info" />Its container on @Server takes them at its next deploy: a change here isn't applied while it runs.</p>
+}
 
 @code {
+    /// <summary>
+    /// The server an app on a server runs on: its memory and CPUs only, of that server's, applied by its next deploy. Null
+    /// for an app on this host.
+    /// </summary>
+    [Parameter] public string? Server { get; set; }
     [Parameter, EditorRequired] public ContainerSettingsDraft Draft { get; set; } = default!;
     /// <summary>The fields this app never edits; null: every field can change.</summary>
     [Parameter] public Func<SettingField, bool>? ReadOnly { get; set; }
@@ -72,4 +94,19 @@
     public static string PriorityOf(long? shares) => shares switch { null or 0 or 1024 => "normal", < 1024 => "low", _ => "high" };
 
     private Task SetPriority(ChangeEventArgs e) => Set(() => Draft.CpuShares = e.Value?.ToString() switch { "low" => 512, "high" => 2048, _ => null });
+
+    // What's set of the fields a server's container can't take (they're not shown there), as the fields name it.
+    private List<string> NotOnServer
+    {
+        get
+        {
+            var set = new List<string>();
+            if (Draft.CpuShares is > 0) set.Add("a CPU priority");
+            if (Draft.PidsLimit is not (null or 0)) set.Add("a process limit");
+            if (Draft.ShmMiB is > 0) set.Add("a shared memory size");
+            return set;
+        }
+    }
+
+    private Task ClearForServer() => Set(() => (Draft.CpuShares, Draft.PidsLimit, Draft.ShmMiB) = (null, null, null));
 }

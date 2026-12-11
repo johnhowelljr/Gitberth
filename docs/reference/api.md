@@ -68,6 +68,25 @@ No tool makes, lists or revokes tokens, changes the admin password, or stops the
 outside Gitberth. That's a promise about the tools: only for Read and Operate tokens is it the whole story, since an app
 an Admin token creates can reach the whole host.
 
+## Apps on a Proxmox server
+
+The tools act on an app Gitberth deployed to a [Proxmox VE server](../guides/proxmox-servers.md) as its page does,
+through its server, and refuse what its page refuses:
+
+- `create_app` makes apps on this host only: it has no argument for a server. Make an app on a server with **Runs on**
+  in **New app**.
+- A settings change (`update_app_settings`, `set_env_vars`) is made live by a deploy, which replaces its container
+  there.
+- What doesn't reach a server yet is refused with the sentence its page shows, like `shop runs on a server, and previews
+  don't reach a server yet.`: previews on (`set_previews`, `set_preview_settings`), `add_database`, and a setting its
+  server can't run, such as `restart_retries`. A `deploy_app` that its server would refuse ends failed, with that
+  sentence.
+- `delete_app` of an app whose containers there hold volumes needs `remove_volumes: true`, since its data goes with
+  them. Without it the answer is 409, like `shop runs on Rack: deleting it destroys its containers there, and the data
+  in its volumes goes with them for good. Pass remove_volumes: true to delete it with them, or keep it.`
+- A Proxmox server's own containers aren't in the tools' lists: `list_apps` and the rest see this host's apps and
+  Gitberth's apps on servers, and no tool starts, stops or changes the server's other containers.
+
 <!-- tools:start (made from the tools themselves: a unit test checks it) -->
 
 ## Read tools

@@ -15,7 +15,7 @@ namespace Gitberth.Domains;
 /// (<see cref="Detection.NginxRouting.EdgeConfig"/>): each change is checked with nginx -t and then reloaded, which drops no
 /// request; one nginx refuses is put back. It never serves Gitberth's own pages: any other host gets a 404.
 /// </summary>
-public sealed partial class EdgeService(DockerCli docker, SettingsService settings, GitberthOptions options, ILogger<EdgeService> logger)
+public sealed partial class EdgeService(IDockerCli docker, SettingsService settings, GitberthOptions options, ILogger<EdgeService> logger)
 {
     public const string Container = "gitberth-edge";
 

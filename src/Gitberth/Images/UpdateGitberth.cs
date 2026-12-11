@@ -30,7 +30,7 @@ public sealed record GitberthUpdateStatus(string Current, string Commit, Gitbert
 /// that swaps the containers and puts the old one back when the new one doesn't answer (<see cref="GitberthUpdater"/>).
 /// When Gitberth starts it reads how the last one ended. Never while a deploy, a backup or a restore runs.
 /// </summary>
-public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory http, DockerApi docker, GitberthOptions options, Notifier notifier,
+public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory http, IDockerApi docker, GitberthOptions options, Notifier notifier,
     IDbContextFactory<GitberthDb> dbFactory, Backup.BackupService backups, Backup.AutoBackups autoBackups, Backup.RestoreGate gate, Backup.IRestoreService restore,
     ILogger<UpdateGitberth> logger, AuditLog? audit = null, TimeProvider? time = null) : BackgroundService
 {

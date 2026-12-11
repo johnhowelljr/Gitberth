@@ -24,6 +24,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Gitberth\Gitberth.csproj" />
+    <!-- The agent (Agent/): its logic in-process, and its contract against the published file in containers. -->
+    <ProjectReference Include="..\..\src\Gitberth.Agent\Gitberth.Agent.csproj" />
   </ItemGroup>
 
   <ItemGroup>

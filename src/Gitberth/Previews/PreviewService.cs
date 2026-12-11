@@ -92,7 +92,7 @@ public sealed class PreviewService(
     DomainService domains,
     GitHubPulls pulls,
     GitClient git,
-    DockerCli docker,
+    IDockerCli docker,
     ActivityLog activity,
     WatchState watch,
     ILogger<PreviewService> logger,
@@ -720,6 +720,7 @@ public sealed class PreviewService(
                 var app = await db.Apps.FirstOrDefaultAsync(a => a.Id == parentId, ct);
                 if (app is null) return new("That app doesn't exist any more.");
                 if (!app.FromRepo || app.IsPreview) return new($"{app.Name} isn't deployed from a repo, so it has no previews.");
+                if (app.OnServer && wanted.Mode != PreviewMode.Off) return new(ServerRules.NotOnServer(app.Name, "previews"));
                 before = PreviewSettings.Of(app);
                 (app.PreviewMode, app.PreviewLimit, app.PreviewExpiryDays, app.PreviewForks, app.ProtectPreviews, app.PreviewDatabases, app.PreviewForkSecrets) =
                     (wanted.Mode, wanted.Limit, wanted.ExpiryDays, wanted.Forks, wanted.Protect, wanted.Databases, wanted.ForkSecrets);

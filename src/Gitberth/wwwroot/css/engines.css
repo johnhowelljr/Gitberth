@@ -1,0 +1,118 @@
+/* Other engines (a Proxmox server's containers): the quiet mark beside such an app's name (Apps/EngineMark.razor), its
+   page's note and cards (Pages/AppPage.razor, Apps/EngineOverview.razor), and Settings › Engines (Shared/EnginesSection.razor),
+   on the Git hosts' rows and form. */
+
+/* The mark: a small server glyph in the quiet text colour, above the row's link so its name shows on hover. */
+.gb-engmark {
+    position: relative; z-index: 1; display: inline-grid; place-items: center; flex: none;
+    width: 16px; height: 16px; color: var(--gb-text-3); cursor: default;
+}
+.gb-engmark svg { width: 14px; height: 14px; }
+.gb-search-hit-t .gb-engmark { vertical-align: -2px; margin-left: 6px; }
+
+/* An app page's one line for what it can't have yet, in place of the tabs. */
+.gb-engine-note {
+    display: flex; align-items: center; gap: 8px; margin: 2px 0 16px; font-size: 13px; color: var(--gb-text-3);
+}
+.gb-engine-note svg { width: 15px; height: 15px; flex: none; }
+
+/* Its charts two by two; the network's across. */
+.gb-engine-charts > :nth-child(3) { grid-column: 1 / -1; }
+
+.gb-engine-facts { grid-template-columns: 120px minmax(0, 1fr); }
+
+/* Settings › Engines. */
+.gb-engrow-t { font-family: inherit; }
+.gb-engrow-warn { color: #ffd98a; }
+
+.gb-engstep { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 600; color: var(--gb-text-1); }
+.gb-engstep-n {
+    display: inline-grid; place-items: center; width: 20px; height: 20px; flex: none; border-radius: 50%;
+    background: var(--gb-surface-3); color: var(--gb-text-2); font-size: 11.5px; font-weight: 600;
+}
+
+.gb-engcert {
+    display: flex; flex-direction: column; gap: 12px;
+    padding: 14px; border: 1px solid var(--gb-line-2); border-radius: var(--gb-r-md); background: var(--gb-surface-1);
+}
+.gb-engcert .gb-kv { grid-template-columns: 110px minmax(0, 1fr); gap: 8px 14px; font-size: 13px; }
+.gb-engcert-fp {
+    padding: 4px 8px; border-radius: 6px; background: var(--gb-surface-3);
+    font: 500 12px/1.6 var(--gb-mono); color: var(--gb-text-1); overflow-wrap: anywhere; user-select: all;
+}
+
+.gb-engpinned, .gb-engok { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--gb-text-2); }
+.gb-engpinned > svg, .gb-engok > svg { flex: none; margin-top: 1px; }
+.gb-engok svg { color: var(--gb-good); }
+
+@media (max-width: 720px) {
+    .gb-engcert .gb-kv, .gb-engine-facts { grid-template-columns: minmax(0, 1fr); gap: 2px 0; }
+    .gb-engcert .gb-kv dd, .gb-engine-facts dd { margin-bottom: 8px; }
+}
+
+/* A field's input with its button beside it (the address and Read its certificate); the token's Check with what it found. */
+.gb-engline { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.gb-engline > .gb-input { flex: 1 1 auto; min-width: 0; }
+.gb-engline > .gb-btn { flex: none; }
+.gb-engcheck { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+
+@media (max-width: 720px) {
+    .gb-engline { flex-wrap: wrap; }
+    .gb-engline > .gb-btn { width: 100%; justify-content: center; }
+}
+
+/* A server's row: Test, Edit and Remove side by side; on a phone, under its name and line, so neither is squeezed. The
+   pinned certificate's Change is a link in its line. */
+.gb-engrow-acts { gap: 6px; flex-wrap: nowrap; }
+.gb-engpinned .gb-linkbtn { margin-left: 6px; color: var(--gb-accent-text); vertical-align: baseline; }
+
+@media (max-width: 720px) {
+    .gb-regrow.gb-engrow { grid-template-columns: auto minmax(0, 1fr); }
+    .gb-engrow > .gb-engrow-acts { grid-column: 2 / -1; flex-wrap: wrap; margin-left: -8px; }
+}
+
+/* Apps on a server (New app's Runs on, a server app's page): the choice of where a new app runs, and its Ports table, where
+   each port is reached at the container's own address (no access or host port to set). */
+.gb-runson-choices { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.gb-runson-choice { min-height: 62px; }
+.gb-runson-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.gb-runson-text .gb-choice-title { display: inline-flex; align-items: center; gap: 6px; }
+.gb-runson-text .gb-choice-title svg { width: 15px; height: 15px; color: var(--gb-text-3); flex: none; }
+.gb-runson-choice.on .gb-choice-title svg { color: var(--gb-accent-text); }
+.gb-runson-choice:disabled { cursor: default; opacity: .55; }
+.gb-runson-choice:disabled:hover { border-color: var(--gb-line-2); }
+
+.gb-prow.gb-prow--server { grid-template-columns: 44px minmax(120px, 150px) 96px minmax(0, 1fr) 36px; }
+.gb-prow--server .p-addr { padding-top: 5px; min-width: 0; }
+.gb-pown { font-size: 13px; }
+
+@container ptbl (max-width: 599px) {
+    .gb-prow.gb-prow--server { grid-template-columns: 1fr 1fr; }
+    .gb-prow--server > .p-addr { grid-column: 1 / -1; order: 4; }
+}
+
+/* A line that says once what a section leaves out for an app on a server (Settings, New app). */
+.gb-server-note { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--gb-text-2); line-height: 1.5; }
+.gb-server-note > svg { width: 15px; height: 15px; flex: none; margin-top: 2px; color: var(--gb-text-3); }
+
+/* Deploy on an app whose server would refuse it: its warning sign in the warning colour (its tip says why). */
+.gb-btn.gb-btn--refused .gb-i { color: #ffd98a; }
+
+/* A change the next deploy to its server would refuse, said where it's made (Settings › Volumes). */
+.gb-server-warn {
+    display: flex; align-items: flex-start; gap: 8px; margin-bottom: 12px; padding: 10px 12px; border-radius: var(--gb-r-md);
+    border: 1px solid rgba(255, 196, 77, .28); background: rgba(255, 196, 77, .06); font-size: 13px; line-height: 1.5; color: var(--gb-text-1);
+}
+.gb-server-warn > svg { width: 16px; height: 16px; flex: none; margin-top: 2px; color: #ffd98a; }
+
+/* What's set in Resources that a server can't run, under its fields, with the button that clears it. */
+.gb-server-warn.gb-server-limits { margin: 12px 0 0; align-items: center; }
+.gb-server-limits > span { flex: 1; min-width: 0; }
+.gb-server-limits > .gb-btn { flex: none; }
+
+/* At 600-860 px (New app's form column) a server's port row stays one row: its address keeps its own column. */
+@container ptbl (min-width: 600px) and (max-width: 860px) {
+    .gb-prow.gb-prow--server { grid-template-columns: 28px 112px 84px minmax(0, 1fr) 28px; }
+    .gb-prow.gb-prow--server > .p-addr { grid-column: auto; grid-row: auto; padding-top: 5px; }
+    .gb-prow.gb-prow--server .gb-pport-in .gb-tag { display: none; }
+}

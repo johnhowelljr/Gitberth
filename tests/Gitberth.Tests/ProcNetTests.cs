@@ -213,6 +213,51 @@ public class ProcNetTests
     }
 
     [Fact]
+    public void Reads_gitberths_own_container_id_from_podmans_mounts()
+    {
+        // Podman mounts them from its storage's overlay-containers/<id>/userdata/: these lines are a rootful Podman 6.2.1
+        // host's (/run a tmpfs), from a container started with --hostname. The root's upper and work folders are a layer's
+        // 64 hex digits under overlay/, which isn't the container's ID.
+        const string id = "cd59d9126e4da977484e5cbb585bf332a888d21fd021701ffa1cebaaa692628b";
+        const string layer = "8f2c1a7d5e9b04c36a1d8e7f2b5c9a0d3e6f1b4c7a2d5e8f0b3c6a9d2e5f8b1c";
+        var host = string.Join('\n',
+            $"612 590 0:47 / / rw,relatime - overlay overlay rw,lowerdir=/var/lib/containers/storage/overlay/l/2YJ5RBVQ4DZK3NQMA6:/var/lib/containers/storage/overlay/l/QF7HZ,upperdir=/var/lib/containers/storage/overlay/{layer}/diff,workdir=/var/lib/containers/storage/overlay/{layer}/work",
+            "613 612 0:50 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw",
+            "620 612 252:1 /var/lib/containers/storage/volumes/gitberth-data/_data /data rw,relatime - ext4 /dev/mapper/vg0-root rw",
+            $"621 612 0:22 /containers/storage/overlay-containers/{id}/userdata/resolv.conf /etc/resolv.conf rw,nosuid,nodev - tmpfs tmpfs rw,size=1628844k,mode=755,inode64",
+            $"622 612 0:22 /containers/storage/overlay-containers/{id}/userdata/hosts /etc/hosts rw,nosuid,nodev - tmpfs tmpfs rw,size=1628844k,mode=755,inode64",
+            $"623 612 0:22 /containers/storage/overlay-containers/{id}/userdata/.containerenv /run/.containerenv rw,nosuid,nodev - tmpfs tmpfs rw,size=1628844k,mode=755,inode64",
+            $"624 612 0:22 /containers/storage/overlay-containers/{id}/userdata/hostname /etc/hostname rw,nosuid,nodev - tmpfs tmpfs rw,size=1628844k,mode=755,inode64");
+        // The end-to-end rig's Podman, in a container of its own: its /run is part of its overlay root, so the whole path shows.
+        var rig = string.Join('\n',
+            $"1427 1512 0:123 /run/containers/storage/overlay-containers/{id}/userdata/resolv.conf /etc/resolv.conf rw,relatime - overlay overlay rw,lowerdir=/var/lib/desktop-containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/531/fs,upperdir=/var/lib/desktop-containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/532/fs,workdir=/var/lib/desktop-containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/532/work",
+            $"1434 1512 0:123 /run/containers/storage/overlay-containers/{id}/userdata/hostname /etc/hostname rw,relatime - overlay overlay rw,lowerdir=/var/lib/desktop-containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/531/fs",
+            "1512 1443 0:185 / / rw,nodev,noatime - fuse.fuse-overlayfs fuse-overlayfs rw,user_id=0,group_id=0,default_permissions,allow_other");
+        // With the vfs storage driver the folder is vfs-containers.
+        var vfs = $"700 650 252:1 /var/lib/containers/storage/vfs-containers/{id}/userdata/hostname /etc/hostname rw,relatime - ext4 /dev/sda1 rw";
+
+        Assert.Equal(id, HostScanner.ContainerIdIn(host));
+        Assert.Equal(id, HostScanner.ContainerIdIn(rig));
+        Assert.Equal(id, HostScanner.ContainerIdIn(vfs));
+        // Only the root's layers, and Podman's own storage folders without a container's: no container ID.
+        Assert.Null(HostScanner.ContainerIdIn(host.Split('\n')[0]));
+        Assert.Null(HostScanner.ContainerIdIn($"630 612 252:1 /var/lib/containers/storage/overlay-containers/{id}/ /mnt rw,relatime - ext4 /dev/sda1 rw"));
+    }
+
+    [Fact]
+    public void Dockers_folder_wins_over_podmans_in_the_same_mounts()
+    {
+        // A Gitberth on Docker with a Podman host's storage bind-mounted in: its own container is Docker's.
+        const string docker = "455b8ea31b6d686dbf8c70b3b35d65f4f0633c59d43a45d446b77b7b041976ce";
+        const string podman = "cd59d9126e4da977484e5cbb585bf332a888d21fd021701ffa1cebaaa692628b";
+        var mountinfo = string.Join('\n',
+            $"990 987 252:11 /srv/podman/storage/overlay-containers/{podman}/userdata/hosts /mnt/hosts ro,relatime - ext4 /dev/sda1 rw",
+            $"996 987 252:11 /var/lib/docker/containers/{docker}/hostname /etc/hostname ro,relatime - ext4 /dev/sda1 rw");
+
+        Assert.Equal(docker, HostScanner.ContainerIdIn(mountinfo));
+    }
+
+    [Fact]
     public void The_helper_runs_gitberths_own_image_read_only_on_the_hosts_network()
     {
         var args = HostScanHelper.RunArgs("sha256:0c1a38670237", "gitberth-helper-ports-1a2b3c4d5e6f");

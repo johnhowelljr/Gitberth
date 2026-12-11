@@ -9,11 +9,11 @@ namespace Gitberth.Network;
 /// <see cref="HostScanHelper"/>). Outside a container, in development, it reads /proc itself on Linux, and nothing on
 /// Windows. A failed read is kept for as long, so a broken engine isn't asked again on every page load.
 /// </summary>
-public sealed partial class HostScanner(DockerCli docker, GitberthOptions options, ILogger<HostScanner> logger)
+public sealed partial class HostScanner(IDockerCli docker, GitberthOptions options, ILogger<HostScanner> logger)
 {
     public static readonly TimeSpan Kept = TimeSpan.FromSeconds(30);
 
-    // Where a container's own mounts are listed: Docker mounts its hostname, hosts and resolv.conf from its own folder.
+    // Where a container's own mounts are listed: Docker and Podman mount its hostname, hosts and resolv.conf from its own folder.
     private const string MountInfo = "/proc/self/mountinfo";
     // Gitberth's own container's ID, read once: it doesn't change while Gitberth runs.
     private static readonly Lazy<string?> OwnId = new(() => ContainerIdIn(ReadText(MountInfo)));
@@ -216,9 +216,15 @@ public sealed partial class HostScanner(DockerCli docker, GitberthOptions option
     /// </summary>
     public static string? OwnIdFromMounts() => OwnId.Value;
 
-    /// <summary>The ID of the container whose /proc/self/mountinfo this is: Docker mounts its hostname and hosts files from its own folder.</summary>
+    /// <summary>
+    /// The ID of the container whose /proc/self/mountinfo this is: Docker and Podman mount its hostname and hosts files from
+    /// its own folder. Docker's folder is looked for first, then Podman's.
+    /// </summary>
     internal static string? ContainerIdIn(string? mountinfo) =>
-        mountinfo is not null && ContainerId().Match(mountinfo) is { Success: true } m ? m.Groups[1].Value : null;
+        mountinfo is null ? null
+        : ContainerId().Match(mountinfo) is { Success: true } docker ? docker.Groups[1].Value
+        : PodmanContainerId().Match(mountinfo) is { Success: true } podman ? podman.Groups[1].Value
+        : null;
 
     private static string FirstLine(string text) =>
         text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "the helper container failed";
@@ -226,4 +232,9 @@ public sealed partial class HostScanner(DockerCli docker, GitberthOptions option
     // Docker mounts each container's hostname, hosts and resolv.conf from /var/lib/docker/containers/<id>/.
     [GeneratedRegex(@"/containers/([0-9a-f]{64})/")]
     private static partial Regex ContainerId();
+
+    // Podman mounts them from its storage's <driver>-containers/<id>/userdata/: /run/containers/storage/overlay-containers/<id>/
+    // userdata/hostname on a rootful host (vfs-containers with the vfs driver), and the same under the user's storage when rootless.
+    [GeneratedRegex(@"/[a-z0-9]+-containers/([0-9a-f]{64})/userdata/")]
+    private static partial Regex PodmanContainerId();
 }

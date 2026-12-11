@@ -19,11 +19,14 @@ public sealed record RailpackCacheChange(long? Before, long? After, bool Removed
 /// network). This owns the container, its volume (the build cache) and the buildx builder, all called gitberth-buildkit.
 /// It's made on the first Railpack build, started before each one, and stopped when no build has needed it for a while.
 /// Its RUN steps share its network namespace, and its buildkitd.toml (written by its entrypoint) points them at Docker's
-/// DNS there, so they reach the app containers by name as the apps do. buildx reaches it through docker exec (the remote
-/// driver's docker-container://), so it opens no port.
+/// DNS there, so they reach the app containers by name as the apps do; on an engine whose DNS isn't Docker's (Podman's
+/// answers at the network's gateway), the container's own resolv.conf does that, and nothing is written. buildx reaches it
+/// through docker exec (the remote driver's docker-container://), so it opens no port.
 /// </summary>
 /// <param name="api">Reads its volume's size (system/df); without it (a deploy's own copy in tests) the size isn't known.</param>
-public sealed class RailpackBuildKit(DockerCli docker, GitberthOptions options, ILogger<RailpackBuildKit> logger, DockerApi? api = null) : IRailpackBuildKit, IDisposable
+/// <param name="engines">What the engine it runs on can do (its DNS); Docker's without them (tests).</param>
+public sealed class RailpackBuildKit(IDockerCli docker, GitberthOptions options, ILogger<RailpackBuildKit> logger, IDockerApi? api = null,
+    Engines.IEngines? engines = null) : IRailpackBuildKit, IDisposable
 {
     /// <summary>The pin it was made from: a different one (Gitberth was updated) makes it again, its cache kept.</summary>
     public const string ImageLabel = "gitberth.buildkit-image";
@@ -69,7 +72,8 @@ public sealed class RailpackBuildKit(DockerCli docker, GitberthOptions options, 
         {
             _busy = true;
             Interlocked.Increment(ref _idleGeneration);
-            var script = Script(KeepStorageMb(DiskTotal?.Invoke() ?? ReadDiskTotal()));
+            var embeddedDns = (await Engines.EngineBuilds.CanAsync(engines, ct)).HasFlag(Engines.EngineCan.EmbeddedDns);
+            var script = Script(KeepStorageMb(DiskTotal?.Invoke() ?? ReadDiskTotal()), embeddedDns);
             var found = await InspectAsync(ct);
             if (found is not null && (found.Image != RailpackRelease.BuildKitImage || found.Args != Stamp(script)))
             {
@@ -201,9 +205,13 @@ public sealed class RailpackBuildKit(DockerCli docker, GitberthOptions options, 
     /// place of 127.0.0.11), then buildkitd with its RUN steps in the container's own network namespace and its cache kept
     /// to <paramref name="keepStorageMb"/> MB (reserved 2048 MB, no free-space target, that many at most).
     /// </summary>
-    internal static string Script(long keepStorageMb) =>
-        "mkdir -p /etc/buildkit && printf \"[dns]\\n  nameservers = [\\\"127.0.0.11\\\"]\\n\" >/etc/buildkit/buildkitd.toml"
-        + $" && exec buildkitd --oci-worker-net=host --oci-worker-gc --oci-worker-gc-keepstorage=2048,0,{keepStorageMb}";
+    /// <param name="embeddedDns">
+    /// The engine's DNS is Docker's (<see cref="Engines.EngineCan.EmbeddedDns"/>). Otherwise there's no buildkitd.toml: on
+    /// Podman 127.0.0.11 answers nothing, and the container's resolv.conf (its network's gateway) is what the RUN steps need.
+    /// </param>
+    internal static string Script(long keepStorageMb, bool embeddedDns = true) =>
+        (embeddedDns ? "mkdir -p /etc/buildkit && printf \"[dns]\\n  nameservers = [\\\"127.0.0.11\\\"]\\n\" >/etc/buildkit/buildkitd.toml && " : "")
+        + $"exec buildkitd --oci-worker-net=host --oci-worker-gc --oci-worker-gc-keepstorage=2048,0,{keepStorageMb}";
 
     /// <summary>Its prune through buildx: by the cleanup's age, in whole hours, or everything no build uses now.</summary>
     internal static List<string> PruneArgs(TimeSpan? unusedFor) => unusedFor is { } age

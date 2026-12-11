@@ -9,7 +9,8 @@ namespace Gitberth.Workbench;
 /// <param name="Volume">Its volume's name; null for a host folder.</param>
 /// <param name="Source">Where it is on the Docker host (a volume's folder there, or the host folder).</param>
 /// <param name="Target">Where the container has it.</param>
-public sealed record FileMount(string? Volume, string Source, string Target, bool ReadOnly)
+/// <param name="EngineId">The engine the container runs on when it isn't this host's (a Proxmox server); null for this host's.</param>
+public sealed record FileMount(string? Volume, string Source, string Target, bool ReadOnly, string? EngineId = null)
 {
     /// <summary>"data (volume)", "/srv/media (host folder)".</summary>
     public string Title => Volume is { } v ? v : Source;
@@ -27,7 +28,16 @@ public sealed record FileListing(IReadOnlyList<FileEntry> Entries, bool Truncate
 public sealed record FileOutcome(bool Ok, string Message);
 
 /// <summary>Who and what a change is about, for the audit log.</summary>
-public sealed record FilesOf(string AppName, int? AppId, string Container, FileMount Mount);
+/// <param name="Container">The container, by its name (what the audit log and the page say).</param>
+/// <param name="Target">
+/// What the container is asked by when it isn't its name: an app on a server's container's ID, as its app found it by its
+/// labels (another container there may have its name). Null for its name.
+/// </param>
+public sealed record FilesOf(string AppName, int? AppId, string Container, FileMount Mount, string? Target = null)
+{
+    /// <summary>What its engine is asked by: <see cref="Target"/>, else its name.</summary>
+    public string Reach => Target ?? Container;
+}
 
 /// <summary>
 /// An open Files tab's hold on the helpers it used (<see cref="AppFiles.Hold"/>): they stay for it, and go when it's let
@@ -60,9 +70,16 @@ public sealed class FilesHold : IAsyncDisposable
 /// goes when the last Files tab that used it closes (or its circuit ends), after <see cref="IdleAfter"/> unused, or when
 /// Gitberth stops; one a Gitberth that stopped left behind goes when Gitberth starts again, and by itself after
 /// <see cref="OwnIdle"/> unused in any case. One that died or was removed meanwhile is replaced at its next use.
+/// <para>
+/// A container on another engine that runs commands but has no volumes a helper could share (a Proxmox server's, whose
+/// volumes are its own disks) has no helper: there Gitberth's agent, the container's first process, runs the same seven
+/// operations itself (<see cref="AgentFiles"/>: gitberth-agent files &lt;operation&gt; &lt;mount path&gt; &lt;ro|rw&gt;), as
+/// root, through its engine, with the scripts' own outputs and exit codes, so what's read and said here is the same.
+/// </para>
 /// </summary>
-public sealed class AppFiles(DockerApi api, SelfContainer self, GitberthOptions options, ILogger<AppFiles> logger, Audit.AuditLog? audit = null,
-    TimeProvider? clock = null) : IHostedService, IAsyncDisposable
+/// <param name="engines">The engines, whose own containers' files their agents give (<see cref="FileMount.EngineId"/>); none in tests of this host's alone.</param>
+public sealed class AppFiles(IDockerApi api, SelfContainer self, GitberthOptions options, ILogger<AppFiles> logger, Audit.AuditLog? audit = null,
+    TimeProvider? clock = null, Engines.IEngines? engines = null) : IHostedService, IAsyncDisposable
 {
     public const string HelperKind = "files";
     public const long MaxEdit = 1024 * 1024;
@@ -72,9 +89,10 @@ public sealed class AppFiles(DockerApi api, SelfContainer self, GitberthOptions 
 
     /// <summary>
     /// The container's volumes and host folders as Docker lists its mounts, but Docker's socket, Gitberth's own data
-    /// (<paramref name="dataHostDir"/>, where Gitberth's /data is on the host) and the host's system files.
+    /// (<paramref name="dataHostDir"/>, where Gitberth's /data is on the host) and the host's system files; each on
+    /// <paramref name="engineId"/>'s engine, for a container on another engine than this host's.
     /// </summary>
-    public static IReadOnlyList<FileMount> MountsOf(JsonObject? inspect, string? dataHostDir)
+    public static IReadOnlyList<FileMount> MountsOf(JsonObject? inspect, string? dataHostDir, string? engineId = null)
     {
         var list = new List<FileMount>();
         foreach (var m in inspect?["Mounts"] as JsonArray ?? [])
@@ -86,7 +104,7 @@ public sealed class AppFiles(DockerApi api, SelfContainer self, GitberthOptions 
             if (type is not ("volume" or "bind") || source.Length == 0 || !target.StartsWith('/')) continue;
             if (Hidden(source, dataHostDir) || Hidden(target, null)) continue;
             var rw = o["RW"] is JsonValue v && v.TryGetValue<bool>(out var w) ? w : true;
-            list.Add(new FileMount(type == "volume" ? Str(o, "Name") : null, source, target, !rw));
+            list.Add(new FileMount(type == "volume" ? Str(o, "Name") : null, source, target, !rw, engineId));
         }
         return list.OrderBy(f => f.Target, StringComparer.Ordinal).ToList();
     }
@@ -257,7 +275,7 @@ public sealed class AppFiles(DockerApi api, SelfContainer self, GitberthOptions 
     {
         if (Normalize(path) is not { } p || !folder && p.Length == 0) return "That path can't be in the volume.";
         var counting = new CountingStream(into);
-        var (exit, said) = await RunAsync(of.Container, of.Mount, folder ? ArchiveScript : ReadScript, folder ? [p] : [p, "-1"], null, counting, hold, ct);
+        var (exit, said) = await RunAsync(of.Reach, of.Mount, folder ? ArchiveScript : ReadScript, folder ? [p] : [p, "-1"], null, counting, hold, ct);
         if (exit != 0) return Sentence(exit, said, p, of.Mount);
         Record("app.files.downloaded", $"Downloaded {Shown(of, p)}{(folder ? " as a .tar.gz" : "")} from {of.AppName} ({Size(counting.Count)}).", of, p,
             [new("Size", null, Size(counting.Count))]);
@@ -275,7 +293,7 @@ public sealed class AppFiles(DockerApi api, SelfContainer self, GitberthOptions 
         var counting = new CountingReadStream(content);
         // This call's own marker, after the upload's last byte: the script writes the file only when it's there (ArrivedWhole).
         var marker = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
-        var (exit, said) = await RunAsync(of.Container, of.Mount, WriteScript, [d, name, marker],
+        var (exit, said) = await RunAsync(of.Reach, of.Mount, WriteScript, [d, name, marker],
             new EndMarkedStream(counting, Encoding.ASCII.GetBytes(marker)), null, hold, ct);
         var path = d.Length == 0 ? name : $"{d}/{name}";
         if (exit != 0)
@@ -295,7 +313,7 @@ public sealed class AppFiles(DockerApi api, SelfContainer self, GitberthOptions 
         if (Normalize(dir) is not { } d) return new FileOutcome(false, "That folder can't be in the volume.");
         if (NameProblem(name) is { } problem) return new FileOutcome(false, problem);
         if (of.Mount.ReadOnly) return new FileOutcome(false, ReadOnlyMount(of.Mount));
-        var (exit, said) = await RunAsync(of.Container, of.Mount, FolderScript, [d, name], null, null, hold, ct);
+        var (exit, said) = await RunAsync(of.Reach, of.Mount, FolderScript, [d, name], null, null, hold, ct);
         var path = d.Length == 0 ? name : $"{d}/{name}";
         if (exit != 0) return new FileOutcome(false, exit == 5 ? $"There's something called {name} there already." : Sentence(exit, said, path, of.Mount));
         Record("app.files.folder", $"Made the folder {Shown(of, path)} in {of.AppName}.", of, path, []);
@@ -308,7 +326,7 @@ public sealed class AppFiles(DockerApi api, SelfContainer self, GitberthOptions 
         if ((NameProblem(name) ?? NameProblem(newName)) is { } bad) return new FileOutcome(false, bad);
         if (name == newName) return new FileOutcome(true, "Nothing changed.");
         if (of.Mount.ReadOnly) return new FileOutcome(false, ReadOnlyMount(of.Mount));
-        var (exit, said) = await RunAsync(of.Container, of.Mount, RenameScript, [d, name, newName], null, null, hold, ct);
+        var (exit, said) = await RunAsync(of.Reach, of.Mount, RenameScript, [d, name, newName], null, null, hold, ct);
         var path = d.Length == 0 ? name : $"{d}/{name}";
         if (exit != 0) return new FileOutcome(false, exit == 5 ? $"There's something called {newName} there already." : Sentence(exit, said, path, of.Mount));
         var to = d.Length == 0 ? newName : $"{d}/{newName}";
@@ -321,7 +339,7 @@ public sealed class AppFiles(DockerApi api, SelfContainer self, GitberthOptions 
         if (Normalize(dir) is not { } d) return new FileOutcome(false, "That folder can't be in the volume.");
         if (NameProblem(name) is { } problem) return new FileOutcome(false, problem);
         if (of.Mount.ReadOnly) return new FileOutcome(false, ReadOnlyMount(of.Mount));
-        var (exit, said) = await RunAsync(of.Container, of.Mount, DeleteScript, [d, name], null, null, hold, ct);
+        var (exit, said) = await RunAsync(of.Reach, of.Mount, DeleteScript, [d, name], null, null, hold, ct);
         var path = d.Length == 0 ? name : $"{d}/{name}";
         if (exit != 0) return new FileOutcome(false, Sentence(exit, said, path, of.Mount));
         Record("app.files.deleted", $"Deleted {Shown(of, path)} from {of.AppName}.", of, path, []);
@@ -454,12 +472,68 @@ public sealed class AppFiles(DockerApi api, SelfContainer self, GitberthOptions 
         return mount.ReadOnly ? [$"{source}:/mnt:ro{nocopy}"] : [$"{source}:/mnt:ro{nocopy}", $"{source}:/w:rw{nocopy}"];
     }
 
+    // ---- The agent's own files command, where no helper can share the mount ----
+
+    /// <summary>Where Gitberth's agent is in each container it runs in (the layer it adds to every image it ships to a server).</summary>
+    public const string AgentPath = "/.gitberth/gitberth-agent";
+
+    // Each script's operation in the agent's files command, and whether it changes anything (then it's given the mount
+    // read-write, else read-only).
+    private static readonly Dictionary<string, (string Operation, bool Changes)> AgentOperations = new(StringComparer.Ordinal)
+    {
+        [ListScript] = ("list", false), [ReadScript] = ("read", false), [ArchiveScript] = ("archive", false), [WriteScript] = ("write", true),
+        [FolderScript] = ("folder", true), [RenameScript] = ("rename", true), [DeleteScript] = ("delete", true),
+    };
+
+    /// <summary>
+    /// The agent's command line for a script's operation on <paramref name="mount"/>: gitberth-agent files &lt;operation&gt;
+    /// &lt;the mount's path&gt; &lt;ro|rw&gt; and the script's own arguments, which it reads as the script reads $1, $2, $3.
+    /// </summary>
+    internal static IReadOnlyList<string> AgentFiles(string script, FileMount mount, IReadOnlyList<string> args)
+    {
+        var (operation, changes) = AgentOperations[script];
+        return [AgentPath, "files", operation, mount.Target, changes && !mount.ReadOnly ? "rw" : "ro", .. args];
+    }
+
+    // The engine a mount is on when it isn't this host's, and whether its own containers' files are its agents' to give:
+    // an engine that runs commands but can't share a volume with a helper. Null for this host's (its helpers give them).
+    private Engines.IEngine? AgentEngine(FileMount mount, out string? problem)
+    {
+        problem = null;
+        if (mount.EngineId is not { } id) return null;
+        if (engines?.Get(id) is not { } engine || engine.Id == Engines.HomeEngine.HomeId)
+        {
+            problem = $"Gitberth couldn't open {mount.Target}: the server its app runs on isn't in Settings › Engines any more.";
+            return null;
+        }
+        return engine.Can.HasFlag(Engines.EngineCan.SharedVolumes) ? null : engine;
+    }
+
+    // The operation, by the container's agent, as root (the helper's rights), through its engine: the script's exit code and
+    // what it said, or -1 and why it couldn't run.
+    private static async Task<(int Exit, string Said)> RunOnAgentAsync(Engines.IEngine engine, string container, FileMount mount, string script,
+        IReadOnlyList<string> args, Stream? stdin, Stream? stdout, CancellationToken ct)
+    {
+        try
+        {
+            var result = await engine.Api.ExecAsync(container, AgentFiles(script, mount, args), null, stdin, stdout, ct, user: "0");
+            return (result.ExitCode, result.StdErr);
+        }
+        catch (Exception ex) when (ex is DockerApiException or HttpRequestException or IOException or TimeoutException or NotSupportedException)
+        {
+            return (-1, $"{engine.Name} couldn't read or change {mount.Target}: {ex.Message.TrimEnd('.')}.");
+        }
+    }
+
     // The script, in the helper for the container's mount (started first when there's none): its exit code and what it
     // said, or -1 and why it couldn't run. A helper that died or was removed meanwhile (Docker: no such container, or not
-    // running) is replaced, and the script runs in the new one, when nothing was read or written yet.
+    // running) is replaced, and the script runs in the new one, when nothing was read or written yet. A mount on another
+    // engine whose containers' agents give their files (a Proxmox server's) is the agent's.
     private async Task<(int Exit, string Said)> RunAsync(string container, FileMount mount, string script, IReadOnlyList<string> args,
         Stream? stdin, Stream? stdout, FilesHold? hold, CancellationToken ct)
     {
+        if (AgentEngine(mount, out var problem) is { } engine) return await RunOnAgentAsync(engine, container, mount, script, args, stdin, stdout, ct);
+        if (problem is not null) return (-1, problem);
         var input = stdin is null ? null : new CountingReadStream(stdin);
         var output = stdout is null ? null : new CountingStream(stdout);
         for (var again = false; ; again = true)

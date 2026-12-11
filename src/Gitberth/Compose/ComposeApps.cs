@@ -51,7 +51,7 @@ public sealed record ComposeMember(string Service, string? Container, string Sta
 /// Compose apps beyond their deploys: making an inline one from a whole Compose file (what templates call), saving a
 /// Compose app's file and web service, and its services as its page shows them.
 /// </summary>
-public sealed class ComposeApps(IDbContextFactory<GitberthDb> dbFactory, AppService apps, AppActions actions, SecretProtector protector, DockerCli docker,
+public sealed class ComposeApps(IDbContextFactory<GitberthDb> dbFactory, AppService apps, AppActions actions, SecretProtector protector, IDockerCli docker,
     HealthSettings health, ContainerStatsCollector stats, GitberthOptions options, ILogger<ComposeApps> logger,
     Notifications.NotificationSettings? notify = null, Audit.AuditLog? audit = null, ComposeRunner? composer = null)
 {

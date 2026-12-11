@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Gitberth.Apps;
 using Gitberth.Data;
+using Gitberth.Deploy;
 using Gitberth.Docker;
 using Gitberth.Images;
 using Gitberth.Network;
@@ -30,6 +31,8 @@ internal interface ICreateSteps
     Task<bool> ExistsAsync(string container, CancellationToken ct);
     /// <summary>Settings › Updates › New apps from an image.</summary>
     Task<UpdatePolicy> DefaultPolicyAsync(CancellationToken ct);
+    /// <summary>Why a variable can't go to the server with this ID as it is, by its name (AppService.VariableProblem); null when it can.</summary>
+    string? VariableProblem(string engineId, string name, string value, bool fromImage) => null;
 }
 
 /// <summary>
@@ -217,6 +220,7 @@ public sealed class AppCreator
     /// </summary>
     public async Task<CreatePlan> PlanAsync(NewAppDraft draft, CancellationToken ct = default)
     {
+        if (draft.EngineId is not null) return await PlanOnServerAsync(draft, ct);
         var problems = new List<SettingProblem>();
         var notes = new List<string>();
         problems.AddRange(draft.Issues.Where(i => i.Severity == ParseSeverity.Error).Select(i => new SettingProblem(null, i.Text)));
@@ -295,6 +299,60 @@ public sealed class AppCreator
     }
 
     /// <summary>
+    /// What creating the draft on its server would do (<see cref="NewAppDraft.EngineId"/>), changing nothing: its name and
+    /// container, its settings as the server takes them (<see cref="ServerRules.ForServer"/>), and every problem, among
+    /// them each thing a server can't carry yet, so its first deploy is never refused for something the form let through.
+    /// Nothing is pulled or published here: its deploy pulls the image on this host and ships it there, and its ports are
+    /// reached at its own address on the LAN.
+    /// </summary>
+    private async Task<CreatePlan> PlanOnServerAsync(NewAppDraft draft, CancellationToken ct)
+    {
+        var problems = new List<SettingProblem>();
+        problems.AddRange(draft.Issues.Where(i => i.Severity == ParseSeverity.Error).Select(i => new SettingProblem(null, i.Text)));
+        if (AppService.NameProblem(draft.Name) is { } nameProblem) problems.Add(new SettingProblem(null, nameProblem));
+        NetworkName chosen;
+        try
+        {
+            chosen = await _steps.ChooseSlugAsync(draft.Name, ct);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or EngineException or DockerApiException or HttpRequestException or TimeoutException)
+        {
+            problems.Add(new SettingProblem(null, ex.Message));
+            chosen = new NetworkName(AppService.Slugify(draft.Name) is { Length: > 0 } s ? s : "app", null);
+        }
+        var slug = chosen.Slug;
+        var container = AppDefinition.ContainerNameFor(slug);
+        var settings = ServerRules.ForServer(draft.Settings);
+        if (settings.Image.Length == 0) problems.Add(new SettingProblem(SettingField.Image, "Give the image it runs, such as postgres:18."));
+        else if (ImageReference.Parse(settings.Image) is null && await LocalAsync(settings.Image, ct) is null)
+            problems.Add(new SettingProblem(SettingField.Image, ImageReference.IsImageId(settings.Image) || settings.Image.StartsWith("sha256:", StringComparison.Ordinal)
+                ? $"The image {ImageService.Short(settings.Image)} isn't on this host." : ImageService.NotAReference(settings.Image)));
+        if (draft.RegistryId is not null)
+            problems.Add(new SettingProblem(SettingField.Image, "A server can't pull from a registry Gitberth signs in to yet: use a public image, or keep it on this host."));
+        if (ServerRules.NotCarried(settings) is { Count: > 0 } notCarried)
+            problems.Add(new SettingProblem(notCarried[0].Field, ServerRules.NotOnNewServer([.. notCarried.Select(n => n.What)])));
+        // Each variable it gets there (its own and the image's) as the server keeps it: named, its value never said.
+        foreach (var v in settings.Env)
+            if (_steps.VariableProblem(draft.EngineId!, v.Key, v.Value, v.FromImage) is { } variable)
+                problems.Add(new SettingProblem(SettingField.Env, variable));
+        if (draft.ExtraNetworks.Any(n => n.Name.Length > 0) || draft.LanAddress is not null)
+            problems.Add(new SettingProblem(SettingField.NetworkMode, "On a server it has no networks of its own: it gets its own address on your LAN. Take the networks out."));
+        var rows = settings.Ports.Select(p => new PortRow { ContainerPort = p.ContainerPort, Protocol = p.Protocol, Access = PortAccess.Internal, IsWeb = p.Protocol == "tcp" && p.ContainerPort == draft.Options.WebPort }).ToList();
+        problems.AddRange(PortRules.Check(rows, PortContext.None).DistinctBy(p => p.Message).Select(p => new SettingProblem(SettingField.Ports, p.Message)));
+        var web = settings.Ports.FirstOrDefault(p => p.Protocol == "tcp" && p.ContainerPort == draft.Options.WebPort) ?? settings.Ports.FirstOrDefault();
+        // As its deploy takes the image: a local one, or one set up by hand that this host has, is shipped as it is here.
+        var fromHere = draft.Source == AppSource.Local || draft.Source == AppSource.Manual && settings.Image.Length > 0 && await LocalAsync(settings.Image, ct) is not null;
+        return new CreatePlan(draft, slug, container, chosen.Taken is { } taken ? $"{taken}: it's called {slug}" : null, "", NeedsPull: false, _images.Disk(), problems, [])
+        {
+            Consequence = $"Creates {container} on its server and deploys it there: "
+                + (fromHere ? "the image on this host gets Gitberth's agent and is shipped." : "the image is pulled on this host, gets Gitberth's agent and is shipped.")
+                + (web is null ? "" : $" It answers on port {web.ContainerPort} at its own address on your LAN."),
+            Settings = settings with { Ports = [.. settings.Ports.Select(p => new PortRule(p.ContainerPort, p.Protocol, PortAccess.Internal))] },
+            Networks = [],
+        };
+    }
+
+    /// <summary>
     /// Creates the app in the background (closing the page doesn't stop it): the pull when needed, the row, then the
     /// engine's create, start and checks. A create running for the slug already is returned as it is.
     /// </summary>
@@ -362,6 +420,8 @@ public sealed class AppCreator
         var settings = plan.Settings;
         if (!plan.CanCreate)
             return Failed(job, plan.Problems.FirstOrDefault()?.Message ?? plan.Disk.Problem ?? "It can't be created as it is.", null, null);
+        // An app on a server is never made on this host: its row is saved and its first deploy ships it (AppService.CreateOnServerAsync).
+        if (draft.EngineId is not null) return Failed(job, $"{plan.Container} runs on a server: it's created there by its first deploy.", null, null);
 
         // 1. The image, when the host doesn't have it.
         var webPort = draft.Options.WebPort;
@@ -708,6 +768,8 @@ public sealed class AppCreator
         SettingsService settings) : ICreateSteps
     {
         public Task<UpdatePolicy> DefaultPolicyAsync(CancellationToken ct) => UpdateWatcher.DefaultPolicyAsync(settings, ct);
+
+        public string? VariableProblem(string engineId, string name, string value, bool fromImage) => apps.VariableProblem(engineId, name, value, fromImage);
 
         public Task<NetworkName> ChooseSlugAsync(string name, CancellationToken ct) => apps.ChooseSlugAsync(name, ct);
 

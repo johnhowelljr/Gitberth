@@ -19,6 +19,12 @@ To save one on a schedule, to a folder, a network share or an S3 bucket, see [Au
 
 Never saved: Gitberth's own container and its helpers, `gitberth-buildkit` (Railpack's build cache), and previews, which Gitberth makes again from their pull requests and branches.
 
+Save and restore don't reach a [Proxmox server](proxmox-servers.md) yet: the data in the volumes of an app Gitberth
+deployed there isn't in the file, nor are the server's own containers. A backup still lists such an app, since its
+settings are in Gitberth's data. Picked to come back as it was or as a copy, it returns as an app of this host, not on
+its server, and without the data in its volumes: don't pick it for that. **Replace it**, for one that's still on its
+server here, leaves it there: its saved settings replace its own, and its data there stays as it is.
+
 Saving changes nothing on the host: it's a backup as much as a move.
 
 ## The file is compressed and encrypted

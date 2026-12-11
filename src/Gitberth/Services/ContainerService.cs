@@ -59,7 +59,7 @@ public sealed record ContainerList(IReadOnlyList<ContainerRow> Rows, string? Err
 /// <param name="changer">The port changes, which say when a container mustn't start; it asks this service who uses a container, so it comes when it's first needed.</param>
 /// <param name="network">Forgets the networks Gitberth kept a container on when Gitberth removes it.</param>
 public sealed partial class ContainerService(
-    DockerCli docker,
+    IDockerCli docker,
     AppService apps,
     AppActions actions,
     ContainerTitles titles,

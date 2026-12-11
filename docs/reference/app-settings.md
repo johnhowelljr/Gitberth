@@ -23,7 +23,8 @@ applying does:
 | Build | Git apps: saved, and the next deploy builds the app with it. |
 
 A container that Docker Compose made takes **Live** changes in place; anything else gives you the lines for its Compose
-file. Gitberth's own container shows its settings, and every change gives the lines for its Compose file.
+file. Gitberth's own container shows its settings, and every change gives the lines for its Compose file. An app on a
+Proxmox server takes every change at its next deploy: see [An app on a Proxmox server](#an-app-on-a-proxmox-server).
 
 ## Settings tab
 
@@ -401,9 +402,41 @@ Every app has it but Gitberth's own containers and previews. See
 | **Last runs** (clock) | Its last 20 runs, each with how it ended, when, how long and what started it; click one to see its output. | | |
 | **Change** (pencil), **Remove** (bin) | Changes the command, or removes it with its runs, after asking. | | At once |
 
+## An app on a Proxmox server
+
+An app Gitberth deployed to a [Proxmox VE server](../guides/proxmox-servers.md) has the same three tabs, with what a
+server's container can carry. The line at the top of its **Settings** tab says: **A change here is saved, then made live
+by a deploy, which replaces its container on** the server, and that previews, release and scheduled commands, config
+files, databases from **Settings › Databases**, and save and restore don't reach an app on a server yet.
+
+- **Everything applies at its next deploy**, which **Apply** starts while the app runs: its container there takes its
+  memory and CPUs when it's made, as the line under **Resources** says. **Save for next deploy** keeps a change for
+  later.
+- **Not there:** **Logging** (Gitberth's agent keeps its logs), **Config files** and **Databases**; **Previews** and
+  **Release command** only while the app still has them, to take them out. **Restart** has no policy to pick: the app
+  starts when its server does, Gitberth starts it again when it stops by itself, and scheduled restarts don't reach it
+  yet. **Health alerts and restarts** says they don't reach it yet; its health check still runs.
+- **Updates**: Gitberth doesn't check its image for updates there yet. **Deploy** pulls a registry image's tag again;
+  an app made by hand uses the image this host has (pulled only when this host hasn't got it), and a local image is used
+  as it is.
+- **Resources and Advanced**: a CPU priority, a process limit or a shared memory size keeps it from deploying there. They
+  show while they're set, with **Clear them** (**Clear it** for one), which clears them and keeps its memory and CPUs.
+  Under **Advanced**, its host name, DNS, devices, capabilities and Docker's other settings don't apply on a server yet;
+  its stop signal and timeout are passed on by Gitberth's agent.
+- **Volumes**: a volume can be added, and its next deploy makes it. Taking one away, moving it to another path, or
+  changing **Read-only** isn't done on a server yet: the tab says so, and **Apply** stays off.
+- **Environment**: a variable Proxmox can't keep as it is (a character outside ASCII, a line break, a space or tab at
+  the end of its value) is named, never its value, and **Apply** stays off until it's changed.
+- **Network**: **How it's reached** (its own LAN address), **Ports** (the ports its program listens on, with the web
+  one, and no host ports) and **Domains**. It has no networks or own LAN address from this host. See
+  [Apps on a Proxmox server](../guides/networking.md#apps-on-a-proxmox-server).
+
+When a change would make its next deploy refused, **Apply** and **Save for next deploy** stay off, and the bar says why.
+
 ## Related
 
 - [Manage apps](../guides/manage-apps.md)
+- [Proxmox VE servers](../guides/proxmox-servers.md)
 - [Environment variables](../guides/environment-variables.md)
 - [Networking](../guides/networking.md)
 - [Gitberth's settings](gitberth-settings.md)

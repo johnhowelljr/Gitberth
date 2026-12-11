@@ -4,7 +4,8 @@ Many self-hosted projects ship as a `compose.yaml` with several services: a web 
 Gitberth deploys such a file as **one app with all its services**, the way `docker compose up` would, but with what every
 Gitberth app has: its variables, a LAN port and domains for its web service, deploys you can roll back, previews of pull
 requests, logs, charts and an audit trail. A repo's file is deployed again on every push; a file you paste is kept by
-Gitberth and deployed when you change it.
+Gitberth and deployed when you change it. Compose apps run on this host only: a [Proxmox server](proxmox-servers.md)
+runs one container per app.
 
 ## Which files
 

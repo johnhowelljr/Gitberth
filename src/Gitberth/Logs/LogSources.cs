@@ -6,7 +6,9 @@ namespace Gitberth.Logs;
 /// <summary>
 /// Whose output a container's lines are (<see cref="LogSource"/>): the app Gitberth made it for (gitberth.app), so an
 /// app's history goes on through its deploys, restarts and recreates (a deploy's temporary container included), or the
-/// container itself, by name. Pure.
+/// container itself, by name. A container Gitberth made on a server for one of its apps names its app by its slug
+/// (gitberth.slug: there gitberth.app is the app's number, beside the install's ID), so its lines go on under the same app
+/// whichever of its containers there wrote them. Pure.
 /// </summary>
 public static class LogSources
 {
@@ -15,6 +17,10 @@ public static class LogSources
     /// <summary>The source of a container's lines, from its name and labels.</summary>
     public static LogSource For(string container, IReadOnlyDictionary<string, string> labels)
     {
+        if (labels.ContainsKey(Engines.ServerNames.InstallLabel))
+            return labels.TryGetValue(Engines.ServerNames.SlugLabel, out var app) && app.Length > 0
+                ? new LogSource("app:" + app, app, container)
+                : new LogSource("ctr:" + container, container, container);
         if (labels.TryGetValue(AppLabel, out var slug) && slug.Length > 0)
         {
             var key = "app:" + slug;

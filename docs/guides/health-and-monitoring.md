@@ -14,6 +14,11 @@ Click **Health** in the sidebar. The page lists every container that runs on the
 - The twelve busiest show first. **Show the other …** lists the rest.
 - **Each row** shows the container's name (and its image), its state, a CPU sparkline with the latest reading, its memory, and what happened to it in the time shown, like `1 deploy · 2 restarts`. An app that's [checked from outside](uptime-and-status-page.md) also shows how that stands, like **Uptime: up**.
 - **Stopped** collects the containers that stopped but have readings or events from the last 6 hours. Their state says whether they were stopped or crashed, like **Exited (1)**.
+- **A Proxmox server's containers** (see [Proxmox VE servers](proxmox-servers.md)), Gitberth's apps there included, are a
+  group of their own under this host's, one per server, read through the server every 5 seconds: their CPU, memory and
+  network, kept as this host's are. Their starts, stops and restarts aren't counted there (the row shows **–**), and
+  they have no **Gather stats** switch, scheduled restart or **Rename**. A server that can't be read keeps its last
+  readings, and its group says why.
 
 ### Open a container's charts
 
@@ -107,6 +112,8 @@ When an app's CPU or memory stays high, Gitberth tells you: a [notification](not
 | **CPU above** and **For** | The average CPU over that many minutes, as a share of the app's CPU limit, or of the host's CPUs when it has none. | 90% for 10 minutes |
 | **Memory above** and **For** | The average memory over that many minutes, as a share of the app's memory limit, or of the host's memory when it has none. | 90% for 5 minutes |
 
+Health alerts watch this host's containers only: a Proxmox server's, Gitberth's apps there included, get none yet.
+
 An alert starts when the average over its minutes is above the line, and ends once every reading of those minutes is back under it. An app's own line is on its **Settings** tab, under **Health alerts and restarts**: **Gitberth's defaults**, **Its own** (the same four numbers), or **Off**. The choice is kept by container name, so it works for every container, and it changes nothing in the container itself. What's high is remembered across Gitberth's restarts, so a restart doesn't tell it again.
 
 The app's header also shows its uptime, CPU (with a sparkline) and memory, against its limit when it has one.
@@ -176,6 +183,10 @@ that's meant to run, and brings one back that stopped by itself:
   image (or its current release); with that image gone too (Docker says so), the commit it ran is built again on its
   branch, never a newer one. An app from a registry, a local image or by hand is made again from its saved settings. A
   Compose service that Compose never creates (behind a profile, or with no replicas) isn't missing.
+
+An app Gitberth deployed to a [Proxmox server](proxmox-servers.md) is brought back the same way: its container there is
+started again when it stops by itself. A first container there that never passed its checks is left for you, or the next
+deploy, to start.
 
 It waits until the app has been down for 30 seconds (a missing container: two looks in a row), so Docker's own restarts
 and a `docker restart` are over first. It never starts an app while a deploy, a change, a deletion or a Forget has it,

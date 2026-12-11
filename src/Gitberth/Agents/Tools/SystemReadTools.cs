@@ -25,7 +25,7 @@ namespace Gitberth.Agents.Tools;
 /// settings (never a secret). Every tool here reads; none changes anything.
 /// </summary>
 [McpServerToolType]
-public sealed class SystemReadTools(AgentContext ctx, AppCatalog catalog, DockerCli docker, ContainerStatsCollector stats, ImageService images,
+public sealed class SystemReadTools(AgentContext ctx, AppCatalog catalog, IDockerCli docker, ContainerStatsCollector stats, ImageService images,
     DomainService domains, UptimeMonitor uptime, UptimeStore uptimeStore, UptimeSettings uptimeSettings, StatusPage statusPage, AuditLog audit,
     AuditSettings auditSettings, DatabaseService databases, DatabaseServers servers, NotificationSettings notifications, SettingsService settings,
     IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, TemplateCatalog templates, AttentionBoard attention, Git.GitHostStore? gitHosts = null)
