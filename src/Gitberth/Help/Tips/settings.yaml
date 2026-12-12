@@ -1051,7 +1051,8 @@ settings.health-alerts:
   title: Health alerts
   text: >-
     A notification, an Activity entry and a dashboard banner when an app's CPU or memory stays high, and again once it's
-    back under. These numbers are every app's unless it has its own, on its Settings tab.
+    back under. These numbers are every app's unless it has its own, on its Settings tab. Gitberth's apps on a Proxmox
+    server are watched too, from the server's readings; the server's other containers aren't.
   more: reference/gitberth-settings#health-alerts
 
 settings.health-alerts.on:
@@ -1699,7 +1700,8 @@ settings.backup.stop-everything:
   text: >-
     Stops every running container (Gitberth aside) for the whole save, then starts exactly those again: one moment for
     all of them, at the cost of downtime. The list is written down first, so a restart of Gitberth in the middle still
-    starts them. Off, databases are dumped while they serve, and a container pauses only while its volume is copied.
+    starts them. Apps on servers are stopped too, each held for its files (its agent answers, its app doesn't run). Off,
+    databases are dumped while they serve, and a container pauses only while its volume is copied.
   default: "Off"
   more: guides/backups-and-restore#stop-everything-while-saving
 
@@ -2313,3 +2315,126 @@ settings.system.version:
     The Gitberth that runs, and the commit a published image was built from.
   example: 1.3.1 (3f9c2ab)
   more: guides/updating-gitberth#see-which-image-you-run
+
+settings.engines:
+  title: Engines
+  text: >-
+    Where apps run. This host's engine is the Docker (or Podman) Gitberth itself runs on. A Proxmox server added here
+    shows its containers in Apps, and their stats on the Health page; Gitberth starts, stops and restarts one only when
+    you do.
+
+settings.engines.add:
+  title: Add a Proxmox server
+  text: >-
+    Two steps: its address, whose certificate you check against Proxmox's own; then an API token, checked there, and
+    where Gitberth's own containers will go.
+
+settings.engines.home:
+  title: This host's engine
+  text: >-
+    The Docker or Podman Gitberth runs on, as it said itself, with its version. Every app Gitberth deploys runs here,
+    and every build runs here.
+
+settings.engines.status:
+  title: How the server is
+  text: >-
+    Connected while Gitberth reads it every few seconds; what Test found the last time you pressed it; or what's wrong.
+    A secret Gitberth can't read any more (its keys changed) has to be given again in Edit.
+
+settings.engines.test:
+  title: Test
+  text: >-
+    Signs in to the server with its saved token and pinned certificate, and says its Proxmox version and how many
+    containers it has. Nothing on it changes.
+
+settings.engines.edit:
+  title: Edit
+  text: >-
+    The same form as adding one, with what's saved; the secret is never shown. Leave the secret empty to keep the saved
+    one; a new address needs its certificate checked and the secret again.
+
+settings.engines.remove:
+  title: Remove
+  text: >-
+    Gitberth forgets the server and its token. Its containers stay on it as they are, and leave Gitberth's lists.
+
+settings.engines.address:
+  title: Address
+  text: >-
+    The server's IP address or name, as this host reaches it, with its port when it isn't Proxmox's 8006.
+  example: 192.168.1.20
+
+settings.engines.read-certificate:
+  title: Read its certificate
+  text: >-
+    Asks the address for its certificate without trusting it yet, and shows its fingerprint for you to compare with
+    Proxmox's own.
+
+settings.engines.fingerprint:
+  title: Certificate fingerprint
+  text: >-
+    The SHA-256 fingerprint of the certificate the address showed. In Proxmox, open the node, then **System ›
+    Certificates**: the fingerprint there must be this one. Gitberth pins it, and trusts no other certificate there.
+
+settings.engines.confirm:
+  title: It's my server's
+  text: >-
+    You compared the fingerprint with Proxmox's own and it's the same: Gitberth pins it, and the token is next.
+
+settings.engines.token-id:
+  title: API token ID
+  text: >-
+    The token Gitberth signs in with, as Proxmox shows it under **Datacenter › Permissions › API Tokens**: the user, its
+    realm and the token's name.
+  example: gitberth@pve!engine
+
+settings.engines.secret:
+  title: Token secret
+  text: >-
+    The secret Proxmox showed once when the token was made. Gitberth keeps it encrypted, sends it only to the address
+    it was saved for, and never shows it again.
+
+settings.engines.check:
+  title: Check
+  text: >-
+    Signs in with the token over the pinned certificate, then lists each node's storages and bridges to pick from.
+    Nothing is saved yet.
+
+settings.engines.node:
+  title: Node
+  text: >-
+    The node Gitberth's own containers will go on, when it deploys there. Containers on every node show in Apps.
+
+settings.engines.template-storage:
+  title: Template storage
+  text: >-
+    A storage that holds container templates (vztmpl), where the images Gitberth ships will go.
+
+settings.engines.disk-storage:
+  title: Disk storage
+  text: >-
+    A storage that holds containers' disks (rootdir), where Gitberth's own containers' disks will go.
+
+settings.engines.bridge:
+  title: Bridge
+  text: >-
+    The network bridge Gitberth's own containers will join, and get their own address on the LAN through.
+
+settings.engines.vmids:
+  title: Container numbers
+  text: >-
+    The numbers (VMIDs) Gitberth's own containers will take on this server, the only ones it makes or changes. It
+    starts, stops or restarts any other container there only when you click.
+  default: 9000 to 9099
+
+settings.engines.name:
+  title: Name
+  text: >-
+    What Gitberth calls the server: on its containers' mark in Apps, and here.
+  default: Proxmox and its address
+
+settings.engines.save:
+  title: Save
+  text: >-
+    Checks the server once more with what's picked, then keeps it, its secret encrypted. Its containers show in Apps
+    within seconds.

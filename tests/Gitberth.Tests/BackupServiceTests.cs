@@ -62,7 +62,7 @@ public sealed class BackupServiceTests
         rig.Engine.AddLike("sample-index", "gitberth-buildkit", new Dictionary<string, string> { ["gitberth.helper"] = "buildkit" });
         rig.Engine.AddLike("gb-orb", "gb-orb-previous");
         var engine = new RigEngine(rig.Api, ["postgres-data", "gitberth_gitberth-data", "gitberth-buildkit", "gb-orb-pr-3-data", "leftover-data"]);
-        var service = new BackupService(engine, rig.Db, rig.Options, NullLogger<BackupService>.Instance);
+        var service = new BackupService(TestEngines.Home(backup: engine), rig.Db, rig.Options, NullLogger<BackupService>.Instance);
 
         var items = await service.ItemsAsync();
         var ids = items.Select(i => i.Id).ToList();
@@ -210,6 +210,35 @@ public sealed class BackupServiceTests
         Assert.Contains(engine.Calls, c => c.EndsWith("(db-data)", StringComparison.Ordinal));
         Assert.Equal("start db", engine.Calls[^1]);
         Assert.False(File.Exists(host.Paths.StoppedList));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Buildxs_builder_and_its_build_cache_are_gitberths_own_so_a_save_leaves_them_out_and_never_stops_the_builder(bool builderThere)
+    {
+        // On Podman, buildx makes its builder without a label of Gitberth's: its name says it's Gitberth's, and its state
+        // volume is the build cache, which the next build makes again. Without the builder (removed, its volume kept), the
+        // volume is the same cache.
+        using var host = new BackupHost();
+        var engine = host.Engine;
+        engine.AddImage("sha256:pg", "postgres:18", "postgres@sha256:" + new string('a', 64));
+        engine.AddImage("sha256:bk", "moby/buildkit:buildx-stable-1");
+        engine.Registry["postgres:18"] = "sha256:" + new string('a', 64);
+        engine.AddContainer("db", "postgres:18", "sha256:pg", env: ["POSTGRES_PASSWORD=s3cr3t-api-key"], volumes: ["db-data:/var/lib/postgresql"]);
+        if (builderThere)
+            engine.AddContainer("buildx_buildkit_default", "moby/buildkit:buildx-stable-1", "sha256:bk", volumes: ["buildx_buildkit_default_state:/var/lib/buildkit"]);
+        else
+            engine.AddVolume("buildx_buildkit_default_state", "the build cache");
+        var service = host.Backup();
+
+        var items = await service.ItemsAsync();
+        var job = service.Claim((await service.StartSaveAsync(new BackupChoice(items.Select(i => i.Id).ToHashSet(), StopEverything: true), BackupHost.Passphrase)).Id)!;
+        await service.WriteAsync(job, new MemoryStream(), default);
+
+        Assert.Equal(["gitberth", "container:db", "database:db"], items.Select(i => i.Id));
+        Assert.Equal(["stop db"], engine.Calls.Where(c => c.StartsWith("stop ", StringComparison.Ordinal)));
+        Assert.DoesNotContain(engine.Calls, c => c.Contains("buildx_buildkit_default", StringComparison.Ordinal));
     }
 
     [Fact]

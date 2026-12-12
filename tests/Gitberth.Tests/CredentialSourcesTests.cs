@@ -257,7 +257,7 @@ public sealed class CredentialSourcesTests : IDisposable
         await _settings.SetSecretAsync(SettingKeys.CloudflareToken, "cf-token");
         var cloudflare = new HeldVerify();
         var cli = new DockerCli(new GitberthOptions { DataDir = Path.GetTempPath() }) { Runner = TunnelAsync };
-        var domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(cloudflare)), new TunnelLocator(cli), cli,
+        var domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(cloudflare)), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<DomainService>.Instance);
 
         var check = domains.CheckTokenAsync();

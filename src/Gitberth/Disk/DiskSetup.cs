@@ -12,6 +12,8 @@ public static class DiskSetup
     {
         services.AddSingleton<DiskSettings>();
         // One instance, as a service too: Settings › Disk asks it for its report and its Clean up now.
+        // The servers' part of it: this install's templates there that no app keeps.
+        services.AddSingleton<ServerTemplates>();
         services.AddSingleton<DiskCleanup>();
         services.AddHostedService(sp => sp.GetRequiredService<DiskCleanup>());
         return services;

@@ -164,6 +164,32 @@ public sealed class StatsStore(GitberthOptions options)
         }
     }
 
+    /// <summary>
+    /// Forgets every reading and roll-up of the containers whose names start with <paramref name="prefix"/>: another
+    /// engine's (pve-1~), once its server is removed or moved to another address.
+    /// </summary>
+    public async Task ForgetAsync(string prefix, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            await using var db = await OpenAsync(ct);
+            await using var cmd = db.CreateCommand();
+            // Not LIKE: it ignores case, and a name's own _ would match any character.
+            cmd.CommandText = """
+                DELETE FROM points WHERE substr(container, 1, length($prefix)) = $prefix;
+                DELETE FROM points_5m WHERE substr(container, 1, length($prefix)) = $prefix;
+                DELETE FROM points_1h WHERE substr(container, 1, length($prefix)) = $prefix
+                """;
+            cmd.Parameters.AddWithValue("$prefix", prefix);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     // ---- builder A: longer history, as roll-ups of the readings ----
 
     /// <summary>The 5-minute roll-ups, kept 14 days; the 1-hour ones, kept 90 days. The readings themselves stay 6 hours.</summary>

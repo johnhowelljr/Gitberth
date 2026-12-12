@@ -108,18 +108,18 @@ public sealed class NetworkFailuresTests : IDisposable
 
     private DockerApi Api() => new("unix:///var/run/docker.sock", _api);
 
-    private NetworkService Networks() => new(Api(), _db, _options, audit: _audit);
+    private NetworkService Networks() => new(TestEngines.Home(api: Api()), _db, _options, audit: _audit);
 
     private HostHelpers Helpers(ILogger<HostHelpers>? log = null) =>
-        new(_engine, _options, log ?? NullLogger<HostHelpers>.Instance) { InContainer = true, Image = "gitberth:local" };
+        new(TestEngines.Home(recreate: _engine), _options, log ?? NullLogger<HostHelpers>.Instance) { InContainer = true, Image = "gitberth:local" };
 
     private LanAddresses Addresses(NetworkService networks, ILogger<LanAddresses>? log = null) =>
         new(Settings(),
-            new HostScanner(new DockerCli(_options), _options, NullLogger<HostScanner>.Instance)
+            new HostScanner(TestEngines.Home(cli: new DockerCli(_options)), _options, NullLogger<HostScanner>.Instance)
             {
                 InContainer = false, OnLinux = true, ReadFile = path => DockerFixtures.ProcFiles().GetValueOrDefault(path),
             },
-            Api(), _engine, Helpers(), networks, _db, log ?? NullLogger<LanAddresses>.Instance);
+            TestEngines.Home(api: Api(), recreate: _engine), Helpers(), networks, _db, log ?? NullLogger<LanAddresses>.Instance);
 
     private SettingsService Settings() => new(_db, new SecretProtector(new EphemeralDataProtectionProvider()));
 
@@ -287,10 +287,10 @@ public sealed class NetworkFailuresTests : IDisposable
             await db.SaveChangesAsync();
         }
         var api = Api();
-        var events = new ContainerEventWatcher(api, new StatsStore(_options), NullLogger<ContainerEventWatcher>.Instance);
+        var events = new ContainerEventWatcher(TestEngines.Home(api: api), new StatsStore(_options), NullLogger<ContainerEventWatcher>.Instance);
         var locks = new ContainerLocks();
         var log = new Lines<NetworkKeeper>();
-        var keeper = new NetworkKeeper(networks, api, events, locks, _db, log) { BusyPoll = TimeSpan.FromMilliseconds(10) };
+        var keeper = new NetworkKeeper(networks, TestEngines.Home(api: api), events, locks, _db, log) { BusyPoll = TimeSpan.FromMilliseconds(10) };
 
         // Docker refuses the join: said once as a warning, then quietly.
         _api.Answer = r => Is(r, HttpMethod.Post, "/networks/media/connect") ? Refused("network media is being removed") : null;
@@ -333,7 +333,7 @@ public sealed class NetworkFailuresTests : IDisposable
     {
         var api = Api();
         var log = new Lines<NetworkKeeper>();
-        var keeper = new NetworkKeeper(Networks(), api, new ContainerEventWatcher(api, new StatsStore(_options), NullLogger<ContainerEventWatcher>.Instance),
+        var keeper = new NetworkKeeper(Networks(), TestEngines.Home(api: api), new ContainerEventWatcher(TestEngines.Home(api: api), new StatsStore(_options), NullLogger<ContainerEventWatcher>.Instance),
             new ContainerLocks(), _db, log) { LookEvery = TimeSpan.FromMilliseconds(20) };
         // What it keeps can't be read.
         Sql($"DROP TABLE \"{Table<KeptNetwork>()}\"");
@@ -349,7 +349,7 @@ public sealed class NetworkFailuresTests : IDisposable
     {
         var log = new Lines<HostHelpers>();
         // Without Gitberth's image there's no probe.
-        Assert.Null(await new HostHelpers(_engine, _options, log) { InContainer = true }.ProbeAsync([new ProbePort("", 8080, "tcp")], default));
+        Assert.Null(await new HostHelpers(TestEngines.Home(recreate: _engine), _options, log) { InContainer = true }.ProbeAsync([new ProbePort("", 8080, "tcp")], default));
         Assert.True(log.Has("Couldn't probe host ports: Gitberth couldn't find its own container's image"));
 
         // A lan-check on a network of its own: Docker won't make the network (nothing to remove), or won't make the helper
@@ -365,7 +365,7 @@ public sealed class NetworkFailuresTests : IDisposable
         _engine.Fail = null;
 
         // Outside a container Gitberth connects itself: a name nobody knows can't be told, and a connect nobody answers is no.
-        var outside = new HostHelpers(_engine, _options, log) { InContainer = false };
+        var outside = new HostHelpers(TestEngines.Home(recreate: _engine), _options, log) { InContainer = false };
         var unknown = await outside.ConnectAsync("gb-nope.invalid", 80, default);
         Assert.False(unknown.Answered);
         Assert.NotNull(unknown.Error);
@@ -386,7 +386,7 @@ public sealed class NetworkFailuresTests : IDisposable
             ["Labels"] = new JsonObject { [HostScanHelper.Label] = HostScanHelper.LanCheckKind },
         });
         var leftovers = new Lines<HostHelpers>();
-        await new HostHelpers(new DockerEngine(rig.Api), rig.Options, leftovers).RemoveLeftoversAsync(default);
+        await new HostHelpers(TestEngines.Home(recreate: new DockerEngine(rig.Api)), rig.Options, leftovers).RemoveLeftoversAsync(default);
         Assert.True(leftovers.Has("Removing 1 helper container(s) left behind"));
         Assert.True(leftovers.Has("Couldn't remove helper container"));
         Assert.True(leftovers.Has("Removing 1 helper network(s) left behind"));

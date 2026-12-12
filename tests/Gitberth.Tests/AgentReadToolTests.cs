@@ -80,7 +80,7 @@ public sealed class AgentReadToolTests
 
         var logs = await page.OkAsync("get_app_logs", new { app = "shop", service = "worker", grep = "/5\\d\\d$/", since = "2d", tail = 50 });
         Assert.Equal(["2026-12-04T10:00:02Z POST /api 500"], logs["lines"]!.AsArray().Select(l => l!.GetValue<string>()));
-        Assert.Equal("logs --timestamps --tail 50 --since 48h shop-worker-1", asked[^1].Replace(ComposeNames.Member("shop", "worker"), "shop-worker-1"));
+        Assert.Equal("logs --timestamps --since 48h --tail 50 shop-worker-1", asked[^1].Replace(ComposeNames.Member("shop", "worker"), "shop-worker-1"));
         var (missing, why) = await page.RefusedAsync("get_app_logs", new { app = "shop", service = "db" });
         Assert.Equal(404, missing);
         Assert.StartsWith("shop has no service called db: it has web, ", why);

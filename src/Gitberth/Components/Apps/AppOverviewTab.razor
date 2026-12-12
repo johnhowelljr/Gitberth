@@ -115,7 +115,7 @@
                         <dt><Tip Key="app.overview.image">Image</Tip></dt>
                         <dd>
                             @* The app's own name for its image: after a roll back, the tag it follows rather than Docker's digest. *@
-                            <span class="gb-mono">@(App.TagMoved ? App.Image : d.Image)</span><span class="gb-t3 gb-mono" data-tip-text="@d.ImageId">@ShortId(d.ImageId)</span>
+                            <span class="gb-mono">@ImageReference.FamiliarOf(App.TagMoved ? App.Image : d.Image)</span><span class="gb-t3 gb-mono" data-tip-text="@d.ImageId">@ShortId(d.ImageId)</span>
                             @if (App.TagMoved)
                             {
                                 <span class="gb-t3" data-tip="app.overview.tag-moved" data-tip-detail="@TagMovedNote(App.Image)">the tag has moved on</span>
@@ -267,6 +267,11 @@
                         {
                             <div class="gb-help">@(BuiltHere(App) ? "Gitberth watches the tag for a newer build. No registry is asked." : "No registry is known to have it: Check now asks its registry.")</div>
                         }
+                        @if (update.OnServer)
+                        {
+                            @* On a server: what runs there is what its last deploy shipped, and an update is a deploy. *@
+                            <div class="gb-help">Running is what its last deploy shipped to @(App.Engine?.Name ?? "its server"). Update deploys it again there, with its tag pulled again on this host.</div>
+                        }
                         @if (View.Row?.UpdatePolicy == UpdatePolicy.Off && update.Origin is ImageOrigin.Registry or ImageOrigin.Local)
                         {
                             <div class="gb-help">Set to When I ask: Gitberth checks it only when you press Check now, and shows no badge for it.</div>
@@ -306,7 +311,8 @@
             <ScheduledJobsCard AppId="appId" />
         }
 
-        @* [builder B, B2] Its scheduled commands, for every app but Gitberth's own containers and previews. *@
+        @* [builder B, B2] Its scheduled commands, for every app but Gitberth's own containers and previews (an app on a server's
+           run in its running container there). *@
         @if (CommandJobsCard.Shows(View)) { <CommandJobsCard View="View" Changed="Changed" /> }
     </div>
 </div>

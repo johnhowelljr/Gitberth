@@ -301,7 +301,7 @@ public sealed class ImageEngineIntegrationTests(ITestOutputHelper output) : IAsy
     // The change engine as Program.cs makes it, from the real adapters, whatever its constructor asks for.
     private PortChanger Changer()
     {
-        var helpers = new HostHelpers(_guarded, _options, NullLogger<HostHelpers>.Instance) { NamePrefix = $"{Prefix}helper-", InContainer = true };
+        var helpers = new HostHelpers(TestEngines.Home(recreate: _guarded), _options, NullLogger<HostHelpers>.Instance) { NamePrefix = $"{Prefix}helper-", InContainer = true };
         var host = new ItHost(_lan);
         var services = new ServiceCollection();
         services.AddLogging();
@@ -313,7 +313,7 @@ public sealed class ImageEngineIntegrationTests(ITestOutputHelper output) : IAsy
         services.AddSingleton<IContainerUsers>(host);
         services.AddSingleton<IHostPortProbe>(helpers);
         services.AddSingleton<ILanCheck>(helpers);
-        services.AddSingleton<INameCheck>(new NameCheck(_real, _options));
+        services.AddSingleton<INameCheck>(new NameCheck(TestEngines.Home(recreate: _real), _options));
         services.AddSingleton<IDbContextFactory<GitberthDb>>(_db);
         services.AddSingleton(new StatsStore(_options));
         services.AddSingleton<ActivityLog>();

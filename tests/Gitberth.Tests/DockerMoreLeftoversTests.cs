@@ -124,7 +124,7 @@ public sealed class DockerMoreLeftoversTests
             _ => Unexpected,
         });
 
-        var scan = await new TunnelLocator(cli).FindAllAsync();
+        var scan = await new TunnelLocator(TestEngines.Home(cli: cli)).FindAllAsync();
 
         Assert.Equal((AccountId, TunnelId), (Assert.Single(scan.Tunnels).AccountId, scan.Tunnels[0].TunnelId));
         // An inspect that isn't one: no cloudflared is read from it.

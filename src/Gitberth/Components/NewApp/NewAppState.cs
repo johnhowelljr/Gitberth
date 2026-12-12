@@ -111,6 +111,12 @@ public sealed class NewAppForm
     public int Retries { get; set; }
 
     /// <summary>
+    /// Runs on: the server picked in Settings › Engines (its ID), or null for this host. On a server its ports are reached
+    /// at its own address on the LAN, its volumes are disks of its own there, and what a server can't carry isn't offered.
+    /// </summary>
+    public string? EngineId { get; set; }
+
+    /// <summary>
     /// The source's settings as the App page's sections edit them in create mode: labels, logging, the Advanced fields
     /// (network mode, hostname, DNS, devices, capabilities…) and the resource limits.
     /// </summary>
@@ -248,7 +254,10 @@ public sealed class NewAppForm
         var settings = More.ToSettings() with
         {
             Image = Image.Trim(),
-            Ports = Ports.Rules(),
+            // On a server every port is reached at its own address: each row with a port is one, with nothing published.
+            Ports = EngineId is null ? Ports.Rules()
+                : Ports.Rows.Where(r => r.ContainerPort is not null).Select(r => new PortRule(r.ContainerPort!.Value, PortRules.ProtocolOf(r.Protocol), PortAccess.Internal))
+                    .DistinctBy(r => r.Key).ToList(),
             Env = Env.Where(e => e.Key.Trim().Length > 0).Select(e => new EnvSetting(e.Key.Trim(), e.Value, e.FromImage && !e.Edited, e.Secret)).ToList(),
             Mounts = Mounts.Where(m => m.Target.Trim().Length > 0 && (m.Kind == MountKind.Tmpfs || m.Source.Trim().Length > 0))
                 .Select(m => new MountSetting(m.Kind, m.Kind == MountKind.Tmpfs ? "" : m.Source.Trim(), m.Target.Trim(), m.ReadOnly)).ToList(),
@@ -261,7 +270,7 @@ public sealed class NewAppForm
         };
         return new NewAppDraft
         {
-            Source = Source, Name = Name.Trim(), Settings = settings, RegistryId = RegistryId, Platform = Platform, PullFirst = PullFirst, Issues = Issues,
+            Source = Source, Name = Name.Trim(), Settings = settings, RegistryId = RegistryId, Platform = Platform, PullFirst = PullFirst, Issues = Issues, EngineId = EngineId,
             // The ports and volumes shown came from the image (here or its registry): they're the owner's choice, not refilled after the pull.
             ImageRead = Facts is not null, Facts = Facts,
             ExtraNetworks = [.. sharedAliases, .. ExtraNetworks.Select(n => Joins.TryGetValue(n, out var j) ? j : new NetworkJoin(n, []))],
@@ -286,6 +295,16 @@ public sealed class NewAppForm
 /// <summary>New app's words, worked out from the plan and the form. Pure, so they're tested.</summary>
 public static class NewAppText
 {
+    /// <summary>
+    /// A new app on a server: whether its deploys ship the image this host has (a local image, or one set up by hand that's
+    /// here), as the deploy takes it, rather than pulling it here first.
+    /// </summary>
+    public static bool ShippedFromHere(AppSource source, bool onHost) => source == AppSource.Local || source == AppSource.Manual && onHost;
+
+    /// <summary>The image's way to a server, for its tag: "Pulled here, shipped to Rack", or "On this host, shipped to Rack".</summary>
+    public static string ShippedTo(AppSource source, bool onHost, string server) =>
+        $"{(ShippedFromHere(source, onHost) ? "On this host" : "Pulled here")}, shipped to {server}";
+
     /// <summary>The line under Create: "Creates gb-uptime-kuma and starts it. Reached at 10.1.1.80:3001."</summary>
     /// <param name="address">Where it's reached first: its web port's LAN address, else its first published port's, else by name.</param>
     public static string Consequence(string container, string? address, bool needsPull, string? image)

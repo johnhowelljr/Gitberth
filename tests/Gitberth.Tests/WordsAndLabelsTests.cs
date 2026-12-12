@@ -111,7 +111,7 @@ public sealed class WordsAndLabelsTests : IDisposable
     public void The_settings_index_names_each_section_by_its_title()
     {
         Assert.Equal(["GitHub access", "GitHub integration", "GitLab", "Git hosts", "Notifications", "Registries", "Updates", "Domains", "Uptime and status page", "Health alerts",
-                "Keep apps running", "Logs", "Network", "Own LAN addresses", "Deploys", "Shared variables", "Disk", "Databases", "Automatic backups", "Save and restore", "Admin password", "AI agents and API",
+                "Keep apps running", "Logs", "Engines", "Network", "Own LAN addresses", "Deploys", "Shared variables", "Disk", "Databases", "Automatic backups", "Save and restore", "Admin password", "AI agents and API",
                 "Audit log", "System"],
             SettingsPage.Toc.Select(t => t.Text));
         // Each entry has its own section and tip: keep and disk are the sections the keep-running check and the disk cleanup fill.
@@ -163,7 +163,7 @@ public sealed class WordsAndLabelsTests : IDisposable
     [Fact]
     public async Task A_github_apps_limits_are_stored_as_its_settings_tab_keeps_them()
     {
-        var apps = new AppService(_rig.Db, _rig.Protector, _rig.Cli, _rig.Settings, _rig.Health, _rig.Domains, _rig.Options, _rig.Restarts, new WatchState());
+        var apps = new AppService(_rig.Db, _rig.Protector, _rig.Engines, _rig.Settings, _rig.Health, _rig.Domains, _rig.Options, _rig.Restarts, new WatchState());
         // New app's Resources fields: 1.5 GiB, half a CPU at low priority, 200 processes, 256 MiB of shared memory.
         var resources = ContainerSettingsDraft.From(new ContainerSettings());
         (resources.Memory, resources.MemoryUnit, resources.Cpus, resources.CpuShares, resources.PidsLimit, resources.ShmMiB) = (1.5, MemoryUnit.GiB, 0.5, 512, 200, 256);

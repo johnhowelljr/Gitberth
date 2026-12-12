@@ -22,7 +22,7 @@
         else if (jobs.Count == 0)
         {
             <div style="padding:14px 18px">
-                <EmptyState Small="true" Title="No scheduled commands">A command that runs on a schedule, like a nightly cleanup or a report: in the running container, or in a new one of its image.</EmptyState>
+                <EmptyState Small="true" Title="No scheduled commands">@(Server is { } on ? $"A command that runs on a schedule, like a nightly cleanup or a report, in the app's running container on {on}." : "A command that runs on a schedule, like a nightly cleanup or a report: in the running container, or in a new one of its image.")</EmptyState>
             </div>
         }
         else
@@ -119,7 +119,14 @@
 
     private static string Zone => JobSchedules.ZoneName();
 
-    private string FootLine => View.Summary.Running || View.Row is null
+    // The server an app on a server runs on, by its name: its commands run in its running container there.
+    private string? Server => View.Row is { OnServer: true } row ? View.Summary.Engine?.Name ?? row.EngineId : null;
+
+    private string FootLine => Server is { } server
+        ? View.Summary.Running
+            ? $"Each runs in its running container on {server}, through Gitberth's agent. A run due while the one before it still runs is skipped. A failed run is told in Notifications and Activity."
+            : $"It isn't running: its commands run in its container on {server}, and none runs while it's stopped."
+        : View.Summary.Running || View.Row is null
         ? "A run due while the one before it still runs is skipped. A failed run is told in Notifications and Activity."
         : "It isn't running: commands that run in its container wait for it, and none runs while it's stopped.";
 
@@ -200,6 +207,7 @@
             { d => d.Compose, compose },
             { d => d.Services, services },
             { d => d.Web, View.Row?.WebService },
+            { d => d.Server, Server },
             { d => d.Save, input => current is null ? Jobs.AddAsync(View.Summary.Key, input) : Jobs.ChangeAsync(current.Id, input) },
         };
         var dialog = await Dialogs.ShowAsync<CommandJobDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });

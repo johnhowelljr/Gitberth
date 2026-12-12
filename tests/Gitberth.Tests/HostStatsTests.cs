@@ -630,8 +630,8 @@ public class HostStatsTests
         using var db = new ImageKit.Db();
         var log = new LogLines<ContainerStatsCollector>();
         var store = new StatsStore(options);
-        var collector = new ContainerStatsCollector(engine.Api, new HealthSettings(new SettingsService(db, ImageKit.Protector())), store,
-            new ContainerEventWatcher(engine.Api, store, NullLogger<ContainerEventWatcher>.Instance), log)
+        var collector = new ContainerStatsCollector(TestEngines.Of(api: engine.Api), new HealthSettings(new SettingsService(db, ImageKit.Protector())), store,
+            new ContainerEventWatcher(TestEngines.Home(api: engine.Api), store, NullLogger<ContainerEventWatcher>.Instance), log)
         {
             Host = Stats(engine, log),
         };
@@ -694,8 +694,8 @@ public class HostStatsTests
         using var db = new ImageKit.Db();
         var store = new StatsStore(options);
         var settings = new HealthSettings(new SettingsService(db, ImageKit.Protector()));
-        var events = new ContainerEventWatcher(engine.Api, store, NullLogger<ContainerEventWatcher>.Instance);
-        var collector = new ContainerStatsCollector(engine.Api, settings, store, events, NullLogger<ContainerStatsCollector>.Instance)
+        var events = new ContainerEventWatcher(TestEngines.Home(api: engine.Api), store, NullLogger<ContainerEventWatcher>.Instance);
+        var collector = new ContainerStatsCollector(TestEngines.Of(api: engine.Api), settings, store, events, NullLogger<ContainerStatsCollector>.Instance)
         {
             Host = Stats(engine, NullLogger.Instance),
         };
@@ -710,7 +710,7 @@ public class HostStatsTests
             Assert.Equal(2, engine.StatsOf(A));
 
             // Without a helper (no SelfContainer, as in tests and outside a container): Docker's API, as it always was.
-            var plain = new ContainerStatsCollector(engine.Api, settings, store, events, NullLogger<ContainerStatsCollector>.Instance);
+            var plain = new ContainerStatsCollector(TestEngines.Of(api: engine.Api), settings, store, events, NullLogger<ContainerStatsCollector>.Instance);
             Assert.Null(plain.Host);
             await plain.SampleAsync(CancellationToken.None);
             Assert.Equal(3, engine.StatsOf(A));

@@ -34,8 +34,8 @@ public sealed class DatabaseLeftoversTests
         using var rig = new AppsRig();
         var registryApp = await rig.AddAsync(new AppDefinition { Name = "cache", Slug = "cache", Source = AppSource.Registry, Container = "gb-cache" });
         // The repo's variables come from GitHub, which can't be reached here; the app's settings can't be loaded either.
-        var databases = new DatabaseService(rig.Db, rig.Cli, rig.Protector,
-            new DatabaseServers(rig.Cli, rig.Settings, rig.Options, NullLogger<DatabaseServers>.Instance), rig.Options, NullLogger<DatabaseService>.Instance,
+        var databases = new DatabaseService(rig.Db, rig.Home, rig.Protector,
+            new DatabaseServers(rig.Home, rig.Settings, rig.Options, NullLogger<DatabaseServers>.Instance), rig.Options, NullLogger<DatabaseService>.Instance,
             settings: new Lazy<AppSettingsService>(() => throw new InvalidOperationException("The settings can't be read now.")),
             repoVariables: new RepoVariables(new GitHubApi(rig.Http), rig.Settings));
 
@@ -56,7 +56,7 @@ public sealed class DatabaseLeftoversTests
                 : args is ["exec", ..] && args.Contains("redis-cli") ? Task.FromResult(new ProcessResult(0, "PONG\n", ""))
                 : page.Rig.Engine.RunAsync(args, options, ct),
         };
-        var service = ActivatorUtilities.CreateInstance<DatabaseService>(page.Services, cli);
+        var service = ActivatorUtilities.CreateInstance<DatabaseService>(page.Services, TestEngines.Home(api: page.Rig.Api, cli: cli));
         return changeWait is { } wait ? WithWait(service, wait) : service;
     }
 

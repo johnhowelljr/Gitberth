@@ -2290,3 +2290,164 @@ app.settings.remove:
     Removes the app for good, after a dialog that says what goes with it. Its volumes, images and databases' data go
     only if you tick them.
   more: guides/manage-apps#remove-an-app
+
+app.engine.addresses:
+  title: Addresses
+  text: >-
+    Its own address on your LAN, which its server gives it. With a port Gitberth knows it listens on, that port's
+    address; without one, the address alone, where it answers on whatever it listens on.
+
+app.engine.resources:
+  title: Resources
+  text: >-
+    Its CPU, memory and network, read through its server every 5 seconds and kept as this host's apps' are. 100% CPU is
+    one full core; memory is out of what its server gives it.
+
+app.engine.facts:
+  title: What its server knows
+  text: >-
+    Its server, node and number (VMID), its tags, CPUs, memory and disk, and whether it starts when the server does.
+    Change any of them in Proxmox itself.
+
+app.engine.agent:
+  title: Logs, Terminal and Files
+  text: >-
+    They come with Gitberth's agent, which runs inside the containers Gitberth deploys to a server. A container Gitberth
+    didn't make has none of them; Proxmox's own console has its terminal.
+
+app.hero.engine:
+  title: Its server
+  text: >-
+    It runs on a Proxmox server from **Settings › Engines**, not on this host. Gitberth starts, stops and restarts it
+    there only when you do, and changes nothing else.
+
+app.hero.engine-address:
+  title: Its own LAN address
+  text: >-
+    The address its server gives it on your LAN: devices reach it there on any port it listens on.
+
+app.hero.open-engine:
+  title: Open in Proxmox
+  text: >-
+    Proxmox's own page for this container, in a new tab: its console, its summary and every setting.
+
+app.stat.engine-network:
+  title: Network
+  text: >-
+    What it receives (↓) and sends (↑) now, per second, as its server counts it.
+
+app.stat.starts-at-boot:
+  title: Starts at boot
+  text: >-
+    Whether its server starts it when the server itself starts (Proxmox's **Start at boot**).
+
+app.stat.engine-cores:
+  title: Cores
+  text: >-
+    How many of its server's CPU cores it may use, as its server gives them (Proxmox's **Cores**). All, when none is
+    set: it may use every core of its node.
+
+# ---- An app on a server (Settings › Engines): its page, its Network tab and its Settings ----
+
+app.hero.runs-on:
+  title: Runs on
+  text: >-
+    The Proxmox server it runs on, in a container of its own with Gitberth's agent. Moving an app to another engine comes
+    later.
+
+app.hero.server-address:
+  title: Its own LAN address
+  text: >-
+    The address its server gives its container on your LAN. A redeploy keeps it: the new container gets the same network
+    card, so DHCP gives it the same address.
+
+app.stat.runs-on:
+  title: Runs on
+  text: >-
+    The server it runs on, as **Settings › Engines** names it, and where that server is.
+
+app.deploy-refused:
+  title: This deploy would be refused
+  text: >-
+    Its server can't run something in its settings yet, so a deploy would stop before anything is built. The banner above
+    says what; change it in Settings, then deploy.
+
+app.banner.server-refusal:
+  title: Its next deploy would be refused
+  text: >-
+    What its server can't run yet, said before a deploy rather than in a failed deploy's log. Change it in Settings, or
+    keep the app on this host.
+
+app.network.server-reach:
+  title: How it's reached
+  text: >-
+    Its container's own address on your LAN, from its server. Devices reach it there on every port it listens on, and its
+    domains go there through your tunnel.
+
+app.network.server-only:
+  title: No networks of its own
+  text: >-
+    On a server it isn't on Docker networks, and nothing of it is published on this host: everything reaches it at its own
+    address.
+
+app.network.server-ports:
+  title: Ports
+  text: >-
+    The ports its program listens on. The web one is what **Open**, its domains and the health URL use. A change is saved,
+    then made live by a deploy without a build.
+
+app.network.server-apply:
+  title: Apply
+  text: >-
+    Saves the ports. A change of port starts a deploy without a build while it runs, which replaces its container on the
+    server for a few seconds; moving the web marker restarts nothing.
+
+app.settings.server-resources:
+  title: At its next deploy
+  text: >-
+    A server's container takes its memory and CPUs when it's made, so a change waits for the next deploy, which Apply
+    starts while it runs.
+
+app.settings.server-advanced:
+  title: Docker's other settings
+  text: >-
+    Its host name, DNS, extra hosts, devices, capabilities, security options, ulimits, sysctls and TTY are Docker's, and
+    a server doesn't take them yet. Its stop signal and timeout are passed on by Gitberth's agent.
+
+app.settings.server-updates:
+  title: Updates
+  text: >-
+    On a server an update is a deploy: Gitberth pulls the tag again on this host, adds its agent and ships it, and the
+    app is down for a few seconds while its container is replaced. What runs there is what its last deploy shipped, and
+    that is what the registry's newest is compared with.
+
+app.settings.server-volumes:
+  title: Its data would be left behind
+  text: >-
+    Each deploy moves the volumes of its container on the server to the new one, at the same paths and as they are. A
+    volume that goes, moves or changes to read-only isn't moved there yet, so its next deploy is refused.
+
+app.settings.server-restart:
+  title: How it comes back
+  text: >-
+    It starts when its server does, and Gitberth's keep-running check starts it again when it stops by itself. There's no
+    restart policy to pick. A scheduled restart restarts its container there, as Restart does.
+
+app.settings.server-limits:
+  title: What its server can't run
+  text: >-
+    A server's container takes its memory and CPUs, and none of the others yet: a CPU priority, a process limit or a
+    shared memory size keeps it from deploying there. They show here while they're set, so they can be cleared.
+
+app.settings.server-limits-clear:
+  title: Clear them
+  text: >-
+    Clears the CPU priority, the process limit and the shared memory size, so its server can run it. Its memory and CPUs
+    stay as they are.
+
+app.settings.server-alerts:
+  title: Alerts and unhealthy restarts
+  text: >-
+    The same rules as for this host's apps. Its CPU and memory are read from its server, against its own CPUs and memory
+    or the server's. Its health check runs in Gitberth's agent in its container, which Gitberth asks every 30 seconds, and
+    a restart is a clean shutdown and a start of its container there.

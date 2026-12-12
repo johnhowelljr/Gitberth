@@ -49,14 +49,14 @@ These docs are built into Gitberth, so they work without the internet:
 
 The dashboard shows the whole host at a glance:
 
-- **Apps**: how many are running, out of how many.
+- **Apps**: how many are running, out of how many: every app the Apps list has, a Proxmox server's containers too.
 - **Needs attention**: apps that crashed, report unhealthy, or whose container is gone.
 - **Deploys**: how many deploys ran in the last 24 hours, and the last one.
 - **Updates**: apps with a newer image available. Apps set to update **When I ask** aren't counted.
 
-Below these are the apps that need attention, your pinned apps, **This host** (CPU, the memory the apps use, and disk),
-and **Recent deploys** of every app. The **Live** pill at the top says the figures are current; they're read every 5
-seconds. **All apps** opens the Apps list.
+Below these are the apps that need attention, your pinned apps, **This host** (CPU, the memory this host's apps
+use, and disk), and **Recent deploys** of every app. The **Live** pill at the top says the figures are current; they're
+read every 5 seconds. **All apps** opens the Apps list.
 
 Above the figures, a banner says when something needs your attention, such as Docker's disk getting full or a token
 about to expire, and its buttons lead to where it's put right. It goes by itself once it's dealt with. One that can
@@ -71,7 +71,8 @@ registry sign-in (see [Tokens and sign-ins](../guides/troubleshooting.md#tokens-
 
 **Apps** lists every container on the host, whoever started it: the ones Gitberth built from GitHub or GitLab, images
 you started from Gitberth, Compose apps, and containers started some other way, such as a database you ran by hand. Each
-one is an app you can open, start, stop and change.
+one is an app you can open, start, stop and change. A [Proxmox VE server](../guides/proxmox-servers.md) you add in
+**Settings › Engines** puts its containers in the list too.
 
 ![The Apps list with apps from GitHub, registries and by hand](../images/apps-list.webp)
 
@@ -92,7 +93,7 @@ The tabs sit below it: **Overview**, **Environment**, **Network**, **Previews** 
 - **Audit log** lists every change to Gitberth and its apps: who made it, from where, and how it ended. See
   [Audit log](../guides/audit-log.md).
 - **Settings** holds GitHub and GitLab access, notifications, registry sign-ins, update checks, domains, uptime checks
-  and the status page, the network, deploys, apps' databases, your password, tokens for AI agents, and the audit log's
+  and the status page, the engines apps run on, the network, deploys, apps' databases, your password, tokens for AI agents, and the audit log's
   settings. See [Gitberth's settings](../reference/gitberth-settings.md).
 
 ## Connect GitHub

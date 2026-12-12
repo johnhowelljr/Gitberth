@@ -47,19 +47,22 @@ public sealed record IngressPlan(JsonArray Ingress, bool Changed, List<DomainNot
 /// Finds the cloudflared containers on this host and the tunnels they run. A tunnel started with a token knows its
 /// account and tunnel IDs from that token, so nothing has to be typed in. Looking never changes anything.
 /// </summary>
-public sealed partial class TunnelLocator(DockerCli docker)
+/// <param name="home">This host's engine: cloudflared runs beside Gitberth.</param>
+public sealed partial class TunnelLocator(Engines.HomeEngine home)
 {
+    private readonly IDockerCli _docker = home.Cli;
+
     public async Task<TunnelScan> FindAllAsync(CancellationToken ct = default)
     {
-        var (containers, _) = await docker.ListContainersAsync(managedOnly: false, ct);
+        var (containers, _) = await _docker.ListContainersAsync(managedOnly: false, ct);
         var tunnels = new List<TunnelInfo>();
         var unreadable = new List<string>();
         foreach (var c in containers.Where(c => c.State == "running"
                      && (c.Image.Contains("cloudflared", StringComparison.OrdinalIgnoreCase) || c.Command.EndsWith("cloudflared", StringComparison.Ordinal))))
         {
-            var r = await docker.RunAsync(["container", "inspect", c.Name], null, ct);
-            if (!r.Ok || Parse(r.StdOut, docker.Network) is not { } found) continue;
-            var token = found.Token ?? (found.TokenFile is { } file ? await docker.ReadContainerFileAsync(found.Name, file, ct) : null);
+            var r = await _docker.ContainerInspectAsync([c.Name], ct: ct);
+            if (!r.Ok || Parse(r.StdOut, _docker.Network) is not { } found) continue;
+            var token = found.Token ?? (found.TokenFile is { } file ? await _docker.ReadContainerFileAsync(found.Name, file, ct) : null);
             if (token is not null && DecodeToken(token) is var (accountId, tunnelId))
                 tunnels.Add(new TunnelInfo(found.Name, accountId, tunnelId, found.HostNetwork, found.OnAppNetwork));
             else
@@ -165,6 +168,13 @@ public static class TunnelRoutes
     public static string? ServiceFor(AppDefinition app, string? ports, TunnelInfo tunnel)
     {
         if (ports is null || PortRules.WebOf(app.Ports) is not { } web) return null;
+        // An app on a server answers at its own address on the LAN (its ports listed as published there), which cloudflared
+        // reaches from either network: http://10.1.1.50:3000.
+        if (app.OnServer)
+            return DockerCli.ParsePortBindings(ports).FirstOrDefault(p => p.Protocol == "tcp" && p.ContainerPort == web.ContainerPort && p.HostPort == web.ContainerPort
+                    && !ProcNet.IsAnyAddress(p.HostIp) && !ProcNet.IsLoopback(p.HostIp)) is { HostIp: { } own } binding
+                ? $"http://{Address(own)}:{binding.HostPort}"
+                : null;
         if (tunnel.HostNetwork)
             return DockerCli.ParsePortBindings(ports).FirstOrDefault(p => p.Protocol == "tcp" && p.ContainerPort == web.ContainerPort) is { } binding
                 ? $"http://{Address(binding.HostIp)}:{binding.HostPort}"
@@ -185,6 +195,7 @@ public static class TunnelRoutes
     public static string Describe(AppDefinition app, string service, bool newVersion = false)
     {
         if (!Uri.TryCreate(service, UriKind.Absolute, out var uri)) return $"Routed to {service}";
+        if (app.OnServer) return $"Port {uri.Port}, at its own address on the LAN ({uri.Host}:{uri.Port})";
         var on = newVersion ? " on the new version" : "";
         if (HostPortOf(service) is not int hostPort) return $"Port {uri.Port}{on}, by name ({uri.Host}:{uri.Port})";
         // ServiceFor writes a binding on every address as localhost, and a host-only one as its loopback address.

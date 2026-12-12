@@ -82,7 +82,7 @@ public sealed partial class RailpackPlannerTests : IDisposable
         var docker = new FakeDocker(this);
         var cli = new DockerCli(options) { Runner = docker.RunAsync };
         var self = new SelfContainer(cli, options, NullLogger<SelfContainer>.Instance) { DataHostDir = HostData };
-        return (new RailpackPlanner(cli, self, options, NullLogger<RailpackPlanner>.Instance)
+        return (new RailpackPlanner(TestEngines.Home(cli: cli), self, options, NullLogger<RailpackPlanner>.Instance)
         {
             RetryDelay = TimeSpan.Zero, Timeout = timeout ?? TimeSpan.FromMinutes(5), InProcessRunner = inProcess,
         }, docker);

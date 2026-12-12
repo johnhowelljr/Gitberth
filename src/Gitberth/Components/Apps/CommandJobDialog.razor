@@ -67,10 +67,18 @@
                 }
             </div>
             <p class="gb-help" style="margin-top:-6px" id="job-when">@When</p>
-            <Field Label="Where it runs" Tip="jobs.place">
-                <Seg T="CommandPlace" Options="PlaceOptions" Value="place" ValueChanged="v => place = v" Label="Where it runs" Class="gb-seg--wrap" />
-            </Field>
-            <p class="gb-help" style="margin-top:-6px">@PlaceHelp</p>
+            @if (Server is { } on)
+            {
+                @* On a server a second container can't run beside the app's: its address and volumes are its alone. *@
+                <p class="gb-help" id="job-place-server" data-tip="jobs.place.server">It runs in the app's running container on @on, through Gitberth's agent, which sees its files as they are now. A new container isn't a place there: it can't run beside the app's with its address and volumes. The app must be running.</p>
+            }
+            else
+            {
+                <Field Label="Where it runs" Tip="jobs.place">
+                    <Seg T="CommandPlace" Options="PlaceOptions" Value="place" ValueChanged="v => place = v" Label="Where it runs" Class="gb-seg--wrap" />
+                </Field>
+                <p class="gb-help" style="margin-top:-6px">@PlaceHelp</p>
+            }
             <div class="gb-fgrid">
                 @if (Compose)
                 {
@@ -109,6 +117,8 @@
     [Parameter] public bool Compose { get; set; }
     [Parameter] public IReadOnlyList<string> Services { get; set; } = [];
     [Parameter] public string? Web { get; set; }
+    /// <summary>The server an app on a server runs on, by its name: its commands run in its running container there, never a new one.</summary>
+    [Parameter] public string? Server { get; set; }
     /// <summary>Saves what's asked (the card's add or change); the dialog closes when it worked, and says why when it didn't.</summary>
     [Parameter, EditorRequired] public Func<JobInput, Task<JobOutcome>> Save { get; set; } = default!;
 

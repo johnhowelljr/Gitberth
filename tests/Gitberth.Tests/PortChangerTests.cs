@@ -37,7 +37,7 @@ public sealed class PortChangerTests
     }
 
     private PortChanger Changer(ContainerLocks? locks = null, Audit.AuditLog? audit = null) =>
-        new(_engine, _journal, locks ?? _locks, _host, _host, _host, _host, _host,
+        new(TestEngines.Home(recreate: _engine), _journal, locks ?? _locks, _host, _host, _host, _host, _host,
             new GitberthOptions { DataDir = Path.GetTempPath() }, NullLogger<PortChanger>.Instance, _clock, audit: audit);
 
     private FakeEngine.Box Postgres(bool running = true, Action<JsonObject>? change = null)
@@ -1609,7 +1609,7 @@ public sealed class PortChangerTests
         };
         _engine.Fail = OriginalWontStart(_engine.Get("postgres").Id);
         var journal = new PausingJournal(_journal);
-        var changer = new PortChanger(_engine, journal, _locks, _host, _host, _host, _host, _host,
+        var changer = new PortChanger(TestEngines.Home(recreate: _engine), journal, _locks, _host, _host, _host, _host, _host,
             new GitberthOptions { DataDir = Path.GetTempPath() }, NullLogger<PortChanger>.Instance, _clock);
         Assert.Equal(PortChangeOutcome.NeedsDecision, (await changer.ApplyAsync(await changer.PlanAsync("postgres", Publish5432))).Outcome);
         _engine.Fail = null;
@@ -1734,7 +1734,7 @@ public sealed class PortChangerTests
         self["Config"]!["Labels"] = new JsonObject();
         _engine.Add(self);
         var options = new GitberthOptions { DataDir = Path.GetTempPath(), RunningInContainer = true, OwnContainer = (string)self["Id"]! };
-        var changer = new PortChanger(_engine, _journal, _locks, _host, _host, _host, _host, _host, options, NullLogger<PortChanger>.Instance, _clock);
+        var changer = new PortChanger(TestEngines.Home(recreate: _engine), _journal, _locks, _host, _host, _host, _host, _host, options, NullLogger<PortChanger>.Instance, _clock);
 
         var plan = await changer.PlanAsync("gitberth", [new PortRule(8080, "tcp", PortAccess.Lan, 8081)]);
 
@@ -1770,8 +1770,8 @@ public sealed class PortChangerTests
             b.Listens = [5432];
         };
         _host.Lan = lanAddress;
-        var helpers = new HostHelpers(_engine, new GitberthOptions { DataDir = Path.GetTempPath() }, NullLogger<HostHelpers>.Instance) { InContainer = true, Resolve = resolve };
-        return new PortChanger(_engine, _journal, _locks, _host, _host, helpers, _host, _host,
+        var helpers = new HostHelpers(TestEngines.Home(recreate: _engine), new GitberthOptions { DataDir = Path.GetTempPath() }, NullLogger<HostHelpers>.Instance) { InContainer = true, Resolve = resolve };
+        return new PortChanger(TestEngines.Home(recreate: _engine), _journal, _locks, _host, _host, helpers, _host, _host,
             new GitberthOptions { DataDir = Path.GetTempPath() }, NullLogger<PortChanger>.Instance, _clock);
     }
 

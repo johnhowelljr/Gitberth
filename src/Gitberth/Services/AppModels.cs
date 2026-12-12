@@ -71,6 +71,11 @@ public sealed class AppSettingsModel
     /// </summary>
     public Gitberth.Apps.ContainerSettings? Limits { get; set; }
     public string? HealthCheckPath { get; set; }
+    /// <summary>
+    /// A new app's server (New app's Runs on): the ID of a server in Settings › Engines that runs Gitberth's apps; null for
+    /// this host. Only a new app's is saved: moving an app between engines comes later.
+    /// </summary>
+    public string? EngineId { get; set; }
     public bool AutoDeploy { get; set; } = true;
     /// <summary>Whether Gitberth sets Vercel's variables for the app (see VercelEnv).</summary>
     public bool VercelVariables { get; set; } = true;

@@ -2,7 +2,7 @@
 @implements IAsyncDisposable
 @inject AppFiles Files
 @inject WorkbenchTickets Tickets
-@inject DockerApi Api
+@inject Gitberth.Engines.IEngines Engines
 @inject IJSRuntime JS
 @inject IDialogService Dialogs
 @inject ISnackbar Snackbar
@@ -182,6 +182,8 @@ else
     private bool busy, uploading;
     private string? service;
     private string container = "";
+    // What the engine is asked by: an app on a server's container's ID (another container there may have its name); else its name.
+    private string target = "";
     private string? loadedFor;
     private string? editing;
     private string text = "";
@@ -205,13 +207,16 @@ else
         }
     }
 
-    private FilesOf Of => new(View.Summary.Title, View.Summary.AppId, container, Mount);
+    private FilesOf Of => new(View.Summary.Title, View.Summary.AppId, container, Mount, target == container ? null : target);
+
+    // What the mounts were read for: the app and service, and an app on a server's container (a deploy makes another one).
+    private string LoadKey => $"{View.Summary.Key}|{Service}|{(View.Summary.OnServer ? View.Summary.ContainerId : null)}";
 
     protected override void OnInitialized() => hold = Files.Hold();
 
     protected override async Task OnParametersSetAsync()
     {
-        var key = $"{View.Summary.Key}|{Service}";
+        var key = LoadKey;
         if (loadedFor == key) return;
         loadedFor = key;
         await ReadMountsAsync();
@@ -236,17 +241,26 @@ else
         container = View.Row is { IsCompose: true } row && Service.Length > 0 && Service != row.WebService
             ? Gitberth.Compose.ComposeNames.Member(row.Slug, Service)
             : View.Summary.Container;
+        target = View.Summary.OnServer && container == View.Summary.Container && View.Summary.ContainerId is { } id ? id : container;
         (mountIndex, path, listing, editing, problem) = (0, "", null, null, null);
+        // A container on another engine (a Proxmox server's) is asked of through that engine, and its mounts are its own.
+        var engine = View.Summary.Engine is { } on ? Engines.Get(on.Id) : null;
+        if (View.Summary.Engine is { } gone && engine is null)
+        {
+            (mounts, problem) = ([], $"{gone.Name} isn't in Settings › Engines any more, so {View.Summary.Title}'s files can't be reached.");
+            bound = false;
+            return;
+        }
         try
         {
-            var inspect = await Api.InspectContainerAsync(container);
-            mounts = AppFiles.MountsOf(inspect, await Files.DataHostDirAsync());
+            var inspect = await (engine?.Api ?? Engines.Home.Api).InspectContainerAsync(target);
+            mounts = AppFiles.MountsOf(inspect, engine is null ? await Files.DataHostDirAsync() : null, engine?.Id);
             if (inspect is null) problem = $"{container} has no container now.";
         }
         catch (Exception ex) when (ex is DockerApiException or HttpRequestException or IOException or TimeoutException)
         {
             mounts = [];
-            problem = $"Docker couldn't say what {container} mounts: {ex.Message.TrimEnd('.')}.";
+            problem = $"{engine?.Name ?? "Docker"} couldn't say what {container} mounts: {ex.Message.TrimEnd('.')}.";
         }
         bound = false;
         if (mounts.Count > 0) await LoadAsync();
@@ -255,7 +269,7 @@ else
     private async Task PickServiceAsync(string value)
     {
         service = value;
-        loadedFor = $"{View.Summary.Key}|{Service}";
+        loadedFor = LoadKey;
         mounts = null;
         await ReadMountsAsync();
     }
@@ -280,7 +294,7 @@ else
         listing = null;
         try
         {
-            listing = await Files.ListAsync(container, Mount, path, hold);
+            listing = await Files.ListAsync(target, Mount, path, hold);
         }
         finally
         {
@@ -341,7 +355,7 @@ else
         try
         {
             var at = path.Length == 0 ? e.Name : $"{path}/{e.Name}";
-            var (content, why) = await Files.ReadTextAsync(container, Mount, at, hold);
+            var (content, why) = await Files.ReadTextAsync(target, Mount, at, hold);
             if (content is null)
             {
                 Snackbar.Add(why ?? "It couldn't be read.", Severity.Warning);

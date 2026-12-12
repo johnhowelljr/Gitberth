@@ -51,7 +51,7 @@ public sealed class UpdateGitberthLeftoversTests : IDisposable
     private UpdateGitberth Service(SettingsService? settings = null, TimeProvider? time = null)
     {
         var options = new GitberthOptions { DataDir = _rig.Host.Options.DataDir, RunningInContainer = true, OwnContainer = Own };
-        return new UpdateGitberth(settings ?? _rig.Settings, new ImageKit.NoHttp(), _docker.Api(), options, _rig.Notifier, _rig.Host.Db, _rig.Backup, _rig.Auto, _rig.Host.Gate,
+        return new UpdateGitberth(settings ?? _rig.Settings, new ImageKit.NoHttp(), TestEngines.Home(api: _docker.Api()), options, _rig.Notifier, _rig.Host.Db, _rig.Backup, _rig.Auto, _rig.Host.Gate,
             _rig.Restore, _log, _rig.Audit, time ?? _rig.Clock)
         {
             Latest = _ => Task.FromResult<GitberthRelease?>(new GitberthRelease("1.10.0", "v1.10.0", null, null, null, null)), Version = "1.9.0",

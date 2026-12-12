@@ -42,15 +42,18 @@ public sealed record AppCronJobs(IReadOnlyList<CronJobStatus> Jobs, string? Prob
 /// GET of the job's path on the app's running container, with Authorization: Bearer CRON_SECRET when the app has one.
 /// As on Vercel, only production runs them: a preview never does.
 /// As on Vercel, a failed run isn't retried, a redirect isn't followed, and minutes missed while Gitberth wasn't running
-/// aren't caught up. Unlike Vercel, a run that comes due while the job's previous run is still going is skipped.
+/// aren't caught up. Unlike Vercel, a run that comes due while the job's previous run is still going is skipped. This
+/// host's apps are called through this host's engine (<paramref name="home"/>); an app on a server at its container's own
+/// address there, as its domains reach it, with the CRON_SECRET its container there has (<paramref name="servers"/>).
 /// </summary>
 public sealed class CronScheduler(
     IDbContextFactory<GitberthDb> dbFactory,
-    DockerCli docker,
+    Engines.HomeEngine home,
     IHttpClientFactory httpFactory,
     GitberthOptions options,
     ILogger<CronScheduler> logger,
-    Audit.AuditLog? audit = null) : BackgroundService
+    Audit.AuditLog? audit = null,
+    ServerApps? servers = null) : BackgroundService
 {
     /// <summary>How long a run may take, reading the answer included. The "cron" HttpClient has the same timeout.</summary>
     public static readonly TimeSpan RunTimeout = TimeSpan.FromMinutes(5);
@@ -136,9 +139,11 @@ public sealed class CronScheduler(
         {
             var due = (await JobsAsync(app, ct)).Where(j => j.Schedule.Matches(minute)).ToList();
             if (due.Count == 0) continue;
-            // One `docker ps` a minute, and only when something is due.
-            ps ??= await docker.ListContainersAsync(managedOnly: true, ct);
-            var target = await TargetAsync(app, ps.Value, ct);
+            // One `docker ps` a minute, and only when something of this host's is due. An app on a server is looked up there
+            // inside its own runs (one look for its jobs due this minute): a server that's slow or down holds up only them,
+            // never the tick, so every other app keeps its minute.
+            var target = app.OnServer ? Task.Run(() => ServerTargetAsync(app, _stopping.Token), CancellationToken.None)
+                : Task.FromResult(await TargetAsync(app, ps ??= await home.Cli.ListContainersAsync(managedOnly: true, ct), ct));
             runs.AddRange(due.Select(job => RunAsync(app, job.Job, target, manual: false)));
         }
         return runs;
@@ -175,8 +180,9 @@ public sealed class CronScheduler(
         IReadOnlyList<Entry> jobs = app.CurrentImage is null ? [] : await JobsAsync(app, CancellationToken.None);
         var job = jobs.FirstOrDefault(j => j.Job.Path == path && j.Job.Schedule == schedule)?.Job
             ?? throw new InvalidOperationException($"The app's current image has no cron job {path} ({schedule}).");
-        var target = await TargetAsync(app, await docker.ListContainersAsync(managedOnly: true, _stopping.Token), _stopping.Token);
-        var run = await RunAsync(app, job, target, manual: true);
+        var target = app.OnServer ? await ServerTargetAsync(app, _stopping.Token)
+            : await TargetAsync(app, await home.Cli.ListContainersAsync(managedOnly: true, _stopping.Token), _stopping.Token);
+        var run = await RunAsync(app, job, Task.FromResult(target), manual: true);
         // A scheduled job run by hand is a person's doing; the ones on schedule are only the schedule.
         audit?.Record(new Audit.AuditEntry("app.cron.run", run.Succeeded
             ? $"Ran {app.Name}'s scheduled job {path} now: it answered {run.Status}."
@@ -229,12 +235,15 @@ public sealed class CronScheduler(
         return request;
     }
 
-    private async Task<CronRun> RunAsync(AppDefinition app, CronJob job, Target target, bool manual)
+    // A run, once where it goes is known (an app on a server's is looked up as part of its run).
+    private async Task<CronRun> RunAsync(AppDefinition app, CronJob job, Task<Target> where, bool manual)
     {
         var state = _jobs.GetOrAdd((app.Id, job.Path, job.Schedule), _ => new JobState());
         var started = DateTime.UtcNow;
         if (!state.TryStart(started))
         {
+            // Its look-up isn't waited for: whatever becomes of it is seen to, so nothing goes unobserved.
+            _ = where.ContinueWith(t => t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             var skipped = new CronRun(started, TimeSpan.Zero, CronOutcome.Skipped, null, "The previous run was still going.", manual);
             state.Add(skipped, finished: false);
             Log(app, job, skipped);
@@ -242,6 +251,19 @@ public sealed class CronScheduler(
             return skipped;
         }
         Raise(app.Id);
+        Target target;
+        try
+        {
+            target = await where;
+        }
+        catch (OperationCanceledException)
+        {
+            target = Target.Fail("Gitberth stopped before the job ran.");
+        }
+        catch (Exception ex)
+        {
+            target = Target.Fail($"Gitberth couldn't read the app's container on its server: {ex.Message.TrimEnd('.')}.");
+        }
         var run = target.BaseUrl is null
             ? new CronRun(started, TimeSpan.Zero, CronOutcome.NotCalled, null, target.Problem, manual)
             : await CallAsync(target.BaseUrl + job.Path, job.Schedule, target.Secret, started, manual);
@@ -290,8 +312,39 @@ public sealed class CronScheduler(
         if (url is null) return Target.Fail(problem!);
         // From the app's own container, so it's exactly what the app checks the header against. Only the exit code is
         // looked at on failure: the output is never logged.
-        var r = await docker.RunAsync(["container", "inspect", "--format", SecretFormat, app.ContainerName], null, ct);
+        var r = await home.Cli.ContainerInspectAsync([app.ContainerName], SecretFormat, ct: ct);
         return r.Ok ? new Target(url, SecretFrom(r.StdOut), null) : Target.Fail("Gitberth couldn't read the app's container.");
+    }
+
+    /// <summary>
+    /// Where an app on a server's jobs are called: its container's own address there and its web port, as its domains and
+    /// its uptime check reach it, and the CRON_SECRET its container there has (its configuration's environment, read by its
+    /// engine). Or why they can't be called: no web port, its container isn't running, its server can't be read.
+    /// </summary>
+    private async Task<Target> ServerTargetAsync(AppDefinition app, CancellationToken ct)
+    {
+        if (PortRules.WebOf(app.Ports) is not { } web) return Target.Fail(NoPort);
+        if (servers is null) return Target.Fail("This Gitberth can't reach servers, so it can't call the app's jobs.");
+        try
+        {
+            // Its server first: one gone from Settings › Engines is said so.
+            _ = servers.Of(app);
+            if (await servers.ContainerAsync(app, ct) is not { Running: true } container) return Target.Fail("The app's container isn't running.");
+            if (ServerApps.AddressOf(container) is not { } address) return Target.Fail("The app's container has no address on the LAN yet.");
+            // Read from its container there, so it's exactly what the app checks the header against; never logged.
+            var env = (await servers.InspectAsync(app, container, ct))?["Config"]?["Env"] as System.Text.Json.Nodes.JsonArray ?? [];
+            var secret = SecretFrom(string.Join('\n', env.Select(e => e?.GetValue<string>()).OfType<string>()));
+            var host = address.Contains(':', StringComparison.Ordinal) ? $"[{address}]" : address;
+            return new Target($"http://{host}:{web.ContainerPort}", secret, null);
+        }
+        catch (Engines.EngineMissingException ex)
+        {
+            return Target.Fail(ex.Message);
+        }
+        catch (Exception ex) when (ex is EngineException or DockerApiException or InvalidOperationException or HttpRequestException or TimeoutException)
+        {
+            return Target.Fail($"Gitberth couldn't read the app's container on its server: {ex.Message.TrimEnd('.')}.");
+        }
     }
 
     /// <summary>
@@ -302,12 +355,14 @@ public sealed class CronScheduler(
     {
         var key = $"{app.CurrentImage}|{app.UpdatedAt.Ticks}";
         if (_images.TryGetValue(key, out var cached) && DateTime.UtcNow - cached.ReadAt < LabelsFor) return cached.Jobs;
-        var labels = await docker.ImageLabelsAsync(app.CurrentImage!, ct);
+        var labels = await home.Cli.ImageLabelsAsync(app.CurrentImage!, ct);
         var jobs = new List<Entry>();
         foreach (var job in CronJobs.FromLabel(labels.GetValueOrDefault(ImageLabels.Crons)))
             if (CronSchedule.TryParse(job.Schedule, out var schedule, out _)) jobs.Add(new Entry(job, schedule));
-        // Gitberth's images always carry labels, so none at all means the image couldn't be read: try again next time.
-        if (labels.Count > 0) _images[key] = (jobs, DateTime.UtcNow);
+        // Gitberth's images always carry labels, so none at all means the image couldn't be read: try again next time. An app
+        // on a server's image may well not be here any more (no container of this host's runs it, so a prune takes it), so
+        // that answer is kept as long as a found one is: it costs no Docker call a minute.
+        if (labels.Count > 0 || app.OnServer) _images[key] = (jobs, DateTime.UtcNow);
         return jobs;
     }
 

@@ -95,7 +95,10 @@ public sealed class StartupRepairsTests
             Images = new ComposeImages(new Dictionary<string, string> { ["web"] = "nginx:1.27", ["worker"] = "acme/worker:1" }, new Dictionary<string, string>()).ToJson(),
         });
 
-        await RunAsync(new StartupTasks(rig.Db, Cli(rig), rig.AppLocks, rig.Actions, rig.Pipeline, rig.Options, NullLogger<StartupTasks>.Instance, audit: audit));
+        // far runs on a server: its container is there, never this host's, so a restart leaves it alone.
+        var far = await rig.AddAsync(new AppDefinition { Name = "far", Slug = "far", Owner = "acme", Repo = "far", CurrentImage = "gitberth/far:1", EngineId = "pve-1" });
+
+        await RunAsync(new StartupTasks(rig.Db, TestEngines.Home(cli: Cli(rig)), rig.AppLocks, rig.Actions, rig.Pipeline, rig.Options, NullLogger<StartupTasks>.Instance, audit: audit));
 
         await using var db = rig.Db.CreateDbContext();
         var cut = await db.Deployments.AsNoTracking().SingleAsync(d => d.Id == building.Id);
@@ -106,6 +109,7 @@ public sealed class StartupRepairsTests
         Assert.Contains(kept, started);
         Assert.Contains(gone, started);
         Assert.Contains(shop, started);
+        Assert.DoesNotContain(far, started);
     }
 
     [Fact]
@@ -114,9 +118,9 @@ public sealed class StartupRepairsTests
         using var rig = Rig();
         var docker = new DockerEngine(rig.Api);
         var host = new FakeHost(new FakeEngine(new FakeClock()));
-        var changer = new PortChanger(docker, rig.Journal, rig.ContainerLocks, host, host, host, host, rig.Containers, rig.Options, NullLogger<PortChanger>.Instance);
-        StartupTasks Startup(Func<EngineVersion> version) => new(rig.Db, Cli(rig), rig.AppLocks, rig.Actions, rig.Pipeline, rig.Options,
-            NullLogger<StartupTasks>.Instance, new VersionedEngine(docker, version), changer);
+        var changer = new PortChanger(TestEngines.Home(recreate: docker), rig.Journal, rig.ContainerLocks, host, host, host, host, rig.Containers, rig.Options, NullLogger<PortChanger>.Instance);
+        StartupTasks Startup(Func<EngineVersion> version) => new(rig.Db, TestEngines.Home(cli: Cli(rig), recreate: new VersionedEngine(docker, version)), rig.AppLocks,
+            rig.Actions, rig.Pipeline, rig.Options, NullLogger<StartupTasks>.Instance, changer);
 
         // Docker doesn't answer: the changes wait (10 s at a time) until Gitberth stops.
         var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

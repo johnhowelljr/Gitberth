@@ -88,7 +88,7 @@ public sealed class HealthLeftoversTests : IDisposable
         Microsoft.Extensions.Logging.ILogger<ContainerStatsCollector>? logger = null)
     {
         var store = new StatsStore(options);
-        return new ContainerStatsCollector(docker, settings!, store, events ?? new ContainerEventWatcher(docker, store, NullLogger<ContainerEventWatcher>.Instance),
+        return new ContainerStatsCollector(TestEngines.Of(api: docker), settings!, store, events ?? new ContainerEventWatcher(TestEngines.Home(api: docker), store, NullLogger<ContainerEventWatcher>.Instance),
             logger ?? NullLogger<ContainerStatsCollector>.Instance);
     }
 
@@ -214,7 +214,7 @@ public sealed class HealthLeftoversTests : IDisposable
         }));
         var log = new LogLines<ContainerEventWatcher>();
         // stats.db can't be read or written: the events are kept in memory all the same.
-        var watcher = new ContainerEventWatcher(docker, new StatsStore(Broken()), log) { RetryAfter = TimeSpan.FromMilliseconds(20) };
+        var watcher = new ContainerEventWatcher(TestEngines.Home(api: docker), new StatsStore(Broken()), log) { RetryAfter = TimeSpan.FromMilliseconds(20) };
         var heard = new List<string>();
         watcher.Happened += _ => throw new InvalidOperationException("a page that's gone");
         watcher.Happened += e => { lock (heard) heard.Add(e.Name); };
@@ -235,7 +235,7 @@ public sealed class HealthLeftoversTests : IDisposable
     public async Task A_stop_during_the_watchers_wait_before_the_next_try_ends_it()
     {
         var log = new LogLines<ContainerEventWatcher>();
-        var watcher = new ContainerEventWatcher(new DockerApi("tcp://127.0.0.1:2375", new Engine((_, _) => EngineAnswers.Error(HttpStatusCode.InternalServerError, "no"))),
+        var watcher = new ContainerEventWatcher(TestEngines.Home(api: new DockerApi("tcp://127.0.0.1:2375", new Engine((_, _) => EngineAnswers.Error(HttpStatusCode.InternalServerError, "no")))),
             new StatsStore(Working()), log) { RetryAfter = TimeSpan.FromHours(1) };
 
         await watcher.StartAsync(CancellationToken.None);
@@ -248,7 +248,7 @@ public sealed class HealthLeftoversTests : IDisposable
     [Fact]
     public void Events_too_old_to_show_are_forgotten_as_new_ones_come()
     {
-        var watcher = new ContainerEventWatcher(new DockerApi("tcp://127.0.0.1:2375", new Engine((_, _) => EngineAnswers.Json("[]"))), new StatsStore(Working()),
+        var watcher = new ContainerEventWatcher(TestEngines.Home(api: new DockerApi("tcp://127.0.0.1:2375", new Engine((_, _) => EngineAnswers.Json("[]")))), new StatsStore(Working()),
             NullLogger<ContainerEventWatcher>.Instance);
         var then = new DateTime(2026, 11, 28, 6, 0, 0, DateTimeKind.Utc);
         Assert.True(watcher.Remember(new ContainerEvent(then, "a", "web", "start"), then));
@@ -306,11 +306,11 @@ public sealed class HealthLeftoversTests : IDisposable
         var options = new GitberthOptions { DataDir = rig.Host.Options.DataDir, DockerHost = "tcp://127.0.0.1:9" };
         var docker = new DockerApi(options);
         var store = new StatsStore(options);
-        stats ??= new ContainerStatsCollector(docker, new HealthSettings(rig.Settings), store,
-            new ContainerEventWatcher(docker, store, NullLogger<ContainerEventWatcher>.Instance), NullLogger<ContainerStatsCollector>.Instance);
+        stats ??= new ContainerStatsCollector(TestEngines.Of(api: docker), new HealthSettings(rig.Settings), store,
+            new ContainerEventWatcher(TestEngines.Home(api: docker), store, NullLogger<ContainerEventWatcher>.Instance), NullLogger<ContainerStatsCollector>.Instance);
         var rules = new HealthRules(rig.Settings, rig.Audit);
         var log = new LogLines<ResourceAlerts>();
-        return (new ResourceAlerts(stats, rules, docker, notifier ?? rig.Notifier, new ActivityLog(activityDb ?? rig.Host.Db, store), rig.Board,
+        return (new ResourceAlerts(stats, rules, TestEngines.Home(api: docker), notifier ?? rig.Notifier, new ActivityLog(activityDb ?? rig.Host.Db, store), rig.Board,
             new ContainerTitles(rig.Settings), settings ?? rig.Settings, appsDb ?? rig.Host.Db, log), rules, log);
     }
 
@@ -367,7 +367,7 @@ public sealed class HealthLeftoversTests : IDisposable
         var notifier = new Notifier(new NotificationSettings(broken), new NotificationSender(new ImageKit.NoHttp(), null!), broken, NullLogger<Notifier>.Instance);
         var docker = new DockerApi(new GitberthOptions { DataDir = rig.Host.Options.DataDir, DockerHost = "tcp://127.0.0.1:9" });
         var store = new StatsStore(rig.Host.Options);
-        var stats = new ContainerStatsCollector(docker, new HealthSettings(rig.Settings), store, new ContainerEventWatcher(docker, store, NullLogger<ContainerEventWatcher>.Instance),
+        var stats = new ContainerStatsCollector(TestEngines.Of(api: docker), new HealthSettings(rig.Settings), store, new ContainerEventWatcher(TestEngines.Home(api: docker), store, NullLogger<ContainerEventWatcher>.Instance),
             NullLogger<ContainerStatsCollector>.Instance);
         var (looped, loopRules, log) = Alerts(rig, notifier: notifier, stats: stats);
         typeof(ContainerStatsCollector).GetProperty(nameof(ContainerStatsCollector.Current))!.SetValue(stats, Snapshot(T0, ("api", 380, null, 100e6)));

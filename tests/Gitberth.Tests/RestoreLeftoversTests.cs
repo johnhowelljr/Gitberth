@@ -56,7 +56,7 @@ public sealed class RestoreLeftoversTests
     private static JsonObject Stopped() => new() { ["Running"] = false, ["Paused"] = false, ["Status"] = "exited" };
 
     private static RestoreService Restore(BackupHost host, ILogger<RestoreService>? log = null, DomainService? domains = null) =>
-        new(host.Engine, host.Db, host.Options, host.Gate, log ?? NullLogger<RestoreService>.Instance, host.App, host.Protector, domains: domains)
+        new(TestEngines.Home(backup: host.Engine), host.Db, host.Options, host.Gate, log ?? NullLogger<RestoreService>.Instance, host.App, host.Protector, domains: domains)
         {
             ExitDelay = TimeSpan.Zero, DatabaseReady = TimeSpan.FromSeconds(5),
         };
@@ -237,7 +237,7 @@ public sealed class RestoreLeftoversTests
         Assert.Equal(blocking.Message, why.Message);
 
         // A data folder whose disk can't be measured (it isn't there): nothing said about space.
-        var gone = new RestoreService(new BackupTestEngine(), host.Db, new GitberthOptions { DataDir = Path.Combine(host.Options.DataDir, "gone", "data") }, new RestoreGate(),
+        var gone = new RestoreService(TestEngines.Home(backup: new BackupTestEngine()), host.Db, new GitberthOptions { DataDir = Path.Combine(host.Options.DataDir, "gone", "data") }, new RestoreGate(),
             NullLogger<RestoreService>.Instance);
         var warnings = await gone.WarningsAsync(new BackupManifest { Volumes = [new SavedVolume { Name = "v", Part = "volume/v", Bytes = 1 }] }, default);
         Assert.DoesNotContain(warnings, w => w.Kind == RestoreWarningKind.NeedsSpace);
@@ -290,7 +290,7 @@ public sealed class RestoreLeftoversTests
         var file = await FileAsync(old);
         using var host = new BackupHost();
         var log = new LogLines<RestoreService>();
-        var restore = new RestoreService(host.Engine, host.Db, new GitberthOptions { DataDir = host.Options.DataDir }, host.Gate, log, host.App)
+        var restore = new RestoreService(TestEngines.Home(backup: host.Engine), host.Db, new GitberthOptions { DataDir = host.Options.DataDir }, host.Gate, log, host.App)
         {
             ExitDelay = TimeSpan.Zero, DatabaseReady = TimeSpan.FromSeconds(5),
         };
@@ -387,7 +387,7 @@ public sealed class RestoreLeftoversTests
         await rig.Settings.SetAsync(Services.SettingKeys.DomainsEnabled, "true");
         var closed = new RestoreGate();
         closed.Close();
-        var domains = new DomainService(rig.Db, rig.Settings, new CloudflareApi(new FakeHttp()), new TunnelLocator(rig.Cli), rig.Cli, NullLogger<DomainService>.Instance,
+        var domains = new DomainService(rig.Db, rig.Settings, new CloudflareApi(new FakeHttp()), new TunnelLocator(rig.Home), rig.Home, NullLogger<DomainService>.Instance,
             restoreGate: closed);
         var restore = Restore(host, domains: domains);
         await restore.ReceiveAsync(new MemoryStream(file), default);
@@ -616,7 +616,7 @@ public sealed class RestoreLeftoversTests
 
         // Into a Gitberth whose apps deploy: its deploys are only queued here, and the test fails the one queued.
         using var rig = new AppsRig();
-        var restore = new RestoreService(new BackupTestEngine(), rig.Db, rig.Options, new RestoreGate(), NullLogger<RestoreService>.Instance,
+        var restore = new RestoreService(TestEngines.Home(backup: new BackupTestEngine()), rig.Db, rig.Options, new RestoreGate(), NullLogger<RestoreService>.Instance,
             protector: rig.Protector, actions: rig.Actions)
         {
             ExitDelay = TimeSpan.Zero, DatabaseReady = TimeSpan.FromSeconds(5), DeployPoll = TimeSpan.FromMilliseconds(20),

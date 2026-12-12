@@ -5,7 +5,10 @@ browser. The **Files** tab browses the app's volumes and host folders, with down
 **config files**, on the **Settings** tab, are files Gitberth keeps for the app and mounts into its container, like an
 nginx site or an app's settings file.
 
-Every app has them, whatever its source, but Gitberth's own containers: Gitberth itself, its tunnel and its helpers.
+Every app has them, whatever its source, but Gitberth's own containers: Gitberth itself, its tunnel and its helpers. An
+app Gitberth deployed to a [Proxmox server](proxmox-servers.md) has the terminal and the Files tab through Gitberth's
+agent in its container, and no config files yet. A container on a server that Gitberth didn't deploy has none of them:
+Proxmox's own console has its terminal.
 
 ## The terminal
 
@@ -42,6 +45,9 @@ and no network. It reads through a read-only mount of it; changes go through a s
 the app can write gets. Nothing runs in the app's container, so it works for an image without any tools, and for a stopped
 app too. The helper starts with the tab's first look at a volume and stays while you use the tab, so only that first look
 waits for it. It goes when you leave the tab or close the page, or after 2 minutes unused.
+
+On an app on a Proxmox server, Gitberth's agent in the app's container does the same operations, as root, with the same
+checks: a path that leads out of the volume is refused. So the app has to be running for its Files tab.
 
 ### Download, upload and change files
 
@@ -92,6 +98,11 @@ starts. A new path, or another service, is mounted as a new file is.
 
 Click the bin next to it. A Git, uploaded or Compose app's next deploy leaves it out; any other app's goes with
 **Review and apply**.
+
+An app on a [Proxmox server](proxmox-servers.md#config-files) has no folder of this host to mount from: its config files
+go into the image each of its deploys ships there, each at its path with its mode, so every change, a file's contents
+too, takes effect at its next deploy, and none can be at or under `/.gitberth`, the agent's own folder there. A secret one
+is then in that image on the server too: its page says [where its contents are](proxmox-servers.md#config-files).
 
 Config files are part of Gitberth's data, so a [backup](backups-and-restore.md) carries them, and restoring an app (or a
 copy of it) brings them back. Adding, changing and removing one goes in the [audit log](audit-log.md), without its

@@ -752,3 +752,9 @@ network.reach.join-shared:
   text: >-
     Puts the container on Gitberth's shared network at once, without a restart: every app there reaches it by name.
   more: guides/networking#reach-other-containers-by-name
+
+network.port.own-address:
+  title: Address
+  text: >-
+    Where the port is reached: at the container's own address on your LAN, which its server gives it. Nothing is
+    published on this host, so there's no host port to pick.

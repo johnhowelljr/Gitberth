@@ -593,7 +593,7 @@ public sealed class ComposeTests
                     return Task.FromResult(new ProcessResult(0, "", ""));
                 },
             };
-            var runner = new ComposeRunner(cli, new GitberthOptions { DataDir = dir }, NullLogger<ComposeRunner>.Instance);
+            var runner = new ComposeRunner(TestEngines.Home(cli: cli), new GitberthOptions { DataDir = dir }, NullLogger<ComposeRunner>.Instance);
             Assert.True((await runner.RunAsync("gb-shop", file, dir, ["up", "-d", "--wait"])).Ok);
             Assert.Empty(buffer.Flush(now.AddMinutes(2)));
             // Someone else's container that only looks like a replacement (no 12-character ID) is still theirs.
@@ -619,7 +619,7 @@ public sealed class ComposeTests
         Assert.Null(ComposeRunner.MountSource("not json", "/data"));
 
         var options = new GitberthOptions { DataDir = "/data", RunningInContainer = true };
-        var runner = new ComposeRunner(new DockerCli(options), options, NullLogger<ComposeRunner>.Instance) { DataHostDir = "/var/lib/docker/volumes/gitberth-data/_data" };
+        var runner = new ComposeRunner(TestEngines.Home(cli: new DockerCli(options)), options, NullLogger<ComposeRunner>.Instance) { DataHostDir = "/var/lib/docker/volumes/gitberth-data/_data" };
         Assert.Equal("/var/lib/docker/volumes/gitberth-data/_data/compose/shop/abc1234", await runner.HostPathAsync("/data/compose/shop/abc1234"));
         Assert.Equal("/var/lib/docker/volumes/gitberth-data/_data", await runner.HostPathAsync("/data"));
         Assert.Null(await runner.HostPathAsync("/etc/compose"));
@@ -924,7 +924,7 @@ public sealed class ComposeTests
     {
         using var rig = new AppsRig();
         var log = new AuditLog();
-        var compose = new ComposeApps(rig.Db, rig.Apps, rig.Actions, rig.Protector, rig.Cli, rig.Health, rig.Stats, rig.Options, NullLogger<ComposeApps>.Instance, audit: log);
+        var compose = new ComposeApps(rig.Db, rig.Apps, rig.Actions, rig.Protector, rig.Home, rig.Health, rig.Stats, rig.Options, NullLogger<ComposeApps>.Instance, audit: log);
         var created = await compose.CreateInlineAsync(new InlineComposeApp("Home page", Pasted, "site", 80,
             [new ComposeValue("TITLE", "Welcome"), new ComposeValue("API_TOKEN", "s3cret-value")]), deploy: false);
         Assert.Equal("gb-home-page_site", created.Key);
@@ -950,7 +950,7 @@ public sealed class ComposeTests
         Assert.Equal(["There's no service web in the file (it has site, cache)."], ComposeApps.Problems(Pasted, "web"));
         Assert.Contains("asks for 2 containers", ComposeApps.Problems("services:\n  web:\n    image: a\n    scale: 2\n", "web").Single());
         using var rig = new AppsRig();
-        var compose = new ComposeApps(rig.Db, rig.Apps, rig.Actions, rig.Protector, rig.Cli, rig.Health, rig.Stats, rig.Options, NullLogger<ComposeApps>.Instance);
+        var compose = new ComposeApps(rig.Db, rig.Apps, rig.Actions, rig.Protector, rig.Home, rig.Health, rig.Stats, rig.Options, NullLogger<ComposeApps>.Instance);
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => compose.CreateInlineAsync(new InlineComposeApp("x", Pasted, "nope", 80, []), deploy: false));
         Assert.StartsWith("There's no service nope in the file", ex.Message);
     }

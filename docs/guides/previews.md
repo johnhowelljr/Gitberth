@@ -5,7 +5,8 @@ and run next to production, with its own address, like a preview deployment on V
 then **Promote** it, and production builds that commit.
 
 This page covers turning previews on, what a preview is, its address, the limit and how previews go, environments
-(variables for production or for previews), and Promote.
+(variables for production or for previews), and Promote. Previews run on this host only: an app on a
+[Proxmox server](proxmox-servers.md) has none yet, and deploys there only with them off.
 
 ```mermaid
 flowchart TD
@@ -143,7 +144,8 @@ tab. Their deploys show in **Recent deploys** on the dashboard as `website · PR
 ## Addresses
 
 Every preview's web port is published on the LAN on a host port of its own, picked like any new app's, so the LAN
-reaches it at `http://192.168.50.10:3002`.
+reaches it at `http://192.168.50.10:3002`. A preview on a Proxmox server is reached at its container's own address
+instead (see [On a Proxmox server](#on-a-proxmox-server)).
 
 When [domains](domains.md) are on and the parent has a domain, a preview also gets one, next to the parent's main domain:
 
@@ -155,6 +157,30 @@ When [domains](domains.md) are on and the parent has a domain, a preview also ge
 The name is one level below the zone, so Cloudflare's free certificate covers it. With **Protect previews' domains** on,
 visitors sign in with Cloudflare Access (an emailed code) before they reach the preview, once Access is set up in
 **Settings** › **Domains** (see [Domains](domains.md)).
+
+## On a Proxmox server
+
+The previews of an app on a [Proxmox VE server](proxmox-servers.md) run on the same server. Each one is deployed the way
+its parent is: built on this host, given Gitberth's agent, shipped there, and run in a container of its own, with its
+own network card, address on the LAN, agent key and volumes (`gb-website-pr-12` there). So:
+
+- **Its address** is its container's own: the **Previews** tab and its page show it, like `http://192.168.50.62:3000`,
+  and no host port is published here. Its domain's route goes straight to that address, as its parent's does.
+- **Its database**, with **An empty one**, is a Postgres or a Redis of its own on the server, in a container of its own
+  beside it (`gb-website-pr-12--postgres`), made before its first build like its parent's (see
+  [Its databases](proxmox-servers.md#its-databases)), empty; with **None of its own** it gets none. With **A copy of
+  production's**, its Postgres gets production's data once, when it's made: `pg_dump` runs in production's Postgres
+  container and `pg_restore` in the preview's, through Gitberth's agent in each, the dump streaming from one to the
+  other through Gitberth (never kept), each one's password only in its own container. A copy that fails fails the
+  deploy and takes the preview's Postgres away again, so the next deploy makes it anew and copies again. A fork's
+  preview that gets none of the app's secrets gets an empty one; a Redis always starts empty.
+- **Its health**: its image's health check is read from its agent, as its parent's is, and an unhealthy preview is
+  restarted through the server, as any app there (see [Health, alerts and updates](proxmox-servers.md#health-alerts-and-updates)).
+- **Removing it** destroys its containers there, its database's too, with their volumes, and its templates, as
+  deleting an app on a server does.
+
+The limit, expiry, forks and Cloudflare Access settings work as they do on this host. A preview stays on the server it
+was made on.
 
 ## The Previews tab
 

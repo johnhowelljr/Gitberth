@@ -15,8 +15,11 @@ namespace Gitberth.Domains;
 /// (<see cref="Detection.NginxRouting.EdgeConfig"/>): each change is checked with nginx -t and then reloaded, which drops no
 /// request; one nginx refuses is put back. It never serves Gitberth's own pages: any other host gets a 404.
 /// </summary>
-public sealed partial class EdgeService(DockerCli docker, SettingsService settings, GitberthOptions options, ILogger<EdgeService> logger)
+/// <param name="home">This host's engine: the edge runs beside Gitberth, where cloudflared reaches it.</param>
+public sealed partial class EdgeService(Engines.HomeEngine home, SettingsService settings, GitberthOptions options, ILogger<EdgeService> logger)
 {
+    private readonly IDockerCli _docker = home.Cli;
+
     public const string Container = "gitberth-edge";
 
     /// <summary>The image the static sites Gitberth builds are served with, so it's usually on the host already.</summary>
@@ -58,6 +61,12 @@ public sealed partial class EdgeService(DockerCli docker, SettingsService settin
 
     private readonly SemaphoreSlim _gate = new(1, 1);
 
+    // The DNS of Gitberth's network as last read (an engine without Docker's own DNS), and when: kept a few minutes.
+    private (string Dns, DateTime At)? _networkDns;
+
+    /// <summary>How long the network's DNS address is kept between reads.</summary>
+    internal static readonly TimeSpan NetworkDnsKept = TimeSpan.FromMinutes(5);
+
     // The configuration the edge runs now, and the container it was written to.
     private (string Id, string Config)? _written;
 
@@ -73,6 +82,35 @@ public sealed partial class EdgeService(DockerCli docker, SettingsService settin
         : tunnel.OnAppNetwork ? $"http://{Container}:80" : null;
 
     private sealed record Found(string Id, bool Running);
+
+    /// <summary>
+    /// Where the edge looks the apps' names up (<see cref="Detection.NginxRouting.EdgeConfig"/>'s DNS): Docker's own DNS
+    /// (127.0.0.11) on an engine that has it; on one without it (Podman), the DNS of Gitberth's network, which answers at
+    /// the network's gateway (aardvark-dns), as every container's own resolv.conf there says. Docker's address when the
+    /// network can't be read, so the edge's configuration still takes.
+    /// </summary>
+    public async Task<string> DnsAsync(CancellationToken ct = default)
+    {
+        if ((await home.ReadCanAsync(ct)).HasFlag(Engines.EngineCan.EmbeddedDns)) return Detection.NginxRouting.DockerDns;
+        if (_networkDns is { } kept && DateTime.UtcNow - kept.At < NetworkDnsKept) return kept.Dns;
+        var r = await _docker.NetworkInspectAsync(options.Network, "{{range .IPAM.Config}}{{.Gateway}} {{end}}", ct);
+        if (!r.Ok || GatewayOf(r.StdOut) is not { } gateway)
+        {
+            logger.LogWarning("The gateway of the {Network} network couldn't be read, so Gitberth's edge may not find the apps by name: {Why}",
+                options.Network, r.Ok ? "it has none" : Words(r));
+            return Detection.NginxRouting.DockerDns;
+        }
+        _networkDns = (gateway, DateTime.UtcNow);
+        return gateway;
+    }
+
+    /// <summary>The network's gateway from docker network inspect's list of them: its IPv4 one first; null when it has none.</summary>
+    internal static string? GatewayOf(string output)
+    {
+        var gateways = output.Split((char[])[' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries)
+            .Where(g => System.Net.IPAddress.TryParse(g, out _)).ToList();
+        return gateways.FirstOrDefault(g => !g.Contains(':')) ?? gateways.FirstOrDefault();
+    }
 
     /// <summary>The edge as it is: whether it exists, and its port on 127.0.0.1. Looking changes nothing.</summary>
     public async Task<(bool Exists, int? Port)> FindAsync(CancellationToken ct = default)
@@ -99,7 +137,7 @@ public sealed partial class EdgeService(DockerCli docker, SettingsService settin
             }
             else if (!found.Running)
             {
-                var start = await docker.StartAsync(Container, ct);
+                var start = await _docker.StartAsync(Container, ct);
                 if (!start.Ok) return (null, $"{Container} didn't start ({Words(start)}).");
             }
             var port = await PortAsync(ct);
@@ -108,7 +146,7 @@ public sealed partial class EdgeService(DockerCli docker, SettingsService settin
             if (_written is { } w && w.Id == found.Id && w.Config == config) return (port, null);
             // nginx refused this very configuration already: it keeps the one it had, as it did then.
             if (_refused is { } r && r.Id == found.Id && r.Config == config) return (port, r.Error);
-            var pushed = await docker.ExecAsync(Container, ["sh", "-c", Push], config, ct: ct, maxCapture: 64 * 1024);
+            var pushed = await _docker.ExecAsync(Container, ["sh", "-c", Push], config, ct: ct, maxCapture: 64 * 1024);
             if (!pushed.Ok)
             {
                 var error = pushed.ExitCode == 3 ? $"{Refused} ({Words(pushed)}), so the edge keeps the one it had."
@@ -148,7 +186,7 @@ public sealed partial class EdgeService(DockerCli docker, SettingsService settin
             }
             if (todo.Count == 0) return verdicts;
             var input = string.Concat(todo.Select(n => Convert.ToBase64String(Encoding.UTF8.GetBytes(configs[n])) + "\n"));
-            var r = await docker.ExecAsync(Container, ["sh", "-c", Check], input, ct: ct, maxCapture: 1024 * 1024);
+            var r = await _docker.ExecAsync(Container, ["sh", "-c", Check], input, ct: ct, maxCapture: 1024 * 1024);
             if (!r.Ok) return null;
             var said = ParseCheck(r.StdOut);
             if (_checked.Count > 512) _checked.Clear();
@@ -222,7 +260,7 @@ public sealed partial class EdgeService(DockerCli docker, SettingsService settin
         try
         {
             if (await InspectAsync(ct) is null) return;
-            var removed = await docker.RemoveAsync(Container, ct);
+            var removed = await _docker.RemoveAsync(Container, ct);
             if (removed.Ok) logger.LogInformation("Removed {Container}: no domain needs Gitberth's edge any more", Container);
             else logger.LogWarning("Removing {Container} failed: {Why}", Container, Words(removed));
             _written = null;
@@ -237,26 +275,26 @@ public sealed partial class EdgeService(DockerCli docker, SettingsService settin
     // Made on the port it had before (the tunnel's routes go there), or on one Docker picks when that one is taken.
     private async Task<string?> CreateAsync(CancellationToken ct)
     {
-        if (!await docker.ImageExistsAsync(Image, ct))
+        if (!await _docker.ImageExistsAsync(Image, ct))
         {
-            var pull = await docker.RunAsync(["pull", Image], new ProcessOptions { MaxCapture = 64 * 1024 }, ct);
+            var pull = await _docker.PullAsync(Image, null, new ProcessOptions { MaxCapture = 64 * 1024 }, ct);
             if (!pull.Ok) return $"its image {Image} couldn't be pulled ({Words(pull)}).";
         }
-        var logs = await docker.GetLogOptionsAsync(ct);
+        var logs = await _docker.GetLogOptionsAsync(ct);
         var saved = int.TryParse(await settings.GetAsync(SettingKeys.EdgePort, ct), NumberStyles.None, CultureInfo.InvariantCulture, out var p) && p is > 0 and < 65536 ? p : (int?)null;
-        var run = await docker.RunAsync(RunArgs(options.Network, saved, logs), new ProcessOptions { MaxCapture = 64 * 1024 }, ct);
+        var run = await _docker.RunContainerAsync(RunArgs(options.Network, saved, logs), new ProcessOptions { MaxCapture = 64 * 1024 }, ct);
         if (!run.Ok && saved is not null)
         {
             // Its old port is someone else's now: Docker picks another, and the next sync points the tunnel there.
-            await docker.RemoveAsync(Container, ct);
-            run = await docker.RunAsync(RunArgs(options.Network, null, logs), new ProcessOptions { MaxCapture = 64 * 1024 }, ct);
+            await _docker.RemoveAsync(Container, ct);
+            run = await _docker.RunContainerAsync(RunArgs(options.Network, null, logs), new ProcessOptions { MaxCapture = 64 * 1024 }, ct);
         }
         if (run.Ok)
         {
             logger.LogInformation("Made {Container}, Gitberth's edge for vercel.json's routing and www redirects", Container);
             return null;
         }
-        await docker.RemoveAsync(Container, ct);
+        await _docker.RemoveAsync(Container, ct);
         return $"{Container} couldn't be made ({Words(run)}).";
     }
 
@@ -276,7 +314,7 @@ public sealed partial class EdgeService(DockerCli docker, SettingsService settin
 
     private async Task<Found?> InspectAsync(CancellationToken ct)
     {
-        var r = await docker.RunAsync(["container", "inspect", "--format", "{{.Id}} {{.State.Running}}", Container], null, ct);
+        var r = await _docker.ContainerInspectAsync([Container], "{{.Id}} {{.State.Running}}", ct: ct);
         if (!r.Ok) return null;
         var parts = r.StdOut.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         return parts.Length == 2 ? new Found(parts[0], parts[1] == "true") : null;
@@ -285,7 +323,7 @@ public sealed partial class EdgeService(DockerCli docker, SettingsService settin
     // `docker port gitberth-edge 80/tcp`: "127.0.0.1:49153".
     private async Task<int?> PortAsync(CancellationToken ct)
     {
-        var r = await docker.RunAsync(["port", Container, "80/tcp"], null, ct);
+        var r = await _docker.PortAsync(Container, "80/tcp", ct);
         return r.Ok ? ParsePort(r.StdOut) : null;
     }
 

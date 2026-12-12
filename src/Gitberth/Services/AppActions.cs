@@ -27,14 +27,20 @@ namespace Gitberth.Services;
 /// An app's databases, let go of when it's deleted (dropped with it when asked, and always a preview's); it deploys through
 /// this class, so it comes when it's first needed. Without it (in older tests) they go with the row alone.
 /// </param>
-/// <param name="composer">Runs docker compose for a Compose app's whole project; without it (in older tests) one is made over <paramref name="docker"/>.</param>
-public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, DeployQueue queue, DockerCli docker, AppLocks locks, GitberthOptions options, RepoVariables repoVariables,
+/// <param name="composer">Runs docker compose for a Compose app's whole project; without it (in older tests) one is made over <paramref name="home"/>.</param>
+/// <param name="home">
+/// This host's engine: its apps' containers, and every app's images (built here, an app on a server's too). An app on a
+/// server is started, stopped and removed through its server (<paramref name="servers"/>).
+/// </param>
+public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, DeployQueue queue, Engines.HomeEngine home, AppLocks locks, GitberthOptions options, RepoVariables repoVariables,
     DomainService domains, RestartSchedules restarts, AppService apps, ILogger<AppActions> logger,
     AppCatalog? catalog = null, Lazy<ContainerService>? containers = null, Lazy<PortChanger>? changer = null, Lazy<AppSettingsService>? settings = null,
     NetworkService? network = null, ContainerTitles? titles = null, HealthSettings? health = null, Previews.PreviewGate? previewGate = null,
     DownStates? downStates = null, Audit.AuditLog? audit = null, Lazy<Databases.DatabaseService>? databases = null,
-    Compose.ComposeRunner? composer = null, Workbench.AppFiles? appFiles = null)
+    Compose.ComposeRunner? composer = null, Workbench.AppFiles? appFiles = null, ServerApps? servers = null)
 {
+    private readonly IDockerCli _docker = home.Cli;
+
     /// <summary>Clone, build and run the branch tip.</summary>
     /// <param name="expectedSha">
     /// The commit the watcher saw. Recorded up front, so a deploy whose clone fails still counts as an attempt at it:
@@ -95,6 +101,8 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     private async Task<int> QueueAsync(GitberthDb db, AppDefinition app, int appId, DeployTrigger trigger, string? expectedSha, string? gitRef, string? commit,
         string? promotedOver, CancellationToken ct, bool noCache = false, string? hookName = null)
     {
+        // An app moving to a server: a deploy queued now would run on the app as it was before the move switched it.
+        if (Moving(appId) is { } moving) throw new InvalidOperationException(moving);
         // The keep-running check's deploy never makes the app meant to run: a Stop that came meanwhile stays, and the
         // deploy's swap reads it and starts nothing.
         if (trigger != DeployTrigger.Recover) app.DesiredState = DesiredState.Running;
@@ -181,6 +189,8 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
         {
             var from = await db.Deployments.FirstAsync(d => d.Id == fromId && d.AppId == appId, ct);
             image = from.ImageTag;
+            // An image app on a server: exactly the image that deploy shipped, by its digest, whatever its tag names now.
+            if (GitAppSettings.PullsOnServer(app) && ServerImages.Pinned(from.ImageTag, from.ImageDigest) is { } pinned) image = pinned;
             sha = from.CommitSha;
             message = from.CommitMessage;
             author = from.CommitAuthor;
@@ -226,8 +236,41 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
             .Where(d => d.AppId == appId && (d.Status == DeployStatus.Queued || d.Status == DeployStatus.Cloning || d.Status == DeployStatus.Building || d.Status == DeployStatus.Starting))
             .OrderByDescending(d => d.Id).Select(d => (int?)d.Id).FirstOrDefaultAsync(ct);
         if (active is not null) return active;
-        if (await docker.InspectStateAsync(app.ContainerName, ct) is not { Running: true }) return null;
+        if (!await RunsAsync(app, ct)) return null;
         return await RecreateAsync(appId, DeployTrigger.ConfigChange, ct: ct);
+    }
+
+    /// <summary>
+    /// Makes a saved change only a new image takes live when the app runs: an image app on a server whose image changed is
+    /// deployed with a pull of it. Returns the deploy (one already queued or running is followed), or null when the app
+    /// doesn't run: its next deploy takes it.
+    /// </summary>
+    public async Task<int?> PullIfRunningAsync(int appId, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var app = await db.Apps.AsNoTracking().FirstOrDefaultAsync(a => a.Id == appId, ct);
+        if (app?.CurrentImage is null) return null;
+        var active = await db.Deployments.AsNoTracking()
+            .Where(d => d.AppId == appId && (d.Status == DeployStatus.Queued || d.Status == DeployStatus.Cloning || d.Status == DeployStatus.Building || d.Status == DeployStatus.Starting))
+            .OrderByDescending(d => d.Id).Select(d => (int?)d.Id).FirstOrDefaultAsync(ct);
+        if (active is not null) return active;
+        if (!await RunsAsync(app, ct)) return null;
+        return await DeployAsync(appId, DeployTrigger.ConfigChange, ct);
+    }
+
+    // Whether the app's container runs now: this host's by its name, a server app's there (a server that can't be read
+    // now counts as not running: the change waits for its next deploy).
+    private async Task<bool> RunsAsync(AppDefinition app, CancellationToken ct)
+    {
+        if (!app.OnServer) return await _docker.InspectStateAsync(app.ContainerName, ct) is { Running: true };
+        try
+        {
+            return servers is not null && await servers.CurrentAsync(app, ct) is { Running: true };
+        }
+        catch (Exception ex) when (ex is EngineException or InvalidOperationException or HttpRequestException or TimeoutException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -282,7 +325,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
         if (app.IsCompose) return await ComposeRollbacksAsync(app, ct);
         try
         {
-            return (await docker.ListImageTagsAsync(app.ImageRepository, ct)).ToHashSet(StringComparer.Ordinal);
+            return (await _docker.ListImageTagsAsync(app.ImageRepository, ct)).ToHashSet(StringComparer.Ordinal);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -300,6 +343,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     /// </summary>
     public async Task<string?> StartAsync(int appId)
     {
+        if (Moving(appId) is { } moving) return moving;
         var app = await SetDesiredStateAsync(appId, DesiredState.Running);
         // Its domains stay on the down page until its container runs, then go back to it.
         downStates?.Nudge(appId);
@@ -317,9 +361,12 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
         {
             using (await locks.AcquireAsync(appId))
             {
-                if (await docker.ContainerExistsAsync(app.ContainerName))
+                // On a server, through it: its container there; none, and it's made again as here.
+                if (app.OnServer && servers is not null && await servers.PowerAsync(app, ContainerAction.Start, StopSeconds(app)) is (true, var serverError))
+                    return serverError;
+                if (!app.OnServer && await _docker.ContainerExistsAsync(app.ContainerName))
                 {
-                    var r = await docker.StartAsync(app.ContainerName);
+                    var r = await _docker.StartAsync(app.ContainerName);
                     return r.Ok ? null : r.ErrorText;
                 }
             }
@@ -335,10 +382,11 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     /// </summary>
     public async Task<bool> HasLastImageAsync(AppDefinition app, CancellationToken ct = default) =>
         app.IsCompose ? await CurrentReleaseAsync(app, ct) is not null
-        : app.CurrentImage is { } image && await docker.ImageExistsAsync(image, ct);
+        : app.CurrentImage is { } image && await _docker.ImageExistsAsync(image, ct);
 
     public async Task<string?> StopAsync(int appId)
     {
+        if (Moving(appId) is { } moving) return moving;
         // Gitberth itself, once it has a row (pinned, say), isn't stopped from here: it would stay down.
         if (await RowAsync(appId, CancellationToken.None) is { Deployed: false } other && await RefusedAsync(other.ContainerName, ContainerAction.Stop, CancellationToken.None) is { } refused)
         {
@@ -363,16 +411,19 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
         if (app.IsCompose) return await ProjectAsync(app, "stop");
         using (await locks.AcquireAsync(appId))
         {
+            // On a server, through it: a clean shutdown, and it doesn't start when the server boots.
+            if (app.OnServer) return servers is null ? null : (await servers.PowerAsync(app, ContainerAction.Stop, StopSeconds(app))).Error;
             // A temporary container a deploy left behind would keep serving the app's domains.
-            await docker.RemoveAsync(app.ContainerName + DeployPipeline.BridgeSuffix);
-            if (!await docker.ContainerExistsAsync(app.ContainerName)) return null;
-            var r = await docker.StopAsync(app.ContainerName);
+            await _docker.RemoveAsync(app.ContainerName + DeployPipeline.BridgeSuffix);
+            if (!await _docker.ContainerExistsAsync(app.ContainerName)) return null;
+            var r = await _docker.StopAsync(app.ContainerName);
             return r.Ok ? null : r.ErrorText;
         }
     }
 
     public async Task<string?> RestartAsync(int appId)
     {
+        if (Moving(appId) is { } moving) return moving;
         var app = await SetDesiredStateAsync(appId, DesiredState.Running);
         var error = await RestartCoreAsync(app);
         Recorded(app, "restarted", error);
@@ -386,11 +437,19 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
         if (app.IsCompose) return await ProjectAsync(app, "restart");
         using (await locks.AcquireAsync(appId))
         {
-            if (!await docker.ContainerExistsAsync(app.ContainerName)) return "There's no container to restart. Start or deploy the app instead.";
-            var r = await docker.RestartAsync(app.ContainerName);
+            if (app.OnServer)
+                return servers is not null && await servers.PowerAsync(app, ContainerAction.Restart, StopSeconds(app)) is (true, var serverError)
+                    ? serverError
+                    : "There's no container to restart. Start or deploy the app instead.";
+            if (!await _docker.ContainerExistsAsync(app.ContainerName)) return "There's no container to restart. Start or deploy the app instead.";
+            var r = await _docker.RestartAsync(app.ContainerName);
             return r.Ok ? null : r.ErrorText;
         }
     }
+
+    // An app moving to a server (ServerMove) is left alone until the move ends: it starts it, there or here again.
+    private string? Moving(int appId) => servers?.MovingTo(appId) is { } to
+        ? $"It's moving to {servers.Server(to)?.Name ?? to}: wait for the move to end (its log is with its deploys)." : null;
 
     public bool CancelDeploy(int appId)
     {
@@ -445,6 +504,16 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     /// <param name="removeDatabases">Its databases' data goes too (Settings › Databases); its previews' always does.</param>
     public async Task<SyncReport> DeleteAsync(int appId, bool removeImages, bool removeVolumes, bool removeDatabases = false)
     {
+        // An app on a server keeps its data in its containers' volumes there, which go with them: without its volumes it's
+        // refused, before anything of it changes.
+        if (!removeVolumes)
+        {
+            AppDefinition? onServer;
+            await using (var db = await dbFactory.CreateDbContextAsync())
+                onServer = await db.Apps.AsNoTracking().Include(a => a.Volumes).FirstOrDefaultAsync(a => a.Id == appId && a.EngineId != null);
+            if (onServer is not null && await KeepsDataOnServerAsync(onServer) is { } kept)
+                throw new InvalidOperationException($"{kept} Delete it with its volumes, or keep it.");
+        }
         // From here no deploy of it starts (DeployAsync refuses, the watcher's finds it not meant to run); one already
         // queued is cancelled, and one running is cancelled and finishes before its container is removed (the app's lock).
         await _deployGate.WaitAsync();
@@ -481,6 +550,20 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     // A Git app's deletion, with what went with it.
     private void Deleted(AppDefinition app, bool images, bool volumes)
     {
+        if (app.OnServer)
+        {
+            // On a server its data is in its containers' volumes, which went with them.
+            var server = ServerName(app);
+            var on = new List<string> { $"its containers on {server}, with the data in their volumes", "its templates there" };
+            if (images) on.Add("its images on this host");
+            if (app.Domains.Count > 0) on.Add($"{(app.Domains.Count == 1 ? "its domain" : "its domains")} {Audit.AuditText.Join(app.Domains.Select(d => d.Hostname).Order(StringComparer.Ordinal).ToList())}");
+            audit?.Record(new Audit.AuditEntry("app.deleted", $"Deleted {app.Name}: {Audit.AuditText.Join(on)} went with it.")
+            {
+                AppId = app.Id, AppName = app.Name, Container = app.ContainerName,
+                Changes = [new("Server", server, null), new("Volumes", "on the server", "removed with its containers")],
+            });
+            return;
+        }
         var named = app.Volumes.Where(v => !VolumeNames.IsBind(v.Source)).Select(v => VolumeNames.Resolve(app.Slug, v.Source)).Distinct().ToList();
         var parts = new List<string> { app.IsCompose ? "its services' containers" : "its container" };
         if (images) parts.Add("its images");
@@ -496,6 +579,69 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
         {
             AppId = app.Id, AppName = app.Name, Container = app.ContainerName, Changes = changes,
         });
+    }
+
+    /// <summary>
+    /// The deletion of an app on a server, there: its containers destroyed with their volumes (on a server its data lives in
+    /// them) and its templates deleted, only those Gitberth made for it. A server gone from Settings › Engines can't be
+    /// reached: what's on it stays, and Gitberth's log says so. A server that refuses or doesn't answer keeps the app: its
+    /// deletion fails, and can be asked for again. Without <paramref name="withVolumes"/>, containers that hold volumes
+    /// there refuse it, before anything of them goes.
+    /// </summary>
+    private async Task RemoveFromServerAsync(AppDefinition app, bool withVolumes)
+    {
+        if (servers is null) return;
+        IReadOnlyList<string> gone;
+        try
+        {
+            gone = await servers.RemoveAsync(app, withVolumes);
+            // What a restore's Replace that didn't finish set aside goes with it, with its data.
+            gone = [.. gone, .. await servers.DropAsideAsync(app)];
+        }
+        catch (Engines.EngineMissingException ex)
+        {
+            logger.LogWarning("Deleting {App}: {Why} Its containers there stay as they are.", app.Name, ex.Message);
+            return;
+        }
+        logger.LogInformation("Deleted {App} from {Server}: {Gone}. The data in its volumes went with its containers.", app.Name, ServerName(app),
+            gone.Count == 0 ? "nothing of it was left there" : string.Join("; ", gone));
+    }
+
+    // How long an app's container has to stop when asked: its own stop timeout, else Docker's 10 seconds.
+    private static int StopSeconds(AppDefinition app) => Apps.GitExtras.Parse(app.RuntimeExtras)?.StopTimeout is > 0 and var seconds ? seconds : 10;
+
+    /// <summary>The server an app runs on, as Settings › Engines names it; its ID when it isn't there any more.</summary>
+    private string ServerName(AppDefinition app)
+    {
+        try
+        {
+            return servers?.Of(app)?.Deploys.Name ?? app.EngineId ?? "its server";
+        }
+        catch (InvalidOperationException)
+        {
+            return app.EngineId ?? "its server";
+        }
+    }
+
+    /// <summary>
+    /// What deleting an app on a server does to its data, for the confirmation and the result: on a server the data lives
+    /// in the app's containers' volumes, so it goes with them.
+    /// </summary>
+    public string OnServerDeletes(AppDefinition app) =>
+        $"{app.Name} runs on {ServerName(app)}: deleting it destroys its containers there, and the data in its volumes goes with them for good.";
+
+    /// <summary>
+    /// For an app on a server whose data would go with its containers there (its settings have volumes, or its containers
+    /// there hold some): <see cref="OnServerDeletes"/>, for a deletion that has to say it takes its volumes too. Null for
+    /// any other app, which keeps nothing in volumes there.
+    /// </summary>
+    public async Task<string?> KeepsDataOnServerAsync(AppDefinition app, CancellationToken ct = default)
+    {
+        if (!app.OnServer) return null;
+        if (app.Volumes.Count > 0 || servers is not null && await servers.HoldsVolumesAsync(app, ct)) return OnServerDeletes(app);
+        // Its databases there (Settings › Databases) are containers of its too, with their data in their volumes.
+        if (databases is not null && (await databases.Value.RowsAsync(app.Id, ct)).Count > 0) return OnServerDeletes(app);
+        return null;
     }
 
     private async Task<SyncReport> DeleteCoreAsync(int appId, bool removeImages, bool removeVolumes, bool removeDatabases)
@@ -541,18 +687,32 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
         {
             using (await locks.AcquireAsync(appId)) await DownComposeAsync(app, removeImages, removeVolumes);
         }
+        else if (app.OnServer)
+        {
+            // On a server the app's data lives in its containers' volumes: they go with them, so only when they were chosen
+            // to go too (else the deletion was refused before anything changed, and its server refuses it again here).
+            using (await locks.AcquireAsync(appId))
+            {
+                await RemoveFromServerAsync(app, removeVolumes);
+                if (removeImages)
+                {
+                    foreach (var tag in await _docker.ListImageTagsAsync(app.ImageRepository)) await _docker.RemoveImageAsync(tag);
+                    await _docker.PruneDanglingImagesAsync(app.Slug);
+                }
+            }
+        }
         else
         using (await locks.AcquireAsync(appId))
         {
-            await docker.RemoveAsync(app.ContainerName);
-            await docker.RemoveAsync(app.ContainerName + DeployPipeline.PreviousSuffix);
-            await docker.RemoveAsync(app.ContainerName + DeployPipeline.BridgeSuffix);
+            await _docker.RemoveAsync(app.ContainerName);
+            await _docker.RemoveAsync(app.ContainerName + DeployPipeline.PreviousSuffix);
+            await _docker.RemoveAsync(app.ContainerName + DeployPipeline.BridgeSuffix);
             if (removeImages)
             {
-                foreach (var tag in await docker.ListImageTagsAsync(app.ImageRepository)) await docker.RemoveImageAsync(tag);
-                await docker.PruneDanglingImagesAsync(app.Slug);
+                foreach (var tag in await _docker.ListImageTagsAsync(app.ImageRepository)) await _docker.RemoveImageAsync(tag);
+                await _docker.PruneDanglingImagesAsync(app.Slug);
                 // A tag a container still uses stays: the disk cleanup removes it once nothing does.
-                if ((await docker.ListImageTagsAsync(app.ImageRepository)).Count > 0)
+                if ((await _docker.ListImageTagsAsync(app.ImageRepository)).Count > 0)
                     await Disk.DiskLeftovers.RecordAsync(dbFactory, app.ImageRepository, prefix: false, DateTime.UtcNow);
             }
             // Its images kept on purpose: an earlier app's leftovers under the slug no longer take any of them.
@@ -567,7 +727,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
                 foreach (var name in app.Volumes.Where(v => !VolumeNames.IsBind(v.Source)).Select(v => VolumeNames.Resolve(app.Slug, v.Source)))
                 {
                     if (owners.OtherThan(appId, name) is { } other) logger.LogWarning("Kept the volume {Volume} of {App}: {Other} has it too", name, app.Slug, other);
-                    else await docker.RemoveVolumeAsync(name);
+                    else await _docker.RemoveVolumeAsync(name);
                 }
             }
         }
@@ -602,20 +762,29 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     /// on its own: <see cref="PortChanger.JobFor"/>). Null when it worked or the create started, else what went wrong.
     /// </summary>
     public async Task<string?> StartAsync(string key, CancellationToken ct = default) =>
-        await RowAsync(key, ct) is { } app ? await StartAsync(app.Id) : await RunUnadoptedAsync(key, ContainerAction.Start, ct);
+        OtherEngine(key) ?? (await RowAsync(key, ct) is { } app ? await StartAsync(app.Id) : await RunUnadoptedAsync(key, ContainerAction.Start, ct));
 
     public async Task<string?> StopAsync(string key, CancellationToken ct = default) =>
-        await RowAsync(key, ct) is { } app ? await StopAsync(app.Id) : await RunUnadoptedAsync(key, ContainerAction.Stop, ct);
+        OtherEngine(key) ?? (await RowAsync(key, ct) is { } app ? await StopAsync(app.Id) : await RunUnadoptedAsync(key, ContainerAction.Stop, ct));
 
     public async Task<string?> RestartAsync(string key, CancellationToken ct = default) =>
-        await RowAsync(key, ct) is { } app ? await RestartAsync(app.Id) : await RunUnadoptedAsync(key, ContainerAction.Restart, ct);
+        OtherEngine(key) ?? (await RowAsync(key, ct) is { } app ? await RestartAsync(app.Id) : await RunUnadoptedAsync(key, ContainerAction.Restart, ct));
+
+    /// <summary>
+    /// Why an app's key can't be acted on here: another engine's container (pve-1~web) is never reached through this host's
+    /// Docker. Its owner starts, stops and restarts it from its row or its page, through its own engine
+    /// (Apps.EngineContainerActions); nothing else acts on it. Null for this host's keys.
+    /// </summary>
+    internal static string? OtherEngine(string key) =>
+        Engines.EngineKeys.IsOther(key) ? $"{Engines.EngineKeys.NameOf(key)} runs on another engine: start, stop or restart it from its page." : null;
 
     /// <summary>What removing the app would do to everything else, and what goes with it, for the confirmation.</summary>
     public async Task<IReadOnlyList<string>> RemoveWarningsAsync(string key, RemoveOptions options, CancellationToken ct = default)
     {
+        if (OtherEngine(key) is { } other) return [other];
         var warnings = new List<string>();
         var app = await RowAsync(key, ct);
-        var details = (await docker.InspectContainersAsync([key], ct)).FirstOrDefault();
+        var details = (await _docker.InspectContainersAsync([key], ct)).FirstOrDefault();
         if (containers is not null && await containers.Value.FindAsync(key, ct) is { } row)
             // The volumes' line is said here, by what's chosen.
             warnings.AddRange((await containers.Value.WarningsAsync(row, ContainerAction.Remove, ct)).Where(w => !w.StartsWith("Its volume", StringComparison.Ordinal)
@@ -650,9 +819,13 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     /// </summary>
     public async Task<RemoveResult> RemoveAsync(string key, RemoveOptions options, CancellationToken ct = default)
     {
+        // Gitberth doesn't remove another engine's containers, and never through this host's Docker.
+        if (OtherEngine(key) is { } other) return new RemoveResult(false, other, null);
         var app = await RowAsync(key, ct);
         if (app is { Deployed: true })
-            return new RemoveResult(true, $"{app.Name} is deleted.", await DeleteAsync(app.Id, removeImages: options.Image, removeVolumes: options.Volumes, removeDatabases: options.Databases));
+            return new RemoveResult(true,
+                app.OnServer ? $"{app.Name} is deleted. Its containers on {ServerName(app)} went, and the data in their volumes with them." : $"{app.Name} is deleted.",
+                await DeleteAsync(app.Id, removeImages: options.Image, removeVolumes: options.Volumes, removeDatabases: options.Databases));
         return await WhileRemovingAsync(app, () => RemoveOtherAsync(key, app, options, ct));
     }
 
@@ -686,7 +859,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     {
         if (containers is null) return new RemoveResult(false, $"Gitberth can't remove {name} from here.", null);
         var title = app?.Name ?? titles?.For(name) ?? name;
-        var details = (await docker.InspectContainersAsync([name], ct)).FirstOrDefault();
+        var details = (await _docker.InspectContainersAsync([name], ct)).FirstOrDefault();
         if (details is not null)
         {
             // Gitberth itself and a deploy's temporary containers stay, as the containers list says.
@@ -701,15 +874,15 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
         if (details is not null && options.Volumes)
             foreach (var volume in details.Mounts.Where(m => m.Type == "volume" && m.Name is { Length: > 0 }).Select(m => m.Name!).Distinct())
             {
-                var r = await docker.RemoveVolumeAsync(volume, ct);
+                var r = await _docker.RemoveVolumeAsync(volume, ct);
                 notes.Add(r.Ok ? $"Its volume {volume} is removed." : $"Its volume {volume} stays: {r.ErrorText}");
             }
         if (details is not null && options.Image)
         {
             // By its ID, never by a name: `docker image rm postgres:18` only takes the name off an image another container
             // runs. Docker refuses an ID that another container (stopped ones too) uses, or that has other names.
-            var (all, _) = await docker.ListContainersAsync(managedOnly: false, ct);
-            var users = (await docker.InspectContainersAsync(all.Select(c => c.Name).Where(n => n != name).ToList(), ct))
+            var (all, _) = await _docker.ListContainersAsync(managedOnly: false, ct);
+            var users = (await _docker.InspectContainersAsync(all.Select(c => c.Name).Where(n => n != name).ToList(), ct))
                 .Where(c => c.ImageId == details.ImageId).Select(c => c.Name).ToList();
             var keptFor = await KeptForRollBackAsync(details.ImageId, app?.Id, ct);
             if (users.Count > 0) notes.Add($"Its image {details.Image} stays: {Join(users)} {(users.Count == 1 ? "uses" : "use")} it.");
@@ -718,7 +891,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
             else if (keptFor.Count > 0) notes.Add($"Its image {details.Image} stays: {Join(keptFor)} {(keptFor.Count == 1 ? "keeps" : "keep")} it for Roll back.");
             else
             {
-                var r = await docker.RemoveImageAsync(details.ImageId, ct);
+                var r = await _docker.RemoveImageAsync(details.ImageId, ct);
                 notes.Add(r.Ok ? $"Its image {details.Image} is removed." : $"Its image {details.Image} stays: {r.ErrorText}");
             }
         }
@@ -779,7 +952,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     private async Task<string?> StartOtherAsync(AppDefinition app, CancellationToken ct)
     {
         if (containers is null) return $"Gitberth can't start {app.Name} from here.";
-        var details = (await docker.InspectContainersAsync([app.ContainerName], ct)).FirstOrDefault();
+        var details = (await _docker.InspectContainersAsync([app.ContainerName], ct)).FirstOrDefault();
         if (details is not null)
             return await RefusedAsync(app.ContainerName, ContainerAction.Start, ct)
                 ?? await containers.Value.RunContainerAsync(app.ContainerName, ContainerService.IsDatabase(details.Image, null, app.ImageRef), ContainerAction.Start, ct);
@@ -789,7 +962,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     private async Task<string?> RunOtherAsync(AppDefinition app, ContainerAction action, bool missingIsFine, CancellationToken ct)
     {
         if (containers is null) return $"Gitberth can't act on {app.Name} from here.";
-        var details = (await docker.InspectContainersAsync([app.ContainerName], ct)).FirstOrDefault();
+        var details = (await _docker.InspectContainersAsync([app.ContainerName], ct)).FirstOrDefault();
         if (details is null) return missingIsFine ? null : "There's no container to restart. Start the app instead.";
         return await RefusedAsync(app.ContainerName, action, ct)
             ?? await containers.Value.RunContainerAsync(app.ContainerName, ContainerService.IsDatabase(details.Image, null, app.ImageRef), action, ct);
@@ -807,10 +980,10 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     /// </summary>
     internal async Task<string?> RenamedToAsync(AppDefinition app, CancellationToken ct)
     {
-        if (app.ContainerId is { Length: > 0 } id && (await docker.InspectContainersAsync([id], ct)).FirstOrDefault() is { } byId && byId.Name != app.ContainerName)
+        if (app.ContainerId is { Length: > 0 } id && (await _docker.InspectContainersAsync([id], ct)).FirstOrDefault() is { } byId && byId.Name != app.ContainerName)
             return byId.Name;
         if (app.Container is not null) return null;
-        var (all, _) = await docker.ListContainersAsync(managedOnly: false, ct);
+        var (all, _) = await _docker.ListContainersAsync(managedOnly: false, ct);
         return all.FirstOrDefault(c => c.Name != app.ContainerName && c.Labels.TryGetValue("gitberth.app", out var slug) && slug == app.Slug
             && RecreateRules.MadeFromImage(c.Labels))?.Name;
     }

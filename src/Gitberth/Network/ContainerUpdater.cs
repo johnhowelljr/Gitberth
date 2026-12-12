@@ -14,9 +14,12 @@ public sealed record LiveResult(bool Ok, string Message, IReadOnlyList<string> W
 /// docker update for the live fields (sections 2.1 and 2.3): the restart policy, memory, CPUs and the PID limit change
 /// while the container runs (or doesn't), with no restart and nothing to recover, so no journal row. Only what can be
 /// done live is: Docker reads a 0 as "unchanged", so taking a limit away, or switching a quota to CPUs, is a recreate.
+/// It changes this host's containers (<paramref name="home"/>): an app on a server takes its changes with its next deploy.
 /// </summary>
-public sealed class ContainerUpdater(IContainerEngine engine, ContainerLocks locks, Lazy<PortChanger> changer, ActivityLog activity, ILogger<ContainerUpdater> logger)
+public sealed class ContainerUpdater(Engines.HomeEngine home, ContainerLocks locks, Lazy<PortChanger> changer, ActivityLog activity, ILogger<ContainerUpdater> logger)
 {
+    private readonly IContainerEngine _engine = home.Recreate;
+
     /// <summary>The change, under the container's lock; refused while a change to it is under way, or when it's a copy a change left behind.</summary>
     public async Task<LiveResult> ApplyAsync(string container, ContainerSettings target, IReadOnlySet<SettingField> fields, CancellationToken ct = default)
     {
@@ -44,7 +47,7 @@ public sealed class ContainerUpdater(IContainerEngine engine, ContainerLocks loc
         JsonObject? inspect;
         try
         {
-            inspect = await engine.InspectContainerAsync(container, ct);
+            inspect = await _engine.InspectContainerAsync(container, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -59,7 +62,7 @@ public sealed class ContainerUpdater(IContainerEngine engine, ContainerLocks loc
         JsonObject answer;
         try
         {
-            answer = await engine.UpdateAsync(ContainerPorts.Str(inspect, "Id"), body, ct);
+            answer = await _engine.UpdateAsync(ContainerPorts.Str(inspect, "Id"), body, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {

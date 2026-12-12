@@ -57,6 +57,10 @@
           + "With a domain there's no downtime. While it has saved settings that aren't applied yet, it's restarted as it is instead, so they wait for you."
         : "Gitberth restarts it with docker restart, so it's down for a few seconds.";
 
+    /// <summary>What a scheduled restart does to an app on a server: its container there restarted, as Restart does.</summary>
+    public static string OnServer(string server) =>
+        $"Gitberth restarts its container on {server} as Restart does (a clean shutdown, then a start), so it's down for a few seconds.";
+
     protected override void OnInitialized() => (every, amount) = RestartChoices.From(Current);
 
     private void Save()

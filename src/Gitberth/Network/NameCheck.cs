@@ -8,9 +8,10 @@ namespace Gitberth.Network;
 /// Whether a container answers on a port by name (INameCheck): a TCP connect to name:port from Gitberth's own container,
 /// over a network the two share. Docker's default bridge gives no names, so for a container that's only there, or for
 /// Gitberth outside a container, it can't tell (null); nor can it while Docker's DNS doesn't know the name, as in the
-/// middle of a swap. Docker not answering is "can't tell" too: this never fails a change.
+/// middle of a swap. Docker not answering is "can't tell" too: this never fails a change. Gitberth's container and the
+/// ones it checks are on this host's engine (<paramref name="home"/>).
 /// </summary>
-public sealed class NameCheck(IContainerEngine engine, GitberthOptions options) : INameCheck
+public sealed class NameCheck(Engines.HomeEngine home, GitberthOptions options) : INameCheck
 {
     // Whether each container shares a network with Gitberth, for a while: a change asks again every quarter second.
     private static readonly TimeSpan Kept = TimeSpan.FromSeconds(30);
@@ -57,8 +58,8 @@ public sealed class NameCheck(IContainerEngine engine, GitberthOptions options) 
     {
         if (_shared.TryGetValue(container, out var known) && DateTime.UtcNow - known.At < Kept) return known.Shared;
         // By its ID: its hostname names its container only unless it was started with another.
-        var self = await engine.InspectContainerAsync(options.OwnContainer ?? Environment.MachineName, ct);
-        var target = await engine.InspectContainerAsync(container, ct);
+        var self = await home.Recreate.InspectContainerAsync(options.OwnContainer ?? Environment.MachineName, ct);
+        var target = await home.Recreate.InspectContainerAsync(container, ct);
         var shared = self is not null && target is not null && Named(self).Overlaps(Named(target));
         _shared[container] = (DateTime.UtcNow, shared);
         return shared;

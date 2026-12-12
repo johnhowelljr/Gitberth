@@ -131,8 +131,8 @@ public sealed class LiveAppsTests : IDisposable
         var settings = new SettingsService(_db, protector);
         // Nothing here runs docker.
         var cli = new DockerCli(options) { Runner = (args, _, _) => throw new InvalidOperationException($"docker {string.Join(' ', args)} was run.") };
-        var domains = new DomainService(_db, settings, new CloudflareApi(new NoHttp()), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
-        var apps = new AppService(_db, protector, cli, settings, new HealthSettings(settings), domains, options, new RestartSchedules(settings), new WatchState());
+        var domains = new DomainService(_db, settings, new CloudflareApi(new NoHttp()), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
+        var apps = new AppService(_db, protector, TestEngines.Of(cli: cli), settings, new HealthSettings(settings), domains, options, new RestartSchedules(settings), new WatchState());
 
         foreach (var slug in new[] { "orb", "kanban" })
         {

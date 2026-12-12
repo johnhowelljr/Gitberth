@@ -23,7 +23,7 @@ public sealed partial class RailpackBuildKitTests
         var time = new ManualTime();
         var log = new LogLines<RailpackBuildKit>();
         var cli = new DockerCli(options) { Runner = (a, o, ct) => answer(a, ct) ?? kit.RunAsync(a, o, ct) };
-        var buildKit = new RailpackBuildKit(cli, options, log)
+        var buildKit = new RailpackBuildKit(TestEngines.Home(cli: cli), options, log)
         {
             DiskTotal = diskTotal is long total ? () => total : null, Time = time, ReadyPause = TimeSpan.Zero, ReadyWait = readyWait ?? TimeSpan.FromSeconds(60),
         };

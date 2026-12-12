@@ -35,9 +35,10 @@ public sealed class ImageService
 
     /// <param name="dbFactory">Where a pull records that the registry has the reference (ImageChecks), and facts read it back.</param>
     /// <param name="audit">Where pulls and removals are recorded; none in older tests.</param>
-    public ImageService(DockerApi api, RegistryService registries, GitberthOptions options, IHttpClientFactory http, ILogger<ImageService> logger,
+    /// <param name="home">This host's engine, whose images these are: an app on a server gets its image from here, at its deploy.</param>
+    public ImageService(Engines.HomeEngine home, RegistryService registries, GitberthOptions options, IHttpClientFactory http, ILogger<ImageService> logger,
         IDbContextFactory<GitberthDb>? dbFactory = null, Audit.AuditLog? audit = null)
-        : this((IImageEngine)api, registries, options, http, logger, dbFactory, audit)
+        : this(home.Api, registries, options, http, logger, dbFactory, audit)
     {
     }
 
@@ -553,14 +554,18 @@ public sealed class ImageService
             : new RemoteImage(false, null, platforms, "The registry didn't say which image the reference names.");
     }
 
-    /// <summary>GET /images/json and GET /containers/json as the local list: tagged images only, newest first.</summary>
+    /// <summary>
+    /// GET /images/json and GET /containers/json as the local list: tagged images only, newest first. Each tag as Docker
+    /// writes it (Podman lists docker.io/gitberth/shop:1a2b3c4 for Docker's gitberth/shop:1a2b3c4), so Gitberth's own builds
+    /// are known by their gitberth/ names on either engine.
+    /// </summary>
     internal static List<LocalImage> ParseLocal(JsonArray images, JsonArray containers)
     {
         var users = containers.OfType<JsonObject>().GroupBy(c => Str(c, "ImageID")).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
         var list = new List<LocalImage>();
         foreach (var image in images.OfType<JsonObject>())
         {
-            var tags = Strings(image["RepoTags"]).Where(t => t != "<none>:<none>").ToList();
+            var tags = Strings(image["RepoTags"]).Where(t => t != "<none>:<none>").Select(ImageReference.FamiliarOf).Distinct(StringComparer.Ordinal).ToList();
             if (tags.Count == 0) continue;
             var id = Str(image, "Id");
             var created = DateTime.UnixEpoch.AddSeconds(ContainerPorts.Number(image, "Created"));

@@ -17,7 +17,7 @@ namespace Gitberth.Backup;
 /// </summary>
 /// <param name="audit">Where the restore's end is recorded (backup.restored): in the restored audit log, phase 1's being the fresh install's.</param>
 public sealed class RestoreRunner(RestoreService restore, BackupService backup, RestoreGate gate, AppActions actions, DomainService domains,
-    IDbContextFactory<GitberthDb> dbFactory, IBackupEngine engine, ILogger<RestoreRunner> logger, Apps.AppCatalog? catalog = null,
+    IDbContextFactory<GitberthDb> dbFactory, Engines.HomeEngine home, ILogger<RestoreRunner> logger, Apps.AppCatalog? catalog = null,
     Audit.AuditLog? audit = null) : BackgroundService
 {
     /// <summary>How often a deploy is looked at until it ends.</summary>
@@ -51,7 +51,7 @@ public sealed class RestoreRunner(RestoreService restore, BackupService backup, 
         {
             try
             {
-                await engine.ApiVersionAsync(ct);
+                await home.Backup.ApiVersionAsync(ct);
                 return;
             }
             catch (Exception ex) when (ex is DockerApiException or HttpRequestException or TimeoutException or IOException or System.Net.Sockets.SocketException)
@@ -155,6 +155,8 @@ public sealed class RestoreRunner(RestoreService restore, BackupService backup, 
             app = await db.Apps.AsNoTracking().FirstOrDefaultAsync(a => a.Id == appId, ct);
         if (app is null) return RestoreService.Skip("It isn't in the saved data.");
         if (app.DesiredState != DesiredState.Running) return RestoreService.Skip("It was stopped: it's deployed when you start it.");
+        // An app on a server: its deploy there makes its containers held and puts the backup's data back into them first.
+        using var fill = await restore.ServerFillAsync(app, ct);
         var deployment = app.FromRepo
             ? await actions.DeployAsync(app.Id, DeployTrigger.Start, ct, gitRef: app.CurrentCommit is null ? null : DeployPipeline.OwnBranchRef(app), commit: app.CurrentCommit)
             : await actions.RecreateAsync(app.Id, DeployTrigger.Start, ct: ct);
@@ -169,6 +171,8 @@ public sealed class RestoreRunner(RestoreService restore, BackupService backup, 
             switch (dep.Status)
             {
                 case DeployStatus.Succeeded:
+                    // An app on a server: its data is back there, so a later look keeps it as it is.
+                    if (fill is not null) restore.ServerFilled(app.Id);
                     return dep.CommitSha is { Length: >= 7 } sha ? $"Deployed at {sha[..7]}." : "Deployed.";
                 case DeployStatus.Failed or DeployStatus.RolledBack or DeployStatus.Cancelled or DeployStatus.Skipped:
                     throw new InvalidOperationException($"Its deploy #{deployment.ToString(CultureInfo.InvariantCulture)} ended {dep.Status.ToString().ToLowerInvariant()}"

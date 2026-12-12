@@ -13,7 +13,7 @@ namespace Gitberth.Tests;
 public sealed class BackupSaveLeftoversTests
 {
     private static BackupService Service(BackupHost host, TimeProvider? time = null, GitberthOptions? options = null, LogLines<BackupService>? log = null) =>
-        new(host.Engine, host.Db, options ?? host.Options, (Microsoft.Extensions.Logging.ILogger<BackupService>?)log ?? NullLogger<BackupService>.Instance)
+        new(TestEngines.Home(backup: host.Engine), host.Db, options ?? host.Options, (Microsoft.Extensions.Logging.ILogger<BackupService>?)log ?? NullLogger<BackupService>.Instance)
         {
             Iterations = 1000, ChunkSize = 4096, Time = time ?? TimeProvider.System,
         };

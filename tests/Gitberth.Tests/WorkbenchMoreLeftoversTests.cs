@@ -69,7 +69,7 @@ public sealed class WorkbenchMoreLeftoversTests
             : path.EndsWith("/exec", StringComparison.Ordinal) ? EngineAnswers.Json("""{"Id":"e1"}""")
             : path == "/exec/e1/json" ? EngineAnswers.Json("""{"Running":false,"ExitCode":0}""")
             : EngineAnswers.NoContent())));
-        return new AppFiles(api, new SelfContainer(cli, options, NullLogger<SelfContainer>.Instance), options, NullLogger<AppFiles>.Instance);
+        return new AppFiles(TestEngines.Of(api: api), new SelfContainer(cli, options, NullLogger<SelfContainer>.Instance), options, NullLogger<AppFiles>.Instance);
     }
 
     [Fact]

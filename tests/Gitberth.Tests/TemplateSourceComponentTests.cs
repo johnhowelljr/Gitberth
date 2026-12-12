@@ -167,6 +167,25 @@ public class TemplateSourceComponentTests
     }
 
     [Fact]
+    public async Task Runs_on_offers_a_server_for_a_template_with_one_service_and_says_why_not_for_one_with_more()
+    {
+        await using var page = new PageRig();
+        await page.Rig.AddServerAsync();
+        var cut = Open(page, "uptime-kuma");
+        var server = cut.Find(".gb-runson-choice[data-server='pve-1']");
+        Assert.False(server.HasAttribute("disabled"));
+        server.Click();
+        cut.WaitForAssertion(() => Says(cut, "Installs it on Rack as an app called uptime-kuma, its container at its own address on your LAN, then pulls it here, ships it there and starts it."), Wait);
+        Says(cut, "Its own address on your LAN, port 3001");
+        Says(cut, "Its container there is gb-uptime-kuma.");
+        Assert.Equal("true", cut.Find(".gb-runson-choice[data-server='pve-1']").GetAttribute("aria-checked"));
+
+        var ghost = Open(page, "ghost");
+        Assert.True(ghost.Find(".gb-runson-choice[data-server='pve-1']").HasAttribute("disabled"));
+        Says(ghost, TemplateOnServer.OnThisHostOnly(TemplateCatalog.Bundled.Find("ghost")!)!);
+    }
+
+    [Fact]
     public async Task A_templates_name_and_inputs_are_planned_as_theyre_typed_and_install_says_what_stops_it()
     {
         await using var page = new PageRig();
@@ -226,8 +245,8 @@ public class TemplateSourceComponentTests
         page.Services.AddSingleton(Catalog());
         // The domains' setting can't be read: no Domain field. And no server can be set up from here.
         var broken = new SettingsService(new LostDb(), page.Rig.Protector);
-        page.Services.AddSingleton(new DomainService(page.Rig.Db, broken, new CloudflareApi(page.Http), new TunnelLocator(page.Rig.Cli), page.Rig.Cli, NullLogger<DomainService>.Instance));
-        page.Services.AddSingleton(new DatabaseServers(page.Rig.Cli, page.Rig.Settings, page.Rig.Options, NullLogger<DatabaseServers>.Instance));
+        page.Services.AddSingleton(new DomainService(page.Rig.Db, broken, new CloudflareApi(page.Http), new TunnelLocator(page.Rig.Home), page.Rig.Home, NullLogger<DomainService>.Instance));
+        page.Services.AddSingleton(new DatabaseServers(page.Rig.Home, page.Rig.Settings, page.Rig.Options, NullLogger<DatabaseServers>.Instance));
         var cut = Open(page, "board");
 
         Assert.Empty(cut.FindAll("#gb-tpl-domain"));
@@ -256,7 +275,7 @@ public class TemplateSourceComponentTests
         var engineDone = new TaskCompletionSource<Gitberth.Network.PortChangeResult>();
         Gitberth.Network.PortChangeJob? engine = null;
         app.Steps.Engine = plan => engine = new Gitberth.Network.PortChangeJob(plan) { Completion = engineDone.Task };
-        var servers = new DatabaseServers(app.Page.Rig.Cli, app.Page.Rig.Settings, app.Page.Rig.Options, NullLogger<DatabaseServers>.Instance,
+        var servers = new DatabaseServers(app.Page.Rig.Home, app.Page.Rig.Settings, app.Page.Rig.Options, NullLogger<DatabaseServers>.Instance,
             new Lazy<ImageService>(() => app.Images), new Lazy<AppCreator>(() => app.Creator), app.Page.Audit);
         app.Page.Services.AddSingleton(servers);
         var cut = Open(app.Page, "board");
@@ -299,7 +318,7 @@ public class TemplateSourceComponentTests
         app.Docker.PullGate = new TaskCompletionSource();
         app.Docker.Pulls["docker.io/library/postgres:18"] = (["""{"status":"Status: Downloaded newer image for postgres:18"}"""],
             () => app.Docker.Add(DockerFixtures.Json("image-postgres.json").AsObject()));
-        var servers = new DatabaseServers(app.Page.Rig.Cli, app.Page.Rig.Settings, app.Page.Rig.Options, NullLogger<DatabaseServers>.Instance,
+        var servers = new DatabaseServers(app.Page.Rig.Home, app.Page.Rig.Settings, app.Page.Rig.Options, NullLogger<DatabaseServers>.Instance,
             new Lazy<ImageService>(() => app.Images), new Lazy<AppCreator>(() => app.Creator), app.Page.Audit);
         app.Page.Services.AddSingleton(servers);
         var cut = Open(app.Page, "board");

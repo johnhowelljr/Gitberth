@@ -3,7 +3,8 @@
 In Gitberth every container on the host is an app, whoever started it: the ones it builds from GitHub, the images you run
 from it, and containers started some other way, such as a database you ran by hand or `cloudflared`. You find them all on
 the **Apps** page, and each one has a page where you start, stop and restart it, change any of its settings, and remove it.
-This page covers the list, the app page, and what each action does.
+This page covers the list, the app page, and what each action does. The containers of a Proxmox VE server, and the apps
+Gitberth deploys there, are in the list too: see [Proxmox VE servers](proxmox-servers.md).
 
 ## The Apps list
 
@@ -26,6 +27,12 @@ Each row shows:
 | **Source** | Where it came from: **Git** (with GitHub's or GitLab's mark), **Registry**, **Local image**, **By hand**, **Compose** for a Compose file Gitberth keeps, or **Existing** for a container started outside Gitberth. |
 
 The list refreshes every 5 seconds.
+
+With a Proxmox server in **Settings › Engines**, its containers are in the list too, each with a small server mark after
+its name (the server's name when you point at it), and their own LAN address under **Address**. The strip's count of
+apps takes them in, while its memory is this host's apps' only. A server that can't be read is one banner, **… can't be
+read**, with **Settings**, and this host's apps aren't held up by it. See
+[The server's own containers](proxmox-servers.md#the-servers-own-containers).
 
 ### Search, filter, sort and group
 
@@ -50,7 +57,8 @@ the row for its menu:
 - **Open its page**
 - **Open** and the app's address, when it has a web address and runs
 - **Restart** and **Stop**, or **Start** when it's stopped
-- **Logs**, **Settings** and **Network**, which open those tabs
+- **Logs**, **Settings** and **Network**, which open those tabs (a container on a Proxmox server that Gitberth didn't
+  deploy has none of them)
 
 ![An Apps row's menu, open, with Open its page, Restart, Stop, Logs, Settings and Network](../images/apps-row-menu.webp)
 
@@ -128,6 +136,11 @@ The buttons are:
 A [preview](previews.md)'s own page has no **Environment**, **Previews** or **Settings** tab: its settings are its
 parent's.
 
+An app Gitberth deployed to a Proxmox server has every tab, and its header says **Runs on** and the
+server, with its own LAN address and **Open in Proxmox** in **⋯**. A container on a server that Gitberth didn't deploy has
+its **Overview** (its addresses, charts, and what the server knows of it) and **Open in Proxmox**, and none of the other
+tabs. See [Proxmox VE servers](proxmox-servers.md).
+
 ![An app's Overview tab](../images/app-overview.webp)
 
 ![An app's Logs tab with its live output](../images/app-logs.webp)
@@ -204,6 +217,9 @@ Use the buttons in the app's header, its row on the Apps list, or the dashboard.
 - A stopped database won't start while another running one uses the same volume: two servers on the same files can damage
   them. Stop the other one first.
 - Gitberth won't stop or remove its own container. Use `docker compose` on the host for that.
+- A container on a Proxmox server that Gitberth didn't deploy is started, stopped or restarted only by your click: a stop
+  is a clean shutdown, waited for up to 10 minutes, never forced. See
+  [The server's own containers](proxmox-servers.md#the-servers-own-containers).
 
 ## Rename and pin
 

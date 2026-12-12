@@ -25,7 +25,7 @@ namespace Gitberth.Agents.Tools;
 /// settings (never a secret). Every tool here reads; none changes anything.
 /// </summary>
 [McpServerToolType]
-public sealed class SystemReadTools(AgentContext ctx, AppCatalog catalog, DockerCli docker, ContainerStatsCollector stats, ImageService images,
+public sealed class SystemReadTools(AgentContext ctx, AppCatalog catalog, Engines.HomeEngine home, ContainerStatsCollector stats, ImageService images,
     DomainService domains, UptimeMonitor uptime, UptimeStore uptimeStore, UptimeSettings uptimeSettings, StatusPage statusPage, AuditLog audit,
     AuditSettings auditSettings, DatabaseService databases, DatabaseServers servers, NotificationSettings notifications, SettingsService settings,
     IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, TemplateCatalog templates, AttentionBoard attention, Git.GitHostStore? gitHosts = null)
@@ -37,7 +37,8 @@ public sealed class SystemReadTools(AgentContext ctx, AppCatalog catalog, Docker
         "and what the dashboard's banners warn about.")]
     public async Task<object> GetHealth(CancellationToken ct = default)
     {
-        var info = await docker.GetInfoAsync(ct);
+        // This host's Docker engine.
+        var info = await home.Cli.GetInfoAsync(ct);
         var snapshot = stats.Current;
         var disk = images.Disk();
         var list = await catalog.ListAsync(await ctx.LanHostAsync(ct), ct);

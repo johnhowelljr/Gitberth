@@ -47,10 +47,10 @@ public sealed class GitAppSettingsTests : IDisposable
         var options = new GitberthOptions { DataDir = Path.GetTempPath() };
         var settings = new SettingsService(_db, _protector);
         var cli = new DockerCli(options) { Runner = (_, _, _) => Task.FromResult(new ProcessResult(1, "", "no docker here")) };
-        var domains = new DomainService(_db, settings, new CloudflareApi(new NoHttp()), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
+        var domains = new DomainService(_db, settings, new CloudflareApi(new NoHttp()), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
         _health = new HealthSettings(settings);
         _restarts = new RestartSchedules(settings);
-        _apps = new AppService(_db, _protector, cli, settings, _health, domains, options, _restarts, new WatchState());
+        _apps = new AppService(_db, _protector, TestEngines.Of(cli: cli), settings, _health, domains, options, _restarts, new WatchState());
     }
 
     public void Dispose() => _connection.Dispose();

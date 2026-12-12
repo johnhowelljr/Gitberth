@@ -64,7 +64,7 @@ public sealed class PreviewServiceTests : IDisposable
     public PreviewServiceTests()
     {
         _previews = new PreviewService(_rig.Db, _rig.Actions, _rig.Apps, _rig.Domains, new GitHubPulls(new Factory(_github), _rig.Settings),
-            new GitClient(_rig.Options, _rig.Settings), _rig.Cli, _rig.Activity, new WatchState(), NullLogger<PreviewService>.Instance, gate: _rig.PreviewGate);
+            new GitClient(_rig.Options, _rig.Settings), _rig.Home, _rig.Activity, new WatchState(), NullLogger<PreviewService>.Instance, gate: _rig.PreviewGate);
         using var db = _rig.Db.CreateDbContext();
         _orb = db.Apps.Single(a => a.Slug == "orb").Id;
     }
@@ -627,7 +627,7 @@ public sealed class PreviewServiceTests : IDisposable
         // A newer one cut short by a restart of Gitberth doesn't.
         var cut = await _previews.PromoteAsync(preview.Id);
         Directory.CreateDirectory(_rig.Options.WorkDir);
-        var startup = new StartupTasks(_rig.Db, _rig.Cli, _rig.AppLocks, _rig.Actions, _rig.Pipeline, _rig.Options, NullLogger<StartupTasks>.Instance);
+        var startup = new StartupTasks(_rig.Db, _rig.Home, _rig.AppLocks, _rig.Actions, _rig.Pipeline, _rig.Options, NullLogger<StartupTasks>.Instance);
         await startup.StartAsync(CancellationToken.None);
         if (startup.ExecuteTask is { } pass) await pass.WaitAsync(TimeSpan.FromSeconds(30));
         await startup.StopAsync(CancellationToken.None);

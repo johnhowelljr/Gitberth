@@ -72,17 +72,17 @@ public sealed class AppActionsTests : IDisposable
         var settings = new SettingsService(_db, protector);
         var cli = new DockerCli(options) { Runner = RunAsync };
         var http = new NoHttp();
-        var domains = new DomainService(_db, settings, new CloudflareApi(http), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
+        var domains = new DomainService(_db, settings, new CloudflareApi(http), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
         var restarts = new RestartSchedules(settings);
         var watch = new WatchState();
-        var apps = new AppService(_db, protector, cli, settings, new HealthSettings(settings), domains, options, restarts, watch);
+        var apps = new AppService(_db, protector, TestEngines.Of(cli: cli), settings, new HealthSettings(settings), domains, options, restarts, watch);
         var locks = new AppLocks();
         var hub = new LiveLogHub();
         var repoVariables = new RepoVariables(new GitHubApi(http), settings);
-        var pipeline = new DeployPipeline(_db, new GitClient(options, settings), cli, new ProjectAnalyzer(), locks, hub, protector, options, http, repoVariables,
+        var pipeline = new DeployPipeline(_db, new GitClient(options, settings), TestEngines.Of(cli: cli), new ProjectAnalyzer(), locks, hub, protector, options, http, repoVariables,
             domains, watch, new Stopping(), NullLogger<DeployPipeline>.Instance);
         var queue = new DeployQueue(pipeline, hub, _db, new Stopping(), NullLogger<DeployQueue>.Instance);
-        _actions = new AppActions(_db, queue, cli, locks, options, repoVariables, domains, restarts, apps, NullLogger<AppActions>.Instance);
+        _actions = new AppActions(_db, queue, TestEngines.Home(cli: cli), locks, options, repoVariables, domains, restarts, apps, NullLogger<AppActions>.Instance);
     }
 
     public void Dispose() => _connection.Dispose();

@@ -4,6 +4,12 @@ An app's environment variables live on its **Environment** tab. Every app has it
 also gets the variables kept with its repository, and the ones Gitberth sets to tell it where it runs, the way Vercel does.
 This page covers them all: how to set them, how secrets are kept, and which value wins.
 
+An app on a [Proxmox server](proxmox-servers.md) gets its variables the same way, with one limit: Proxmox keeps a
+container's variables as printable ASCII only, so a name with `=` or a space, or a value with a character outside ASCII,
+a line break, or a space or tab at its end, can't go there. Its **Environment** tab names such a variable (never its
+value), and its deploy is refused until it's changed. On the server, the variables are part of the container's
+configuration, which whoever can read it in Proxmox can read.
+
 ## Where an app's variables come from
 
 | Source | Which apps | Where you change them |

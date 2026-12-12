@@ -1,0 +1,105 @@
+@using Gitberth.Deploy
+@inject ServerMove Move
+
+@*
+    Settings › General's Move: what moving the app does, from this host onto a server, or from its server back to this host
+    or onto another server, said before anything does (the downtime while its data is copied, its new address, its domains,
+    its databases, its previews), and what keeps it where it is, in which case the move isn't offered. With several places
+    it could go, which one. Move starts it in the background: the dialog closes with the move's deploy, whose log follows it.
+*@
+<MudDialog>
+    <TitleContent>
+        <div class="gb-dialog-title"><span class="gb-banner-icon" style="width:30px;height:30px"><SvgIcon Icon="@Icons.Material.Outlined.Dns" /></span>@(plan is null || plan.From == ServerMove.ThisHost ? $"Move {AppTitle} to a server?" : $"Move {AppTitle}?")</div>
+        <div class="gb-dialog-sub">It runs on @(plan?.From ?? ServerMove.ThisHost) now. Its data goes with it.</div>
+    </TitleContent>
+    <DialogContent>
+        <div class="gb-stack gb-move" style="gap:12px">
+            @if (plan is null)
+            {
+                <div class="gb-skel" style="height:120px"></div>
+            }
+            else
+            {
+                @if (plan.Servers.Count > 1)
+                {
+                    <div class="gb-choices" role="radiogroup" aria-label="Where it goes" style="grid-template-columns:minmax(0,1fr)">
+                        @foreach (var (id, name) in plan.Servers)
+                        {
+                            var on = plan.ServerId == id;
+                            <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="gb-choice @(on ? "on" : null)" data-server="@id" @onclick="() => PickAsync(id)">
+                                <span class="gb-radio @(on ? "on" : null)"></span>
+                                <span class="gb-choice-title">@name</span>
+                            </button>
+                        }
+                    </div>
+                }
+                @if (plan.Refused.Count > 0)
+                {
+                    <Banner Tone="warn" Title="It can't move now">
+                        @foreach (var why in plan.Refused)
+                        {
+                            <p class="gb-move-refused">@why</p>
+                        }
+                    </Banner>
+                }
+                @if (plan.Happens.Count > 0)
+                {
+                    <ul class="gb-move-happens">
+                        @foreach (var line in plan.Happens)
+                        {
+                            <li>@line</li>
+                        }
+                    </ul>
+                }
+                @if (error is not null)
+                {
+                    <Banner Tone="critical" Title="It didn't start">@error</Banner>
+                }
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <Btn Kind="BtnKind.Ghost" OnClick="() => MudDialog.Cancel()">Cancel</Btn>
+        <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Dns" OnClick="StartAsync" Busy="starting" Disabled="@(plan?.CanMove != true)">
+            @(plan?.Server is { } to ? $"Move to {to}" : "Move")
+        </Btn>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter, EditorRequired] public int AppId { get; set; }
+    [Parameter] public string AppTitle { get; set; } = "";
+
+    private MovePlan? plan;
+    private string? error;
+    private bool starting;
+
+    protected override async Task OnInitializedAsync() => plan = await Move.PlanAsync(AppId);
+
+    private async Task PickAsync(string id)
+    {
+        if (plan?.ServerId == id) return;
+        plan = await Move.PlanAsync(AppId, id);
+    }
+
+    private async Task StartAsync()
+    {
+        if (plan is not { CanMove: true, ServerId: { } to }) return;
+        starting = true;
+        error = null;
+        try
+        {
+            MudDialog.Close(DialogResult.Ok(await Move.StartAsync(AppId, to)));
+        }
+        catch (InvalidOperationException ex)
+        {
+            error = ex.Message;
+            plan = await Move.PlanAsync(AppId, to);
+        }
+        finally
+        {
+            starting = false;
+        }
+    }
+}

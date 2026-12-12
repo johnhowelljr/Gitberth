@@ -119,6 +119,8 @@ else
                                 </Field>
                             }
                         </div>
+                        @* A server runs one container per app: a template with one service goes there as an image app, one with more stays here (said only when there's a server). *@
+                        <RunsOnField Value="@engineId" ValueChanged="SetServerAsync" Unavailable="@TemplateOnServer.OnThisHostOnly(t)" Disabled="installing" />
                         @if (t.Inputs.Count > 0)
                         {
                             <div class="gb-fgrid">
@@ -166,7 +168,8 @@ else
                                         @foreach (var d in t.Databases)
                                         {
                                             <span>
-                                                @(d.Kind == DatabaseKind.Redis ? "A Redis of its own" : plan?.Server is { } server ? $"Postgres, on {server}" : "Postgres")
+                                                @(d.Kind == DatabaseKind.Redis ? (plan is { OnServer: true } ? "A Redis of its own there" : "A Redis of its own")
+                                                    : plan is { OnServer: true } ? "A Postgres of its own there" : plan?.Server is { } server ? $"Postgres, on {server}" : "Postgres")
                                                 <span class="gb-t3 gb-mono">@d.Variable</span>
                                             </span>
                                         }
@@ -183,7 +186,14 @@ else
                                 <dd><span>@(t.Secrets.Count == 1 ? "1 made for it" : $"{t.Secrets.Count} made for it"): <span class="gb-mono gb-t3">@string.Join(", ", t.Secrets.Select(s => s.Name))</span></span></dd>
                             }
                             <dt><Tip Key="newapp.templates.address">Address</Tip></dt>
-                            <dd><span class="gb-mono">@(plan?.Address.Url ?? "…")</span></dd>
+                            @if (plan is { OnServer: true, Domain: null })
+                            {
+                                <dd><span>Its own address on your LAN, port @t.Web.Port</span></dd>
+                            }
+                            else
+                            {
+                                <dd><span class="gb-mono">@(plan?.Address.Url ?? "…")</span></dd>
+                            }
                         </dl>
                         @if (plan is { NeedsServer: true })
                         {
@@ -221,8 +231,16 @@ else
                         <Btn Kind="BtnKind.Primary" Size="BtnSize.Lg" Icon="@Icons.Material.Outlined.RocketLaunch" OnClick="InstallAsync" Busy="installing"
                              Disabled="@(installing || plan is null || plan.NeedsServer || plan.NeedsServerChoice)" Class="gb-btn--block" Tip="newapp.templates.install">Install @t.Name</Btn>
                         <p class="gb-help" style="margin:0">
-                            Installs it as a Compose app called <span class="gb-mono">@(plan?.Slug ?? "…")</span>@(t.Databases.Count > 0 ? ", makes its database" + (t.Databases.Count > 1 ? "s" : "") : ""),
-                            then pulls and starts it. Afterwards it's an app like any other.
+                            @if (plan is { OnServer: true })
+                            {
+                                <span>Installs it on @ServerName as an app called <span class="gb-mono">@plan.Slug</span>, its container at its own address on your LAN@(t.Databases.Count switch { 0 => "", 1 => ", its database in a container of its own beside it", _ => ", its databases in containers of their own beside it" }),
+                                then pulls it here, ships it there and starts it. Afterwards it's an app like any other.</span>
+                            }
+                            else
+                            {
+                                <span>Installs it as a Compose app called <span class="gb-mono">@(plan?.Slug ?? "…")</span>@(t.Databases.Count > 0 ? ", makes its database" + (t.Databases.Count > 1 ? "s" : "") : ""),
+                                then pulls and starts it. Afterwards it's an app like any other.</span>
+                            }
                         </p>
                     </div>
                 </section>
@@ -274,7 +292,20 @@ else
     private RenderFragment Chip(string? value, string text, int count) => @<button type="button" class="gb-tpl-chip @(category == value ? "on" : null)" role="radio"
         aria-checked="@(category == value ? "true" : "false")" @onclick="() => category = value">@text<span class="gb-tpl-chip-n">@count</span></button>;
 
-    private string? NameHelp => plan is null ? null : $"Its containers are gb-{plan.Slug}_{template?.Web.Service} and the like.";
+    private string? NameHelp => plan is null ? null
+        : plan.OnServer ? $"Its container there is gb-{plan.Slug}." : $"Its containers are gb-{plan.Slug}_{template?.Web.Service} and the like.";
+
+    // The server it goes to (Runs on); null for this host.
+    private string? engineId;
+
+    private string ServerName => engineId is null ? "this host" : Apps.ServerName(engineId);
+
+    private async Task SetServerAsync(string? id)
+    {
+        engineId = id;
+        error = null;
+        await PlanAsync();
+    }
 
     // What stops the install, besides what its fields say themselves (an input, the domain) and the missing or unchosen
     // server (their own banners): the plan's other problems, and the last try's.
@@ -299,7 +330,7 @@ else
         shownFor = TemplateId;
         template = Catalog.Find(TemplateId);
         if (TemplateId is not null && template is null) Snackbar.Add($"There's no template {TemplateId}.", Severity.Warning);
-        (name, nameTyped, tried, error, domain, plan) = ("", false, false, null, "", null);
+        (name, nameTyped, tried, error, domain, plan, engineId) = ("", false, false, null, "", null, null);
         values.Clear();
         if (template is null) return;
         // The template's own name until the plan says which is free ("Uptime Kuma 2").
@@ -336,7 +367,7 @@ else
         }
     }
 
-    private TemplateRequest Request() => new(template!.Id, nameTyped ? name : null, new Dictionary<string, string>(values), domainsOn ? domain : null);
+    private TemplateRequest Request() => new(template!.Id, nameTyped ? name : null, new Dictionary<string, string>(values), domainsOn ? domain : null, engineId);
 
     private async Task NameTypedAsync(ChangeEventArgs e)
     {

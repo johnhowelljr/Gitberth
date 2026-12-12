@@ -31,7 +31,8 @@ Gitberth encrypts these at rest in its database, with ASP.NET Core Data Protecti
   Bitbucket's), used when they can't be read during a deploy;
 - deploy hooks' tokens, the passwords of apps' [databases](../guides/databases.md), and the Compose file of a Compose app
   Gitberth keeps;
-- the saved settings of apps from images, which Gitberth uses to create a missing container again.
+- the saved settings of apps from images, which Gitberth uses to create a missing container again;
+- the secrets of Proxmox servers' API tokens (**Settings › Engines**), and the key of each app's agent on a server.
 
 API tokens aren't stored at all: only their SHA-256. The [audit log](../guides/audit-log.md) never holds a secret value,
 only its name.
@@ -53,7 +54,7 @@ A preview of a pull request from a fork runs someone else's code, which can read
 
 ## The Docker socket
 
-Gitberth mounts the host's Docker socket, `/var/run/docker.sock`, and runs as root in its container. Access to that socket is root-equivalent on the host: whoever controls Gitberth controls Docker, and through it the machine.
+Gitberth mounts the host's Docker socket, `/var/run/docker.sock`, and runs as root in its container. Access to that socket is root-equivalent on the host: whoever controls Gitberth controls Docker, and through it the machine. The same goes for rootful Podman's socket, mounted there in its place.
 
 - **Builds** of your repos run with the host's network, so a build step can reach the containers on the `gitberth` network by name, and anything else the host can reach.
 - **Helper containers** that read the host's network run Gitberth's own image, read-only, with no capabilities, 32 MiB of memory and no log.
@@ -73,6 +74,10 @@ Gitberth mounts the host's Docker socket, `/var/run/docker.sock`, and runs as ro
 - Docker Hub, anonymously, for **New app**'s image search and the tag picker: `hub.docker.com` (the search, and a public image's tags) and `index.docker.io` (its basic search, when the full one doesn't answer). No sign-in is ever sent there.
 - A registry's own tag list, for the tag picker (**New app**, and **Choose tag…** on an app's **Settings** tab): anonymously, or with the sign-in saved for that registry, sent only to that registry and to the sign-in service its answer names, over HTTPS. Tag lists, searches and their answers are kept in memory for a few minutes, never on disk.
 - `api.cloudflare.com`, only while domains are on.
+- The Proxmox VE servers in **Settings › Engines**, at their API (port 8006 unless you gave another), over HTTPS that
+  trusts only the certificate you confirmed, with their API tokens. And Gitberth's agent in each app container it
+  deployed there, on port 7781 at the container's own LAN address, with the app's key (see
+  [below](#proxmox-servers-and-gitberths-agent)).
 - For a [Railpack build](../reference/railpack.md): mise's version list while Railpack plans, for the versions of the
   tools the app needs, and `ghcr.io` for Railpack's own images.
 - The [notification](../guides/notifications.md) destinations you add: a mail server, Discord, Slack, ntfy, your webhook,
@@ -80,6 +85,37 @@ Gitberth mounts the host's Docker socket, `/var/run/docker.sock`, and runs as ro
   `api.pushover.net` (its token and key in the body).
 - Your apps, for their health URLs, scheduled jobs and [uptime checks](../guides/uptime-and-status-page.md) (through their
   domains, as a visitor would).
+
+## Proxmox servers and Gitberth's agent
+
+A Proxmox server in **Settings › Engines** is reached with an API token: its secret is kept encrypted, never shown
+again, never written to the audit log, and only ever sent to the address it was saved for, so a server whose address is
+changed needs it given again. Before the token is sent at all, you confirm the fingerprint of the certificate the server
+shows, and Gitberth pins it: from then on it trusts no other certificate at that address, whoever signed it. What the
+token needs permission for is in [Make an API token](../guides/proxmox-servers.md#make-an-api-token).
+
+What Gitberth does there is bounded (see [What Gitberth touches on a server](../guides/proxmox-servers.md#what-gitberth-touches-on-a-server)):
+
+- It starts, stops or restarts a container it didn't make only when you click, and changes nothing else of it.
+- It changes only its own containers: in the server's **Container numbers**, with this Gitberth's install ID and the
+  app's ID in their notes, read again right before each change. Their containers are unprivileged.
+- It ships and deletes only the app's own templates, and the daily disk clean-up deletes only this Gitberth's own that no
+  app of it keeps any more (by the install ID in their names): never another Gitberth's, nor any other template there.
+
+Each app container Gitberth deploys there runs [Gitberth's agent](engines.md#gitberths-agent) as its first process. It
+answers on port 7781 at the container's LAN address, to calls with the app's own key (32 random bytes, kept encrypted
+here); anything else gets 401. Two things to know:
+
+- **Its API is plain HTTP.** The key, and what Gitberth reads and sends through it (logs, a terminal, files), cross your
+  LAN unencrypted between this host and the container.
+- **The key is in the container's configuration on the server**, with the app's variables, as Proxmox keeps a container's
+  environment. Whoever can read that container's configuration in Proxmox can read them. The agent wipes the key from its
+  own environment as it starts, and neither the app nor a command run through it gets it.
+- **Its config files and release command are in its image on the server.** Each deploy ships them in the image it adds
+  to the server's template storage, a secret config file too: whoever can read that storage, or the container's own disk,
+  can read them. On this host, the copy made for that image's build goes as soon as it's built, and the image once it's
+  shipped, but where Docker's BuildKit builds it, its build cache keeps the files until that's cleared or cleaned up.
+  Gitberth's data folder never has them ([Config files](../guides/proxmox-servers.md#config-files) says exactly where).
 
 ## Putting a domain in front of Gitberth
 
@@ -132,7 +168,8 @@ The terminal's WebSocket needs a one-time ticket the page gets from Gitberth a m
 for 30 seconds, for that person), and its `Origin` must be Gitberth's own address; a download or an upload needs a ticket
 of its own just the same. Opening and closing a terminal are recorded with who and from where, never what's typed. The
 files are reached through a helper container of Gitberth's own image with only that volume mounted and no network; every
-path is checked to stay in the volume, links followed. Docker's socket and Gitberth's own data are never offered, and
+path is checked to stay in the volume, links followed. On an app on a Proxmox server, Gitberth's agent in its container
+does the same operations, as root, with the same checks. Docker's socket and Gitberth's own data are never offered, and
 Gitberth's own containers have neither tab.
 
 ## Related

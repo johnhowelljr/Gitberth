@@ -53,10 +53,10 @@ public sealed class IntegrationSeamTests : IDisposable
         var host = new FakeHost(new FakeEngine(new FakeClock()));
         PortChanger? changer = null;
         // As Program.cs wires them: the updater writes Activity, and the engine hands live plans to it.
-        var updater = new ContainerUpdater(engine, _rig.ContainerLocks, new Lazy<PortChanger>(() => changer!), _rig.Activity, NullLogger<ContainerUpdater>.Instance);
-        changer = new PortChanger(engine, _rig.Journal, _rig.ContainerLocks, host, host, host, host, _rig.Containers, _rig.Options, NullLogger<PortChanger>.Instance,
+        var updater = new ContainerUpdater(TestEngines.Home(recreate: engine), _rig.ContainerLocks, new Lazy<PortChanger>(() => changer!), _rig.Activity, NullLogger<ContainerUpdater>.Instance);
+        changer = new PortChanger(TestEngines.Home(recreate: engine), _rig.Journal, _rig.ContainerLocks, host, host, host, host, _rig.Containers, _rig.Options, NullLogger<PortChanger>.Instance,
             updater: updater);
-        _service = new AppSettingsService(_rig.Catalog, _rig.Apps, new Lazy<AppActions>(() => _rig.Actions), changer, updater, engine, _rig.AppLocks, _rig.Domains,
+        _service = new AppSettingsService(_rig.Catalog, _rig.Apps, new Lazy<AppActions>(() => _rig.Actions), changer, updater, TestEngines.Home(recreate: engine), _rig.AppLocks, _rig.Domains,
             _rig.Health, _rig.Restarts, _rig.Protector, _rig.Db, _rig.Options, _rig.Activity, NullLogger<AppSettingsService>.Instance);
     }
 

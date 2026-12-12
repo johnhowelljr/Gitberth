@@ -112,6 +112,8 @@ public sealed partial class RailpackPipelineTests : IDisposable
         public Dictionary<string, Dictionary<string, string>> Images { get; } = new(StringComparer.Ordinal);
         public List<(List<string> Args, ProcessOptions? Options, string Plan)> Builds { get; } = [];
         public List<(List<string> Args, string Dockerfile)> Finishes { get; } = [];
+        /// <summary>What each finishing build's docker CLI was given besides its arguments (its environment).</summary>
+        public List<ProcessOptions?> FinishOptions { get; } = [];
         public List<List<string>> Calls { get; } = [];
         public Queue<ProcessResult> BuildResults { get; } = new();
         public ProcessResult? FinishResult { get; set; }
@@ -212,6 +214,7 @@ public sealed partial class RailpackPipelineTests : IDisposable
                 case ["build", ..] when a.Any(x => x.EndsWith(Path.Combine("railpack", "finish", "Dockerfile"), StringComparison.Ordinal)):
                 {
                     Finishes.Add((a, File.ReadAllText(a[a.IndexOf("-f") + 1])));
+                    FinishOptions.Add(options);
                     if (FinishResult is { } failed) return failed;
                     Images[a[a.IndexOf("-t") + 1]] = a.Select((x, i) => (x, i)).Where(p => p.x == "--label").Select(p => a[p.i + 1].Split('=', 2)).ToDictionary(l => l[0], l => l[1]);
                     return Ok();
@@ -285,19 +288,27 @@ public sealed partial class RailpackPipelineTests : IDisposable
     {
         Directory.CreateDirectory(_options.LogsDir);
         Directory.CreateDirectory(_options.WorkDir);
+        _pipeline = Pipeline();
+        // A database the app reaches by name, on Gitberth's network.
+        _docker.Containers.Add(new Box { Name = "postgres", Image = "gitberth/postgres:16", Args = [] });
+    }
+
+    // The pipeline over the stand-ins, on the engines given (none: Docker, as the other tests have it).
+    private DeployPipeline Pipeline(Gitberth.Engines.IEngines? engines = null)
+    {
         var settings = new SettingsService(_db, _protector);
         var cli = new DockerCli(_options) { Runner = _docker.RunAsync };
         var http = new ImageKit.NoHttp();
-        var domains = new DomainService(_db, settings, new CloudflareApi(http), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
-        _pipeline = new DeployPipeline(_db, new GitClient(_options, settings) { Runner = new FakeGit(this).RunAsync }, cli, new Detection.ProjectAnalyzer(), new AppLocks(),
+        var domains = new DomainService(_db, settings, new CloudflareApi(http), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
+        // This host's engine over the stand-ins' CLI, answering GET /version as the given engines' does.
+        return new DeployPipeline(_db, new GitClient(_options, settings) { Runner = new FakeGit(this).RunAsync }, TestEngines.Of(api: engines?.Home.Api, cli: cli),
+            new Detection.ProjectAnalyzer(), new AppLocks(),
             _hub, _protector, _options, http, new RepoVariables(new GitHubApi(http), settings), domains, new WatchState(), new Lifetime(),
             NullLogger<DeployPipeline>.Instance, audit: _audit, railpack: _planner)
         {
             StableFor = TimeSpan.Zero,
             ListenWait = TimeSpan.Zero,
         };
-        // A database the app reaches by name, on Gitberth's network.
-        _docker.Containers.Add(new Box { Name = "postgres", Image = "gitberth/postgres:16", Args = [] });
     }
 
     public void Dispose()
@@ -321,7 +332,8 @@ public sealed partial class RailpackPipelineTests : IDisposable
         return await _db.AddAsync(app);
     }
 
-    private async Task<(Deployment Dep, AppDefinition App, string Log)> DeployAsync(AppDefinition app, bool noCache = false, bool build = true)
+    private async Task<(Deployment Dep, AppDefinition App, string Log)> DeployAsync(AppDefinition app, bool noCache = false, bool build = true,
+        DeployPipeline? pipeline = null)
     {
         int id;
         await using (var db = _db.CreateDbContext())
@@ -331,7 +343,7 @@ public sealed partial class RailpackPipelineTests : IDisposable
             await db.SaveChangesAsync();
             id = dep.Id;
         }
-        await _pipeline.RunAsync(new DeployRequest(app.Id, id, Build: build, NoCache: noCache), CancellationToken.None);
+        await (pipeline ?? _pipeline).RunAsync(new DeployRequest(app.Id, id, Build: build, NoCache: noCache), CancellationToken.None);
         await using var after = _db.CreateDbContext();
         return (await after.Deployments.AsNoTracking().SingleAsync(d => d.Id == id),
             await after.Apps.AsNoTracking().Include(a => a.Ports).SingleAsync(a => a.Id == app.Id),
@@ -455,6 +467,34 @@ public sealed partial class RailpackPipelineTests : IDisposable
 
         Assert.Equal(RailpackText.FinishFailed("ERROR: failed to solve: gitberth/shop:3333333-railpack: not found"), failed.Error);
         Assert.False(_docker.Images.ContainsKey(Tag + "-railpack"));
+        // On Docker the CLI's environment is its own.
+        Assert.All(_docker.FinishOptions, o => Assert.Null(o?.Environment));
+    }
+
+    [Fact]
+    public async Task On_podman_the_finishing_build_runs_on_podmans_own_builder_which_sees_the_image_railpack_loaded()
+    {
+        // Railpack's build loads its image into Podman (--load), where buildx's BuildKit container can't see it ("failed to
+        // resolve source metadata for docker.io/gitberth/shop:…-railpack: pull access denied"): Podman's own builder finishes it.
+        var app = await AppAsync();
+        _planner.Answer = r => Planned("plan-node-subsets.json", "info-node-subsets.json", r.Env.Select(e => e.Key));
+
+        var (dep, _, _) = await DeployAsync(app, pipeline: Pipeline(TestEngines.Podman()));
+
+        Assert.Equal(DeployStatus.Succeeded, dep.Status);
+        // Railpack's own build is the same as on Docker: gitberth-buildkit's, loaded.
+        Assert.Equal(["buildx", "build", "--builder", RailpackRelease.BuildKitContainer, "--load"], _docker.Builds.Single().Args.Take(5));
+        var (args, dockerfile) = _docker.Finishes.Single();
+        Assert.Equal("FROM gitberth/shop:3333333-railpack\nENV PORT=8080\nEXPOSE 8080\n", dockerfile);
+        Assert.Equal(
+        [
+            "build", "-f", Work(dep.Id, "railpack", "finish", "Dockerfile"), "-t", Tag,
+            "--label", "gitberth.app=shop", "--label", $"gitberth.commit={Sha}", "--label", "gitberth.port=8080", "--label", "gitberth.traits=1",
+            "--label", "gitberth.builder=railpack", "--label", "gitberth.railpack=0.43.0", "--label", "gitberth.railpack.packages=node@24.22.2",
+            Work(dep.Id, "railpack", "finish"),
+        ], args);
+        Assert.Equal("0", _docker.FinishOptions.Single()!.Environment!["DOCKER_BUILDKIT"]);
+        Assert.Equal("gitberth/shop:3333333", Assert.Single(_docker.Ran["gb-shop"]).Image);
     }
 
     [Fact]

@@ -24,6 +24,12 @@ public sealed class BackupPaths(GitberthOptions options)
     /// <summary>Written last into <see cref="Staged"/>: only a complete staging is put in place.</summary>
     public string StagedReady => Path.Combine(Staged, ".ready");
 
+    /// <summary>
+    /// A whole restore's file key for its apps on servers, sealed with the saved Gitberth's own keys (never in clear): phase
+    /// two's deploys there put their data back from the upload with it. It goes with the staged data, at the restore's end.
+    /// </summary>
+    public string ServerKey => Path.Combine(RestoreDir, "server-key");
+
     /// <summary>What the staged data replaced (the fresh install's), kept until the next restore.</summary>
     public string Before => Path.Combine(RestoreDir, "before");
 

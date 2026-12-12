@@ -41,7 +41,7 @@ public sealed class PreviewLeftoversTests : IDisposable
                 : new ProcessResult(128, "", "fatal: unable to access the repository: Could not resolve host")),
         };
         var factory = new GitLabStub.Factory(_host);
-        _previews = new PreviewService(_rig.Db, _rig.Actions, _rig.Apps, _rig.Domains, new GitHubPulls(factory, _rig.Settings), git, _rig.Cli, _rig.Activity,
+        _previews = new PreviewService(_rig.Db, _rig.Actions, _rig.Apps, _rig.Domains, new GitHubPulls(factory, _rig.Settings), git, _rig.Home, _rig.Activity,
             new WatchState(), _log, gate: _rig.PreviewGate, repoVariables: _rig.RepoVariables, protector: _rig.Protector, audit: _audit, databases: _rig.Databases,
             gitea: new GiteaApi(factory, store), bitbucket: new BitbucketApi(factory, store));
         _orb = _rig.OrbId;

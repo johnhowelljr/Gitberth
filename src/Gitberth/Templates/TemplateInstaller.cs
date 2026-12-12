@@ -10,8 +10,11 @@ using Gitberth.Services;
 
 namespace Gitberth.Templates;
 
-/// <summary>What Install asks for: the template, the app's name (null: the template's, or a free variant of it), its inputs, and a domain.</summary>
-public sealed record TemplateRequest(string TemplateId, string? Name, IReadOnlyDictionary<string, string> Inputs, string? Domain = null);
+/// <summary>
+/// What Install asks for: the template, the app's name (null: the template's, or a free variant of it), its inputs, a domain,
+/// and the server it runs on (its ID in Settings › Engines; null for this host).
+/// </summary>
+public sealed record TemplateRequest(string TemplateId, string? Name, IReadOnlyDictionary<string, string> Inputs, string? Domain = null, string? EngineId = null);
 
 /// <summary>Where an installed app is reached, as its Compose file's built-ins say it (APP_URL, APP_HOST, APP_SCHEME, APP_HTTPS).</summary>
 public sealed record TemplateAddress(string Url, string Host, bool Https)
@@ -21,6 +24,13 @@ public sealed record TemplateAddress(string Url, string Host, bool Https)
         domain is { Length: > 0 }
             ? new($"https://{domain}", domain, true)
             : new($"http://{AddressBook.HostPart(lanHost)}{(hostPort is int port ? ":" + port.ToString(CultureInfo.InvariantCulture) : "")}", lanHost, false);
+
+    /// <summary>
+    /// A template's app on a server: its domain's address when it has one, else its container's own address on the LAN at
+    /// its web port; localhost while its container has none yet (its first deploy).
+    /// </summary>
+    public static TemplateAddress OnServer(string? domain, string? lanAddress, int? webPort) =>
+        domain is { Length: > 0 } ? For(domain, "", null) : For(null, lanAddress is { Length: > 0 } lan ? lan : "localhost", webPort);
 }
 
 /// <summary>An install as it would go: the app's name and slug, its LAN port, its address and variables, and what stops it.</summary>
@@ -41,13 +51,22 @@ public sealed record TemplatePlan(AppTemplate Template, string Name, string Slug
     public bool NeedsServerChoice { get; init; }
 
     /// <summary>It can't be installed because there's no Postgres server Gitberth can use at all (one can be set up from the template's page).</summary>
-    public bool NeedsServer => Template.NeedsPostgres && Server is null && !NeedsServerChoice;
+    public bool NeedsServer => !OnServer && Template.NeedsPostgres && Server is null && !NeedsServerChoice;
 
     /// <summary>
     /// Its domain goes behind Cloudflare Access at install: it's <see cref="AppTemplate.OpenUntilSetup"/>, so until someone
     /// signs in, whoever opened it first could claim it.
     /// </summary>
     public bool ProtectDomain { get; init; }
+
+    /// <summary>The server it goes to (its ID in Settings › Engines); null for this host.</summary>
+    public string? EngineId { get; init; }
+
+    /// <summary>On a server: its service as an image app's settings there (<see cref="TemplateOnServer.Settings"/>); null when it can't go.</summary>
+    public Apps.ContainerSettings? ServerSettings { get; init; }
+
+    /// <summary>It goes to a server: an image app there, its databases containers of their own beside it.</summary>
+    public bool OnServer => EngineId is not null;
 }
 
 /// <summary>What an install did: the new app and its first deploy, or why there's none.</summary>
@@ -62,10 +81,13 @@ public sealed record TemplateInstalled(bool Ok, string Message, int? AppId = nul
 /// its first deploy. Each deploy sets its address (APP_URL…: <see cref="TemplateBuiltIns"/>). Afterwards it's a Compose app
 /// like any other. Installs go one at a time from plan to create, so two never get the same name or host port.
 /// </summary>
-/// <param name="docker">Lists Docker's volumes: an earlier install's left behind keep its name taken. Null in tests that don't.</param>
+/// <param name="home">
+/// This host's engine, where a template's Compose app runs: its volumes an earlier install left behind keep its name taken.
+/// Null in tests that don't.
+/// </param>
 /// <param name="options">Where an earlier install's kept folder would be. Null in tests that don't.</param>
 public sealed class TemplateInstaller(TemplateCatalog catalog, ComposeApps compose, AppService apps, AppActions actions, DatabaseService databases,
-    DatabaseServers servers, DomainService domains, ILogger<TemplateInstaller> logger, DockerCli? docker = null, GitberthOptions? options = null)
+    DatabaseServers servers, DomainService domains, ILogger<TemplateInstaller> logger, Engines.HomeEngine? home = null, GitberthOptions? options = null)
 {
     /// <summary>What the template page says when a template needs Postgres and there's no server Gitberth can use at all.</summary>
     public const string NoServer = "It needs a Postgres server for its database, and there's none Gitberth can use yet.";
@@ -85,7 +107,8 @@ public sealed class TemplateInstaller(TemplateCatalog catalog, ComposeApps compo
     {
         var t = catalog.Find(request.TemplateId) ?? throw new ArgumentException($"There's no template {request.TemplateId}.");
         var problems = new List<string>();
-        var (name, slug, left) = await NameAsync(t, request.Name, ct);
+        var engineId = request.EngineId is { Length: > 0 } e ? e : null;
+        var (name, slug, left) = await NameAsync(t, request.Name, here: engineId is null, ct);
         if (AppService.NameProblem(name) is { } nameProblem) problems.Add(nameProblem);
         else if (left.Count > 0)
             problems.Add($"Data an earlier {slug} left is still here ({string.Join(", ", left)}), and its new secrets wouldn't open it: choose another name, or delete that data first.");
@@ -93,19 +116,33 @@ public sealed class TemplateInstaller(TemplateCatalog catalog, ComposeApps compo
         var (domain, domainProblem, protect) = await DomainAsync(t, request.Domain, ct);
         if (domainProblem is not null) problems.Add(domainProblem);
 
+        // On a server: its one service as an image app there, reached at its own address (no host port here), and its
+        // databases containers of their own beside it (no Postgres server here is needed).
+        Apps.ContainerSettings? onServer = null;
+        if (engineId is not null)
+        {
+            if (await apps.ServerProblemAsync(engineId, ct) is { } serverProblem) problems.Add(serverProblem);
+            // As its deploy would refuse it: "--" parts a server app's name from its databases' (gb-<app>--postgres).
+            if (slug.Contains("--", StringComparison.Ordinal)) problems.Add($"Its name ({slug}) can't be a container's on a server: choose another.");
+            var (settings, serverProblems) = TemplateOnServer.Settings(t, slug.Length > 0 ? slug : "app");
+            problems.AddRange(serverProblems);
+            onServer = settings;
+        }
+
         int? hostPort = null;
-        try
-        {
-            hostPort = await apps.SuggestHostPortAsync(t.Web.Port, "tcp", null, [], ct);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            problems.Add($"Docker didn't say which host ports are free ({ex.Message}). Try again in a moment.");
-        }
+        if (engineId is null)
+            try
+            {
+                hostPort = await apps.SuggestHostPortAsync(t.Web.Port, "tcp", null, [], ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                problems.Add($"Docker didn't say which host ports are free ({ex.Message}). Try again in a moment.");
+            }
 
         string? server = null;
         var choose = false;
-        if (t.NeedsPostgres)
+        if (t.NeedsPostgres && engineId is null)
         {
             try
             {
@@ -121,12 +158,16 @@ public sealed class TemplateInstaller(TemplateCatalog catalog, ComposeApps compo
             }
         }
 
-        var address = TemplateAddress.For(domain, lanHost, hostPort);
+        var address = engineId is null ? TemplateAddress.For(domain, lanHost, hostPort) : TemplateAddress.OnServer(domain, null, t.Web.Port);
         var (values, inputProblems) = Values(t, request.Inputs, Generate);
         problems.AddRange(inputProblems);
+        // What the server can't keep as it is, by its name, before Install (never after a build): its settings, and its file's own values.
+        if (engineId is not null && inputProblems.Count == 0)
+            foreach (var (key, value) in values.Select(v => (v.Key, v.Value)).Concat(onServer?.Env.Where(e => !TemplateOnServer.IsComposed(e.Value)).Select(e => (e.Key, e.Value)) ?? []))
+                if (apps.VariableProblem(engineId, key, value, fix: "Change it, or install it on this host.") is { } variableProblem) problems.Add(variableProblem);
         return new TemplatePlan(t, name, slug, hostPort, address, domain, values, server, problems)
         {
-            DomainProblem = domainProblem, NeedsServerChoice = choose, ProtectDomain = protect,
+            DomainProblem = domainProblem, NeedsServerChoice = choose, ProtectDomain = protect, EngineId = engineId, ServerSettings = onServer,
         };
     }
 
@@ -162,15 +203,23 @@ public sealed class TemplateInstaller(TemplateCatalog catalog, ComposeApps compo
             plan = await PlanAsync(request, lanHost, ct);
             if (!plan.CanInstall) return new TemplateInstalled(false, string.Join(" ", plan.Problems));
             var t0 = plan.Template;
-            created = await compose.CreateInlineAsync(new InlineComposeApp(plan.Name, t0.Compose, t0.Web.Service, t0.Web.Port, plan.Values)
+            if (plan is { EngineId: { } engineId, ServerSettings: { } settings })
             {
-                HostPort = plan.HostPort,
-                TemplateId = t0.Id,
-                HealthCheckPath = t0.Web.Health,
-                EveryServiceOnSharedNetwork = t0.SharedNetwork,
-            }, deploy: false, ct);
+                // An image app on the server: its inputs and new secrets as its variables, beside its file's own.
+                var env = plan.Values.Select(v => new Apps.EnvSetting(v.Key, v.Value, Secret: v.Secret)).Concat(settings.Env).ToList();
+                var (id, key) = await apps.CreateTemplateOnServerAsync(plan.Name, plan.Slug, engineId, settings with { Env = env }, t0.Id, t0.Web.Health, ct);
+                created = new ComposeCreated(id, key, null);
+            }
+            else
+                created = await compose.CreateInlineAsync(new InlineComposeApp(plan.Name, t0.Compose, t0.Web.Service, t0.Web.Port, plan.Values)
+                {
+                    HostPort = plan.HostPort,
+                    TemplateId = t0.Id,
+                    HealthCheckPath = t0.Web.Health,
+                    EveryServiceOnSharedNetwork = t0.SharedNetwork,
+                }, deploy: false, ct);
         }
-        catch (ArgumentException ex)
+        catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException && request.EngineId is { Length: > 0 })
         {
             return new TemplateInstalled(false, ex.Message);
         }
@@ -201,7 +250,7 @@ public sealed class TemplateInstaller(TemplateCatalog catalog, ComposeApps compo
         var said = plan.Domain is { } domain ? await AddDomainAsync(created.AppId, domain, plan.ProtectDomain) : "";
         var deployment = await actions.DeployAsync(created.AppId, DeployTrigger.Created, CancellationToken.None);
         logger.LogInformation("Installed the template {Template} as {App}; its first deploy is #{Deployment}", t.Id, created.Key, deployment);
-        return new TemplateInstalled(true, $"Installed {plan.Name}: its first deploy is under way.{said}", created.AppId, created.Key, deployment);
+        return new TemplateInstalled(true, $"Installed {plan.Name}{(plan.OnServer ? " on its server" : "")}: its first deploy is under way.{said}", created.AppId, created.Key, deployment);
     }
 
     // The domain, before the first deploy: behind Cloudflare Access first when the app is open until someone sets it up, and
@@ -229,15 +278,16 @@ public sealed class TemplateInstaller(TemplateCatalog catalog, ComposeApps compo
     /// neither another app's name nor a name taken on the network, nor one whose volumes or kept folder an earlier install
     /// left behind (Compose would mount them again, with new secrets that don't open them).
     /// </summary>
-    private async Task<(string Name, string Slug, IReadOnlyList<string> Left)> NameAsync(AppTemplate t, string? asked, CancellationToken ct)
+    /// <param name="here">It runs on this host: what an earlier app left here counts (on a server it doesn't).</param>
+    private async Task<(string Name, string Slug, IReadOnlyList<string> Left)> NameAsync(AppTemplate t, string? asked, bool here, CancellationToken ct)
     {
-        var volumes = docker is null ? null : await docker.VolumeNamesAsync(ct);
+        var volumes = home is null || !here ? null : await home.Cli.VolumeNamesAsync(ct);
         if (asked is { Length: > 0 } && asked.Trim().Length > 0)
         {
             var name = asked.Trim();
             if (AppService.NameProblem(name) is not null) return (name, "", []);
             var slug = (await apps.ChooseSlugAsync(name, ct)).Slug;
-            return (name, slug, Leftovers(slug, volumes));
+            return (name, slug, here ? Leftovers(slug, volumes) : []);
         }
         var taken = (await apps.ListNavAsync(ct)).Select(a => a.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         (string, string, IReadOnlyList<string>)? last = null;
@@ -245,7 +295,7 @@ public sealed class TemplateInstaller(TemplateCatalog catalog, ComposeApps compo
         {
             var name = FreeName(t.Name, i);
             var choice = await apps.ChooseSlugAsync(name, ct);
-            var left = Leftovers(choice.Slug, volumes);
+            List<string> left = here ? Leftovers(choice.Slug, volumes) : [];
             last = (name, choice.Slug, left);
             if (!taken.Contains(name) && choice.Taken is null && left.Count == 0) return (name, choice.Slug, left);
         }

@@ -427,7 +427,7 @@ public sealed class SettingsSectionsMoreComponentTests
     public async Task When_docker_cant_list_the_servers_or_set_one_up_the_section_says_so()
     {
         await using var page = new PageRig();
-        page.Services.AddSingleton(new DatabaseServers(page.Rig.Cli, page.Rig.Settings, page.Rig.Options, NullLogger<DatabaseServers>.Instance));
+        page.Services.AddSingleton(new DatabaseServers(page.Rig.Home, page.Rig.Settings, page.Rig.Options, NullLogger<DatabaseServers>.Instance));
         page.Rig.Engine.BeforeCommand = line => line.StartsWith("ps", StringComparison.Ordinal) ? throw new InvalidOperationException("Cannot connect to the Docker daemon.") : Task.CompletedTask;
         var cut = Servers(page);
         Assert.Equal(Severity.Error, page.Said[^1].Severity);
@@ -664,7 +664,7 @@ public sealed class SettingsSectionsMoreComponentTests
     {
         var own = page.Rig.Options;
         if (ownImage is not null) page.Rig.Engine.Inspect("gitberth")["Config"]!["Image"] = ownImage;
-        page.Services.AddSingleton(sp => new UpdateGitberth(sp.GetRequiredService<SettingsService>(), sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<DockerApi>(),
+        page.Services.AddSingleton(sp => new UpdateGitberth(sp.GetRequiredService<SettingsService>(), sp.GetRequiredService<IHttpClientFactory>(), TestEngines.Home(api: sp.GetRequiredService<DockerApi>()),
             new GitberthOptions { DataDir = own.DataDir, RunningInContainer = true, OwnContainer = ownImage is null ? own.OwnContainer : "gitberth" },
             sp.GetRequiredService<Notifier>(), page.Rig.Db, sp.GetRequiredService<BackupService>(), sp.GetRequiredService<AutoBackups>(), sp.GetRequiredService<RestoreGate>(),
             sp.GetRequiredService<IRestoreService>(), NullLogger<UpdateGitberth>.Instance, page.Audit)

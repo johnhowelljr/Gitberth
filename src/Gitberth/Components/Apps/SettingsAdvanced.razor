@@ -5,16 +5,28 @@
     unless the source set something in it, and nothing is marked changed.
 *@
 <SettingsSection Id="@Id" Title="Advanced" Icon="@Icons.Material.Outlined.Build" Changed="@(!Create && Draft.ChangedFields().Overlaps(Fields))"
-                 Description="Everything else Docker can set. Each is editable; most apps never need them." Tip="app.settings.advanced">
+                 Description="@(Server is null ? "Everything else Docker can set. Each is editable; most apps never need them." : $"How it's stopped. Gitberth's agent starts it on {Server} and passes the signal on.")"
+                 Tip="app.settings.advanced">
     <Actions>
-        @if (Create)
+        @if (Create && Server is null)
         {
             <Btn Kind="BtnKind.Ghost" Size="BtnSize.Sm" EndIcon="@(open ? Icons.Material.Outlined.ExpandLess : Icons.Material.Outlined.ExpandMore)"
                  aria-expanded="@(open ? "true" : "false")" OnClick="() => open = !open">@(open ? "Hide" : "Show all")</Btn>
         }
     </Actions>
     <ChildContent>
-        @if (!open)
+        @if (Server is not null)
+        {
+            @* On a server: its stop signal and timeout; the rest is Docker's and not carried there (hidden, said once). *@
+            <div class="gb-fgrid">
+                @Text("Stop signal", SettingField.Stop, () => Draft.StopSignal, v => Draft.StopSignal = v, Draft.StopSignal.Length == 0 ? "image" : null, ImageStopSignal ?? "SIGTERM", Tip: "app.settings.advanced.stop-signal")
+                <Field Label="Stop timeout" Tip="app.settings.advanced.stop-timeout" Tag="@(Draft.StopTimeoutSeconds is null ? "default" : null)" Changed="@Is(SettingField.Stop)">
+                    <label class="gb-input gb-input--sm"><input type="number" min="0" placeholder="10" aria-label="Stop timeout" readonly="@RO(SettingField.Stop)" @bind="Draft.StopTimeoutSeconds" @bind:event="oninput" @bind:after="Notify" /><span class="gb-input-suffix">s</span></label>
+                </Field>
+            </div>
+            <p class="gb-server-note" data-tip="app.settings.server-advanced"><SvgIcon Icon="@Icons.Material.Outlined.Info" />Its host name, DNS, devices, capabilities and Docker's other settings don't apply on @Server yet.</p>
+        }
+        else if (!open)
         {
             <p class="gb-help gb-adv-folded">@Folded</p>
         }
@@ -73,6 +85,8 @@
     [Parameter] public string? ImageStopSignal { get; set; }
     /// <summary>Off where the network mode is chosen elsewhere (New app's Networks section).</summary>
     [Parameter] public bool ShowNetworkMode { get; set; } = true;
+    /// <summary>The server an app on a server runs on: only its stop signal and timeout, the rest said once. Null for this host.</summary>
+    [Parameter] public string? Server { get; set; }
 
     /// <summary>The fields the section edits: its dot and its "Changed" tag follow them.</summary>
     public static readonly SettingField[] Fields =

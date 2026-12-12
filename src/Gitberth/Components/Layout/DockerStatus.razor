@@ -1,5 +1,5 @@
 @implements IDisposable
-@inject DockerCli Docker
+@inject Gitberth.Engines.HomeEngine Home
 
 @* The engine's version, or that it can't be reached; its tip says what that means, with the engine's and CLI's versions or the error. *@
 <span class="gb-engine @(ok ? "gb-engine--ok" : "gb-engine--down")" data-tip="@(Tip ?? "topbar.docker")" data-tip-detail="@detail">
@@ -30,7 +30,8 @@
 
     private async Task RefreshAsync()
     {
-        var info = await Docker.GetInfoAsync(Shared);
+        // This host's Docker engine.
+        var info = await Home.Cli.GetInfoAsync(Shared);
         ok = info.ServerVersion is not null;
         label = ok ? $"Docker {info.ServerVersion}" : "Docker offline";
         detail = ok ? $"Engine {info.ServerVersion}, CLI {info.ClientVersion}" : info.Error ?? "The Docker engine isn't reachable.";

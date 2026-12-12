@@ -661,7 +661,7 @@ public sealed class ForkPreviewLeftoversTests : IDisposable
             },
         };
         var factory = new GitLabStub.Factory(_host);
-        _previews = new PreviewService(_rig.Db, _rig.Actions, _rig.Apps, _rig.Domains, new GitHubPulls(new ImageKit.NoHttp(), _rig.Settings), git, _rig.Cli, _rig.Activity,
+        _previews = new PreviewService(_rig.Db, _rig.Actions, _rig.Apps, _rig.Domains, new GitHubPulls(new ImageKit.NoHttp(), _rig.Settings), git, _rig.Home, _rig.Activity,
             new WatchState(), NullLogger<PreviewService>.Instance, gate: _rig.PreviewGate, audit: _audit,
             gitea: new GiteaApi(factory, store), bitbucket: new BitbucketApi(factory, store));
         _orb = _rig.OrbId;

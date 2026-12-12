@@ -16,7 +16,8 @@ public sealed record ReleaseSaved(bool Ok, string Message);
 /// non-zero exit or a timeout (10 minutes unless the app says, 1 to 60) stops the new version: the running one stays. It
 /// runs when the image changes (a build, an upload, a promote, a rollback, an image app's update or a new image through
 /// the change engine), never on a restart or a recreate with the same image. A Compose app runs it in its web service, or
-/// the one it chose, with docker compose run.
+/// the one it chose, with docker compose run. An app on a server runs it in its new container there, after the old one
+/// stopped and its volumes moved, before its app starts (DeployPipeline.Server): its two containers can't run at once.
 /// </summary>
 public sealed class ReleaseCommands(IDbContextFactory<GitberthDb> dbFactory, OneOffRunner runner, ILogger<ReleaseCommands> logger,
     Lazy<AppCatalog>? catalog = null, Audit.AuditLog? audit = null)
@@ -78,7 +79,9 @@ public sealed class ReleaseCommands(IDbContextFactory<GitberthDb> dbFactory, One
         {
             AppId = app.Id, AppName = app.Name, Container = app.ContainerName, Changes = changes,
         });
-        return new ReleaseSaved(true, app.ReleaseCommand is null ? "Saved: no release command." : "Saved: it runs before each new version takes over.");
+        return new ReleaseSaved(true, app.ReleaseCommand is null ? "Saved: no release command."
+            : app.OnServer ? "Saved: it runs in each new version's container, before its app starts (the app is down while it runs)."
+            : "Saved: it runs before each new version takes over.");
     }
 
     // A command as the audit log shows it: its secrets (a password option, a URL's password) hidden.

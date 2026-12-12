@@ -19,10 +19,16 @@ namespace Gitberth.Logs;
 /// goes to the destinations too (<see cref="LogShipper"/>). The store is trimmed to Settings › Logs' days and size every 10
 /// minutes (every 2 while Docker's disk is low, and harder then), and as soon as the lines written since the last trim come
 /// to <see cref="TrimAfterShare"/> of its size, so a flood never takes much more room than Settings allows.
+/// <para>
+/// Gitberth's own apps on other engines (a Proxmox server's containers, whose output Gitberth's agent in each keeps) are
+/// followed the same way, each through its own engine, from the engine's list kept while its events are followed: only the
+/// containers the engine says give their logs (<see cref="Engines.IEngine.CanForAsync"/>), never the owner's own there.
+/// </para>
 /// </summary>
 /// <param name="options">Which container is Gitberth's own, whose lines a destination for every app leaves out; without it (in tests) none is.</param>
+/// <param name="engines">The engines: this host's containers are followed through the home engine, and the other engines' Gitberth apps too.</param>
 public sealed class LogCollector(
-    DockerApi docker,
+    Engines.IEngines engines,
     LogStore store,
     LogSettings settings,
     LogShipper shipper,
@@ -31,6 +37,12 @@ public sealed class LogCollector(
     ImageService? images = null,
     GitberthOptions? options = null) : BackgroundService
 {
+    // This host's containers, followed through the home engine.
+    private readonly IDockerApi _docker = engines.Home.Api;
+
+    /// <summary>How long one look waits for another engine's list before it goes on without it (and follows its containers at the next).</summary>
+    internal TimeSpan EngineWait { get; init; } = TimeSpan.FromSeconds(3);
+
     /// <summary>The most lines a second kept of one container; the rest are counted and skipped.</summary>
     public const int LinesPerSecond = 1000;
 
@@ -58,6 +70,17 @@ public sealed class LogCollector(
     // Up to this many lines a transaction, a quarter of a second apart: 20,000 lines a second at most, for every container.
     private const int BatchSize = 5000;
     private static readonly TimeSpan Unreadable = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// How long a container may not be followed yet before that's said: one on a server that has started but has no address
+    /// on the LAN yet, or whose agent doesn't answer yet (its engine's 409), is looked at again at each look, quietly,
+    /// through a start; said once when it lasts this long.
+    /// </summary>
+    internal static readonly TimeSpan NotYetSaid = TimeSpan.FromMinutes(2);
+
+    // Since when each container couldn't be followed yet (its engine's 409), by its ID; and the ones whose wait was said.
+    private readonly ConcurrentDictionary<string, DateTime> _notYet = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> _notYetSaid = new(StringComparer.Ordinal);
 
     private readonly Channel<PendingLine> _queue = Channel.CreateBounded<PendingLine>(new BoundedChannelOptions(QueueSize)
     {
@@ -161,7 +184,8 @@ public sealed class LogCollector(
         try
         {
             // Kept since the container's last event (this start made what was kept before it stale).
-            if (await docker.Containers.InspectAsync(f.Id, ContainerSnapshot.Followed, docker.InspectContainerAsync, _stopping) is { } inspect && Time(inspect["State"]?["StartedAt"]) is { } started
+            var api = f.Api ?? _docker;
+            if (await api.Containers.InspectAsync(f.Id, ContainerSnapshot.Followed, api.InspectContainerAsync, _stopping) is { } inspect && Time(inspect["State"]?["StartedAt"]) is { } started
                 && Restarted(f.Id, started, cursor: null))
                 Mark(f, started, "The container started again.");
         }
@@ -204,23 +228,30 @@ public sealed class LogCollector(
         using var caller = DockerCalls.As("logs");
         // The shared list, kept since the last change (a start wakes the look at once): a look costs Docker nothing while
         // nothing changes.
-        var listed = await docker.Containers.ListAsync(ContainerSnapshot.Followed, ct);
+        var listed = await _docker.Containers.ListAsync(ContainerSnapshot.Followed, ct);
         var now = DateTime.UtcNow;
         foreach (var c in listed)
         {
-            if (HostScanHelper.IsHelper(c.Labels) || c.State is not ("running" or "paused")) continue;
+            if (HostScanHelper.IsHelper(c.Labels, c.Name) || c.State is not ("running" or "paused")) continue;
             if (_followers.ContainsKey(c.Id)) continue;
             if (_unreadable.TryGetValue(c.Id, out var retry) && retry > now) continue;
             var follower = new Follower(c.Id, c.Name, SourceOf(c.Id, c.Name, c.Labels, options?.OwnContainer), ct);
             if (_followers.TryAdd(c.Id, follower)) _ = Task.Run(() => FollowAsync(follower), CancellationToken.None);
         }
+        var (others, everyEngine) = await OtherEnginesAsync(now, ct);
         foreach (var f in _followers.Values) Skipped(f, now, force: false);
-        if (now - _pruned > TimeSpan.FromMinutes(10))
+        // What's kept of containers that are gone is let go of only when every engine was read: one that wasn't may still have them.
+        if (now - _pruned > TimeSpan.FromMinutes(10) && everyEngine)
         {
             _pruned = now;
-            var ids = listed.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+            var ids = listed.Select(c => c.Id).Concat(others).ToHashSet(StringComparer.Ordinal);
             foreach (var gone in _seen.Keys.Where(id => !ids.Contains(id)).ToList()) _seen.TryRemove(gone, out _);
             foreach (var gone in _unreadable.Keys.Where(id => !ids.Contains(id)).ToList()) _unreadable.TryRemove(gone, out _);
+            foreach (var gone in _notYet.Keys.Where(id => !ids.Contains(id)).ToList())
+            {
+                _notYet.TryRemove(gone, out _);
+                _notYetSaid.TryRemove(gone, out _);
+            }
             lock (_starts)
                 foreach (var gone in _starts.Keys.Where(id => !ids.Contains(id)).ToList()) _starts.Remove(gone);
             try
@@ -234,12 +265,59 @@ public sealed class LogCollector(
         }
     }
 
+    /// <summary>
+    /// The other engines' part of a look: a follower, through its own engine, for each running container there that the
+    /// engine says gives its logs (Gitberth's agent's, in Gitberth's own apps' containers). Each engine's list is waited for
+    /// up to <see cref="EngineWait"/>; one that doesn't come by then, or fails, is looked at again at the next look. Returns
+    /// the IDs of every container the engines listed, and whether every engine was read.
+    /// </summary>
+    private async Task<(IReadOnlyList<string> Ids, bool Every)> OtherEnginesAsync(DateTime now, CancellationToken ct)
+    {
+        var ids = new List<string>();
+        var every = true;
+        foreach (var engine in engines.All.Where(e => !ReferenceEquals(e, engines.Home) && e.Id != Engines.HomeEngine.HomeId))
+        {
+            IReadOnlyList<RunningContainer> theirs;
+            // Not cut short by this look: the engine's list is shared, and kept for the next one.
+            var reading = engine.Containers.ListAsync(ContainerSnapshot.Followed, CancellationToken.None);
+            try
+            {
+                theirs = await reading.WaitAsync(EngineWait, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                _ = reading.ContinueWith(t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                logger.LogDebug(ex, "Couldn't list the containers of {Engine} to follow their logs", engine.Name);
+                every = false;
+                continue;
+            }
+            foreach (var c in theirs)
+            {
+                ids.Add(c.Id);
+                if (c.State is not ("running" or "paused"))
+                {
+                    // Stopped: a wait for its address starts again at its next start.
+                    if (_notYet.TryRemove(c.Id, out _)) _notYetSaid.TryRemove(c.Id, out _);
+                    continue;
+                }
+                if (_followers.ContainsKey(c.Id)) continue;
+                if (_unreadable.TryGetValue(c.Id, out var retry) && retry > now) continue;
+                if (!(await engine.CanForAsync(c.Labels, ct)).HasFlag(Engines.EngineCan.Logs)) continue;
+                var follower = new Follower(c.Id, c.Name, SourceOf(c.Id, c.Name, c.Labels, own: null), ct) { Api = engine.Api };
+                if (_followers.TryAdd(c.Id, follower)) _ = Task.Run(() => FollowAsync(follower), CancellationToken.None);
+            }
+        }
+        return (ids, every);
+    }
+
     private async Task FollowAsync(Follower f)
     {
         var token = f.Token;
+        // This host's Docker, or the other engine the container runs on.
+        var api = f.Api ?? _docker;
         try
         {
-            if (await docker.Containers.InspectAsync(f.Id, ContainerSnapshot.Followed, docker.InspectContainerAsync, token) is not { } inspect) return;
+            if (await api.Containers.InspectAsync(f.Id, ContainerSnapshot.Followed, api.InspectContainerAsync, token) is not { } inspect) return;
             var tty = inspect["Config"]?["Tty"] is JsonValue t && t.TryGetValue<bool>(out var isTty) && isTty;
             var created = Time(inspect["Created"]);
             var started = Time(inspect["State"]?["StartedAt"]);
@@ -266,7 +344,10 @@ public sealed class LogCollector(
                 // Its start is known from here on: the next one is a restart.
                 if (started is { } first) Restarted(f.Id, first, cursor: null);
             }
-            using var response = await docker.FollowLogsAsync(f.Id, since, token);
+            using var response = await api.FollowLogsAsync(f.Id, since, token);
+            // Followed: a wait for its start (below) is over.
+            if (_notYet.TryRemove(f.Id, out _) && _notYetSaid.TryRemove(f.Id, out _))
+                logger.LogInformation("Gitberth follows the logs of {Container} again", f.Name);
             await using var body = await response.Content.ReadAsStreamAsync(token);
             var frames = new LogFrames(tty);
             var buffer = new byte[64 * 1024];
@@ -288,6 +369,20 @@ public sealed class LogCollector(
         catch (DockerApiException ex) when (ex.NotFound)
         {
             // Gone between the list and the follow.
+        }
+        catch (DockerApiException ex) when (ex.Status == 409)
+        {
+            // Not running any more, or on a server started without its address on the LAN yet (its agent can't be reached
+            // until it has one): looked at again at the next look, quietly through a start, and said once when it lasts.
+            var waiting = _notYet.GetOrAdd(f.Id, DateTime.UtcNow);
+            if (DateTime.UtcNow - waiting >= NotYetSaid)
+            {
+                if (_notYetSaid.TryAdd(f.Id, true))
+                    logger.LogInformation("Gitberth can't follow the logs of {Container} yet, for {Minutes} minutes now: {Reason}", f.Name,
+                        (int)NotYetSaid.TotalMinutes, ex.Message);
+                // From then on it's looked at once a minute, not at every look.
+                _unreadable[f.Id] = DateTime.UtcNow + TimeSpan.FromMinutes(1);
+            }
         }
         catch (DockerApiException ex)
         {
@@ -570,6 +665,9 @@ public sealed class LogCollector(
         public string Name { get; } = name;
         public LogSource Source { get; } = source;
         public CancellationToken Token => _cts.Token;
+
+        /// <summary>The engine's API it's followed through, when it isn't this host's Docker (a Proxmox server's); null for this host's.</summary>
+        public IDockerApi? Api { get; init; }
 
         /// <summary>The cursor the follow started from: a line at or before it was kept before.</summary>
         public DateTime Resume;

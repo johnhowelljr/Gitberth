@@ -65,7 +65,7 @@ public sealed partial class ZeroDowntimeTests
     {
         var docker = new DockerCli(_options) { Runner = _docker.RunAsync };
         var factory = http ?? new Factory(_cloudflare);
-        return new DeployPipeline(_db, Git(), docker, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector, _options, factory,
+        return new DeployPipeline(_db, Git(), TestEngines.Of(cli: docker), new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector, _options, factory,
             repoVariables ?? new RepoVariables(new GitHubApi(factory), _settings), _domains, new WatchState(), lifetime ?? new Lifetime(),
             logger ?? NullLogger<DeployPipeline>.Instance, _hostPorts, databases: databases, configFiles: configFiles, sharedVariables: shared)
         {
@@ -82,11 +82,11 @@ public sealed partial class ZeroDowntimeTests
         var states = new DownStates();
         var docker = new DockerCli(_options) { Runner = _docker.RunAsync };
         var http = new Factory(_cloudflare);
-        var domains = new DomainService(_db, _settings, new CloudflareApi(http), new TunnelLocator(docker), docker, NullLogger<DomainService>.Instance, down: states)
+        var domains = new DomainService(_db, _settings, new CloudflareApi(http), new TunnelLocator(TestEngines.Home(cli: docker)), TestEngines.Home(cli: docker), NullLogger<DomainService>.Instance, down: states)
         {
             TunnelPoll = TimeSpan.FromMilliseconds(5),
         };
-        var pipeline = new DeployPipeline(_db, Git(), docker, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector, _options, http,
+        var pipeline = new DeployPipeline(_db, Git(), TestEngines.Of(cli: docker), new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector, _options, http,
             new RepoVariables(new GitHubApi(http), _settings), domains, new WatchState(), new Lifetime(), NullLogger<DeployPipeline>.Instance, downStates: states)
         {
             StableFor = TimeSpan.FromMilliseconds(40),
@@ -182,7 +182,7 @@ public sealed partial class ZeroDowntimeTests
             await db.SaveChangesAsync();
         }
         var docker = new DockerCli(_options) { Runner = _docker.RunAsync };
-        var databases = new DatabaseService(_db, docker, _protector, new DatabaseServers(docker, _settings, _options, NullLogger<DatabaseServers>.Instance), _options,
+        var databases = new DatabaseService(_db, TestEngines.Home(cli: docker), _protector, new DatabaseServers(TestEngines.Home(cli: docker), _settings, _options, NullLogger<DatabaseServers>.Instance), _options,
             NullLogger<DatabaseService>.Instance);
 
         var (dep, log) = await RunWithAsync(Pipeline(databases: databases, shared: new SharedStore(_db, _protector)));
@@ -232,7 +232,7 @@ public sealed partial class ZeroDowntimeTests
             await db.SaveChangesAsync();
         }
         var docker = new DockerCli(_options) { Runner = _docker.RunAsync };
-        var databases = new DatabaseService(_db, docker, _protector, new DatabaseServers(docker, _settings, _options, NullLogger<DatabaseServers>.Instance), _options,
+        var databases = new DatabaseService(_db, TestEngines.Home(cli: docker), _protector, new DatabaseServers(TestEngines.Home(cli: docker), _settings, _options, NullLogger<DatabaseServers>.Instance), _options,
             NullLogger<DatabaseService>.Instance);
 
         var (noDatabase, log) = await RunWithAsync(Pipeline(databases: databases), appId: previewId);

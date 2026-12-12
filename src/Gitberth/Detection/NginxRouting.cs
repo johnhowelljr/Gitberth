@@ -24,8 +24,14 @@ public static class NginxRouting
     /// <summary>Where the site's own files are, in the official nginx image.</summary>
     private const string Root = "/usr/share/nginx/html";
 
-    /// <summary>Docker's DNS on a user-defined network: how proxied rewrites and the edge find their hosts, at request time.</summary>
-    private const string Resolver = "resolver 127.0.0.11 ipv6=off valid=5s;";
+    /// <summary>
+    /// Docker's DNS on a user-defined network (its embedded DNS, in every container): how proxied rewrites and the edge find
+    /// their hosts, at request time. Where the engine has none (Podman), the edge is given its network's own DNS instead.
+    /// </summary>
+    public const string DockerDns = "127.0.0.11";
+
+    /// <summary>nginx's resolver line for a DNS server's address (an IPv6 one in brackets).</summary>
+    private static string Resolver(string dns) => $"resolver {(dns.Contains(':') && !dns.StartsWith('[') ? $"[{dns}]" : dns)} ipv6=off valid=5s;";
 
     /// <summary>
     /// How the paths cleanUrls and trailingSlash redirect start, in nginx's quotes (\\ is one \): a / that isn't followed by
@@ -126,7 +132,7 @@ public static class NginxRouting
                 body.Append(i).Append(i).Append("return 404;\n");
                 body.Append(i).Append("}\n");
             }
-            if (rules.Rewrites.Any(r => r.External)) ProxyLocation(body, i);
+            if (rules.Rewrites.Any(r => r.External)) ProxyLocation(body, i, DockerDns);
         }
         foreach (var status in site.ErrorStatuses)
         {
@@ -147,9 +153,13 @@ public static class NginxRouting
     /// The edge's whole configuration: each site's server, by host name (the first of two with one name wins), and a
     /// default server that answers 404 to any other host, so the edge never serves anything else.
     /// </summary>
-    public static string EdgeConfig(IReadOnlyList<EdgeSite> sites)
+    /// <param name="dns">
+    /// Where the edge looks the apps' names (and a rewrite's other site) up: Docker's own DNS (<see cref="DockerDns"/>), or,
+    /// on an engine without it, the DNS of Gitberth's network (Podman's aardvark-dns, at the network's gateway).
+    /// </param>
+    public static string EdgeConfig(IReadOnlyList<EdgeSite> sites, string dns = DockerDns)
     {
-        var w = new Writer();
+        var w = new Writer { Dns = dns };
         var servers = new StringBuilder();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var s = 0;
@@ -187,7 +197,7 @@ public static class NginxRouting
         var longest = seen.Count == 0 ? 0 : seen.Max(h => h.Length);
         var http = new StringBuilder();
         http.Append("# Gitberth's edge: written by Gitberth, and reloaded on every change. Don't edit it here.\n");
-        http.Append(Resolver).Append('\n');
+        http.Append(Resolver(dns)).Append('\n');
         if (longest > 40) http.Append("server_names_hash_bucket_size ").Append(longest > 200 ? 512 : longest > 100 ? 256 : 128).Append(";\n");
         http.Append("map $http_upgrade $gb_connection {\n    default upgrade;\n    \"\" close;\n}\n");
         http.Append(w.Http());
@@ -290,7 +300,7 @@ public static class NginxRouting
                 .Append(i).Append(i).Append("proxy_pass $gb_up$gb_to;\n").Append(i).Append("}\n");
             if (pages) Intercepting("/.gitberth-to-i", "$gb_up$gb_to", errorPages: true);
         }
-        if (rules.Rewrites.Any(r => r.External)) ProxyLocation(sb, i);
+        if (rules.Rewrites.Any(r => r.External)) ProxyLocation(sb, i, w.Dns);
         foreach (var status in plan.ErrorStatuses)
         {
             // The page for this error, a path of the app's, with the error's status.
@@ -333,12 +343,12 @@ public static class NginxRouting
         sb.Append(i).Append("uninitialized_variable_warn off;\n");
     }
 
-    private static void ProxyLocation(StringBuilder sb, string i)
+    private static void ProxyLocation(StringBuilder sb, string i, string dns)
     {
         // A rewrite to another site: the request goes there with that site's own Host and TLS name.
         sb.Append(i).Append("location = /.gitberth-proxy {\n");
         sb.Append(i).Append(i).Append("internal;\n");
-        sb.Append(i).Append(i).Append(Resolver).Append('\n');
+        sb.Append(i).Append(i).Append(Resolver(dns)).Append('\n');
         sb.Append(i).Append(i).Append("proxy_pass $gb_px;\n");
         sb.Append(i).Append(i).Append("proxy_http_version 1.1;\n");
         sb.Append(i).Append(i).Append("proxy_set_header Host $proxy_host;\n");
@@ -369,6 +379,9 @@ public static class NginxRouting
     /// <summary>The http-level pieces a configuration needs (maps), and its quoting: literal text, regexes and values.</summary>
     private sealed class Writer
     {
+        /// <summary>The DNS server the configuration's resolver lines name.</summary>
+        public string Dns { get; init; } = DockerDns;
+
         private readonly StringBuilder _maps = new();
         private bool _dollar;
         private bool _andArgs;

@@ -6,6 +6,7 @@ using Gitberth.Apps;
 using Gitberth.Data;
 using Gitberth.Docker;
 using Gitberth.Network;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 
 namespace Gitberth.Backup;
@@ -40,6 +41,10 @@ public sealed partial class RestoreService : IRestoreService
     private readonly HostPortMap? _hostPorts;
     private readonly Databases.DatabaseService? _databases;
     private readonly Services.AppService? _apps;
+    private readonly Deploy.ServerApps? _servers;
+
+    // Makes an app saved on a server on this host, with its data (a restore onto this host).
+    private readonly Lazy<Deploy.ServerMove>? _move;
     private readonly BackupPaths _paths;
     private readonly object _planGate = new();
     private RestorePlanState? _plan;
@@ -52,14 +57,18 @@ public sealed partial class RestoreService : IRestoreService
     /// <param name="hostPorts">Finds a picked app a free host port when its own is taken.</param>
     /// <param name="databases">A copy's own database URLs, for its container's environment.</param>
     /// <param name="apps">Checks a copy's name as New app checks one.</param>
-    public RestoreService(IBackupEngine engine, IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, RestoreGate gate,
+    /// <param name="home">This host's engine, which a restore brings back: an app on a server comes back with a deploy to its server.</param>
+    /// <param name="servers">Apps on servers: a picked one comes back on its server, its data put back by its deploy there.</param>
+    public RestoreService(Engines.HomeEngine home, IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, RestoreGate gate,
         ILogger<RestoreService> logger, IHostApplicationLifetime? lifetime = null, Security.SecretProtector? protector = null,
         Services.AppActions? actions = null, AppCatalog? catalog = null, Domains.DomainService? domains = null, HostPortMap? hostPorts = null,
-        Databases.DatabaseService? databases = null, Services.AppService? apps = null)
+        Databases.DatabaseService? databases = null, Services.AppService? apps = null, Deploy.ServerApps? servers = null, Lazy<Deploy.ServerMove>? move = null)
     {
+        _servers = servers;
+        _move = move;
         _databases = databases;
         _apps = apps;
-        _engine = engine;
+        _engine = home.Backup;
         _dbFactory = dbFactory;
         _options = options;
         _gate = gate;
@@ -216,6 +225,10 @@ public sealed partial class RestoreService : IRestoreService
     // that won't use it.
     private void DeleteStaged()
     {
+        // The file's key phase one kept for phase two's apps on servers goes with it, and phase two's marks.
+        TryDelete(_paths.ServerKey);
+        if (Directory.Exists(_paths.RestoreDir))
+            foreach (var mark in Directory.EnumerateFiles(_paths.RestoreDir, "server-fill-*")) TryDelete(mark);
         try
         {
             if (Directory.Exists(_paths.Staged)) Directory.Delete(_paths.Staged, recursive: true);
@@ -224,6 +237,105 @@ public sealed partial class RestoreService : IRestoreService
         {
             _logger.LogWarning(ex, "Couldn't remove the restore's staged data");
         }
+    }
+
+    // ---- apps on servers in a whole restore ----
+
+    /// <summary>Whether the backup holds data of a saved app on a server (its volumes' files, its Postgres's dump or its Redis's files).</summary>
+    internal static bool HasData(SavedServerApp s) => s.Problem is null && (s.Volumes.Count > 0 || s.Postgres is not null || s.Redis is not null);
+
+    // Phase one: the file's key, sealed with the saved Gitberth's own keys (staged with its data, the ones it runs on after
+    // the restart), for phase two's deploys of its apps on servers, which put their data back from the uploaded file; none
+    // when the backup holds no such data. Never in clear: only Gitberth's keys open it, and it goes with the staged data at
+    // the restore's end. What it adds to the step's note.
+    internal string SealServerKey(BackupManifest manifest, BackupKey key)
+    {
+        TryDelete(_paths.ServerKey);
+        if (manifest.AppsOnServers?.Any(HasData) != true) return "";
+        var keys = Path.Combine(_paths.Staged, "keys");
+        if (!Directory.Exists(keys)) return " Its apps on servers come back without their data: the backup has none of Gitberth's keys to keep the file's key with meanwhile.";
+        var saved = new Security.SecretProtector(DataProtectionProvider.Create(new DirectoryInfo(keys), b => b.SetApplicationName("Gitberth")));
+        File.WriteAllText(_paths.ServerKey, saved.Protect(Convert.ToBase64String(key.Bytes)));
+        return " Its apps on servers get their data back from the file when they're deployed there, after the restart.";
+    }
+
+    /// <summary>
+    /// Phase two: an app on a server's data for its deploy there, read from the uploaded file with the key phase one sealed
+    /// (<see cref="SealServerKey"/>), handed to its next deploy until the result is disposed; null when there's none to put
+    /// back. An app that has containers on its server already (the server kept them) keeps its data there as it is, as a
+    /// volume that's here already is kept on this host.
+    /// </summary>
+    internal async Task<IDisposable?> ServerFillAsync(AppDefinition app, CancellationToken ct)
+    {
+        if (!app.OnServer || _servers is null || _protector is null || !File.Exists(_paths.ServerKey) || !File.Exists(_paths.Upload)) return null;
+        byte[] bytes;
+        try
+        {
+            bytes = Convert.FromBase64String(_protector.TryUnprotect(await File.ReadAllTextAsync(_paths.ServerKey, ct)));
+        }
+        catch (FormatException)
+        {
+            bytes = [];
+        }
+        if (bytes.Length == 0)
+        {
+            Log.Line($"{app.Name}: the backup file's key can't be read any more, so its data isn't put back on its server.");
+            return null;
+        }
+        BackupHeader header;
+        await using (var file = OpenUpload())
+            (header, _) = await BackupReader.ReadHeaderAsync(file, ct);
+        var key = BackupKey.FromBytes(header, bytes);
+        try
+        {
+            var manifest = await ReadManifestAsync(key, ct);
+            if (manifest.AppsOnServers?.FirstOrDefault(s => s.AppId == app.Id) is not { } saved || !HasData(saved))
+            {
+                if (manifest.AppsOnServers?.FirstOrDefault(s => s.AppId == app.Id)?.Problem is { } problem) Log.Line($"{app.Name}: {problem}");
+                key.Dispose();
+                return null;
+            }
+            // Marked until its deploy works (ServerFilled): what's there under the mark is this restore's own, cut short by a
+            // restart, never data to keep.
+            var mark = ServerFillMark(app.Id);
+            if (await _servers.AnyThereAsync(app, ct))
+            {
+                if (!File.Exists(mark))
+                {
+                    Log.Line($"{app.Name}: its containers are on {_servers.ServerName(app)} already, so its data there is kept as it is, not overwritten.");
+                    key.Dispose();
+                    return null;
+                }
+                var gone = await _servers.RemoveAllAsync(app, null, ct);
+                Log.Line($"{app.Name}: its deploy there was cut short before it worked, so what it made goes ({string.Join("; ", gone)}), and it's made again with its data.");
+            }
+            await File.WriteAllTextAsync(mark, DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture), ct);
+            List<ManagedDatabase> rows;
+            await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+                rows = await db.ManagedDatabases.AsNoTracking().Where(d => d.AppId == app.Id).ToListAsync(ct);
+            var fill = _servers.FillNextDeploy(app.Id, new ServerAppFill(saved, OpenUpload, key, PostgresLogin(rows)));
+            return new Released(() =>
+            {
+                fill.Dispose();
+                key.Dispose();
+            });
+        }
+        catch
+        {
+            key.Dispose();
+            throw;
+        }
+    }
+
+    // Where phase two marks an app on a server whose data its deploy there is putting back, until that deploy works.
+    private string ServerFillMark(int appId) => Path.Combine(_paths.RestoreDir, "server-fill-" + appId.ToString(CultureInfo.InvariantCulture));
+
+    /// <summary>Phase two: the app's deploy on its server worked, its data back there: its mark goes (<see cref="ServerFillAsync"/>).</summary>
+    internal void ServerFilled(int appId) => TryDelete(ServerFillMark(appId));
+
+    private sealed class Released(Action release) : IDisposable
+    {
+        public void Dispose() => release();
     }
 
     private RestorePlanState? Plan
@@ -457,8 +569,9 @@ public sealed partial class RestoreService : IRestoreService
             // Gitberth's data is staged: it's put in place when Gitberth starts again.
             await StepAsync("gitberth", () =>
             {
+                var servers = SealServerKey(manifest, key);
                 File.WriteAllText(_paths.StagedReady, DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
-                return Task.FromResult("Staged: it's put in place when Gitberth starts again.");
+                return Task.FromResult("Staged: it's put in place when Gitberth starts again." + servers);
             });
 
             lock (_planGate) _plan!.PhaseOneDone = true;

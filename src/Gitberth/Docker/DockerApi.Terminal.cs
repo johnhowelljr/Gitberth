@@ -26,6 +26,9 @@ public sealed class TerminalExec(string id, Stream stream, Socket socket) : IAsy
     }
 
     public ValueTask DisposeAsync() => Stream.DisposeAsync();
+
+    /// <summary>The same terminal under another ID: an engine's own, which it reads back to find the exec that has it.</summary>
+    internal TerminalExec Named(string other) => new(other, Stream, socket);
 }
 
 public sealed partial class DockerApi

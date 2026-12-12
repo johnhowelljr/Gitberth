@@ -35,8 +35,10 @@ public class RailpackReleaseTests
         Assert.Contains($"mv /tmp/mise/bin/mise {RailpackRelease.MisePath} ", dockerfile);
         Assert.Contains($"CI=1 {RailpackRelease.MisePath} --version | grep -qF {RailpackRelease.MiseVersion}", dockerfile);
         Assert.Contains($"railpack --version | grep -qF {RailpackRelease.Version}", dockerfile);
-        // buildx, which Railpack's builds go through, is pinned too: Docker Hub's tag (no v) and its digest.
-        Assert.Matches(new Regex(@"COPY --from=docker/buildx-bin:\d+\.\d+\.\d+@sha256:[0-9a-f]{64} /buildx /usr/libexec/docker/cli-plugins/docker-buildx\n"), dockerfile);
+        // buildx, which Railpack's builds go through, is pinned too: Docker Hub's tag (no v) and its digest, in a named stage
+        // (Podman's builder takes an image's tag and digest only there), and that stage is what goes into the image.
+        Assert.Matches(new Regex(@"\nFROM docker\.io/docker/buildx-bin:\d+\.\d+\.\d+@sha256:[0-9a-f]{64} AS buildx-bin\n"), dockerfile);
+        Assert.Contains("COPY --from=buildx-bin /buildx /usr/libexec/docker/cli-plugins/docker-buildx\n", dockerfile);
     }
 
     [Fact]

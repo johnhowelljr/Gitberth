@@ -16,6 +16,7 @@ public sealed partial class AppService
     /// <param name="by">Who uploaded it, as the audit log names them.</param>
     public async Task<int> CreateUploadAsync(StagedUpload upload, AppSettingsModel m, DetectionResult? detection, string? by, CancellationToken ct = default)
     {
+        var engineId = await ServerOfAsync(m, ct);
         var slug = (await ChooseSlugAsync(m.Name, ct)).Slug;
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var app = new AppDefinition
@@ -36,6 +37,7 @@ public sealed partial class AppService
             AutoDeploy = false,
             // Vercel's variables describe a repo's deploy (its commit, branch, owner): an upload has none of them.
             VercelVariables = false,
+            EngineId = engineId,
         };
         // An upload has no branch: the row keeps the default one, which nothing of an upload's reads (the settings' checks
         // ask every deployed app for one).
@@ -72,8 +74,10 @@ public sealed partial class AppService
             }
             else if (detection is not null) changes.Add(new("Detected", null, detection.Title));
             if (app.EnvVars.Count > 0) changes.Add(new("Variables", null, string.Join(", ", app.EnvVars.Select(v => v.Key).Order(StringComparer.Ordinal))));
+            if (app.EngineId is { } on) changes.Add(new("Runs on", null, ServerName(on)));
             audit.Record(new Audit.AuditEntry("app.created", app.ComposeFile is { } compose
                 ? $"Created {app.Name} from an upload of {upload.Name}, deployed with Compose from {compose}."
+                : app.EngineId is { } server ? $"Created {app.Name} from an upload of {upload.Name}, to run on {ServerName(server)}."
                 : $"Created {app.Name} from an upload of {upload.Name}.")
             {
                 AppId = app.Id, AppName = app.Name, Container = app.ContainerName, Changes = changes,

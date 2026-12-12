@@ -356,7 +356,7 @@ public sealed class DomainsLeftoversTests
         var clock = new HeldClock();
         var states = new DownStates();
         var log = new LogLines<DownWatcher>();
-        var watcher = new DownWatcher(states, rig.Domains, rig.Cli, rig.Events, rig.Db, log, clock);
+        var watcher = new DownWatcher(states, rig.Domains, rig.Home, rig.Events, rig.Db, log, clock);
         await watcher.StartAsync(CancellationToken.None);
         try
         {
@@ -406,7 +406,7 @@ public sealed class DomainsLeftoversTests
             }),
         };
         var log = new LogLines<EdgeService>();
-        var edge = new EdgeService(cli, rig.Settings, rig.Options, log);
+        var edge = new EdgeService(TestEngines.Home(cli: cli), rig.Settings, rig.Options, log);
 
         // There, stopped, and it won't start.
         Assert.StartsWith($"{EdgeService.Container} didn't start", (await edge.ApplyAsync("server {}")).Error);
@@ -535,8 +535,8 @@ public sealed class DomainsLeftoversTests
                 _ => new Docker.ProcessResult(1, "", "not expected: " + string.Join(' ', args)),
             }),
         };
-        var edge = new EdgeService(cli, rig.Settings, rig.Options, Microsoft.Extensions.Logging.Abstractions.NullLogger<EdgeService>.Instance);
-        return new DomainService(rig.Db, rig.Settings, null!, null!, cli, Microsoft.Extensions.Logging.Abstractions.NullLogger<DomainService>.Instance, edge: edge);
+        var edge = new EdgeService(TestEngines.Home(cli: cli), rig.Settings, rig.Options, Microsoft.Extensions.Logging.Abstractions.NullLogger<EdgeService>.Instance);
+        return new DomainService(rig.Db, rig.Settings, null!, null!, TestEngines.Home(cli: cli), Microsoft.Extensions.Logging.Abstractions.NullLogger<DomainService>.Instance, edge: edge);
     }
 
     private static List<AppDefinition> EdgeApps() =>

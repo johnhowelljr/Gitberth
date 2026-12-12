@@ -40,7 +40,7 @@ public sealed class AppFilesHelperTests
     {
         var options = new GitberthOptions { DataDir = Path.GetTempPath(), RunningInContainer = true, OwnContainer = "gitberth" };
         var cli = new DockerCli(options) { Runner = (_, _, _) => Task.FromResult(new ProcessResult(0, "sha256:own\n", "")) };
-        return new AppFiles(docker.Api, new SelfContainer(cli, options, NullLogger<SelfContainer>.Instance), options, NullLogger<AppFiles>.Instance, clock: clock)
+        return new AppFiles(TestEngines.Of(api: docker.Api), new SelfContainer(cli, options, NullLogger<SelfContainer>.Instance), options, NullLogger<AppFiles>.Instance, clock: clock)
         {
             ReapEvery = TimeSpan.FromHours(1),
         };
@@ -267,7 +267,7 @@ public sealed class AppFilesHelperTests
         }
         await using var docker = new FilesDocker();
         await using var files = Files(docker);
-        var actions = new AppActions(rig.Db, rig.Queue, rig.Cli, rig.AppLocks, rig.Options, rig.RepoVariables, rig.Domains, rig.Restarts, rig.Apps,
+        var actions = new AppActions(rig.Db, rig.Queue, rig.Home, rig.AppLocks, rig.Options, rig.RepoVariables, rig.Domains, rig.Restarts, rig.Apps,
             NullLogger<AppActions>.Instance, rig.Catalog, new Lazy<ContainerService>(() => rig.Containers), changer: null, settings: null, rig.Network,
             rig.Titles, rig.Health, rig.PreviewGate, appFiles: files);
         // A Files tab open on the app's volume, and on another app's.
@@ -437,7 +437,7 @@ public sealed class AppFilesHelperTests
         await using var docker = new FilesDocker();
         var options = new GitberthOptions { DataDir = Path.GetTempPath(), RunningInContainer = true, OwnContainer = "gitberth" };
         var cli = new DockerCli(options) { Runner = (_, _, _) => Task.FromResult(new ProcessResult(0, "sha256:own\n", "")) };
-        await using var files = new AppFiles(docker.Api, new SelfContainer(cli, options, NullLogger<SelfContainer>.Instance), options, NullLogger<AppFiles>.Instance)
+        await using var files = new AppFiles(TestEngines.Of(api: docker.Api), new SelfContainer(cli, options, NullLogger<SelfContainer>.Instance), options, NullLogger<AppFiles>.Instance)
         {
             IdleAfter = TimeSpan.FromMilliseconds(200),
             ReapEvery = TimeSpan.FromMilliseconds(50),

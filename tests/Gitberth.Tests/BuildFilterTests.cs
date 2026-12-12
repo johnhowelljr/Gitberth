@@ -469,6 +469,13 @@ public sealed class BuildFilterTests
     private static HttpResponseMessage Answer(string body, HttpStatusCode status = HttpStatusCode.OK) =>
         new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
 
+    // Podman's API: its own answer to GET /version (so this host's engine is Podman), the test's to the rest.
+    private sealed class PodmanApi(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(request.RequestUri!.AbsolutePath == "/version" ? Answer(TestEngines.PodmanVersion) : answer(request));
+    }
+
     [Fact]
     public void The_build_caches_size_is_added_up_as_docker_system_df_does()
     {
@@ -496,7 +503,7 @@ public sealed class BuildFilterTests
         });
         using var api = new DockerApi("unix:///var/run/docker.sock", engine);
         using var rig = new AppsRig();
-        var cache = new BuildCache(api, rig.Pipeline, NullLogger<BuildCache>.Instance);
+        var cache = new BuildCache(TestEngines.Home(api: api), rig.Pipeline, NullLogger<BuildCache>.Instance);
 
         Assert.Equal(new BuildCacheUsage(2048, 1), await cache.UsageAsync());
 
@@ -528,7 +535,7 @@ public sealed class BuildFilterTests
         using var api = new DockerApi("unix:///var/run/docker.sock", engine);
         using var rig = new AppsRig();
 
-        var cleared = await new BuildCache(api, rig.Pipeline, NullLogger<BuildCache>.Instance).ClearAsync();
+        var cleared = await new BuildCache(TestEngines.Home(api: api), rig.Pipeline, NullLogger<BuildCache>.Instance).ClearAsync();
 
         Assert.False(cleared.Ok);
         Assert.Equal("Docker didn't clear the build cache: a prune operation is already running.", cleared.Message);
@@ -556,14 +563,49 @@ public sealed class BuildFilterTests
                 return Task.FromResult(a is ["container", "inspect", ..] ? new ProcessResult(0, $"false {Railpack.RailpackRelease.BuildKitImage} 0a1b2c3d4e5f\n", "") : new ProcessResult(0, "", ""));
             },
         };
-        using var buildKit = new Railpack.RailpackBuildKit(docker, rig.Options, NullLogger<Railpack.RailpackBuildKit>.Instance, api);
+        using var buildKit = new Railpack.RailpackBuildKit(TestEngines.Home(api: api, cli: docker), rig.Options, NullLogger<Railpack.RailpackBuildKit>.Instance);
 
-        var cleared = await new BuildCache(api, rig.Pipeline, NullLogger<BuildCache>.Instance, buildKit: buildKit).ClearAsync();
+        var cleared = await new BuildCache(TestEngines.Home(api: api), rig.Pipeline, NullLogger<BuildCache>.Instance, buildKit: buildKit).ClearAsync();
 
         Assert.True(cleared.Ok);
         Assert.Equal(1288490188 + 536870912, cleared.Freed);
         Assert.Equal("Cleared the build cache: 1.7 GiB freed, Railpack's own cache included. The next builds take longer, since every step runs again.", cleared.Message);
         // The container and its volume go: the next Railpack build makes them again.
         Assert.Equal(["rm -f gitberth-buildkit", "volume rm gitberth-buildkit"], commands.Where(c => !c.StartsWith("container inspect", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task On_podman_clearing_the_build_cache_clears_buildxs_builder_with_it()
+    {
+        // Podman keeps no build cache of its own (build/prune is Not Found there); buildx's builder's volume, where the image
+        // builds' cache is, holds 256 MiB.
+        var engine = new PodmanApi(r => r.RequestUri!.AbsolutePath switch
+        {
+            var path when path.EndsWith("/system/df", StringComparison.Ordinal) =>
+                Answer("""{"BuildCache":[],"Volumes":[{"Name":"buildx_buildkit_default_state","UsageData":{"Size":268435456,"RefCount":1}}]}"""),
+            // Podman 6.2.1 has no build cache of its own to prune.
+            var path when path.EndsWith("/build/prune", StringComparison.Ordinal) => Answer("""{"cause":"Not Found","message":"Not Found","response":404}""", HttpStatusCode.NotFound),
+            var path => Answer($$"""{"message":"not here: {{path}}"}""", HttpStatusCode.NotFound),
+        });
+        using var api = new DockerApi("unix:///var/run/docker.sock", engine);
+        using var rig = new AppsRig();
+        var commands = new List<string>();
+        var docker = new DockerCli(rig.Options)
+        {
+            Runner = (a, _, _) =>
+            {
+                lock (commands) commands.Add(string.Join(' ', a));
+                return Task.FromResult(a is ["container", "inspect", ..] ? new ProcessResult(0, "true\n", "") : new ProcessResult(0, "", ""));
+            },
+        };
+        var home = TestEngines.Home(api: api, cli: docker);
+
+        var cleared = await new BuildCache(home, rig.Pipeline, NullLogger<BuildCache>.Instance, buildx: new BuildxBuilderCache(home, NullLogger<BuildxBuilderCache>.Instance)).ClearAsync();
+
+        Assert.True(cleared.Ok, cleared.Message);
+        Assert.Equal(268435456, cleared.Freed);
+        // The builder and its volume go: the next build makes them again, and joins it to Gitberth's network.
+        Assert.Equal(["rm -f -v buildx_buildkit_default", "volume rm buildx_buildkit_default_state"],
+            commands.Where(c => !c.StartsWith("container inspect", StringComparison.Ordinal)));
     }
 }

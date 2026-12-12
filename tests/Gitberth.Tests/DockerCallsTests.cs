@@ -280,7 +280,7 @@ public sealed class DockerCallsTests
         rig.Engine.Info = """{"Name":"ct101","NCPU":6,"MemTotal":17179869184,"ServerVersion":"29.0.0"}""";
         var calls = new DockerCalls();
         var api = new DockerApi("unix:///var/run/docker.sock", rig.Engine, calls);
-        var stats = new ContainerStatsCollector(api, rig.Health, rig.Store, rig.Events, NullLogger<ContainerStatsCollector>.Instance);
+        var stats = new ContainerStatsCollector(TestEngines.Of(api: api), rig.Health, rig.Store, rig.Events, NullLogger<ContainerStatsCollector>.Instance);
 
         await stats.SampleAsync(CancellationToken.None);
 
@@ -310,7 +310,7 @@ public sealed class DockerCallsTests
         }));
         var calls = new DockerCalls();
         var settings = new LogSettings(rig.Settings);
-        var collector = new LogCollector(new DockerApi("tcp://127.0.0.1:2375", engine, calls), new LogStore(rig.Options), settings,
+        var collector = new LogCollector(TestEngines.Of(api: new DockerApi("tcp://127.0.0.1:2375", engine, calls)), new LogStore(rig.Options), settings,
             new LogShipper(settings, rig.Http, NullLogger<LogShipper>.Instance), NullLogger<LogCollector>.Instance);
         try
         {
@@ -360,7 +360,7 @@ public sealed class DockerCallsTests
         using var keeper = new KeeperRig();
         var calls = new DockerCalls();
         var api = new DockerApi("unix:///var/run/docker.sock", keeper.Rig.Engine, calls);
-        var check = new AppKeeper(keeper.Rig.Db, new DockerEngine(api), keeper.Rig.Actions, keeper.Rig.ContainerLocks, keeper.Rig.Events, keeper.Notifier,
+        var check = new AppKeeper(keeper.Rig.Db, TestEngines.Home(recreate: new DockerEngine(api)), keeper.Rig.Actions, keeper.Rig.ContainerLocks, keeper.Rig.Events, keeper.Notifier,
             keeper.Rig.Activity, keeper.Rig.Settings, keeper.Switch, keeper.Board, keeper.Rig.Options, NullLogger<AppKeeper>.Instance, keeper.Audit,
             expected: keeper.Expected);
 
@@ -377,7 +377,7 @@ public sealed class DockerCallsTests
         await rig.Settings.SetAsync(SettingKeys.DomainsEnabled, "true");
         var calls = new DockerCalls();
         var cli = new DockerCli(rig.Options, calls: calls) { Runner = rig.Engine.RunAsync };
-        var watcher = new DownWatcher(new DownStates(), rig.Domains, cli, rig.Events, rig.Db, NullLogger<DownWatcher>.Instance);
+        var watcher = new DownWatcher(new DownStates(), rig.Domains, TestEngines.Home(cli: cli), rig.Events, rig.Db, NullLogger<DownWatcher>.Instance);
 
         await watcher.EvaluateAsync(CancellationToken.None);
 
@@ -405,7 +405,7 @@ public sealed class DockerCallsTests
         var calls = new DockerCalls();
         var api = new DockerApi("unix:///var/run/docker.sock", rig.Engine, calls);
         // The stand-in has no event stream: the watcher asks once, then waits to try again.
-        var watcher = new ContainerEventWatcher(api, rig.Store, NullLogger<ContainerEventWatcher>.Instance) { RetryAfter = TimeSpan.FromMinutes(5) };
+        var watcher = new ContainerEventWatcher(TestEngines.Home(api: api), rig.Store, NullLogger<ContainerEventWatcher>.Instance) { RetryAfter = TimeSpan.FromMinutes(5) };
         await watcher.StartAsync(CancellationToken.None);
         try
         {

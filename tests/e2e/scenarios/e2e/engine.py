@@ -22,6 +22,15 @@ def docker(*args, check=True, timeout=120, input=None):
     return r.stdout
 
 
+def familiar(ref):
+    """An image reference as Docker writes one it was given in short: the Podman rig's engine writes Docker Hub's names in
+    full (docker.io/library/redis:8, docker.io/gitberth/shop:1a2b3c4), where Docker keeps redis:8 and gitberth/shop:1a2b3c4."""
+    for prefix in ("docker.io/library/", "docker.io/"):
+        if ref and ref.startswith(prefix):
+            return ref[len(prefix):]
+    return ref
+
+
 class Engine:
     def inspect(self, name):
         """docker container inspect, or None when there's no such container."""
@@ -74,9 +83,9 @@ class Engine:
         return c["Config"]["Labels"] or {}
 
     def image_of(self, name):
-        """The image reference the container was created from (Config.Image)."""
+        """The image reference the container was created from (Config.Image), as Docker writes it (familiar)."""
         c = self.inspect(name)
-        return c["Config"]["Image"] if c else None
+        return familiar(c["Config"]["Image"]) if c else None
 
     def mounts(self, name):
         c = self.inspect(name)

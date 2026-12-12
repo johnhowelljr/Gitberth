@@ -167,8 +167,8 @@ public sealed class ComposeDeployTests : IDisposable
         _settings = new SettingsService(_db, _protector);
         _cli = new DockerCli(_options) { Runner = _docker.RunAsync };
         var http = new NoHttp();
-        var domains = new DomainService(_db, _settings, new CloudflareApi(http), new TunnelLocator(_cli), _cli, NullLogger<DomainService>.Instance);
-        _composer = new ComposeRunner(_cli, _options, NullLogger<ComposeRunner>.Instance) { DataHostDir = HostData };
+        var domains = new DomainService(_db, _settings, new CloudflareApi(http), new TunnelLocator(TestEngines.Home(cli: _cli)), TestEngines.Home(cli: _cli), NullLogger<DomainService>.Instance);
+        _composer = new ComposeRunner(TestEngines.Home(cli: _cli), _options, NullLogger<ComposeRunner>.Instance) { DataHostDir = HostData };
         _uploads = new UploadStore(_options, NullLogger<UploadStore>.Instance);
         _configFiles = new ConfigFiles(_db, _protector, new SelfContainer(_cli, _options, NullLogger<SelfContainer>.Instance) { DataHostDir = HostData }, _options,
             NullLogger<ConfigFiles>.Instance);
@@ -178,8 +178,8 @@ public sealed class ComposeDeployTests : IDisposable
     private DeployPipeline Pipeline(GitberthOptions options, ComposeRunner composer)
     {
         var http = new NoHttp();
-        var domains = new DomainService(_db, _settings, new CloudflareApi(http), new TunnelLocator(_cli), _cli, NullLogger<DomainService>.Instance);
-        return new DeployPipeline(_db, new GitClient(options, _settings) { Runner = GitAsync }, _cli, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector,
+        var domains = new DomainService(_db, _settings, new CloudflareApi(http), new TunnelLocator(TestEngines.Home(cli: _cli)), TestEngines.Home(cli: _cli), NullLogger<DomainService>.Instance);
+        return new DeployPipeline(_db, new GitClient(options, _settings) { Runner = GitAsync }, TestEngines.Of(cli: _cli), new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector,
             options, http, new RepoVariables(new GitHubApi(http), _settings), domains, new WatchState(), new Lifetime(), _logger, composer: composer, uploads: _uploads,
             configFiles: _configFiles)
         {
@@ -604,7 +604,7 @@ public sealed class ComposeDeployTests : IDisposable
         _docker.Config = _ => Model(("web", Service("nginx:1.27-alpine")), ("db", Service("postgres:17")));
         // Gitberth in a container whose own mounts Docker won't show.
         var inContainer = new GitberthOptions { DataDir = _options.DataDir, RunningInContainer = true, OwnContainer = "gitberth" };
-        var pipeline = Pipeline(inContainer, new ComposeRunner(_cli, inContainer, NullLogger<ComposeRunner>.Instance));
+        var pipeline = Pipeline(inContainer, new ComposeRunner(TestEngines.Home(cli: _cli), inContainer, NullLogger<ComposeRunner>.Instance));
         var app = await GitAppAsync();
 
         var (dep, _) = await DeployAsync(app, pipeline: pipeline);

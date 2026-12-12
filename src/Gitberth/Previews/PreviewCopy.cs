@@ -50,7 +50,7 @@ public static class PreviewCopy
         preview.ReleaseTimeoutMinutes = parent.ReleaseTimeoutMinutes;
         preview.ReleaseService = parent.ReleaseService;
 
-        var ports = Ports(parent.Ports, preview.Ports, preview.DetectedPort);
+        var ports = Ports(parent.Ports, preview.Ports, preview.DetectedPort, preview.OnServer);
         if (PortsKey(ports) != PortsKey(preview.Ports.OrderBy(p => p.Id)))
         {
             preview.Ports.Clear();
@@ -74,7 +74,8 @@ public static class PreviewCopy
     /// container port is the parent's, unless the preview's own code moved it (a build found the app listens elsewhere).
     /// </summary>
     /// <param name="detectedPort">The port the preview's last build found its app listens on.</param>
-    public static List<PortMapping> Ports(IEnumerable<PortMapping> parentPorts, IReadOnlyCollection<PortMapping> current, int? detectedPort)
+    /// <param name="onServer">The preview runs on a server, where each port is reached at its container's own address, as its parent's are: none is published.</param>
+    public static List<PortMapping> Ports(IEnumerable<PortMapping> parentPorts, IReadOnlyCollection<PortMapping> current, int? detectedPort, bool onServer = false)
     {
         var parentList = parentPorts.OrderBy(p => p.Id).ToList();
         var parentWeb = PortRules.WebOf(parentList);
@@ -83,7 +84,9 @@ public static class PreviewCopy
         if (parentWeb is not null)
         {
             var port = ownWeb is not null && detectedPort == ownWeb.ContainerPort ? ownWeb.ContainerPort : parentWeb.ContainerPort;
-            list.Add(new PortMapping { ContainerPort = port, Protocol = "tcp", Access = PortAccess.Lan, HostPort = ownWeb?.HostPort, IsWeb = true });
+            list.Add(onServer
+                ? new PortMapping { ContainerPort = port, Protocol = "tcp", Access = PortAccess.Internal, IsWeb = true }
+                : new PortMapping { ContainerPort = port, Protocol = "tcp", Access = PortAccess.Lan, HostPort = ownWeb?.HostPort, IsWeb = true });
         }
         foreach (var p in parentList.Where(p => p != parentWeb))
         {

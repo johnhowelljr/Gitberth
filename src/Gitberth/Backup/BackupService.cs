@@ -19,10 +19,15 @@ namespace Gitberth.Backup;
 /// stops them, saves, and starts exactly those again.
 /// </summary>
 /// <param name="audit">Where each save's end is recorded (backup.saved, backup.save.failed); none in tests.</param>
-public sealed class BackupService(IBackupEngine engine, IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, ILogger<BackupService> logger,
-    Audit.AuditLog? audit = null)
+/// <param name="home">This host's engine, which a save is of; an app on a server has its data read there (<paramref name="servers"/>).</param>
+/// <param name="servers">Apps on servers: each one's data is read through its containers' agents there; none, and only their settings are saved.</param>
+/// <param name="protector">Reads the password a server app's Postgres is dumped with (its environment, never its command line).</param>
+public sealed class BackupService(Engines.HomeEngine home, IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, ILogger<BackupService> logger,
+    Audit.AuditLog? audit = null, Deploy.ServerApps? servers = null, Security.SecretProtector? protector = null)
     : IBackupService
 {
+    private readonly IBackupEngine _engine = home.Backup;
+
     /// <summary>How long a save's ticket waits for its download, and its progress is kept after it.</summary>
     public static readonly TimeSpan TicketLife = TimeSpan.FromMinutes(10);
 
@@ -54,7 +59,7 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
         // known (asked again every two minutes at most). The rest is read each time: an app made a moment ago is listed.
         var measuring = MeasureSizes();
         if (measuring is not null) await Task.WhenAny(measuring, Task.Delay(TimeSpan.FromSeconds(2), ct));
-        var inventory = await BackupInventory.ReadAsync(engine, dbFactory, options, _sizes, DataBytes(), ct, RegistryDigestAsync, _folders);
+        var inventory = await BackupInventory.ReadAsync(_engine, dbFactory, options, _sizes, DataBytes(), ct, RegistryDigestAsync, _folders, servers is null ? null : servers.ServerName);
         return inventory.Items;
     }
 
@@ -102,7 +107,7 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
         string? digest;
         try
         {
-            digest = await engine.RegistryDigestAsync(reference, timer.Token);
+            digest = await _engine.RegistryDigestAsync(reference, timer.Token);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -124,7 +129,7 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
         string host;
         try
         {
-            host = BackupInventory.Str(await engine.InfoAsync(ct), "Name");
+            host = BackupInventory.Str(await _engine.InfoAsync(ct), "Name");
         }
         catch (Exception ex) when (ex is DockerApiException or HttpRequestException or TimeoutException or IOException)
         {
@@ -171,6 +176,8 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
         }
         var stopped = new List<string>();
         var stoppedListed = false;
+        // Apps on servers a save that stops everything stopped there (held for their files), by app: started again at its end.
+        var held = new Dictionary<int, (string Name, IAsyncDisposable Hold)>();
         var stopAll = job.Choice.StopEverything;
         try
         {
@@ -179,7 +186,7 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
             // An automatic backup has nobody to wait for sizes: the host folders are measured now (a big one stays out
             // unless the owner ticked it).
             if (job.Auto && MeasureSizes() is { } measuring) await measuring.WaitAsync(HostFolders.MeasureFor + TimeSpan.FromSeconds(30), ct);
-            var inventory = await BackupInventory.ReadAsync(engine, dbFactory, options, _sizes, DataBytes(), ct, RegistryDigestAsync, _folders);
+            var inventory = await BackupInventory.ReadAsync(_engine, dbFactory, options, _sizes, DataBytes(), ct, RegistryDigestAsync, _folders, servers is null ? null : servers.ServerName);
             if (job.Choose is { } choose)
             {
                 job.Choice = choose(inventory.Items);
@@ -199,6 +206,15 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
             var folders = inventory.Folders.Values.Where(f => chosen.Contains(f.Item)).Select(f => f.Folder).OrderBy(f => f.Path, StringComparer.Ordinal).ToList();
             foreach (var folder in folders) folder.Part = HostFolders.PartName(folder.Path);
 
+            // Apps on servers: what of each can be read there, now (one that can't says why, and the rest is saved all the same).
+            job.Report("Reading the apps on servers", null);
+            var onServers = await ServerCopiesAsync(chosen, ct);
+            foreach (var problem in onServers.Select(c => c.Saved.Problem).OfType<string>())
+            {
+                job.Notes.Add(problem);
+                logger.LogWarning("Save: {Problem}", problem);
+            }
+
             // ---- The manifest: everything the restore needs to know, first.
             var manifest = await ManifestAsync(inventory, chosen, containers, dumps, volumes, images, stopAll, ct);
             manifest.Format = key.Header.Version;
@@ -206,14 +222,15 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
             var dataParts = DataParts(chosen.Contains(BackupInventory.LogsItem));
             manifest.DataParts = dataParts.Select(p => p.Part).ToList();
             manifest.Plan = RestorePlanner.Steps(manifest);
-            job.Total = 1 + dataParts.Count + dumps.Count + volumes.Count + folders.Count + images.Count;
+            if (onServers.Count > 0) manifest.AppsOnServers = onServers.Select(c => c.Saved).ToList();
+            job.Total = 1 + dataParts.Count + dumps.Count + volumes.Count + folders.Count + images.Count + onServers.Sum(c => c.Files.Count + (c.Dump is null ? 0 : 1));
 
             // ---- Stop everything: the list first, so a restart in the middle still starts them again.
             if (stopAll)
             {
                 job.Report("Stopping every container", null);
                 var running = inventory.Inspects.Where(c => BackupInventory.Running(c.Value) && c.Key != inventory.SelfName
-                        && !BackupInventory.Labels(c.Value).ContainsKey(HostScanHelper.Label))
+                        && !HostScanHelper.IsHelper(BackupInventory.Labels(c.Value), c.Key))
                     .Select(c => c.Key).ToList();
                 await WriteListAsync(_paths.StoppedList, running, ct);
                 stoppedListed = true;
@@ -221,8 +238,19 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
                 {
                     // On the list before Docker is asked, and asked to the end: a stop cut short is started again too.
                     stopped.Add(name);
-                    await engine.StopContainerAsync(name, StopSeconds(inventory.Inspects[name]), CancellationToken.None);
+                    await _engine.StopContainerAsync(name, StopSeconds(inventory.Inspects[name]), CancellationToken.None);
                     ct.ThrowIfCancellationRequested();
+                }
+                // Apps on servers too: each stopped there cleanly, and started held when its files are to be read (its agent
+                // answers, its app doesn't run); its databases keep running, with nothing of it writing to them.
+                foreach (var copy in onServers)
+                {
+                    if (copy is not { Deploys: not null, App: { } app }) continue;
+                    job.Report("Stopping every container", $"{copy.Name} on {copy.Saved.Server}");
+                    if (await servers!.HoldForSaveAsync(app, copy.Vmid, copy.Files.Any(f => f.Ref.Member is null), ct) is { } hold) held[app.Id] = (copy.Name, hold);
+                    else
+                        job.Notes.Add($"{copy.Name} was busy on {copy.Saved.Server} (a deploy or a move), so it wasn't stopped for this save: its files were copied "
+                            + "with it paused for each copy, and its database dumped while it ran.");
                 }
             }
 
@@ -248,7 +276,7 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
                 job.Report("Databases", "database " + dump.Container);
                 await writer.WritePartAsync(BackupPartKind.Dump, "dump/" + dump.Container, 0, async (sink, token) =>
                 {
-                    var r = await engine.ExecAsync(dump.Container, BackupInventory.DumpCommand(dump), BackupInventory.DumpEnv(dump), null, sink, token);
+                    var r = await _engine.ExecAsync(dump.Container, BackupInventory.DumpCommand(dump), BackupInventory.DumpEnv(dump), null, sink, token);
                     if (!r.Ok) throw new BackupSaveException($"The dump of {dump.Container} failed (exit code {r.ExitCode}): {FirstLine(r.StdErr) ?? "it said nothing"}");
                 }, ct);
                 job.Done++;
@@ -277,11 +305,39 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
                 }
             }
 
+            // ---- Apps on servers: each volume's files through its container's agent there (its app paused for exactly the copy,
+            // as this host's are), its own Postgres dumped while it serves (pg_dumpall, as this host's), its own Redis's files.
+            // With everything stopped, each was stopped there with this host's containers, its files read with its container
+            // held (its agent answers, its app doesn't run); it starts again with them.
+            foreach (var copy in onServers)
+            {
+                foreach (var f in copy.Files)
+                {
+                    job.Report("Apps on servers", $"{copy.Name}: {f.Path} on {copy.Saved.Server}");
+                    await using (var tar = copy.App is { } app && held.ContainsKey(app.Id) && f.Ref.Member is null
+                                     ? await Deploy.ServerApps.ReadHeldAsync(copy.Deploys!, f.Ref, f.Vmid, f.Path, TimeSpan.FromSeconds(60), ct)
+                                     : await copy.Deploys!.ReadFilesAsync(f.Ref, f.Vmid, f.Path, pauseApp: true, ct))
+                        await writer.WritePartAsync(BackupPartKind.Volume, f.Part, 0, tar, ct);
+                    job.Done++;
+                }
+                if (copy.Dump is { } dump)
+                {
+                    job.Report("Apps on servers", $"{copy.Name}: its Postgres on {copy.Saved.Server}");
+                    await writer.WritePartAsync(BackupPartKind.Dump, dump.Part, 0, async (sink, token) =>
+                    {
+                        var r = await copy.Deploys!.ExecAsync(dump.Ref, dump.Vmid, dump.Command, dump.Env, null, sink, token);
+                        if (!r.Ok)
+                            throw new BackupSaveException($"The dump of {copy.Name}'s Postgres on {copy.Saved.Server} failed (exit code {r.ExitCode}): {FirstLine(r.StdErr) ?? "it said nothing"}");
+                    }, ct);
+                    job.Done++;
+                }
+            }
+
             // ---- Images only this host has, as docker save writes them.
             foreach (var image in images)
             {
                 job.Report("Images", "image " + (image.Tags.FirstOrDefault() ?? image.Id));
-                await using (var tar = await engine.SaveImagesAsync(image.Tags.Count > 0 ? image.Tags : [image.Id], ct))
+                await using (var tar = await _engine.SaveImagesAsync(image.Tags.Count > 0 ? image.Tags : [image.Id], ct))
                     await writer.WritePartAsync(BackupPartKind.Image, image.Part!, image.Bytes ?? 0, tar, ct);
                 job.Done++;
             }
@@ -311,8 +367,112 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
             job.Key = null;
             // The list goes once every container on it runs again; one that won't start stays on it for the next start.
             if (stoppedListed && await BringBackAsync(stopped, start: true)) TryDelete(_paths.StoppedList);
+            foreach (var (name, hold) in held.Values)
+                try
+                {
+                    await hold.DisposeAsync();
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    job.Notes.Add($"{name} didn't start on its server again after the save: {ex.Message.TrimEnd('.')}. Start it in Gitberth.");
+                    logger.LogWarning(ex, "Save: {App} didn't start on its server again", name);
+                }
             _saving.Release();
         }
+    }
+
+    // An app on a server as a save reads it: what the manifest says of it, and where each of its parts is read from there.
+    private sealed record ServerCopy(string Name, SavedServerApp Saved, Engines.IEngineDeploys? Deploys, List<ServerFiles> Files, ServerDump? Dump,
+        AppDefinition? App = null, int Vmid = 0);
+
+    private sealed record ServerFiles(Engines.ServerAppRef Ref, int Vmid, string Path, string Part);
+
+    private sealed record ServerDump(Engines.ServerAppRef Ref, int Vmid, IReadOnlyList<string> Command, IReadOnlyDictionary<string, string>? Env, string Part);
+
+    /// <summary>
+    /// The chosen apps on servers, each as its server has it now: its running container's volumes, its own Postgres (dumped)
+    /// and Redis (its files). One whose server isn't in Settings › Engines, doesn't answer, or whose containers there don't
+    /// run, says why in a sentence (only its settings are saved then), and the rest of the save goes on.
+    /// </summary>
+    private async Task<List<ServerCopy>> ServerCopiesAsync(HashSet<string> chosen, CancellationToken ct)
+    {
+        List<AppDefinition> apps;
+        List<ManagedDatabase> rows;
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+        {
+            apps = (await db.Apps.AsNoTracking().Where(a => a.EngineId != null && a.ParentAppId == null).OrderBy(a => a.Name).ToListAsync(ct))
+                .Where(a => chosen.Contains("app:" + a.Id.ToString(CultureInfo.InvariantCulture))).ToList();
+            var ids = apps.Select(a => a.Id).ToList();
+            rows = await db.ManagedDatabases.AsNoTracking().Where(d => ids.Contains(d.AppId)).OrderBy(d => d.Id).ToListAsync(ct);
+        }
+        var copies = new List<ServerCopy>();
+        foreach (var app in apps)
+        {
+            var id = app.Id.ToString(CultureInfo.InvariantCulture);
+            var saved = new SavedServerApp { AppId = app.Id, Engine = app.EngineId!, Server = servers?.ServerName(app) ?? app.EngineId! };
+            if (servers is null)
+            {
+                saved.Problem = $"{app.Name}'s data on {saved.Server} can't be read by this Gitberth: only its settings are saved.";
+                copies.Add(new ServerCopy(app.Name, saved, null, [], null));
+                continue;
+            }
+            try
+            {
+                if (servers.Server(app.EngineId) is null)
+                    throw new InvalidOperationException($"{app.Name} runs on {saved.Server}, which isn't in Settings › Engines any more: only its settings are saved.");
+                var deploys = servers.Of(app)!.Value.Deploys;
+                saved.Server = deploys.Name;
+                var r = await servers.RefAsync(app, ct);
+                var current = (await deploys.ContainersAsync(r, ct)).Where(c => c.Name == Engines.ServerNames.Current(app.Slug))
+                    .OrderByDescending(c => c.Running).ThenByDescending(c => c.Volumes.Count).FirstOrDefault();
+                if (current is not { Running: true })
+                    throw new InvalidOperationException(current is null
+                        ? $"{app.Name} has no container on {deploys.Name} yet, so it has no data there: only its settings are saved."
+                        : $"{app.Name} is stopped on {deploys.Name}, and a stopped container's files can't be read there: only its settings are saved. Start it, then save again.");
+                var files = new List<ServerFiles>();
+                foreach (var (v, i) in current.Volumes.OrderBy(v => v.Key, StringComparer.Ordinal).Select((v, i) => (v, i)))
+                {
+                    var part = $"server/{id}/files{i.ToString(CultureInfo.InvariantCulture)}";
+                    saved.Volumes.Add(new SavedServerFiles(v.Path, part));
+                    files.Add(new ServerFiles(r, current.Vmid, v.Path, part));
+                }
+                ServerDump? dump = null;
+                foreach (var row in rows.Where(d => d.AppId == app.Id))
+                {
+                    var member = Databases.DatabaseService.MemberOf(row.Kind);
+                    var mine = r with { Member = member };
+                    var what = Databases.DatabaseService.KindText(row.Kind);
+                    var c = (await deploys.ContainersAsync(mine, ct)).OrderByDescending(c => c.Running).ThenByDescending(c => c.Volumes.Count).FirstOrDefault();
+                    if (c is not { Running: true })
+                        throw new InvalidOperationException($"{app.Name}'s {what} on {deploys.Name} {(c is null ? "isn't there" : "is stopped")}, so its data can't be read: only its settings are saved.");
+                    if (row.Kind == DatabaseKind.Postgres)
+                    {
+                        var user = row.Role ?? row.Name;
+                        IReadOnlyList<string> command = ["pg_dumpall", "-U", user];
+                        var password = protector?.TryUnprotect(row.ProtectedPassword);
+                        saved.Postgres = new SavedServerFiles("", $"server/{id}/postgres", string.Join(' ', command));
+                        dump = new ServerDump(mine, c.Vmid, command, password is { Length: > 0 } p ? new Dictionary<string, string> { ["PGPASSWORD"] = p } : null, saved.Postgres.Part);
+                    }
+                    else if (c.Volumes.OrderBy(v => v.Key, StringComparer.Ordinal).FirstOrDefault() is { } data)
+                    {
+                        saved.Redis = new SavedServerFiles(data.Path, $"server/{id}/redis");
+                        files.Add(new ServerFiles(mine, c.Vmid, data.Path, saved.Redis.Part));
+                    }
+                }
+                copies.Add(new ServerCopy(app.Name, saved, deploys, files, dump, app, current.Vmid));
+            }
+            catch (Exception ex) when (ex is Network.EngineException or InvalidOperationException or HttpRequestException or TimeoutException or DockerApiException
+                                           or NotSupportedException)
+            {
+                saved.Volumes.Clear();
+                (saved.Postgres, saved.Redis) = (null, null);
+                saved.Problem = ex is InvalidOperationException && ex.Message.Contains("only its settings are saved", StringComparison.Ordinal)
+                    ? ex.Message
+                    : $"{saved.Server} didn't answer, so {app.Name}'s data there isn't in this backup, only its settings: {ex.Message.TrimEnd('.')}.";
+                copies.Add(new ServerCopy(app.Name, saved, null, [], null));
+            }
+        }
+        return copies;
     }
 
     // The save's end in the audit log: what was saved, whether everything was stopped for it, and its size.
@@ -329,6 +489,7 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
                 new("Items", null, job.Choice.Included.Count.ToString(CultureInfo.InvariantCulture)),
                 new("Stop everything", null, stopAll ? "yes" : "no"),
                 new("Bytes", null, progress.BytesWritten.ToString(CultureInfo.InvariantCulture)),
+                .. job.Notes.Count > 0 ? new[] { new Audit.AuditChange("Not saved", null, Audit.AuditLog.Clean(string.Join(" ", job.Notes), 300)) } : [],
             ],
         });
     }
@@ -336,7 +497,7 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
     private async Task<BackupManifest> ManifestAsync(BackupInventory inventory, HashSet<string> chosen, List<SavedContainer> containers,
         List<DatabasePlan> dumps, List<SavedVolume> volumes, List<SavedImage> images, bool stopAll, CancellationToken ct)
     {
-        var info = await engine.InfoAsync(ct);
+        var info = await _engine.InfoAsync(ct);
         string? migration;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
             migration = (await db.Database.GetAppliedMigrationsAsync(ct)).LastOrDefault();
@@ -353,8 +514,8 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
             SavedAt = Time.GetUtcNow().UtcDateTime,
             Host = BackupInventory.Str(info, "Name"),
             Architecture = BackupInventory.Str(info, "Architecture"),
-            DockerVersion = await engine.EngineVersionAsync(ct),
-            DockerApi = (await engine.ApiVersionAsync(ct)).ToString(2),
+            DockerVersion = await _engine.EngineVersionAsync(ct),
+            DockerApi = (await _engine.ApiVersionAsync(ct)).ToString(2),
             StoppedEverything = stopAll,
             Items = inventory.Items.Where(i => chosen.Contains(i.Id)).ToList(),
             Apps = inventory.Apps.Where(a => chosen.Contains("app:" + a.Id.ToString(CultureInfo.InvariantCulture))).ToList(),
@@ -464,7 +625,7 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
         BackupInventory inventory, CancellationToken ct, BackupPartKind kind = BackupPartKind.Volume)
     {
         var helper = $"{HostScanHelper.NamePrefix}backup-{Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant()}";
-        await engine.CreateContainerAsync(helper, HelperBody(image, bind), ct);
+        await _engine.CreateContainerAsync(helper, HelperBody(image, bind), ct);
         var paused = new List<string>();
         var pausedListed = false;
         try
@@ -472,7 +633,7 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
             // What runs now (a "stop everything" save stopped them all; something may have started or stopped since the list).
             var users = new List<string>();
             foreach (var name in inventory.Inspects.Where(c => c.Key != inventory.SelfName && uses(c.Value)).Select(c => c.Key))
-                if (await engine.InspectContainerAsync(name, ct) is { } now && BackupInventory.Running(now) && !BackupInventory.Paused(now))
+                if (await _engine.InspectContainerAsync(name, ct) is { } now && BackupInventory.Running(now) && !BackupInventory.Paused(now))
                     users.Add(name);
             if (users.Count > 0)
             {
@@ -482,11 +643,11 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
                 {
                     // On the list before Docker is asked, and asked to the end: a pause cut short is undone too.
                     paused.Add(user);
-                    await engine.PauseContainerAsync(user, CancellationToken.None);
+                    await _engine.PauseContainerAsync(user, CancellationToken.None);
                     ct.ThrowIfCancellationRequested();
                 }
             }
-            await using var archive = await engine.GetArchiveAsync(helper, at, ct);
+            await using var archive = await _engine.GetArchiveAsync(helper, at, ct);
             await writer.WritePartAsync(kind, part, 0, archive, ct);
         }
         finally
@@ -495,7 +656,7 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
             if (pausedListed && await BringBackAsync(paused, start: false)) TryDelete(_paths.PausedList);
             try
             {
-                await engine.RemoveContainerAsync(helper, force: true, CancellationToken.None);
+                await _engine.RemoveContainerAsync(helper, force: true, CancellationToken.None);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -545,8 +706,8 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
         foreach (var name in names)
             try
             {
-                if (start) await engine.StartContainerAsync(name, CancellationToken.None);
-                else await engine.UnpauseContainerAsync(name, CancellationToken.None);
+                if (start) await _engine.StartContainerAsync(name, CancellationToken.None);
+                else await _engine.UnpauseContainerAsync(name, CancellationToken.None);
             }
             catch (DockerApiException ex) when (ex.NotFound || !start && ex.Status == 409)
             {
@@ -566,11 +727,11 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
     public async Task RecoverAsync(CancellationToken ct)
     {
         // The helpers a copy left (made, never started): they'd keep their volume in use.
-        foreach (var c in await engine.ListAllAsync(ct))
+        foreach (var c in await _engine.ListAllAsync(ct))
             if (c.Labels.TryGetValue(HostScanHelper.Label, out var kind) && kind is "backup" or "restore" or AutoDestinations.HelperKind)
                 try
                 {
-                    await engine.RemoveContainerAsync(c.Id, force: true, ct);
+                    await _engine.RemoveContainerAsync(c.Id, force: true, ct);
                 }
                 catch (Exception ex) when (ex is DockerApiException or HttpRequestException or TimeoutException or IOException)
                 {
@@ -593,7 +754,7 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
             foreach (var name in names)
                 try
                 {
-                    if (await engine.InspectContainerAsync(name, ct) is not { } c) continue;
+                    if (await _engine.InspectContainerAsync(name, ct) is not { } c) continue;
                     if (start ? BackupInventory.Running(c) : !BackupInventory.Paused(c)) continue;
                     back.Add(name);
                     logger.LogWarning("{Container} was {What} by a save that didn't end; it's {Again} again", name, start ? "stopped" : "paused", start ? "started" : "unpaused");
@@ -627,7 +788,7 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
             {
                 try
                 {
-                    _sizes = await engine.VolumeSizesAsync(CancellationToken.None);
+                    _sizes = await _engine.VolumeSizesAsync(CancellationToken.None);
                 }
                 catch (Exception ex) when (ex is DockerApiException or HttpRequestException or TimeoutException or IOException or JsonException)
                 {
@@ -649,15 +810,15 @@ public sealed class BackupService(IBackupEngine engine, IDbContextFactory<Gitber
     // image: a folder and its size, or not a folder. None outside a container (there's no own image to run).
     private async Task<IReadOnlyDictionary<string, HostPathInfo>> MeasureFoldersAsync(CancellationToken ct)
     {
-        if (options.OwnContainer is not { } self || await engine.InspectContainerAsync(self, ct) is not { } me
+        if (options.OwnContainer is not { } self || await _engine.InspectContainerAsync(self, ct) is not { } me
             || BackupInventory.Str(me, "Image") is not { Length: > 0 } image) return new Dictionary<string, HostPathInfo>();
         var ownData = BackupInventory.DataSource(me, options.DataDir);
         var paths = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var c in await engine.ListAllAsync(ct))
-            if (c.Id != BackupInventory.Str(me, "Id") && !c.Labels.ContainsKey(HostScanHelper.Label) && await engine.InspectContainerAsync(c.Id, ct) is { } inspect)
+        foreach (var c in await _engine.ListAllAsync(ct))
+            if (c.Id != BackupInventory.Str(me, "Id") && !HostScanHelper.IsHelper(c.Labels, c.Name) && await _engine.InspectContainerAsync(c.Id, ct) is { } inspect)
                 foreach (var (path, _) in BackupInventory.BindSources(inspect, ownData))
                     paths.Add(path);
-        return await HostFolders.MeasureAsync(engine, image, [.. paths], HostFolders.MeasureFor, ct);
+        return await HostFolders.MeasureAsync(_engine, image, [.. paths], HostFolders.MeasureFor, ct);
     }
 
     // What Gitberth's own data takes on disk, roughly.
@@ -806,6 +967,10 @@ internal sealed class SaveJob(string id, BackupChoice choice, BackupKey key, str
     public BackupWriter? Writer { get; set; }
     public int Total { get; set; }
     public int Done { get; set; }
+
+    /// <summary>What it couldn't save and why, a sentence each (an app on a server that didn't answer): the rest of it is saved.</summary>
+    public List<string> Notes { get; } = [];
+
     public bool Running => _claimed == 1 && !_done;
 
     public bool TryClaim() => Interlocked.Exchange(ref _claimed, 1) == 0;
@@ -832,6 +997,6 @@ internal sealed class SaveJob(string id, BackupChoice choice, BackupKey key, str
     public SaveProgress Snapshot()
     {
         if (Writer is { } w) _bytes = w.BytesWritten;
-        return new SaveProgress(_phase, _current, _bytes, Done, Total, _done, _problem);
+        return new SaveProgress(_phase, _current, _bytes, Done, Total, _done, _problem, Notes.Count > 0 ? [.. Notes] : null);
     }
 }

@@ -17,7 +17,7 @@ namespace Gitberth.Health;
 /// it reads, once, and again only when that changes. It starts with the collector's first sample, which it learns its
 /// timing from: each reading is taken a second before the collector samples.
 /// </summary>
-internal sealed class HostStats(DockerApi docker, Func<CancellationToken, Task<string?>> ownImage, ILogger logger, TimeProvider? time = null)
+internal sealed class HostStats(IDockerApi docker, Func<CancellationToken, Task<string?>> ownImage, ILogger logger, TimeProvider? time = null)
     : IAsyncDisposable
 {
     /// <summary>How long one helper runs: its readings take an hour.</summary>

@@ -58,9 +58,10 @@ internal sealed class BackupInventory
     /// <summary>Reads the host and Gitberth's rows. <paramref name="sizes"/> is each volume's size when known.</summary>
     /// <param name="registryDigest">Whether a registry has a reference, and its digest (null: none has it); asked only of images nothing else places.</param>
     /// <param name="folders">What a helper found at each bind source (a folder and its size); a source not in it is listed, its size unknown.</param>
+    /// <param name="serverName">The server an app on one runs on, by name: its row says where it is, and its data comes with it.</param>
     public static async Task<BackupInventory> ReadAsync(IBackupEngine engine, IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options,
         IReadOnlyDictionary<string, long> sizes, long? dataBytes, CancellationToken ct, Func<string, CancellationToken, Task<string?>>? registryDigest = null,
-        IReadOnlyDictionary<string, HostPathInfo>? folders = null)
+        IReadOnlyDictionary<string, HostPathInfo>? folders = null, Func<AppDefinition, string?>? serverName = null)
     {
         registryDigest ??= engine.RegistryDigestAsync;
         var inv = new BackupInventory();
@@ -118,7 +119,8 @@ internal sealed class BackupInventory
                 excluded.Add(name);
                 continue;
             }
-            if (labels.ContainsKey(HostScanHelper.Label) || labels.ContainsKey(Services.ContainerService.PublishesLabel)
+            // Gitberth's own: its helpers, and buildx's builder, by its name (a build cache, made again by the next build).
+            if (HostScanHelper.IsHelper(labels, name) || labels.ContainsKey(Services.ContainerService.PublishesLabel)
                 || labels.Keys.Any(k => k.StartsWith("com.docker.swarm.", StringComparison.Ordinal) || k.StartsWith("io.kubernetes.", StringComparison.Ordinal))
                 || labels.TryGetValue("gitberth.app", out var labelled) && previewSlugs.Contains(labelled))
             {
@@ -186,7 +188,7 @@ internal sealed class BackupInventory
             if (inv.SelfName is { } own && usedBy.Contains(own)) continue;
             var saved = usedBy.Where(inv.Containers.ContainsKey).ToList();
             if (usedBy.Count > 0 && saved.Count == 0) continue;
-            if (saved.Count == 0 && (name.StartsWith(RailpackBuildKitPrefix, StringComparison.Ordinal)
+            if (saved.Count == 0 && (name.StartsWith(RailpackBuildKitPrefix, StringComparison.Ordinal) || name == Engines.EngineBuilds.BuildxBuilderVolume
                 || previewSlugs.Any(p => name.StartsWith($"gb-{p}-", StringComparison.Ordinal) || name.StartsWith($"gb-{p}_", StringComparison.Ordinal))))
                 continue;
             var bytes = sizes.TryGetValue(name, out var size) ? size : (long?)null;
@@ -288,7 +290,8 @@ internal sealed class BackupInventory
         foreach (var app in apps)
         {
             var id = appItems[app.Id];
-            inv.Items.Add(new BackupItem(id, BackupItemKind.App, app.Name, AppDetail(app), null, false, true, null));
+            inv.Items.Add(new BackupItem(id, BackupItemKind.App, app.Name,
+                AppDetail(app) + (app.OnServer ? $" · on {serverName?.Invoke(app) ?? app.EngineId}, its data read there" : ""), null, false, true, null));
             inv.Items.AddRange(children.GetValueOrDefault(id) ?? []);
         }
         foreach (var container in topContainers.OrderBy(c => c.Title, StringComparer.OrdinalIgnoreCase))

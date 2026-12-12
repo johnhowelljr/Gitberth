@@ -74,10 +74,10 @@ public sealed class DomainPublishTests : IDisposable
         var settings = new SettingsService(_db, new SecretProtector(new EphemeralDataProtectionProvider()));
         var cli = new DockerCli(options) { Runner = RunAsync };
         // Lazy, as Gitberth gives it: the map reads the tunnel's routes from the domains, which are made below.
-        var map = new Lazy<HostPortMap>(() => new HostPortMap(new NetworkService(_api, _db, options), _db, _domains!,
-            new HostScanner(cli, options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = false }, settings,
-            new ContainerEventWatcher(_api, new StatsStore(options), NullLogger<ContainerEventWatcher>.Instance), NullLogger<HostPortMap>.Instance));
-        _domains = new DomainService(_db, settings, new CloudflareApi(new NoHttp()), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance, map);
+        var map = new Lazy<HostPortMap>(() => new HostPortMap(new NetworkService(TestEngines.Home(api: _api), _db, options), _db, _domains!,
+            new HostScanner(TestEngines.Home(cli: cli), options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = false }, settings,
+            new ContainerEventWatcher(TestEngines.Home(api: _api), new StatsStore(options), NullLogger<ContainerEventWatcher>.Instance), NullLogger<HostPortMap>.Instance));
+        _domains = new DomainService(_db, settings, new CloudflareApi(new NoHttp()), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance, map);
     }
 
     public void Dispose()

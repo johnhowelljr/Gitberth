@@ -53,7 +53,7 @@ public sealed class SettingsPageComponentTests
         await using var page = new PageRig();
         var cut = Open(page);
 
-        Assert.Equal(24, cut.FindAll("nav.gb-toc a").Count);
+        Assert.Equal(25, cut.FindAll("nav.gb-toc a").Count);
         Assert.Equal("settings#github", cut.Find("nav.gb-toc a").GetAttribute("href"));
         Assert.Contains("No token", Text(Section(cut, "github")));
         // No Docker answer to "docker version", no Railpack in this image.
@@ -594,6 +594,7 @@ public sealed class SettingsPageComponentTests
         page.ComponentFactories.AddStub<HealthAlertsSection>();
         page.ComponentFactories.AddStub<KeepRunningSection>();
         page.ComponentFactories.AddStub<LogsSection>();
+        page.ComponentFactories.AddStub<EnginesSection>();
         page.ComponentFactories.AddStub<SharedVariablesSection>();
         page.ComponentFactories.AddStub<DiskSection>();
         page.ComponentFactories.AddStub<DatabaseServersSection>();
@@ -680,9 +681,9 @@ public sealed class SettingsPageComponentTests
         var (engine, lan) = LanAddressTests.NewLan(new FakeClock());
         var flaky = new Flaky { InnerHandler = lan };
         var api = new DockerApi("unix:///var/run/docker.sock", flaky);
-        var helpers = new HostHelpers(engine, page.Rig.Options, NullLogger<HostHelpers>.Instance) { InContainer = true, Image = "gitberth:local" };
-        page.Services.AddSingleton(new LanAddresses(page.Rig.Settings, page.Scanner, api, engine, helpers,
-            new NetworkService(api, page.Rig.Db, page.Rig.Options), page.Rig.Db, NullLogger<LanAddresses>.Instance, page.Audit));
+        var helpers = new HostHelpers(TestEngines.Home(recreate: engine), page.Rig.Options, NullLogger<HostHelpers>.Instance) { InContainer = true, Image = "gitberth:local" };
+        page.Services.AddSingleton(new LanAddresses(page.Rig.Settings, page.Scanner, TestEngines.Home(api: api, recreate: engine), helpers,
+            new NetworkService(TestEngines.Home(api: api), page.Rig.Db, page.Rig.Options), page.Rig.Db, NullLogger<LanAddresses>.Instance, page.Audit));
         return (engine, lan, flaky);
     }
 

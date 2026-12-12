@@ -19,6 +19,7 @@ Gitberth is free for personal use. Businesses need a license; see [License](#lic
 - **Databases from the app page.** Add a Postgres database or a Redis to any app in a click: Gitberth makes it and its login, and puts the connection string in the app's `DATABASE_URL`. Each preview gets its own, empty or a copy of production's, dropped when it goes. [Databases](docs/guides/databases.md)
 - **Shared variables.** Set a value many apps use once (`TZ`, a mail server, an API key), for every app or the apps that pick it, and apply a change to all of them in one click. An app's own variable of the same name wins. [Shared variables](docs/guides/environment-variables.md#shared-variables)
 - **Every container is an app.** The same page, settings and history for an app you deployed, a database you pulled and a container someone started by hand. [Manage apps](docs/guides/manage-apps.md)
+- **Proxmox servers too.** Add a Proxmox VE server in Settings and its LXC containers show next to this host's, with their status, address and charts. On Proxmox VE 9.1 or later, apps deploy there too, each in a container of its own at its own LAN address, with logs, a terminal and files through Gitberth's small agent. Nothing is installed on the server. [Proxmox VE servers](docs/guides/proxmox-servers.md) · [Engines](docs/concepts/engines.md)
 - **An audit log of every change.** Who changed what, from where and how it ended, from a setting to a deploy to a sign-in, and Docker changes made outside Gitberth too, in a tamper-evident file that needs no database server. [Audit log](docs/guides/audit-log.md)
 - **AI agents run it too.** An MCP server lets Claude Code, Claude Desktop, VS Code or Cursor list your apps, read their logs, deploy, roll back and change settings, and scripts get the same tools over HTTP. Each agent has a token of its own (read only, operate, or admin), and everything it does is in the audit log under its name. [AI agents and the API](docs/guides/ai-agents.md)
 - **Shows a change before it makes it.** Each change to a running app says what changes, what's kept and whether the app restarts, before you confirm it. [How deploys work](docs/concepts/how-deploys-work.md)
@@ -52,7 +53,7 @@ curl -fsSL https://raw.githubusercontent.com/johnhowelljr/Gitberth/main/install.
 
 The installer sets up Docker if it's missing, checks that the machine can run containers, starts Gitberth, waits until it answers, and prints its address with the username `admin` and a password it made up. If anything's in the way, it says what and how to fix it. Run it again at any time to update Gitberth; your settings and data stay.
 
-The image, `ghcr.io/johnhowelljr/gitberth`, is ready-made for Intel/AMD and ARM machines. The [installation guide](docs/getting-started/install.md) covers the installer's settings, installing by hand, and building from source.
+The image, `ghcr.io/johnhowelljr/gitberth`, is ready-made for Intel/AMD and ARM machines. The [installation guide](docs/getting-started/install.md) covers the installer's settings, installing by hand, building from source, and running Gitberth on Podman instead of Docker.
 
 ## Documentation
 
@@ -65,6 +66,7 @@ Start with [the documentation's index](docs/README.md), or go straight to:
 ## Development
 
 - `dotnet test tests/Gitberth.Tests` runs the unit tests, and `tests/e2e` holds the end-to-end tests ([how to run them](tests/e2e/README.md)); both run on your own machines. On GitHub, every push and pull request gets a secret scan of the whole history ([gitleaks](https://github.com/gitleaks/gitleaks); the made-up values the tests use are listed in `.gitleaks.toml`): nothing is released while it finds one. A release such as `v1.2.0`, published on GitHub or made by pushing its tag, then builds `ghcr.io/johnhowelljr/gitberth:1.2.0`, `:1.2` and `:latest`; a push to `main` builds `:edge`.
+- The engine contract tests check Docker, Podman, a Proxmox test server and Gitberth's agent against the same expectations; they run when you name a real engine ([how](CONTRIBUTING.md#engines-and-their-contract-tests)).
 - `tests/samples` holds the smallest project of every kind Gitberth builds; `tests/samples/check-remote.ps1` builds and starts them all on a Docker host.
 - `tests/Gitberth.UiTests` drives a running Gitberth in a browser. They're skipped unless `GITBERTH_UI_URL` and `GITBERTH_UI_PASSWORD` are set.
 - `tests/regression` runs all of them with coverage in one go and writes a report of the failures and the lines no test covers ([how](tests/regression/README.md)). Each full run's numbers go on the [test stats page](https://github.com/johnhowelljr/Gitberth/blob/stats/STATS.md): tests run, passed and failed, and coverage, run by run.

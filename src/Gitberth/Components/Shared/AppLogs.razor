@@ -12,7 +12,9 @@
 }
 else
 {
-    <ContainerLogs ContainerName="@ContainerName" />
+    @* An app on a server: its container there by its ID, as the app found it by its labels (another there may have its name). *@
+    <ContainerLogs ContainerName="@ContainerName" EngineId="@View.Summary.Engine?.Id"
+                   Target="@(View.Summary.OnServer && ContainerName == View.Summary.Container ? View.Summary.ContainerId : null)" />
 }
 
 @code {

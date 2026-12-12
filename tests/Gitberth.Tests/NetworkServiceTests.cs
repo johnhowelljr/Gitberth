@@ -271,7 +271,7 @@ public sealed class NetworkServiceTests : IDisposable
     }
 
     private NetworkService Service(bool inContainer = false) =>
-        new(new DockerApi("unix:///var/run/docker.sock", _engine), _db, new GitberthOptions { DataDir = Path.GetTempPath(), RunningInContainer = inContainer });
+        new(TestEngines.Home(api: new DockerApi("unix:///var/run/docker.sock", _engine)), _db, new GitberthOptions { DataDir = Path.GetTempPath(), RunningInContainer = inContainer });
 
     private static NetworkOverview Overview() => NetworkService.Build(
         NetworkInfo.ParseList(DockerFixtures.Text("networks-json.json")),
@@ -405,7 +405,7 @@ public sealed class NetworkServiceTests : IDisposable
     public async Task Says_why_when_docker_cant_be_read()
     {
         using var broken = new DockerApi("unix:///var/run/docker.sock", new FailingEngine());
-        var overview = await new NetworkService(broken, _db, new GitberthOptions { DataDir = Path.GetTempPath() }).ListAsync();
+        var overview = await new NetworkService(TestEngines.Home(api: broken), _db, new GitberthOptions { DataDir = Path.GetTempPath() }).ListAsync();
 
         Assert.Empty(overview.Networks);
         Assert.Equal("Cannot connect to the Docker daemon", overview.Error);
@@ -758,7 +758,7 @@ public sealed class NetworkServiceTests : IDisposable
     public async Task A_join_or_leave_gitberth_cant_write_down_is_undone_in_docker()
     {
         _engine.AddNetwork(Net("media"));
-        var locked = new NetworkService(new DockerApi("unix:///var/run/docker.sock", _engine),
+        var locked = new NetworkService(TestEngines.Home(api: new DockerApi("unix:///var/run/docker.sock", _engine)),
             new Db(new DbContextOptionsBuilder<GitberthDb>().UseSqlite(_connection).AddInterceptors(new FailWrites("AppNetworks")).Options),
             new GitberthOptions { DataDir = Path.GetTempPath() });
         async Task<List<(string, bool)>> MediaAsync() =>
@@ -793,7 +793,7 @@ public sealed class NetworkServiceTests : IDisposable
     {
         var api = new DockerApi("unix:///var/run/docker.sock", _engine);
         var options = new GitberthOptions { DataDir = Path.GetTempPath() };
-        return new NetworkKeeper(service, api, events ?? new ContainerEventWatcher(api, new StatsStore(options), NullLogger<ContainerEventWatcher>.Instance),
+        return new NetworkKeeper(service, TestEngines.Home(api: api), events ?? new ContainerEventWatcher(TestEngines.Home(api: api), new StatsStore(options), NullLogger<ContainerEventWatcher>.Instance),
             locks ?? new ContainerLocks(), _db, NullLogger<NetworkKeeper>.Instance) { BusyPoll = TimeSpan.FromMilliseconds(10) };
     }
 
@@ -837,7 +837,7 @@ public sealed class NetworkServiceTests : IDisposable
         await service.JoinAsync("sample-bun-hono", "media");
         _engine.Drop("sample-bun-hono", "media");
         var api = new DockerApi("unix:///var/run/docker.sock", _engine);
-        var events = new ContainerEventWatcher(api, new StatsStore(new GitberthOptions { DataDir = Path.GetTempPath() }), NullLogger<ContainerEventWatcher>.Instance);
+        var events = new ContainerEventWatcher(TestEngines.Home(api: api), new StatsStore(new GitberthOptions { DataDir = Path.GetTempPath() }), NullLogger<ContainerEventWatcher>.Instance);
         var locks = new ContainerLocks();
         var keeper = Keeper(service, events, locks);
         await keeper.StartAsync(default);
@@ -940,7 +940,7 @@ public sealed class NetworkServiceTests : IDisposable
         // says which container is Gitberth's.
         var (self, listed) = Made("gitberth-plain", "gitberth", null, "gitberth");
         _engine.Add(self, listed);
-        var service = new NetworkService(new DockerApi("unix:///var/run/docker.sock", _engine), _db,
+        var service = new NetworkService(TestEngines.Home(api: new DockerApi("unix:///var/run/docker.sock", _engine)), _db,
             new GitberthOptions { DataDir = Path.GetTempPath(), RunningInContainer = true, OwnContainer = (string)self["Id"]! });
 
         Assert.Equal("Gitberth needs gitberth to reach your apps.", (await service.LeaveAsync("gitberth-plain", "gitberth")).Error);
@@ -956,9 +956,9 @@ public sealed class NetworkServiceTests : IDisposable
         var locks = new ContainerLocks();
         var engine = new FakeEngine(new FakeClock());
         var host = new FakeHost(engine);
-        var changer = new PortChanger(engine, journal, locks, host, host, host, host, host, new GitberthOptions { DataDir = Path.GetTempPath() },
+        var changer = new PortChanger(TestEngines.Home(recreate: engine), journal, locks, host, host, host, host, host, new GitberthOptions { DataDir = Path.GetTempPath() },
             NullLogger<PortChanger>.Instance);
-        var service = new NetworkService(new DockerApi("unix:///var/run/docker.sock", _engine), _db, new GitberthOptions { DataDir = Path.GetTempPath() }, locks,
+        var service = new NetworkService(TestEngines.Home(api: new DockerApi("unix:///var/run/docker.sock", _engine)), _db, new GitberthOptions { DataDir = Path.GetTempPath() }, locks,
             changer: new Lazy<PortChanger>(() => changer));
         await using (var db = _db.CreateDbContext())
         {
@@ -1016,9 +1016,9 @@ public sealed class NetworkServiceTests : IDisposable
         var appLocks = new AppLocks();
         var engine = new FakeEngine(new FakeClock());
         var host = new FakeHost(engine);
-        var changer = new PortChanger(engine, journal, locks, host, host, host, host, host, new GitberthOptions { DataDir = Path.GetTempPath() },
+        var changer = new PortChanger(TestEngines.Home(recreate: engine), journal, locks, host, host, host, host, host, new GitberthOptions { DataDir = Path.GetTempPath() },
             NullLogger<PortChanger>.Instance);
-        var service = new NetworkService(new DockerApi("unix:///var/run/docker.sock", _engine), _db, new GitberthOptions { DataDir = Path.GetTempPath() }, locks, appLocks,
+        var service = new NetworkService(TestEngines.Home(api: new DockerApi("unix:///var/run/docker.sock", _engine)), _db, new GitberthOptions { DataDir = Path.GetTempPath() }, locks, appLocks,
             new Lazy<PortChanger>(() => changer));
 
         // Its change a restart of Gitberth cut short: joining now could be undone by the recovery.
@@ -1082,8 +1082,8 @@ public sealed class NetworkServiceTests : IDisposable
         var settings = new SettingsService(_db, new SecretProtector(new EphemeralDataProtectionProvider()));
         var options = new GitberthOptions { DataDir = Path.GetTempPath() };
         var cli = new DockerCli(options);
-        var domains = new DomainService(_db, settings, new CloudflareApi(new NoHttp()), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
-        var apps = new AppService(_db, new SecretProtector(new EphemeralDataProtectionProvider()), cli, settings, new HealthSettings(settings), domains, options,
+        var domains = new DomainService(_db, settings, new CloudflareApi(new NoHttp()), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
+        var apps = new AppService(_db, new SecretProtector(new EphemeralDataProtectionProvider()), TestEngines.Of(cli: cli), settings, new HealthSettings(settings), domains, options,
             new RestartSchedules(settings), new WatchState(), network: Service());
 
         // An app called Postgres would get half of what kanban sends the shared postgres.

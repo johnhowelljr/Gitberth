@@ -51,7 +51,7 @@ After you change `.env` or `docker-compose.yml`, run `docker compose up -d` in `
 | `TZ` | Gitberth's time zone: every time its pages show, its log, and the window for automatic updates. A name like `UTC` or `America/New_York`. | `UTC` (from the compose file) |
 | `GITBERTH_DATA` | The folder Gitberth keeps its data in. The image sets it to `/data`, where the volume is mounted. | `/data` in a container; `App_Data` next to Gitberth when it runs outside one |
 | `GITBERTH_NETWORK` | The name of the shared Docker network every app is on, which Gitberth creates if it's missing. | `gitberth` |
-| `DOCKER_HOST` | The Docker engine's address, read the way the docker CLI reads it. `unix://` addresses and plain `tcp://host:port` addresses (without TLS) work. | `unix:///var/run/docker.sock` |
+| `DOCKER_HOST` | The Docker engine's address (or Podman's, which answers Docker's API), read the way the docker CLI reads it. `unix://` addresses and plain `tcp://host:port` addresses (without TLS) work. | `unix:///var/run/docker.sock` |
 | `GITBERTH_DOCKER` | The docker CLI Gitberth runs. The image includes one. | `docker` |
 | `GITBERTH_GIT` | The git Gitberth runs. The image includes one. | `git` |
 | `ASPNETCORE_HTTP_PORTS` | The port Gitberth listens on inside its container. The image sets it. | `8080` |
@@ -87,7 +87,7 @@ Gitberth's own container isn't recreated from its page: its **Network** tab show
 
 | File or folder | What it holds |
 |---|---|
-| `gitberth.db` | Gitberth's SQLite database: settings, apps, ports, networks, domains, deploy history, activity, update checks, and every secret, encrypted. While Gitberth runs, `gitberth.db-wal` and `gitberth.db-shm` sit next to it. |
+| `gitberth.db` | Gitberth's SQLite database: settings, apps, ports, networks, domains, deploy history, activity, update checks, the Proxmox servers in **Settings › Engines**, and every secret, encrypted. While Gitberth runs, `gitberth.db-wal` and `gitberth.db-shm` sit next to it. |
 | `keys/` | The keys Gitberth encrypts secrets with (ASP.NET Core Data Protection). They also sign the sign-in cookie. |
 | `logs/deploy-<number>.log` | Each deploy's log. `logs/deploy-<number>.Dockerfile` is the Dockerfile it built with, and `logs/deploy-<number>.railpack.json` the plan a [Railpack build](railpack.md) used. They go when the app is deleted. |
 | `stats.db` | The Health page's readings and Docker's events for the last few hours, so the charts carry on after a restart. Nothing in it is needed to run. |
@@ -116,6 +116,7 @@ Gitberth upgrades its database when a new version starts. See [Back up and resto
 | Image | `gitberth/<app>:<commit>` | A Git app's image, tagged with the first 7 characters of its commit. The last 3 good ones are kept for rollbacks. |
 | Volume | `gb-<app>-<name>` | A Git app's named volume: a volume called `data` on `website` is `gb-website-data`. |
 | Volume | `gitberth-buildkit` | gitberth-buildkit's cache. **Clear build cache** removes it, and so does the daily cleanup once no app uses Railpack. |
+| Image | `gitberth-server/<app>:<deploy>` | An app on a Proxmox server's image with Gitberth's agent added, tagged only while a deploy saves it to ship it. |
 
 ### Labels
 
@@ -134,6 +135,27 @@ Gitberth labels the containers and images it makes. Don't remove these labels: G
 | `gitberth.commit` | Images | The commit a Git app's image was built from. |
 | `gitberth.port`, `gitberth.crons` and other `gitberth.*` labels | Images | What a build found out: the web port, the scheduled jobs from `vercel.json`, and what Vercel's variables need. A rollback to that image uses them. |
 | `gitberth.builder`, `gitberth.railpack`, `gitberth.railpack.packages` | Images | An image [Railpack](railpack.md) built: `railpack`, the Railpack version, and the tools' versions it was built with, which the next deploy keeps. |
+
+## What Gitberth makes on a Proxmox server
+
+For each app it deploys to a [Proxmox VE server](../guides/proxmox-servers.md), on the server's node, in its container
+numbers:
+
+| Kind | Name | What it is |
+|---|---|---|
+| Container | `gb-<app>` | The app's container, which runs and starts when the server does. Unprivileged, tagged `gitberth`, with Gitberth's agent as its first process. |
+| Container | `gb-<app>--next` | A deploy's new container, until it takes over. |
+| Container | `gb-<app>--prev` | The one before, kept stopped to go back to when a deploy fails. |
+| Container | `gb-<app>--old` | The one before that, while the deploy that replaces it isn't over. |
+| Container | `gb-<app>--postgres`, `gb-<app>--redis` | The app's own Postgres or Redis (**Settings › Databases**), from `postgres:18` or `redis:8-alpine` with the agent, at its own address, its data in a volume of its own. It starts when the server does, and goes, with its data, when the database is removed or the app deleted. Its notes carry the app's labels and `gitberth.database` (`postgres`, `redis`). Its template goes once it's made. |
+| Template | `gitberth-<app>-<install>-<image>.tar` | The app's image with the agent, on the template storage: the start of this Gitberth's install ID, and of the image's ID. Templates no container uses go after each deploy, and the daily disk clean-up deletes this Gitberth's that no app of it keeps (a deleted app's, say). |
+| Disk | The container's own disk and its volumes (`mp0`, `mp1`…) | On the disk storage. A volume is 8 GiB when it's made, and moves to each new container. |
+
+Each container's notes in Proxmox say what it is, then hold a fenced `gitberth` block of JSON: the image it was made
+from, the ports its app listens on, and its labels: `gitberth.managed`, `gitberth.install` (this Gitberth's install ID),
+`gitberth.app` (the app's ID), `gitberth.slug`, `gitberth.deployment` and `gitberth.trigger` (the deploy that made it,
+and what started that deploy) and `gitberth.template`, with the app's own labels. Don't change them: Gitberth changes a
+container only when its number is in the server's range and its notes carry this install's ID and the app's.
 
 ## Related
 

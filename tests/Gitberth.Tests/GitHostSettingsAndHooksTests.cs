@@ -352,7 +352,7 @@ public sealed class GitHostSettingsAndHooksTests : IDisposable
             Runner = (_, _, _) => Task.FromResult(new Gitberth.Docker.ProcessResult(0, "", "")),
         };
         var domains = new Gitberth.Domains.DomainService(_hosts.Db, _hosts.Settings, new Gitberth.Domains.CloudflareApi(new GitLabStub.Factory(new GitLabStub())),
-            new Gitberth.Domains.TunnelLocator(cli), cli, NullLogger<Gitberth.Domains.DomainService>.Instance);
+            new Gitberth.Domains.TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<Gitberth.Domains.DomainService>.Instance);
         typeof(Gitberth.Domains.DomainService).GetProperty(nameof(Gitberth.Domains.DomainService.LastTunnelChange))!
             .SetValue(domains, new Gitberth.Domains.TunnelChange(7, DateTime.UtcNow));
         var log = new Lines<WebhookKeeper>();

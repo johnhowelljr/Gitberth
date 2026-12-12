@@ -79,7 +79,8 @@ configs.status.mounted:
 configs.status.deploy:
   title: At the next deploy
   text: >-
-    Saved: the app's next deploy mounts it. Click Deploy on the app's page to do it now.
+    Saved: the app's next deploy mounts it (on a Proxmox server, puts it in the image it ships there). Click Deploy on
+    the app's page to do it now.
   more: guides/terminal-and-files#add-a-config-file
 
 configs.status.apply:
@@ -87,3 +88,10 @@ configs.status.apply:
   text: >-
     Saved: its mount waits in the bar at the bottom of the Settings tab. Review and apply recreates the app with it.
   more: guides/terminal-and-files#add-a-config-file
+
+configs.status.image:
+  title: In its container
+  text: >-
+    An app on a server has its config files in the image each deploy ships there: its container has this one as it
+    is now. A change to it takes effect at the next deploy.
+  more: guides/proxmox-servers#config-files

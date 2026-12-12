@@ -82,6 +82,10 @@ public sealed partial class DockerApi : IBackupEngine
     public async Task<Stream> GetArchiveAsync(string container, string path, CancellationToken ct = default) =>
         await GetStreamAsync($"containers/{Uri.EscapeDataString(container)}/archive?path={Uri.EscapeDataString(path)}", ct);
 
+    /// <summary>The same from Gitberth's agent, which pauses its app for exactly the copy when <paramref name="pauseApp"/> says so (a save's).</summary>
+    public async Task<Stream> GetArchiveAsync(string container, string path, bool pauseApp, CancellationToken ct = default) =>
+        await GetStreamAsync($"containers/{Uri.EscapeDataString(container)}/archive?path={Uri.EscapeDataString(path)}{(pauseApp ? "&pause=1" : "")}", ct);
+
     /// <summary>
     /// PUT containers/{id}/archive?path=: the tar extracted into the path, which must exist. Ownership and modes are the
     /// tar's (the container has no user of its own set).
@@ -155,12 +159,22 @@ public sealed partial class DockerApi : IBackupEngine
         await SendAsync(HttpMethod.Post, $"images/{Uri.EscapeDataString(image)}/tag?repo={Uri.EscapeDataString(repository)}&tag={Uri.EscapeDataString(tag)}", ct: ct);
 
     /// <summary>
-    /// docker exec, over the Engine API: the exec is made (its variables in its environment), then started on a connection
-    /// of its own that Docker hands over (101 UPGRADED): stdin goes in, and its end is told by closing the connection's
-    /// sending side; stdout and stderr come back in Docker's frames. Its exit code is asked once the output ends.
+    /// docker exec, over the Engine API: the exec is made (its variables in its environment, run as <paramref name="user"/>
+    /// when one is given: Docker's User, "0" for root), then started on a connection of its own that Docker hands over (101
+    /// UPGRADED): stdin goes in, and its end is told by closing the connection's sending side; stdout and stderr come back in
+    /// Docker's frames. Its exit code is asked once the output ends.
+    /// </summary>
+    public Task<ExecResult> ExecAsync(string container, IReadOnlyList<string> command, IReadOnlyDictionary<string, string>? env, Stream? stdin,
+        Stream? stdout, CancellationToken ct = default, string? user = null) =>
+        ExecAsync(container, command, env, stdin, stdout, stderr: null, ExecIdle, ct, user);
+
+    /// <summary>
+    /// The same, with what the command prints on stderr written to <paramref name="stderr"/> as it comes too (the result
+    /// keeps its end all the same), and its own wait for a command that takes and prints nothing (<paramref name="idle"/>;
+    /// <see cref="Timeout.InfiniteTimeSpan"/> for none: a scheduled command may say nothing for its whole time limit).
     /// </summary>
     public async Task<ExecResult> ExecAsync(string container, IReadOnlyList<string> command, IReadOnlyDictionary<string, string>? env, Stream? stdin,
-        Stream? stdout, CancellationToken ct = default)
+        Stream? stdout, Stream? stderr, TimeSpan idle, CancellationToken ct = default, string? user = null)
     {
         await ChangingAsync(ct);
         var create = new JsonObject
@@ -172,19 +186,20 @@ public sealed partial class DockerApi : IBackupEngine
             ["Cmd"] = new JsonArray([.. command.Select(c => (JsonNode?)c)]),
         };
         if (env is { Count: > 0 }) create["Env"] = new JsonArray([.. env.Select(kv => (JsonNode?)$"{kv.Key}={kv.Value}")]);
+        if (user is { Length: > 0 }) create["User"] = user;
         var made = JsonNode.Parse(await SendAsync(HttpMethod.Post, $"containers/{Uri.EscapeDataString(container)}/exec", create, ct: ct));
         var id = made?["Id"] is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? s : throw new DockerApiException(0, $"Docker didn't say which exec it made in {container}.");
 
-        var stderr = new TailBuffer(64 * 1024);
-        // Given up on only when nothing moved either way for ExecIdle: a load (psql -q, mysql --force) prints nothing while
-        // it takes its input, and a dump takes none while it prints.
-        using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        idle.CancelAfter(ExecIdle);
+        var errors = new TailBuffer(64 * 1024);
+        // Given up on only when nothing moved either way for its idle wait: a load (psql -q, mysql --force) prints nothing
+        // while it takes its input, and a dump takes none while it prints.
+        using var quiet = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        quiet.CancelAfter(idle);
         void Moved()
         {
             try
             {
-                idle.CancelAfter(ExecIdle);
+                quiet.CancelAfter(idle);
             }
             catch (ObjectDisposedException)
             {
@@ -192,8 +207,8 @@ public sealed partial class DockerApi : IBackupEngine
         }
         try
         {
-            using var connection = await HijackAsync($"exec/{Uri.EscapeDataString(id)}/start", new JsonObject { ["Detach"] = false, ["Tty"] = false }, idle.Token);
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(idle.Token);
+            using var connection = await HijackAsync($"exec/{Uri.EscapeDataString(id)}/start", new JsonObject { ["Detach"] = false, ["Tty"] = false }, quiet.Token);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(quiet.Token);
             Exception? fed = null;
             var feeding = stdin is null ? Task.CompletedTask : Task.Run(async () =>
             {
@@ -225,7 +240,7 @@ public sealed partial class DockerApi : IBackupEngine
             }, CancellationToken.None);
             try
             {
-                await DemuxAsync(connection.Stream, stdout, stderr, Moved, idle.Token);
+                await DemuxAsync(connection.Stream, stdout, errors, stderr, Moved, quiet.Token);
             }
             finally
             {
@@ -235,12 +250,12 @@ public sealed partial class DockerApi : IBackupEngine
             // What the input couldn't give (a damaged backup) is the caller's to know; a command that ended before taking all
             // of it says so with its exit code.
             ct.ThrowIfCancellationRequested();
-            if (idle.IsCancellationRequested) throw new OperationCanceledException(idle.Token);
+            if (quiet.IsCancellationRequested) throw new OperationCanceledException(quiet.Token);
             if (fed is BackupFileException) throw fed;
         }
-        catch (OperationCanceledException) when (idle.IsCancellationRequested && !ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (quiet.IsCancellationRequested && !ct.IsCancellationRequested)
         {
-            throw new TimeoutException($"The command in {container} took nothing and printed nothing for {ExecIdle.TotalMinutes.ToString("0", CultureInfo.InvariantCulture)} minutes.");
+            throw new TimeoutException($"The command in {container} took nothing and printed nothing for {idle.TotalMinutes.ToString("0", CultureInfo.InvariantCulture)} minutes.");
         }
 
         // The exit code is there once the output has ended; a moment later on a busy engine.
@@ -248,18 +263,22 @@ public sealed partial class DockerApi : IBackupEngine
         {
             var state = JsonNode.Parse(await SendAsync(HttpMethod.Get, $"exec/{Uri.EscapeDataString(id)}/json", ct: ct));
             var running = state?["Running"] is JsonValue r && r.TryGetValue<bool>(out var yes) && yes;
-            if (!running && state?["ExitCode"] is JsonValue code && code.TryGetValue<int>(out var exit)) return new ExecResult(exit, stderr.Text);
+            if (!running && state?["ExitCode"] is JsonValue code && code.TryGetValue<int>(out var exit)) return new ExecResult(exit, errors.Text);
             if (i >= 50) throw new TimeoutException($"The command in {container} didn't say how it ended.");
             await Task.Delay(100, ct);
         }
     }
+
+    /// <summary>Save and restore's exec: as the container's own user.</summary>
+    Task<ExecResult> IBackupEngine.ExecAsync(string container, IReadOnlyList<string> command, IReadOnlyDictionary<string, string>? env, Stream? stdin,
+        Stream? stdout, CancellationToken ct) => ExecAsync(container, command, env, stdin, stdout, ct);
 
     /// <summary>How long a command run in a container may go with nothing moving either way (<see cref="StreamIdle"/>; shorter in tests).</summary>
     internal TimeSpan ExecIdle { get; init; } = StreamIdle;
 
     // Docker's frames for a container without a TTY: [type (1 stdout, 2 stderr), 0, 0, 0, u32 length][bytes]; each read
     // that brings something tells moved.
-    private static async Task DemuxAsync(Stream raw, Stream? stdout, TailBuffer stderr, Action moved, CancellationToken ct)
+    private static async Task DemuxAsync(Stream raw, Stream? stdout, TailBuffer stderr, Stream? stderrOut, Action moved, CancellationToken ct)
     {
         var header = new byte[8];
         var buffer = new byte[128 * 1024];
@@ -275,7 +294,11 @@ public sealed partial class DockerApi : IBackupEngine
                 var n = await raw.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, length)), ct);
                 if (n == 0) throw new IOException("Docker's output ended in the middle of a frame.");
                 moved();
-                if (header[0] == 2) stderr.Add(buffer.AsSpan(0, n));
+                if (header[0] == 2)
+                {
+                    stderr.Add(buffer.AsSpan(0, n));
+                    if (stderrOut is not null) await stderrOut.WriteAsync(buffer.AsMemory(0, n), ct);
+                }
                 else if (stdout is not null) await stdout.WriteAsync(buffer.AsMemory(0, n), ct);
                 length -= n;
             }
@@ -300,8 +323,10 @@ public sealed partial class DockerApi : IBackupEngine
         try
         {
             var json = Encoding.UTF8.GetBytes(body.ToJsonString());
+            // An agent's key, as its HTTP client sends it (BearerHandler).
+            var authorization = _key is null ? "" : $"Authorization: Bearer {_key}\r\n";
             var head = Encoding.ASCII.GetBytes(
-                $"POST /{versioned} HTTP/1.1\r\nHost: docker\r\nUser-Agent: Gitberth\r\nContent-Type: application/json\r\n" +
+                $"POST /{versioned} HTTP/1.1\r\nHost: docker\r\nUser-Agent: Gitberth\r\n{authorization}Content-Type: application/json\r\n" +
                 $"Content-Length: {json.Length.ToString(CultureInfo.InvariantCulture)}\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n");
             await stream.WriteAsync(head, ct);
             await stream.WriteAsync(json, ct);
@@ -341,17 +366,31 @@ public sealed partial class DockerApi : IBackupEngine
         return (status, headers);
     }
 
-    // A connection to the engine of its own, as the handler makes them: its unix socket, or tcp://host:port.
+    // A connection to the engine of its own, as the handler makes them: its unix socket, or tcp://host:port. An agent's
+    // (one with a key) is given up on after AgentConnectWait, as its HTTP client's connections are: a SocketException
+    // that says it timed out; and it has TCP keepalive, as they have (ForAgent).
     private async Task<Socket> ConnectRawAsync(CancellationToken ct)
     {
         if (Endpoint.StartsWith("tcp://", StringComparison.OrdinalIgnoreCase))
         {
             var address = new Uri("http://" + Endpoint["tcp://".Length..].TrimEnd('/'));
             var tcp = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            if (_key is not null)
+            {
+                limit.CancelAfter(AgentConnectWait);
+                // A command can say nothing for its whole time limit: a server gone without a word is found out by the probes.
+                KeepAlive(tcp);
+            }
             try
             {
-                await tcp.ConnectAsync(address.Host, address.Port, ct);
+                await tcp.ConnectAsync(address.Host, address.Port, limit.Token);
                 return tcp;
+            }
+            catch (OperationCanceledException) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                tcp.Dispose();
+                throw new SocketException((int)SocketError.TimedOut);
             }
             catch
             {

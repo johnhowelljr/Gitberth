@@ -183,6 +183,26 @@ public sealed class DestinationFailureTests
     }
 
     [Fact]
+    public async Task On_podman_the_transfer_helpers_build_loads_its_image_into_the_engine()
+    {
+        // Podman has no BuildKit of its own: buildx builds in a BuildKit container of its own, and --load brings the image to Podman.
+        var builds = new List<IReadOnlyList<string>>();
+        var docker = Docker(args =>
+        {
+            if (args[0] == "build") builds.Add(args);
+            return new ProcessResult(1, "", "the test's docker builds nothing");
+        });
+        var podman = Gitberth.Engines.HomeEngine.CanOf(Gitberth.Engines.EngineKind.Podman);
+        await using (var ftp = new FtpDestination(Engine(transferImage: false), docker, AutoBackupRules.Ftp("ftp://nas/backups")!, "backup", "pass", podman))
+            await Assert.ThrowsAsync<DestinationException>(() => ftp.ListAsync(false, default));
+        await using (var share = new SmbDestination(Engine(transferImage: false), docker, "//nas/backups", null, "backup", "s3cret pass", null, podman))
+            await Assert.ThrowsAsync<DestinationException>(() => share.ListAsync(false, default));
+
+        Assert.Equal(2, builds.Count);
+        Assert.All(builds, b => Assert.Equal(["build", "--load", "-t", AutoDestinations.TransferImage], b.Take(4)));
+    }
+
+    [Fact]
     public async Task An_ftp_server_that_refuses_a_backup_or_takes_only_part_of_it_keeps_nothing()
     {
         var engine = Engine();

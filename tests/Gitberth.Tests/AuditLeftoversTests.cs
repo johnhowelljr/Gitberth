@@ -66,8 +66,10 @@ public sealed class AuditLeftoversTests : IDisposable
         Assert.Equal([("volume", false, "data")], Cli("volume", "create", "data"));
         Assert.Equal([("volume", true, "")], Cli("volume", "create"));
         Assert.Equal([("volume", true, "")], Cli("volume", "prune", "-f"));
-        // Without -p, Compose may touch anything of each kind.
-        Assert.Equal([("container", true, ""), ("network", true, ""), ("volume", true, ""), ("image", true, "")], Cli("compose", "up", "-d"));
+        // Without -p, Compose may touch anything of each kind; and a build makes buildx's own builder where BuildKit isn't the
+        // engine's own (Podman).
+        Assert.Equal([("container", true, ""), ("network", true, ""), ("volume", true, ""), ("image", true, ""),
+            ("container", false, "buildx_buildkit_default"), ("volume", false, "buildx_buildkit_default_state")], Cli("compose", "up", "-d"));
         // After --, everything is a name, dashes and all; a run without --name expects any container.
         Assert.Equal([("container", false, "-odd,web")], Cli("rm", "--", "-odd", "web"));
         Assert.Equal(("container", true, ""), Cli("run", "-d", "nginx")[0]);
@@ -154,7 +156,7 @@ public sealed class AuditLeftoversTests : IDisposable
     {
         var audit = new AuditLog();
         var log = new LogLines<OutsideChanges>();
-        var follower = new OutsideChanges(new DockerApi("tcp://127.0.0.1:2375", new Answers(answer)), new ExpectedChanges(), audit,
+        var follower = new OutsideChanges(TestEngines.Home(api: new DockerApi("tcp://127.0.0.1:2375", new Answers(answer))), new ExpectedChanges(), audit,
             new GitberthOptions { DataDir = _dir }, db, log) { RetryAfter = TimeSpan.FromMilliseconds(20) };
         return (follower, audit, log);
     }
@@ -181,7 +183,7 @@ public sealed class AuditLeftoversTests : IDisposable
     {
         using var db = new ImageKit.Db();
         var log = new LogLines<OutsideChanges>();
-        using var slow = new OutsideChanges(new DockerApi("tcp://127.0.0.1:2375", new Answers((_, _) => EngineAnswers.Error(HttpStatusCode.InternalServerError, "no"))),
+        using var slow = new OutsideChanges(TestEngines.Home(api: new DockerApi("tcp://127.0.0.1:2375", new Answers((_, _) => EngineAnswers.Error(HttpStatusCode.InternalServerError, "no")))),
             new ExpectedChanges(), new AuditLog(), new GitberthOptions { DataDir = _dir }, db, log);
 
         await slow.StartAsync(CancellationToken.None);

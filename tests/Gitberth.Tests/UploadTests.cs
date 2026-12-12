@@ -597,8 +597,8 @@ public sealed class UploadTests : IDisposable
         var docker = new FakeDocker();
         var cli = new DockerCli(options) { Runner = docker.RunAsync };
         var http = new NoHttp();
-        var domains = new DomainService(db, settings, new CloudflareApi(http), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
-        var pipeline = new DeployPipeline(db, new GitClient(options, settings), cli, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), protector, options, http,
+        var domains = new DomainService(db, settings, new CloudflareApi(http), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
+        var pipeline = new DeployPipeline(db, new GitClient(options, settings), TestEngines.Of(cli: cli), new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), protector, options, http,
             new RepoVariables(new GitHubApi(http), settings), domains, new WatchState(), new Lifetime(), NullLogger<DeployPipeline>.Instance, uploads: store);
 
         // A static site, zipped with its folder: the folder is its root.
@@ -649,8 +649,8 @@ public sealed class UploadTests : IDisposable
         var settings = new SettingsService(db, protector);
         var cli = new DockerCli(options) { Runner = new FakeDocker().RunAsync };
         var http = new NoHttp();
-        var domains = new DomainService(db, settings, new CloudflareApi(http), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
-        var pipeline = new DeployPipeline(db, new GitClient(options, settings), cli, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), protector, options, http,
+        var domains = new DomainService(db, settings, new CloudflareApi(http), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
+        var pipeline = new DeployPipeline(db, new GitClient(options, settings), TestEngines.Of(cli: cli), new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), protector, options, http,
             new RepoVariables(new GitHubApi(http), settings), domains, new WatchState(), new Lifetime(), NullLogger<DeployPipeline>.Instance);
         var app = await db.AddAsync(new AppDefinition { Name = "site", Slug = "site", Source = AppSource.Upload, UploadName = "site.zip", UploadSha = new string('a', 64) });
         int id;
