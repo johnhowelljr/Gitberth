@@ -139,7 +139,7 @@ public sealed class ServerMoveHereTests
         var outside = Here();
         var refused = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             outside.FillVolumeAsync("gb-shop-data", "shop", "/data", new MemoryStream(), 41, default));
-        Assert.Equal("Volumes are filled by a helper of Gitberth's own image, and Gitberth isn't running in a container here.", refused.Message);
+        Assert.Equal("Volumes are read and filled by a helper of Gitberth's own image, and Gitberth isn't running in a container here.", refused.Message);
 
         var self = _backup.AddContainer("gitberth", "gitberth:local", "sha256:own");
         var here = Here(new GitberthOptions { DataDir = Path.GetTempPath(), RunningInContainer = true, OwnContainer = ((string)self["Id"]!)[..12] });
@@ -151,6 +151,49 @@ public sealed class ServerMoveHereTests
         var helper = Assert.Single(_backup.Calls, c => c.StartsWith("create " + HostScanHelper.NamePrefix + "move-", StringComparison.Ordinal))["create ".Length..];
         Assert.Contains("rm " + helper, _backup.Calls);
         Assert.DoesNotContain(helper, _backup.Containers.Keys);
+    }
+
+    [Fact]
+    public async Task On_Podman_a_moves_files_are_read_and_written_by_tar_in_a_helper_of_its_own_started_for_it_and_the_helpers_go()
+    {
+        // Podman's archive gives every file root's and writes beside the mount of a helper that isn't running: tar in a
+        // helper started with the mount (read-only for a read) does both, its entries as Docker's archive names them.
+        _backup.Podman = true;
+        var self = _backup.AddContainer("gitberth", "gitberth:local", "sha256:own");
+        var options = new GitberthOptions { DataDir = Path.GetTempPath(), RunningInContainer = true, OwnContainer = ((string)self["Id"]!)[..12] };
+        var here = new HomeMoveHere(TestEngines.Home(api: TestEngines.PodmanApi(), backup: _backup), options);
+        _backup.AddContainer("gb-shop", "acme/shop:2", "sha256:" + new string('a', 64), running: false, volumes: ["gb-shop-data:/data"]);
+        var tar = new MemoryStream();
+        using (var writer = new System.Formats.Tar.TarWriter(tar, System.Formats.Tar.TarEntryFormat.Pax, leaveOpen: true))
+        {
+            writer.WriteEntry(new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.Directory, "data/") { Uid = 999, Gid = 999 });
+            writer.WriteEntry(new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.RegularFile, "data/shop.db") { DataStream = new MemoryStream("orders"u8.ToArray()), Uid = 999 });
+        }
+        _backup.Files["gb-shop-data"] = tar.ToArray();
+
+        string reader;
+        await using (var files = await here.FilesAsync("gb-shop", "/data/", default))
+        {
+            using var copy = new MemoryStream();
+            await files.CopyToAsync(copy);
+            Assert.Equal(tar.ToArray(), copy.ToArray());
+            reader = Assert.Single(_backup.Calls, c => c.StartsWith("create " + HostScanHelper.NamePrefix + "move-", StringComparison.Ordinal))["create ".Length..];
+            var made = (JsonObject)_backup.Containers[reader]["Body"]!;
+            Assert.Equal(("sleep", "gb-shop-data:/data:ro"), ((string?)made["Entrypoint"]![0], (string?)made["HostConfig"]!["Binds"]![0]));
+        }
+        Assert.Equal(["create " + reader, "start " + reader, "exec " + reader + " tar", "rm " + reader], _backup.Calls.Where(c => c.Contains(reader, StringComparison.Ordinal)));
+        Assert.DoesNotContain(_backup.Calls, c => c.StartsWith("get ", StringComparison.Ordinal));
+
+        await here.FillVolumeAsync("gb-shop-moved", "shop", "/data", new MemoryStream(tar.ToArray()), 41, default);
+        Assert.Equal(tar.ToArray(), _backup.Files["gb-shop-moved"]);
+        var writerHelper = _backup.Calls.Last(c => c.StartsWith("create " + HostScanHelper.NamePrefix + "move-", StringComparison.Ordinal))["create ".Length..];
+        Assert.Equal(["create " + writerHelper, "start " + writerHelper, "exec " + writerHelper + " tar", "rm " + writerHelper], _backup.Calls.Where(c => c.Contains(writerHelper, StringComparison.Ordinal)));
+        Assert.DoesNotContain(_backup.Calls, c => c.StartsWith("put ", StringComparison.Ordinal));
+        Assert.DoesNotContain(_backup.Containers.Keys, n => n.StartsWith(HostScanHelper.NamePrefix, StringComparison.Ordinal));
+
+        // A path that's no mount of the container can't be read on this engine: said, and no helper is made for it.
+        var none = await Assert.ThrowsAsync<InvalidOperationException>(() => here.FilesAsync("gb-shop", "/srv", default));
+        Assert.Equal("gb-shop has no volume or host folder at /srv, so its files there can't be read on this engine.", none.Message);
     }
 
     [Fact]

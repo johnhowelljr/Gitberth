@@ -47,8 +47,10 @@ Once **Settings › Engines** has a Proxmox VE server, **Runs on** shows where t
 default, **Next to Gitberth, in Docker**, or in Podman), or a server (**Proxmox at** its address). On a server the app gets
 a container of its own, at its own address on your LAN; Gitberth builds or pulls its image here and ships it, and
 **Create and deploy** saves the app and starts its first deploy. A server that can't take the app is shown off, with
-why: Compose apps, templates and an app with a network mode of its own stay on this host, and a server older than
-Proxmox VE 9.1 takes no apps. An app can't move to another engine later yet. See
+why: Compose apps and an app with a network mode of its own stay on this host, and a server older than Proxmox VE 9.1
+takes no apps. A template with one service goes to a server from its own page (see
+[App templates](templates.md#on-a-server)). An app can move later too, with its data, from its **Settings** (see
+[Moving an app](proxmox-servers.md#moving-an-app)). See
 [Deploy an app to a server](proxmox-servers.md#deploy-an-app-to-a-server).
 
 ### Configure

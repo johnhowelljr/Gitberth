@@ -640,6 +640,17 @@ public sealed partial class DeployPipeline
                 if (!saved.Ok && saved.ErrorText.Contains("platform", StringComparison.OrdinalIgnoreCase))
                     saved = await _docker.SaveImageAsync(tag, archive, null, new ProcessOptions { MaxCapture = 16 * 1024 }, ct);
                 if (!saved.Ok) throw new DeployException($"Saving the image for {deploys.Name} failed: {LastLine(saved.ErrorText)}");
+                // A server makes its container from an OCI image layout: Docker's older archive (Podman's save) is turned into one.
+                bool made;
+                try
+                {
+                    made = await Engines.OciLayout.MakeOciArchiveAsync(archive, tag, ct);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or IOException or InvalidDataException)
+                {
+                    throw new DeployException($"Making an OCI image of it for {deploys.Name} failed: {ex.Message.TrimEnd('.')}.");
+                }
+                if (made) log.Line("This host saves images in Docker's older archive: they're made an OCI image for the server.");
                 log.Step($"Shipping it to {deploys.Name} as {file} ({ServerImages.Megabytes(new FileInfo(archive).Length)})");
                 return (await deploys.ShipAsync(r, archive, file, ct), layered.Size);
             }

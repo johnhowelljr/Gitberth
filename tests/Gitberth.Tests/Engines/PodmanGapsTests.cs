@@ -305,6 +305,51 @@ public sealed class PodmanGapsTests
     }
 
     [Fact]
+    public async Task Dockers_older_archive_is_made_an_oci_image_archive_for_a_server_and_an_oci_one_is_left_as_it_is()
+    {
+        var work = Directory.CreateTempSubdirectory("gitberth-oci-").FullName;
+        try
+        {
+            // docker save through Podman 6.2.1's Docker API: Docker's older archive, each layer a folder with its layer.tar, a
+            // config, manifest.json and repositories, and no OCI layout, which a Proxmox server can't start a container from.
+            var source = Path.Combine(work, "podman");
+            Directory.CreateDirectory(Path.Combine(source, "aa11"));
+            var config = """{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[]}}"""u8.ToArray();
+            var layer = "layer one"u8.ToArray();
+            File.WriteAllBytes(Path.Combine(source, "f900.json"), config);
+            File.WriteAllBytes(Path.Combine(source, "aa11", "layer.tar"), layer);
+            File.WriteAllText(Path.Combine(source, "aa11", "VERSION"), "1.0");
+            File.WriteAllText(Path.Combine(source, "manifest.json"), """[{"Config":"f900.json","RepoTags":["gitberth/shop:7"],"Layers":["aa11/layer.tar"]}]""");
+            File.WriteAllText(Path.Combine(source, "repositories"), "{}");
+            var file = Path.Combine(work, "ship-7.tar");
+            TarFile.CreateFromDirectory(source, file, includeBaseDirectory: false);
+
+            Assert.True(await OciLayout.MakeOciArchiveAsync(file, "gitberth/shop:7", CancellationToken.None));
+
+            string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+            var names = new List<string>();
+            using (var reader = new TarReader(File.OpenRead(file)))
+                while (reader.GetNextEntry() is { } entry)
+                    names.Add(entry.Name.TrimEnd('/'));
+            Assert.Contains("oci-layout", names);
+            Assert.Contains("index.json", names);
+            Assert.Contains("blobs/sha256/" + Digest(config), names);
+            Assert.Contains("blobs/sha256/" + Digest(layer), names);
+            Assert.DoesNotContain(names, n => n.EndsWith("layer.tar", StringComparison.Ordinal) || n is "manifest.json" or "repositories");
+            Assert.False(Directory.Exists(file + ".oci"));
+
+            // One that's an OCI layout already (Docker 25 and later save one) is shipped as it is.
+            var oci = File.ReadAllBytes(file);
+            Assert.False(await OciLayout.MakeOciArchiveAsync(file, "gitberth/shop:7", CancellationToken.None));
+            Assert.Equal(oci, File.ReadAllBytes(file));
+        }
+        finally
+        {
+            Directory.Delete(work, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task A_layer_listed_twice_in_docker_saves_manifest_still_makes_a_layout()
     {
         var work = Directory.CreateTempSubdirectory("gitberth-layout-").FullName;

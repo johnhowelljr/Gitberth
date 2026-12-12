@@ -33,7 +33,7 @@ demo server, `homelab` at `192.168.50.10`; yours show your own host's name and a
 | | |
 |---|---|
 | [Manage apps](guides/manage-apps.md) | The Apps list, an app's page, starting and stopping, changing settings, removing. |
-| [Proxmox VE servers](guides/proxmox-servers.md) | A Proxmox server's containers in Apps, and apps deployed there, each in a container of its own with Gitberth's agent. |
+| [Proxmox VE servers](guides/proxmox-servers.md) | A Proxmox server's containers in Apps, and apps deployed there, each in a container of its own with Gitberth's agent: their databases, previews and backups, and moving an app there and back with its data. |
 | [Environment variables](guides/environment-variables.md) | Variables and secrets, and the ones Gitberth adds. |
 | [Deploys and rollbacks](guides/deploys-and-rollbacks.md) | Automatic deploys from Git, the deploy log, and going back to an earlier build. |
 | [Preview deployments](guides/previews.md) | A preview of every pull request or branch, variables for production or previews, and Promote. |

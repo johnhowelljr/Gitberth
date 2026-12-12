@@ -60,14 +60,15 @@ public sealed class EngineRegistryTests
     }
 
     [Fact]
-    public void Podman_can_do_what_Docker_can_but_build_with_buildkit_of_its_own_answer_names_at_127_0_0_11_or_list_a_moved_tag_by_its_image()
+    public void Podman_can_do_what_Docker_can_but_build_with_buildkit_of_its_own_answer_names_at_127_0_0_11_list_a_moved_tag_by_its_image_or_keep_owners_in_its_archive()
     {
         // It answers buildx's /grpc with 404 (buildx builds in a BuildKit container of its own there), its networks' names
-        // are answered at their gateways (aardvark-dns), and its list keeps the name a container was made from once the tag
-        // names another image (Docker's says the image's ID).
-        Assert.Equal(HomeEngine.CanOf(EngineKind.Docker) & ~(EngineCan.OwnBuildKit | EngineCan.EmbeddedDns | EngineCan.ListsMovedTags),
-            HomeEngine.CanOf(EngineKind.Podman));
-        Assert.True(HomeEngine.CanOf(EngineKind.Docker).HasFlag(EngineCan.ListsMovedTags));
+        // are answered at their gateways (aardvark-dns), its list keeps the name a container was made from once the tag
+        // names another image (Docker's says the image's ID), and its archive gives every file the container's own user and
+        // writes beside the mounts of a container that isn't running (Podman 6.2.1).
+        Assert.Equal(HomeEngine.CanOf(EngineKind.Docker) & ~(EngineCan.OwnBuildKit | EngineCan.EmbeddedDns | EngineCan.ListsMovedTags
+            | EngineCan.ArchiveKeepsOwners), HomeEngine.CanOf(EngineKind.Podman));
+        Assert.True(HomeEngine.CanOf(EngineKind.Docker).HasFlag(EngineCan.ListsMovedTags | EngineCan.ArchiveKeepsOwners));
         Assert.True(HomeEngine.CanOf(EngineKind.Podman).HasFlag(EngineCan.PublishHostPorts | EngineCan.Compose | EngineCan.BuildKit | EngineCan.Builds));
     }
 

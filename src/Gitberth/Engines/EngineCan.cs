@@ -78,4 +78,13 @@ public enum EngineCan
     /// tag names now is looked up and compared with the container's.
     /// </summary>
     ListsMovedTags = 1 << 17,
+
+    /// <summary>
+    /// Copies a folder through its archive calls as Docker does, for a container that isn't running too: a read names the
+    /// folder's entries after it (v/…) and keeps each file's owner, and a write puts what goes through a mount into the
+    /// mount's volume. Without it (Podman, whose read gives every file the container's own user, and whose write into a
+    /// container that isn't running goes beside its mounts), a volume's or a host folder's files are read and written by
+    /// tar in a running helper (see <see cref="Backup.VolumeFiles"/>).
+    /// </summary>
+    ArchiveKeepsOwners = 1 << 18,
 }

@@ -110,6 +110,12 @@ class Engine:
         assert ip, f"{name} has no address on the network {network} (it's on {self.networks(name)})"
         return ip
 
+    def default_address(self, name):
+        """The container's IPv4 address on the engine's default network, where `docker run` puts it without --network:
+        Docker's is bridge, Podman's podman."""
+        networks = self.networks(name)
+        return self.address(name, next((n for n in ("bridge", "podman") if n in networks), "bridge"))
+
     def exec(self, name, *cmd, check=True, timeout=60, env=None):
         """Runs a command in the container (with env's variables added); returns its output."""
         flags = [x for k, v in (env or {}).items() for x in ("-e", f"{k}={v}")]

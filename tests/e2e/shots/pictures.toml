@@ -253,6 +253,7 @@ settings-databases = ["@settings", "src/Gitberth/Components/Shared/DatabaseServe
 settings-deploys = ["@settings"]
 settings-disk = ["@settings", "src/Gitberth/Components/Shared/DiskSection.razor", "src/Gitberth/Components/Shared/BuildCacheRow.razor"]
 settings-domains = ["@settings"]
+settings-engines = ["@settings", "src/Gitberth/Components/Shared/EnginesSection.razor"]
 settings-github = ["@settings"]
 settings-github-integration = ["@settings"]
 settings-gitlab = ["@settings", "src/Gitberth/Components/Shared/GitLabSection.razor"]

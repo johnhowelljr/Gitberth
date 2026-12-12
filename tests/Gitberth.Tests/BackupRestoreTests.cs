@@ -41,9 +41,9 @@ public sealed class BackupRestoreTests
     }
 
     // The fresh host: Gitberth's own container and the base images it has (none of the saved containers).
-    private static BackupHost Fresh()
+    private static BackupHost Fresh(bool podman = false)
     {
-        var host = new BackupHost();
+        var host = new BackupHost(podman: podman);
         host.Engine.AddImage("sha256:pg", "postgres:18", "postgres@sha256:" + new string('a', 64));
         File.WriteAllText(Path.Combine(host.Options.KeysDir.EnsureDirectory(), "key-fresh.xml"), "<key id=\"fresh\"/>");
         return host;
@@ -54,6 +54,34 @@ public sealed class BackupRestoreTests
         var i = calls.FindIndex(c => c.StartsWith(start, StringComparison.Ordinal));
         Assert.True(i >= 0, $"no call starts with \"{start}\": {string.Join(" | ", calls)}");
         return i;
+    }
+
+    [Fact]
+    public async Task On_Podman_a_volume_is_read_and_written_by_tar_in_a_started_helper_so_its_files_and_owners_come_back()
+    {
+        // Podman's archive would give the files as root's, named from /, and write them beside the mount of a helper that
+        // isn't running (lost): tar in a helper started for it does both, as Docker's archive does.
+        using var old = new BackupHost(podman: true);
+        var file = await SaveAsync(old);
+        Assert.Contains(old.Engine.Calls, c => c.StartsWith("start gitberth-helper-backup-", StringComparison.Ordinal));
+        Assert.Contains(old.Engine.Calls, c => c.StartsWith("exec gitberth-helper-backup-", StringComparison.Ordinal) && c.EndsWith(" tar", StringComparison.Ordinal));
+        Assert.DoesNotContain(old.Engine.Calls, c => c.StartsWith("get gitberth-helper-backup-", StringComparison.Ordinal));
+
+        using var host = Fresh(podman: true);
+        var restore = host.Restore();
+        await restore.ReceiveAsync(new MemoryStream(file), default);
+        Assert.Equal(UploadProblem.None, (await restore.CheckAsync(BackupHost.Passphrase)).Problem);
+        await restore.StartAsync(BackupHost.Passphrase);
+        await restore.PhaseOne;
+        Assert.Equal(0, restore.Status()!.Failed);
+        Assert.DoesNotContain(host.Engine.Calls, c => c.StartsWith("put gitberth-helper-restore-", StringComparison.Ordinal));
+        Assert.Contains(host.Engine.Calls, c => c.StartsWith("exec gitberth-helper-restore-", StringComparison.Ordinal) && c.EndsWith(" tar", StringComparison.Ordinal));
+        // The volume's files as they were saved, the folder's own owner (999) too, and no helper left.
+        Assert.Equal(old.Engine.Files["web-data"], host.Engine.Files["web-data"]);
+        using var back = new System.Formats.Tar.TarReader(new MemoryStream(host.Engine.Files["web-data"]));
+        var folder = back.GetNextEntry()!;
+        Assert.Equal(("v/", 999), (folder.Name, folder.Uid));
+        Assert.DoesNotContain(host.Engine.Containers.Keys, n => n.StartsWith("gitberth-helper", StringComparison.Ordinal));
     }
 
     [Fact]
