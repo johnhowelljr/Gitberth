@@ -29,6 +29,7 @@ public sealed partial class RestoreService : IRestoreService
     internal TimeSpan ExitDelay { get; init; } = TimeSpan.FromSeconds(2);
 
     private readonly IBackupEngine _engine;
+    private readonly Engines.HomeEngine _home;
     private readonly IDbContextFactory<GitberthDb> _dbFactory;
     private readonly GitberthOptions _options;
     private readonly RestoreGate _gate;
@@ -69,6 +70,7 @@ public sealed partial class RestoreService : IRestoreService
         _databases = databases;
         _apps = apps;
         _engine = home.Backup;
+        _home = home;
         _dbFactory = dbFactory;
         _options = options;
         _gate = gate;
@@ -698,7 +700,7 @@ public sealed partial class RestoreService : IRestoreService
     }
 
     // A volume made (unless this restore made it before: a volume that was here already is kept as it is), then filled
-    // through a helper made with it at /v: the tar's entries are v/…, put in at /.
+    // through a helper made with it at /v: the tar's entries are v/…, put in at / (PutIntoAsync).
     private async Task<string> FillVolumeAsync(SavedVolume volume, Stream tar, HashSet<string> volumes, string ownImage, CancellationToken ct)
     {
         bool ours;
@@ -708,10 +710,9 @@ public sealed partial class RestoreService : IRestoreService
         var helper = $"{HostScanHelper.NamePrefix}restore-{Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(6)).ToLowerInvariant()}";
         var body = BackupService.HelperBody(ownImage, volume.Name + ":/v");
         body["Labels"]![HostScanHelper.Label] = "restore";
-        await _engine.CreateContainerAsync(helper, body, ct);
         try
         {
-            await _engine.PutArchiveAsync(helper, "/", tar, ct);
+            await PutIntoAsync(helper, body, "/", tar, ct);
         }
         finally
         {
@@ -728,13 +729,32 @@ public sealed partial class RestoreService : IRestoreService
     }
 
     /// <summary>
+    /// The helper made (<paramref name="body"/>: its mount below <paramref name="parent"/>) and the tar written at
+    /// <paramref name="parent"/>: through the engine's archive on the helper, never started, where it keeps owners (Docker);
+    /// else by tar in the helper, started for it (Podman: see <see cref="VolumeFiles"/>). The caller removes the helper.
+    /// </summary>
+    internal async Task PutIntoAsync(string helper, JsonObject body, string parent, Stream tar, CancellationToken ct)
+    {
+        if ((await _home.ReadCanAsync(ct)).HasFlag(Engines.EngineCan.ArchiveKeepsOwners))
+        {
+            await _engine.CreateContainerAsync(helper, body, ct);
+            await _engine.PutArchiveAsync(helper, parent, tar, ct);
+            return;
+        }
+        await _engine.CreateContainerAsync(helper, VolumeFiles.Running(body), ct);
+        await _engine.StartContainerAsync(helper, ct);
+        await VolumeFiles.TarInAsync(_engine, helper, parent, tar, ct);
+    }
+
+    /// <summary>
     /// A host folder from the file, into <paramref name="target"/> (its own path, or a copy's): a missing or empty one is
     /// filled. Restore keeps one that holds files as it is (and says so); Replace moves its files aside first
     /// (&lt;path&gt;.before-&lt;time&gt;); a copy's own folder must be new.
     /// </summary>
     internal async Task<string> FillFolderAsync(string target, SavedHostFolder folder, Stream tar, RestoreAction action, string ownImage, CancellationToken ct)
     {
-        if (await HostFolders.HasFilesAsync(_engine, ownImage, target, ct))
+        var archive = (await _home.ReadCanAsync(ct)).HasFlag(Engines.EngineCan.ArchiveKeepsOwners);
+        if (await HostFolders.HasFilesAsync(_engine, ownImage, target, ct, archive))
         {
             switch (action)
             {
@@ -749,7 +769,7 @@ public sealed partial class RestoreService : IRestoreService
                     break;
             }
         }
-        await HostFolders.FillAsync(_engine, ownImage, target, tar, ct);
+        await HostFolders.FillAsync(_engine, ownImage, target, tar, ct, archive);
         return folder.Bytes is { } bytes ? $"{target}: filled ({Size(bytes)})." : $"{target}: filled.";
     }
 

@@ -369,7 +369,7 @@ def test_backups_go_to_an_smb_share(world, page, gitberth, engine):
     docker("build", "-q", "-t", SAMBA, "-", input=SAMBA_DOCKERFILE, timeout=600)
     docker("run", "-d", "--name", world.samba, SAMBA)
     engine.wait_running(world.samba)
-    ip = engine.address(world.samba, "bridge")
+    ip = engine.default_address(world.samba)
     until(lambda: "smbd version" in engine.logs(world.samba) or engine.exec(world.samba, "sh", "-c", "netstat -ltn | grep -q ':445 ' && echo up", check=False).strip() == "up",
           60, "Samba to listen", interval=1, seen=lambda: engine.logs(world.samba, tail=10))
 
@@ -399,7 +399,7 @@ def test_backups_go_to_an_ftp_server(world, page, gitberth, engine):
     # --init: vsftpd as PID 1 crashes (SIGSEGV) when it reaps a process it didn't start, after a few dozen sessions.
     docker("run", "-d", "--init", "--name", world.ftp, FTP)
     engine.wait_running(world.ftp)
-    ip = engine.address(world.ftp, "bridge")
+    ip = engine.default_address(world.ftp)
     until(lambda: engine.exec(world.ftp, "sh", "-c", "netstat -ltn | grep -q ':21 ' && echo up", check=False).strip() == "up",
           60, "the FTP server to listen", interval=1, seen=lambda: engine.logs(world.ftp, tail=10))
 

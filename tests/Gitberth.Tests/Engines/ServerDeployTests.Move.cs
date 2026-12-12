@@ -22,6 +22,11 @@ public sealed partial class ServerDeployTests
     private sealed class MoveHere : IMoveHere
     {
         public List<string> Calls { get; } = [];
+
+        /// <summary>This host's engine, as the move asks it.</summary>
+        public Gitberth.Engines.EngineKind Kind { get; set; } = Gitberth.Engines.EngineKind.Docker;
+
+        public Task<Gitberth.Engines.EngineKind> KindAsync(CancellationToken ct) => Task.FromResult(Kind);
         public JsonObject? Container { get; set; } = new()
         {
             ["Image"] = "sha256:" + new string('2', 64),
@@ -280,6 +285,51 @@ public sealed partial class ServerDeployTests
         Assert.Equal("/data", Assert.Single(app.Volumes).Target);
         Assert.Equal("hello there", _protector.TryUnprotect(Assert.Single(app.EnvVars, v => v.Key == "GREETING").ProtectedValue));
         Assert.Contains("remove volume gb-shop-data", here.Calls);
+    }
+
+    [Fact]
+    public async Task On_Podman_its_own_process_limit_and_shared_memory_size_dont_keep_an_image_app_here_but_the_apps_own_do()
+    {
+        var id64 = new string('2', 64);
+        _home.Images["sha256:" + id64] = HomeDocker.Image("sha256:" + id64);
+        await ChangeAppAsync(a =>
+        {
+            a.EngineId = null;
+            a.Source = Gitberth.Apps.AppSource.Registry;
+            a.ImageRef = "acme/shop:2";
+            a.EnvVars.Clear();
+            a.Volumes.Clear();
+            a.Ports.Clear();
+            a.Ports.Add(new PortMapping { ContainerPort = 8080, IsWeb = true, Access = PortAccess.Lan, HostPort = 8082 });
+        });
+        var (move, here, _) = Mover(new Fill());
+        const string podmans = """[{"Name":"RLIMIT_NOFILE","Hard":1048576,"Soft":1048576},{"Name":"RLIMIT_NPROC","Hard":1048576,"Soft":1048576}]""";
+        JsonObject Container(long pids, long shm, string ulimits = "[]") => JsonNode.Parse("""
+            {"Id":"ID64","Image":"sha256:ID64","Name":"/gb-shop","State":{"Running":true},
+             "Config":{"Hostname":"0f1e2d3c4b5a","Image":"acme/shop:2","Env":[],"ExposedPorts":{"8080/tcp":{}},"Labels":{}},
+             "HostConfig":{"RestartPolicy":{"Name":"unless-stopped"},"PortBindings":{"8080/tcp":[{"HostIp":"","HostPort":"8082"}]},
+               "NetworkMode":"gitberth","PidsLimit":PIDS,"ShmSize":SHM,"Ulimits":ULIMITS},
+             "Mounts":[],"NetworkSettings":{"Networks":{"gitberth":{}}}}
+            """.Replace("ID64", id64, StringComparison.Ordinal).Replace("PIDS", pids.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+            .Replace("SHM", shm.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal).Replace("ULIMITS", ulimits, StringComparison.Ordinal))!.AsObject();
+
+        // Podman 6.2.1 gives a container that asked for none a process limit of 2048, 65536000 bytes of shared memory, and open
+        // files and processes at 1048576.
+        here.Kind = Gitberth.Engines.EngineKind.Podman;
+        here.Container = Container(2048, 65_536_000, podmans);
+        var plan = await move.PlanAsync(_appId);
+        Assert.True(plan.CanMove, string.Join(" ", plan.Refused));
+        // Ones the app was given, on Podman, keep it here, said.
+        here.Container = Container(512, 65_536_000, """[{"Name":"RLIMIT_NOFILE","Hard":4096,"Soft":4096}]""");
+        var own = (await move.PlanAsync(_appId)).Refused;
+        Assert.Contains("Shop has a process limit, which Rack can't run yet: clear it in its Settings, then move it.", own);
+        Assert.Contains("Shop has ulimits, which Rack can't run yet: clear it in its Settings, then move it.", own);
+        // On Docker a process limit of 2048 is one someone set (Docker gives none), and 65536000 bytes a shared memory size.
+        here.Kind = Gitberth.Engines.EngineKind.Docker;
+        here.Container = Container(2048, 65_536_000);
+        var docker = (await move.PlanAsync(_appId)).Refused;
+        Assert.Contains("Shop has a process limit, which Rack can't run yet: clear it in its Settings, then move it.", docker);
+        Assert.Contains("Shop has a shared memory size, which Rack can't run yet: clear it in its Settings, then move it.", docker);
     }
 
     [Fact]

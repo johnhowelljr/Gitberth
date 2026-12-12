@@ -52,6 +52,8 @@ Gitberth shows.
 
 Go to **Settings › Engines** and click **Add a Proxmox server**. It takes two steps.
 
+![Settings, Engines: this host's Docker, and Add a Proxmox server with the server's address typed, before its certificate is read](../images/settings-engines.webp)
+
 **1. The server's address and its certificate.**
 
 1. Type the server's IP address or name in **Address**, with its port when it isn't 8006, like `192.168.50.2`.
@@ -237,6 +239,11 @@ this host (see [Databases](databases.md)). There it's a container of its own on 
 - **Its data goes with its container.** On a server a volume can't stay without its container, so **Remove** offers only
   **Delete the data** (the container goes with its volume), and deleting the app deletes its databases there with it.
   One app has at most one Postgres and one Redis on a server; a second variable can carry the same connection string.
+- **A missing one isn't made again empty.** When the container of a database made before isn't among the app's on its
+  server any more, the deploy stops and says so, because its data may still be there: on another node of the cluster, or
+  outside the server's VMID range. Check those in **Settings › Engines**. If it's really gone, delete the database in
+  **Settings › Databases**, add it again, then deploy. A restore or a move that brings its data makes it again with that
+  data in it.
 
 ### Release command
 

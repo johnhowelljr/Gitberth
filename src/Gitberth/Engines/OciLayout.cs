@@ -37,6 +37,38 @@ public static class OciLayout
     }
 
     /// <summary>
+    /// docker save's archive at <paramref name="file"/> made an OCI image archive (an OCI layout in one tar) where it isn't one
+    /// yet: what a Proxmox server makes a container from. Docker 25 and later save an OCI layout already (Docker's own
+    /// manifest.json beside it), and it's left as it is; Podman's Docker API saves Docker's older archive (each layer a
+    /// tar of its own, no index.json), which a server would unpack as a container's files and fail to start (Podman 6.2.1,
+    /// Proxmox VE 9.1), so it's turned into one, its layers and config the same blobs. Returns whether it was.
+    /// </summary>
+    public static async Task<bool> MakeOciArchiveAsync(string file, string reference, CancellationToken ct)
+    {
+        await using (var stream = File.OpenRead(file))
+        await using (var reader = new TarReader(stream))
+            while (await reader.GetNextEntryAsync(copyData: false, ct) is { } entry)
+                if (entry.Name.TrimStart('.', '/') == "oci-layout") return false;
+        var work = file + ".oci";
+        if (Directory.Exists(work)) Directory.Delete(work, recursive: true);
+        var unpacked = Path.Combine(work, "archive");
+        var layout = Path.Combine(work, "layout");
+        Directory.CreateDirectory(unpacked);
+        try
+        {
+            await TarFile.ExtractToDirectoryAsync(file, unpacked, overwriteFiles: true, ct);
+            await FromArchiveAsync(unpacked, layout, reference, ct);
+            File.Delete(file);
+            await TarFile.CreateFromDirectoryAsync(layout, file, includeBaseDirectory: false, ct);
+            return true;
+        }
+        finally
+        {
+            Directory.Delete(work, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// docker save's archive, unpacked in <paramref name="archive"/> (its manifest.json names the config and the layers),
     /// as an OCI layout in <paramref name="layout"/>: the files are moved into blobs/sha256 under their digests, and the
     /// layout's one manifest is named <paramref name="reference"/>.

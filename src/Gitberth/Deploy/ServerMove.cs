@@ -462,6 +462,16 @@ public sealed partial class ServerMove(IDbContextFactory<GitberthDb> dbFactory, 
             if (read.Hostname is { } hostname && read.Domainname is null
                 && (hostname.Length == 12 && hostname.All(char.IsAsciiHexDigitLower) || hostname == row.ContainerName || hostname == row.Slug))
                 read = read with { Hostname = null };
+            // Podman's own defaults, which its inspect gives every container as if they were set (a process limit of 2048, a
+            // shared memory size of 65536000 bytes: its "65536k", and open files and processes at 1048576), as Docker's 64 MiB
+            // is: not the app's.
+            if (await Here.KindAsync(ct) == EngineKind.Podman)
+                read = read with
+                {
+                    Resources = read.Resources.PidsLimit == HomeEngine.PodmanPidsLimit ? read.Resources with { PidsLimit = null } : read.Resources,
+                    ShmSizeBytes = read.ShmSizeBytes == HomeEngine.PodmanShmSize ? null : read.ShmSizeBytes,
+                    Ulimits = [.. read.Ulimits.Where(u => !HomeEngine.IsPodmansOwnUlimit(u.Name, u.Soft, u.Hard))],
+                };
             // As a server takes them (its logs and its init are the agent's, it starts with its server), as New app checks them.
             foreach (var (_, what) in ServerRules.NotCarried(ServerRules.ForServer(read)))
                 refused.Add(ServerRules.Refusal(row.Name, what, on, "clear it in its Settings, then move it"));
@@ -502,6 +512,9 @@ public sealed partial class ServerMove(IDbContextFactory<GitberthDb> dbFactory, 
 /// <summary>What a move asks of this host: the app's container read, stopped, started again, and what it had here let go of. Tests give a stand-in.</summary>
 internal interface IMoveHere
 {
+    /// <summary>This host's engine: Docker, unless it says it's Podman (whose own defaults its inspect gives as if set).</summary>
+    Task<EngineKind> KindAsync(CancellationToken ct) => Task.FromResult(EngineKind.Docker);
+
     Task<JsonObject?> InspectAsync(string container, CancellationToken ct);
 
     Task<JsonObject?> InspectImageAsync(string image, CancellationToken ct);
@@ -559,12 +572,31 @@ internal sealed class HomeMoveHere(HomeEngine home, GitberthOptions? options = n
             .Where(v => v["Labels"] is JsonObject labels && labels[ServerMove.MovedLabel] is not null && (string?)labels["gitberth.app"] == slug)
             .Select(v => (string)v["Name"]!)];
 
+    // Gitberth's own image, which the helpers that read and fill volumes here run.
+    private async Task<string> OwnImageAsync(CancellationToken ct) =>
+        options?.OwnContainer is { } self && await home.Backup.InspectContainerAsync(self, ct) is { } me && (string?)me["Image"] is { Length: > 0 } own
+            ? own : throw new InvalidOperationException("Volumes are read and filled by a helper of Gitberth's own image, and Gitberth isn't running in a container here.");
+
+    private static string HelperName(string kind) =>
+        $"{Docker.HostScanHelper.NamePrefix}{kind}-{Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(6)).ToLowerInvariant()}";
+
+    private async Task RemoveQuietlyAsync(string helper)
+    {
+        try
+        {
+            await home.Backup.RemoveContainerAsync(helper, force: true, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Its helper is a container labelled as one: the host scan's tidy-up takes it.
+        }
+    }
+
     public async Task FillVolumeAsync(string volume, string slug, string path, Stream tar, int deploymentId, CancellationToken ct)
     {
         // Gitberth's own image fills it, as a restore's helper does: mounted under /move, which its image doesn't have (so
         // nothing of the image is copied into it), at the path's own name, which the tar's entries start with.
-        var image = options?.OwnContainer is { } self && await home.Backup.InspectContainerAsync(self, ct) is { } me && (string?)me["Image"] is { Length: > 0 } own
-            ? own : throw new InvalidOperationException("Volumes are filled by a helper of Gitberth's own image, and Gitberth isn't running in a container here.");
+        var image = await OwnImageAsync(ct);
         await home.Backup.CreateVolumeAsync(new JsonObject
         {
             ["Name"] = volume,
@@ -572,24 +604,28 @@ internal sealed class HomeMoveHere(HomeEngine home, GitberthOptions? options = n
         }, ct);
         var trimmed = path.TrimEnd('/');
         var name = trimmed[(trimmed.LastIndexOf('/') + 1)..];
-        var helper = $"{Docker.HostScanHelper.NamePrefix}move-{Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(6)).ToLowerInvariant()}";
+        var helper = HelperName("move");
         var body = Backup.BackupService.HelperBody(image, $"{volume}:/move/{name}");
         body["Labels"]![Docker.HostScanHelper.Label] = "restore";
-        await home.Backup.CreateContainerAsync(helper, body, ct);
         try
         {
-            await home.Backup.PutArchiveAsync(helper, "/move", tar, ct);
+            // Through the engine's archive on a helper never started where it keeps owners (Docker); else by tar in the
+            // helper, started for it (Podman, whose archive writes beside the mount of a container that isn't running).
+            if ((await home.ReadCanAsync(ct)).HasFlag(EngineCan.ArchiveKeepsOwners))
+            {
+                await home.Backup.CreateContainerAsync(helper, body, ct);
+                await home.Backup.PutArchiveAsync(helper, "/move", tar, ct);
+            }
+            else
+            {
+                await home.Backup.CreateContainerAsync(helper, Backup.VolumeFiles.Running(body), ct);
+                await home.Backup.StartContainerAsync(helper, ct);
+                await Backup.VolumeFiles.TarInAsync(home.Backup, helper, "/move", tar, ct);
+            }
         }
         finally
         {
-            try
-            {
-                await home.Backup.RemoveContainerAsync(helper, force: true, CancellationToken.None);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                // Its helper is a stopped container labelled as one: the host scan's tidy-up takes it.
-            }
+            await RemoveQuietlyAsync(helper);
         }
     }
 
@@ -613,6 +649,8 @@ internal sealed class HomeMoveHere(HomeEngine home, GitberthOptions? options = n
         return result.Ok ? null : $"{request.Name} didn't start here: {result.Message.TrimEnd('.')}.";
     }
 
+    public Task<EngineKind> KindAsync(CancellationToken ct) => home.ReadKindAsync(ct);
+
     public Task<JsonObject?> InspectAsync(string container, CancellationToken ct) => home.Api.InspectContainerAsync(container, ct);
 
     public Task<JsonObject?> InspectImageAsync(string image, CancellationToken ct) => home.Backup.InspectImageAsync(image, ct);
@@ -632,7 +670,36 @@ internal sealed class HomeMoveHere(HomeEngine home, GitberthOptions? options = n
         return r.Ok ? null : $"{container} didn't start here: {r.ErrorText.Trim()}";
     }
 
-    public Task<Stream> FilesAsync(string container, string path, CancellationToken ct) => home.Backup.GetArchiveAsync(container, path, ct);
+    /// <summary>
+    /// A path's files in a container here (its entries starting with the path's own name): through the engine's archive
+    /// where it keeps owners (Docker); else (Podman, whose archive gives every file the container's own user) the mount at
+    /// the path, a volume or a host folder, read by tar in a helper of Gitberth's own image started for it, the helper
+    /// removed once the stream is.
+    /// </summary>
+    public async Task<Stream> FilesAsync(string container, string path, CancellationToken ct)
+    {
+        if ((await home.ReadCanAsync(ct)).HasFlag(EngineCan.ArchiveKeepsOwners)) return await home.Backup.GetArchiveAsync(container, path, ct);
+        var inspect = await home.Backup.InspectContainerAsync(container, ct) ?? throw new InvalidOperationException($"{container} isn't here any more.");
+        var at = path.TrimEnd('/');
+        var mount = (inspect["Mounts"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(m => ((string?)m["Destination"])?.TrimEnd('/') == at)
+            ?? throw new InvalidOperationException($"{container} has no volume or host folder at {path}, so its files there can't be read on this engine.");
+        var source = (string?)mount["Type"] == "volume" ? (string?)mount["Name"] : (string?)mount["Source"];
+        if (string.IsNullOrEmpty(source)) throw new InvalidOperationException($"{container}'s mount at {path} names no volume or folder.");
+        var helper = HelperName("move");
+        var body = Backup.VolumeFiles.Running(Backup.BackupService.HelperBody(await OwnImageAsync(ct), $"{source}:{at}:ro"));
+        body["Labels"]![Docker.HostScanHelper.Label] = "backup";
+        try
+        {
+            await home.Backup.CreateContainerAsync(helper, body, ct);
+            await home.Backup.StartContainerAsync(helper, ct);
+        }
+        catch
+        {
+            await RemoveQuietlyAsync(helper);
+            throw;
+        }
+        return Backup.VolumeFiles.TarOut(home.Backup, helper, at, ct, () => new ValueTask(RemoveQuietlyAsync(helper)));
+    }
 
     public async Task<string?> TagAsync(string image, string name, CancellationToken ct)
     {

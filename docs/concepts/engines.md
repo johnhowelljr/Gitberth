@@ -67,13 +67,14 @@ isn't asked again.
 | Images from a registry Gitberth signs in to | Yes | Yes, pulled on this host with the saved sign-in | No |
 | Scheduled restarts | Yes | Yes, as **Restart** does | No |
 | Save and restore | Yes | Yes: its volumes' files and its own databases, read and put back through Gitberth's agent; it comes back on its server, or on this host when that server isn't here (or it's picked so) | No |
+| Move an app, its data with it | To a server | Back to this host, or to another server | No: only apps Gitberth made move |
 
 [What doesn't reach a server yet](../guides/proxmox-servers.md#what-doesnt-reach-a-server-yet) has the whole list.
 
 ### How the pages show it
 
-- **New app** shows **Runs on** once there's a server. A server that can't take this app (a Compose app, a template, a
-  network mode of its own, a Proxmox VE older than 9.1) is shown off, with one sentence why.
+- **New app** shows **Runs on** once there's a server. A server that can't take this app (a Compose app, a template with
+  more than one service, a network mode of its own, a Proxmox VE older than 9.1) is shown off, with one sentence why.
 - **An app's page** has only the tabs its engine gives it. A container on a server that Gitberth didn't make has its
   **Overview**, and a line that says **Logs**, **Terminal** and **Files** come with Gitberth's agent; its row in **Apps**
   has no **Logs**, **Settings** or **Network**.
@@ -109,11 +110,18 @@ Gitberth works there as it does on Docker, with these differences:
   its DNS at `127.0.0.11` in every container.
 - **Compose apps** run with Gitberth's own `docker compose`, against Podman's socket.
 - **Image names** show as Docker writes them (`redis:8`), though Podman keeps them in full (`docker.io/library/redis:8`).
+- **A volume's files**, in a save, a restore or a move: Podman's copy calls give every file to the container's own user,
+  and write what goes through a volume of a container that isn't running beside the volume. So Gitberth copies a volume's
+  or a host folder's files with `tar` in a helper of its own image, started for the copy and removed after it, as root and
+  with owners by number. The backup is the same as Docker's, and restores on either.
 
 What doesn't work the same yet:
 
 - A static site's own rewrite to another site (a `vercel.json` rewrite to another site's address, served by the site's
   own nginx rather than the edge) looks the other site up at `127.0.0.11`, which Podman doesn't answer.
+- An app deployed to a [Proxmox server](../guides/proxmox-servers.md) doesn't take its image's own health check
+  (`HEALTHCHECK`): Podman's Docker API leaves it out of an image's details. Give it one in its **Settings** instead, and
+  Gitberth's agent runs that one.
 - Rootless Podman isn't supported yet.
 
 ## Gitberth's agent

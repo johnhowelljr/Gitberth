@@ -26,7 +26,7 @@ Yes, on Proxmox VE 9.1 or later. Pick the server in **Runs on** in **New app**: 
 No. Nothing is installed on the server: Proxmox VE makes each app's container from its image, and Gitberth's agent comes inside that image. Builds run on Gitberth's own host. See [What you need](guides/proxmox-servers.md#what-you-need).
 
 **Can I move an app between this host and a Proxmox server?**
-Not yet: an app stays on the engine it was made on. An app on a server says which on its page (**Runs on**), read-only.
+Yes, with its data: from this host to a server, back, or from one server to another. Its **Settings** tab has **Move to a server** (or **Move…** on a server), and a dialog says what happens before anything does. It's down while its data is copied, and it's switched only once it passes its checks where it goes. See [Moving an app](guides/proxmox-servers.md#moving-an-app).
 
 **Does Gitberth show Proxmox's virtual machines?**
 No, only its LXC containers.

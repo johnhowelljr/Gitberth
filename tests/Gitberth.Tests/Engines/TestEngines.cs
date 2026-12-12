@@ -39,6 +39,9 @@ internal static class TestEngines
         return new HomeEngine(given, cli ?? NoCli(), recreate ?? new DockerEngine(given as DockerApi ?? Nowhere()), backup);
     }
 
+    /// <summary>An API that answers GET /version as Podman does, and nothing else.</summary>
+    public static DockerApi PodmanApi() => new("unix:///var/run/docker.sock", new VersionOnly(PodmanVersion));
+
     /// <summary>This host's engine as Podman (its GET /version answer), over the test's docker CLI; its API answers nothing else.</summary>
     public static HomeEngine PodmanHome(IDockerCli cli)
     {

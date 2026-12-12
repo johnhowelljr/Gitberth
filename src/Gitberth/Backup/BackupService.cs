@@ -619,17 +619,21 @@ public sealed class BackupService(Engines.HomeEngine home, IDbContextFactory<Git
     private static UnixFileMode ModeOf(FileSystemInfo entry, string fallback) =>
         OperatingSystem.IsWindows() ? (UnixFileMode)Convert.ToInt32(fallback, 8) : File.GetUnixFileMode(entry.FullName);
 
-    // A volume's (or a host folder's) files through a helper made (never started) with it at /v (or /h), read-only; its
-    // running users paused for exactly that copy, and unpaused whatever happens.
+    // A volume's (or a host folder's) files through a helper with it at /v (or /h), read-only: made and never started where
+    // the engine's archive keeps owners, else started and read by tar in it (VolumeFiles). Its running users are paused for
+    // exactly that copy, and unpaused whatever happens.
     private async Task CopyVolumeAsync(BackupWriter writer, string part, string bind, string at, Func<JsonObject, bool> uses, string image,
         BackupInventory inventory, CancellationToken ct, BackupPartKind kind = BackupPartKind.Volume)
     {
         var helper = $"{HostScanHelper.NamePrefix}backup-{Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant()}";
-        await _engine.CreateContainerAsync(helper, HelperBody(image, bind), ct);
+        var archive = (await home.ReadCanAsync(ct)).HasFlag(Engines.EngineCan.ArchiveKeepsOwners);
+        await _engine.CreateContainerAsync(helper, archive ? HelperBody(image, bind) : VolumeFiles.Running(HelperBody(image, bind)), ct);
         var paused = new List<string>();
         var pausedListed = false;
         try
         {
+            // Started before anything's paused, so the pause lasts the copy alone.
+            if (!archive) await _engine.StartContainerAsync(helper, ct);
             // What runs now (a "stop everything" save stopped them all; something may have started or stopped since the list).
             var users = new List<string>();
             foreach (var name in inventory.Inspects.Where(c => c.Key != inventory.SelfName && uses(c.Value)).Select(c => c.Key))
@@ -647,8 +651,8 @@ public sealed class BackupService(Engines.HomeEngine home, IDbContextFactory<Git
                     ct.ThrowIfCancellationRequested();
                 }
             }
-            await using var archive = await _engine.GetArchiveAsync(helper, at, ct);
-            await writer.WritePartAsync(kind, part, 0, archive, ct);
+            await using var files = archive ? await _engine.GetArchiveAsync(helper, at, ct) : VolumeFiles.TarOut(_engine, helper, at, ct);
+            await writer.WritePartAsync(kind, part, 0, files, ct);
         }
         finally
         {
@@ -726,7 +730,7 @@ public sealed class BackupService(Engines.HomeEngine home, IDbContextFactory<Git
     /// </summary>
     public async Task RecoverAsync(CancellationToken ct)
     {
-        // The helpers a copy left (made, never started): they'd keep their volume in use.
+        // The helpers a copy left (made and never started, or running sleep where tar copies: Podman): they'd keep their volume in use.
         foreach (var c in await _engine.ListAllAsync(ct))
             if (c.Labels.TryGetValue(HostScanHelper.Label, out var kind) && kind is "backup" or "restore" or AutoDestinations.HelperKind)
                 try

@@ -150,7 +150,16 @@ public sealed partial class ServerDeployTests : IAsyncLifetime
                     return Ok();
                 }
                 case ["save", "--platform", "linux/amd64", "-o", var path, var tag] when Images.ContainsKey(tag):
-                    File.WriteAllBytes(path, new byte[8192]);
+                    // As Docker 25 and later save one: an OCI layout (shipped as it is), here its oci-layout file alone, 8 KiB in all.
+                    using (var file = File.Create(path))
+                    {
+                        using (var tar = new System.Formats.Tar.TarWriter(file, System.Formats.Tar.TarEntryFormat.Pax, leaveOpen: true))
+                            tar.WriteEntry(new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.RegularFile, "oci-layout")
+                            {
+                                DataStream = new MemoryStream("""{"imageLayoutVersion":"1.0.0"}"""u8.ToArray()),
+                            });
+                        file.SetLength(8192);
+                    }
                     Saved.Add(path);
                     return Ok();
                 default:

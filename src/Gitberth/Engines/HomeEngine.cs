@@ -25,12 +25,30 @@ public sealed class HomeEngine(IDockerApi api, IDockerCli cli, IContainerEngine 
     private const EngineCan DockerCan = EngineCan.PublishHostPorts | EngineCan.NetworkNames | EngineCan.Compose | EngineCan.BuildKit
         | EngineCan.Builds | EngineCan.LiveUpdate | EngineCan.ExecAndFiles | EngineCan.Logs | EngineCan.EventStream | EngineCan.HealthChecks
         | EngineCan.SharedVolumes | EngineCan.HostHelpers | EngineCan.OwnBuildKit | EngineCan.EmbeddedDns | EngineCan.Creates
-        | EngineCan.ListsMovedTags;
+        | EngineCan.ListsMovedTags | EngineCan.ArchiveKeepsOwners;
 
     // What Podman can do: what Docker can, but it has no BuildKit of its own (it answers buildx's /grpc with 404), so buildx
     // builds in a BuildKit container of its own there; its networks' names are answered at their gateways (aardvark-dns);
-    // and its list keeps the name a container was made from after the tag moves on to another image.
-    private const EngineCan PodmanCan = DockerCan & ~(EngineCan.OwnBuildKit | EngineCan.EmbeddedDns | EngineCan.ListsMovedTags);
+    // its list keeps the name a container was made from after the tag moves on to another image; and its archive calls give
+    // every file the container's own user, and write beside the mounts of a container that isn't running.
+    private const EngineCan PodmanCan = DockerCan & ~(EngineCan.OwnBuildKit | EngineCan.EmbeddedDns | EngineCan.ListsMovedTags
+        | EngineCan.ArchiveKeepsOwners);
+
+    /// <summary>
+    /// Podman's own process limit, which it gives every container that asks for none (containers.conf's pids_limit), and its
+    /// inspect says as if it were set: not an app's own.
+    /// </summary>
+    public const long PodmanPidsLimit = 2048;
+
+    /// <summary>Podman's own shared memory size (containers.conf's shm_size "65536k", which it reads as thousands of bytes), as <see cref="PodmanPidsLimit"/>.</summary>
+    public const long PodmanShmSize = 65_536_000;
+
+    /// <summary>
+    /// Whether a ulimit is one rootful Podman gives every container that asks for none of its own (open files and processes,
+    /// RLIMIT_NOFILE and RLIMIT_NPROC at 1048576, soft and hard), as <see cref="PodmanPidsLimit"/>.
+    /// </summary>
+    public static bool IsPodmansOwnUlimit(string name, long soft, long hard) =>
+        name is "RLIMIT_NOFILE" or "RLIMIT_NPROC" && soft == 1_048_576 && hard == 1_048_576;
 
     private readonly Lock _gate = new();
 

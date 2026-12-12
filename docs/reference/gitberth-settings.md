@@ -266,6 +266,8 @@ The line under the fields names the apps that are high now, and how many have nu
 Where apps run: this host's engine, and the Proxmox VE servers whose containers show in **Apps** and where Gitberth can
 deploy apps. See [Engines](../concepts/engines.md) and [Proxmox VE servers](../guides/proxmox-servers.md).
 
+![Settings, Engines: this host's Docker, and Add a Proxmox server with the server's address typed, before its certificate is read](../images/settings-engines.webp)
+
 The first row, **This host**, is read-only: **Docker** or **Podman** and its version, **where Gitberth itself runs and
 builds**. Each server added below it shows its name, address and node, how it is (**connected**, **can't be read now**,
 what **Test** found, or **needs its token's secret again**), and when it was added.
@@ -423,7 +425,7 @@ Under **Save a backup**:
 | Field or button | What it does | Default |
 |---|---|---|
 | The list | Everything that can be saved, each with its size on this host (**measuring…** while Docker measures a volume): **Gitberth's data** (always saved, with **App logs** under it, left out unless ticked: see [Logs](#logs)), each app with its volumes and databases under it, database servers (dumped while they serve), other containers such as cloudflared, and images only this host has. Unticking an app unticks what's under it; ticking a volume ticks its app. The line under it sums up what's chosen, like **6 items chosen: about 1.2 GB before compression.** | Everything ticked but caches and samples |
-| **Stop everything while saving** | Stops every running container (Gitberth aside) for the whole save, then starts exactly those again: one moment for all of them, at the cost of downtime. The list is written down first, so a restart of Gitberth in the middle still starts them again. Off, databases are dumped while they serve, and a container is paused only while its own volume is copied. | Off |
+| **Stop everything while saving** | Stops every running container (Gitberth aside) for the whole save, then starts exactly those again: one moment for all of them, at the cost of downtime. The list is written down first, so a restart of Gitberth in the middle still starts them again. Apps on a [Proxmox server](../guides/proxmox-servers.md) are stopped there too, and held while their files are read (see [Apps on a Proxmox server](../guides/backups-and-restore.md#apps-on-a-proxmox-server)). Off, databases are dumped while they serve, and a container is paused only while its own volume is copied. | Off |
 | **Passphrase** and **Passphrase again** | The passphrase the file is encrypted with, twice: at least 12 characters. Gitberth never keeps it: without it, the file can't be opened. | |
 | **Save backup** | The browser downloads `gitberth-backup-<date>.gbak` while Gitberth makes it. The line under it says what's being saved and how much is written, then **Saved 6 items: 1.1 GB, compressed and encrypted.**, or **The save failed: …** with why. | |
 

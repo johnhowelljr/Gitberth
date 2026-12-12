@@ -145,14 +145,19 @@ public static class HostFolders
         return found;
     }
 
-    /// <summary>Whether the host folder holds anything (a helper's archive of it has more than the folder itself). A missing one is made, empty.</summary>
-    public static async Task<bool> HasFilesAsync(IBackupEngine engine, string image, string path, CancellationToken ct)
+    /// <summary>
+    /// Whether the host folder holds anything (a helper's archive of it has more than the folder itself, read as
+    /// <see cref="FillAsync"/> writes it). A missing one is made, empty.
+    /// </summary>
+    public static async Task<bool> HasFilesAsync(IBackupEngine engine, string image, string path, CancellationToken ct, bool archiveKeepsOwners = true)
     {
         var helper = HelperName("restore");
-        await engine.CreateContainerAsync(helper, Body(image, [$"{path}:/h:ro"], "restore"), ct);
+        var body = Body(image, [$"{path}:/h:ro"], "restore");
+        await engine.CreateContainerAsync(helper, archiveKeepsOwners ? body : VolumeFiles.Running(body), ct);
         try
         {
-            await using var archive = await engine.GetArchiveAsync(helper, "/h", ct);
+            if (!archiveKeepsOwners) await engine.StartContainerAsync(helper, ct);
+            await using var archive = archiveKeepsOwners ? await engine.GetArchiveAsync(helper, "/h", ct) : VolumeFiles.TarOut(engine, helper, "/h", ct);
             var reader = new TarReader(archive, leaveOpen: true);
             var entries = 0;
             while (await reader.GetNextEntryAsync(copyData: false, ct) is not null)
@@ -165,14 +170,28 @@ public static class HostFolders
         }
     }
 
-    /// <summary>The host folder filled from a tar whose entries are h/… (made when it isn't there); ownership and modes as the tar has them.</summary>
-    public static async Task FillAsync(IBackupEngine engine, string image, string path, Stream tar, CancellationToken ct)
+    /// <summary>
+    /// The host folder filled from a tar whose entries are h/… (made when it isn't there); ownership and modes as the tar has
+    /// them: through the engine's archive on a helper never started, or, where the archive doesn't keep owners
+    /// (<paramref name="archiveKeepsOwners"/> false: Podman), by tar in a helper started for it (<see cref="VolumeFiles"/>).
+    /// </summary>
+    public static async Task FillAsync(IBackupEngine engine, string image, string path, Stream tar, CancellationToken ct, bool archiveKeepsOwners = true)
     {
         var helper = HelperName("restore");
-        await engine.CreateContainerAsync(helper, Body(image, [$"{path}:/h"], "restore"), ct);
+        var body = Body(image, [$"{path}:/h"], "restore");
         try
         {
-            await engine.PutArchiveAsync(helper, "/", tar, ct);
+            if (archiveKeepsOwners)
+            {
+                await engine.CreateContainerAsync(helper, body, ct);
+                await engine.PutArchiveAsync(helper, "/", tar, ct);
+            }
+            else
+            {
+                await engine.CreateContainerAsync(helper, VolumeFiles.Running(body), ct);
+                await engine.StartContainerAsync(helper, ct);
+                await VolumeFiles.TarInAsync(engine, helper, "/", tar, ct);
+            }
         }
         finally
         {

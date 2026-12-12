@@ -5,8 +5,9 @@ and run next to production, with its own address, like a preview deployment on V
 then **Promote** it, and production builds that commit.
 
 This page covers turning previews on, what a preview is, its address, the limit and how previews go, environments
-(variables for production or for previews), and Promote. Previews run on this host only: an app on a
-[Proxmox server](proxmox-servers.md) has none yet, and deploys there only with them off.
+(variables for production or for previews), and Promote. The previews of an app on a
+[Proxmox server](proxmox-servers.md) run on the same server, each in a container of its own (see
+[On a Proxmox server](#on-a-proxmox-server)).
 
 ```mermaid
 flowchart TD

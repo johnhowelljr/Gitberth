@@ -890,16 +890,15 @@ public sealed partial class RestoreService
         await _engine.CreateVolumeAsync(body, ct);
     }
 
-    // A volume's files through a helper made with it at /v: the tar's entries are v/…, put in at /.
+    // A volume's files through a helper made with it at /v: the tar's entries are v/…, put in at / (PutIntoAsync).
     private async Task PutIntoVolumeAsync(string volume, Stream tar, string ownImage, CancellationToken ct)
     {
         var helper = Helper("restore");
         var body = BackupService.HelperBody(ownImage, volume + ":/v");
         body["Labels"]![HostScanHelper.Label] = "restore";
-        await _engine.CreateContainerAsync(helper, body, ct);
         try
         {
-            await _engine.PutArchiveAsync(helper, "/", tar, ct);
+            await PutIntoAsync(helper, body, "/", tar, ct);
         }
         finally
         {
