@@ -254,8 +254,8 @@ else
 
     private bool IsPreview => view?.Row?.IsPreview == true;
 
-    // A Git app's Previews tab (a preview has no previews of its own, and an app on a server none yet).
-    private bool HasPreviews => view is { Summary.Source: AppSource.Git, Row: { IsPreview: false, OnServer: false } };
+    // A Git app's Previews tab (a preview has no previews of its own); an app on a server's previews run on the same server.
+    private bool HasPreviews => view is { Summary.Source: AppSource.Git, Row.IsPreview: false };
 
     // The Terminal and Files tabs (B3): every app but Gitberth's own containers (itself, its tunnel, its helpers).
     private bool HasWorkbench => view is not null && Gitberth.Workbench.TerminalSessions.Offered(view.Summary);
@@ -450,7 +450,8 @@ else
     /// </summary>
     private async Task LoadUpdateAsync(bool force = false)
     {
-        if (view is not { } v || v.Summary.Source == AppSource.Git || v.Row?.Deployed == true || v.Summary.Role == ContainerRole.Self)
+        // An image app on a server has one too: its tag against what its last deploy shipped there.
+        if (view is not { } v || v.Summary.Source == AppSource.Git || v.Row is { Deployed: true } r && !GitAppSettings.PullsOnServer(r) || v.Summary.Role == ContainerRole.Self)
         {
             (update, updateFor) = (null, null);
             return;
@@ -627,6 +628,10 @@ else
     // Gitberth deploys it (a Git app, or an inline Compose app): Deploy, the deploy history and the pending banner are its.
     private bool Deployed => view?.Row?.Deployed == true;
 
+    // An image app on a server (its image pulled for each deploy): its update is a deploy, and its Roll back a deploy of an
+    // earlier deploy's image.
+    private bool ServerImage => view?.Row is { } row && GitAppSettings.PullsOnServer(row);
+
     private RenderFragment HeroAddresses(AppSummary app)
     {
         var addresses = Addresses;
@@ -696,6 +701,11 @@ else
             <Btn Icon="@Icons.Material.Outlined.WarningAmber" OnClick="DeployAsync" Busy="busy" Disabled="@(app.State == AppState.Deploying)" Tip="app.deploy-refused" Title="@refused"
                  Class="gb-btn--refused">Deploy</Btn>
         }
+        else if (Deployed && ServerImage && (update?.Available ?? app.Update?.Available == true))
+        {
+            @* An image app on a server: its update is a deploy there, which pulls its tag again and ships it. *@
+            <Btn Icon="@Icons.Material.Outlined.CloudDownload" OnClick="DeployAsync" Busy="busy" Disabled="@(app.State == AppState.Deploying)" Tip="app.update">Update</Btn>
+        }
         else if (Deployed)
         {
             <Btn Icon="@Icons.Material.Outlined.RocketLaunch" OnClick="DeployAsync" Busy="busy" Disabled="@(app.State == AppState.Deploying)" Tip="app.deploy">Deploy</Btn>
@@ -739,7 +749,7 @@ else
                 {
                     <MudMenuItem Icon="@Icons.Material.Outlined.DriveFileRenameOutline" Href="@($"{BaseHref}/settings#sec-general")" data-tip="app.menu.rename">Rename…</MudMenuItem>
                 }
-                @if (app.Source != AppSource.Git && !Deployed && app.Role != ContainerRole.Self)
+                @if (app.Source != AppSource.Git && (!Deployed || ServerImage) && app.Role != ContainerRole.Self)
                 {
                     <MudMenuItem Icon="@Icons.Material.Outlined.CloudDownload" OnClick="() => CheckUpdateAsync()" data-tip="app.check-update">@(BuiltHere(app) ? "Check for a newer build" : "Check for update")</MudMenuItem>
                     @if (update?.Previous is { } previous)
@@ -792,7 +802,7 @@ else
             }
             @if (app.OnServer)
             {
-                @* On a server: where it runs in place of a scheduled restart (none reaches a server yet), and whether it starts with it. *@
+                @* On a server: where it runs (its scheduled restart is on its Settings tab), and whether it starts with it. *@
                 <HeroStat Label="Runs on" Tip="app.stat.runs-on" Small="Proxmox">@app.Engine!.Name</HeroStat>
             }
             else
@@ -1413,7 +1423,32 @@ else
     private Task UpdateAsync() => ChangeImageAsync(key => Updates.PrepareAsync(key), "Update", "There's nothing to update.");
 
     // Roll back: the plan back to the image kept from before the last update (nothing is pulled), through the same dialog.
-    private Task RollBackAsync() => ChangeImageAsync(key => Updates.PrepareRollbackAsync(key), "Roll back", "There's nothing to roll back to.");
+    private Task RollBackAsync() => ServerImage ? ServerRollBackAsync() : ChangeImageAsync(key => Updates.PrepareRollbackAsync(key), "Roll back", "There's nothing to roll back to.");
+
+    // An image app on a server: the image an earlier deploy shipped (by its digest) deployed again, through the same swap.
+    private async Task ServerRollBackAsync()
+    {
+        if (view?.Summary.AppId is not int id || update is not { RollBackTo: int to, Previous: { } previous } || busy) return;
+        var server = view.Summary.Engine?.Name ?? "its server";
+        if (await Dialogs.ShowMessageBoxAsync($"Roll back {view.Summary.Title}?",
+                $"Gitberth deploys {previous} again on {server}, the image deploy #{to} shipped: its container there is replaced, and it's down for a few seconds. Its updates go back to Tell me if they were automatic, so the next night doesn't take it forward again.",
+                yesText: "Roll back", cancelText: "Cancel") != true) return;
+        busy = true;
+        try
+        {
+            var deploymentId = await Actions.RollbackAsync(id, to);
+            await Updates.RolledBackOnServerAsync(id);
+            Nav.NavigateTo($"apps/{id}/deployments/{deploymentId}");
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
 
     private async Task ChangeImageAsync(Func<string, Task<UpdatePrepared>> prepare, string verb, string nothing)
     {

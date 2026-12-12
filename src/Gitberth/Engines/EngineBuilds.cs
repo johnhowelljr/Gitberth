@@ -1,3 +1,5 @@
+using Gitberth.Docker;
+
 namespace Gitberth.Engines;
 
 /// <summary>
@@ -18,13 +20,6 @@ public static class EngineBuilds
     // BuildKit's own options, in the --name=value form Gitberth writes them, which the engine's own builder doesn't take
     // ("docker build [OPTIONS]" is all it says); and --load.
     private static readonly string[] BuildKitOptions = ["--progress=", "--provenance=", "--sbom="];
-
-    /// <summary>
-    /// What the engine builds run on can do: the home engine's (builds always run there), once it has said what it is;
-    /// Docker's when there are no engines (in tests).
-    /// </summary>
-    public static async Task<EngineCan> CanAsync(IEngines? engines, CancellationToken ct) =>
-        engines is null ? HomeEngine.CanOf(EngineKind.Docker) : await engines.Home.ReadCanAsync(ct);
 
     /// <summary>
     /// docker build's arguments (build …) on an engine that can do <paramref name="can"/>: as they are where BuildKit is the
@@ -53,4 +48,94 @@ public static class EngineBuilds
     public static List<string>? OnEnginesBuilder(EngineCan can, IEnumerable<string> args) =>
         can.HasFlag(EngineCan.OwnBuildKit) ? null
         : args.Where(a => a != "--load" && !BuildKitOptions.Any(o => a.StartsWith(o, StringComparison.Ordinal))).ToList();
+
+    /// <summary>
+    /// buildx's own builder on an engine without BuildKit of its own: the container its docker-container driver makes for the
+    /// default builder the first time something builds. Gitberth's builds run in it there, so it's Gitberth's, never an app.
+    /// </summary>
+    public const string BuildxBuilder = "buildx_buildkit_default";
+
+    /// <summary>The builder's volume: its BuildKit state, which is its build cache.</summary>
+    public const string BuildxBuilderVolume = BuildxBuilder + "_state";
+
+    /// <summary>The image buildx makes its builder from (its docker-container driver's BuildKit), pulled when it makes it.</summary>
+    public const string BuildxBuilderImage = "moby/buildkit:buildx-stable-1";
+
+    /// <summary>
+    /// Joins buildx's builder (<see cref="BuildxBuilder"/>) to <paramref name="network"/>, made and started first when it isn't
+    /// there yet: its RUN steps share its network namespace (BuildKit's host network mode), so with it on Gitberth's network
+    /// they reach the containers there by name, through the network's own DNS, as the apps do. For an engine without BuildKit
+    /// of its own (<see cref="ReachesContainers"/> says no). Null once it's on the network; otherwise why it isn't.
+    /// </summary>
+    public static async Task<string?> JoinBuilderAsync(IDockerCli cli, string network, CancellationToken ct)
+    {
+        const string Format = "{{json .NetworkSettings.Networks}}";
+        var networks = await cli.ContainerInspectAsync([BuildxBuilder], Format, ct: ct);
+        if (!networks.Ok)
+        {
+            // Not made yet: buildx makes it (and starts it) for its default builder.
+            var made = await cli.BuildAsync(["buildx", "inspect", "--bootstrap"], new ProcessOptions { MaxCapture = 64 * 1024 }, ct);
+            if (!made.Ok) return Words(made);
+            networks = await cli.ContainerInspectAsync([BuildxBuilder], Format, ct: ct);
+            if (!networks.Ok) return Words(networks);
+        }
+        if (OnNetwork(networks.StdOut, network)) return null;
+        var joined = await cli.NetworkConnectAsync(network, BuildxBuilder, ct: ct);
+        return joined.Ok || joined.ErrorText.Contains("already", StringComparison.OrdinalIgnoreCase) ? null : Words(joined);
+    }
+
+    /// <summary>Whether a container's networks (docker inspect's {{json .NetworkSettings.Networks}}) include <paramref name="network"/>.</summary>
+    internal static bool OnNetwork(string networksJson, string network)
+    {
+        try
+        {
+            return System.Text.Json.Nodes.JsonNode.Parse(networksJson.Trim()) is System.Text.Json.Nodes.JsonObject o && o.ContainsKey(network);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The base image a build couldn't find in any registry, from BuildKit's words ("failed to resolve source metadata for
+    /// docker.io/library/base:1: pull access denied…"); null when the build failed for something else.
+    /// </summary>
+    public static string? MissingBase(string output)
+    {
+        const string Marker = "failed to resolve source metadata for ";
+        var at = output.IndexOf(Marker, StringComparison.OrdinalIgnoreCase);
+        if (at < 0) return null;
+        var rest = output[(at + Marker.Length)..];
+        var end = rest.IndexOf(": ", StringComparison.Ordinal);
+        var reference = (end < 0 ? rest.Split('\n')[0] : rest[..end]).Trim();
+        return reference.Length == 0 || reference.Any(char.IsWhiteSpace) ? null : reference;
+    }
+
+    /// <summary>
+    /// The name a build context stands in for a base image under: the reference as people write it, without :latest
+    /// (m5b/base for docker.io/m5b/base:latest), as BuildKit's Dockerfile frontend looks named contexts up. Null for a
+    /// reference it can't read.
+    /// </summary>
+    public static string? BaseContextName(string reference) =>
+        Images.ImageReference.Parse(reference) is { } parsed
+            ? parsed.Familiar.EndsWith(":latest", StringComparison.Ordinal) && parsed.Digest is null ? parsed.Familiar[..^":latest".Length] : parsed.Familiar
+            : null;
+
+    /// <summary>
+    /// Podman's own name for an image a build asks for by a short name (localhost/m5b/base:1 for docker.io/m5b/base:1, from
+    /// FROM m5b/base:1): what podman build and podman tag name such an image, and docker load one from an archive that names
+    /// it so. Null for another registry's, or one asked for by its digest.
+    /// </summary>
+    public static string? PodmansLocalName(string reference) =>
+        Images.ImageReference.Parse(reference) is { IsDockerHub: true, Digest: null } parsed ? $"localhost/{parsed.Name}:{parsed.Tag ?? "latest"}" : null;
+
+    /// <summary>
+    /// The argument that hands a build a base image as an OCI layout on this host (<see cref="OciLayout"/>), in place of a
+    /// registry's: --build-context name=oci-layout:///path.
+    /// </summary>
+    public static string[] BaseContext(string name, string layout) => ["--build-context", $"{name}=oci-layout://{layout}"];
+
+    private static string Words(ProcessResult r) =>
+        r.ErrorText.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0)?.TrimEnd('.') ?? $"exit code {r.ExitCode}";
 }

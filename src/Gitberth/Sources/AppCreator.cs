@@ -327,8 +327,6 @@ public sealed class AppCreator
         else if (ImageReference.Parse(settings.Image) is null && await LocalAsync(settings.Image, ct) is null)
             problems.Add(new SettingProblem(SettingField.Image, ImageReference.IsImageId(settings.Image) || settings.Image.StartsWith("sha256:", StringComparison.Ordinal)
                 ? $"The image {ImageService.Short(settings.Image)} isn't on this host." : ImageService.NotAReference(settings.Image)));
-        if (draft.RegistryId is not null)
-            problems.Add(new SettingProblem(SettingField.Image, "A server can't pull from a registry Gitberth signs in to yet: use a public image, or keep it on this host."));
         if (ServerRules.NotCarried(settings) is { Count: > 0 } notCarried)
             problems.Add(new SettingProblem(notCarried[0].Field, ServerRules.NotOnNewServer([.. notCarried.Select(n => n.What)])));
         // Each variable it gets there (its own and the image's) as the server keeps it: named, its value never said.
@@ -345,7 +343,9 @@ public sealed class AppCreator
         return new CreatePlan(draft, slug, container, chosen.Taken is { } taken ? $"{taken}: it's called {slug}" : null, "", NeedsPull: false, _images.Disk(), problems, [])
         {
             Consequence = $"Creates {container} on its server and deploys it there: "
-                + (fromHere ? "the image on this host gets Gitberth's agent and is shipped." : "the image is pulled on this host, gets Gitberth's agent and is shipped.")
+                + (fromHere ? "the image on this host gets Gitberth's agent and is shipped."
+                    : draft.RegistryId is not null ? "the image is pulled on this host with the registry's saved sign-in, gets Gitberth's agent and is shipped."
+                    : "the image is pulled on this host, gets Gitberth's agent and is shipped.")
                 + (web is null ? "" : $" It answers on port {web.ContainerPort} at its own address on your LAN."),
             Settings = settings with { Ports = [.. settings.Ports.Select(p => new PortRule(p.ContainerPort, p.Protocol, PortAccess.Internal))] },
             Networks = [],

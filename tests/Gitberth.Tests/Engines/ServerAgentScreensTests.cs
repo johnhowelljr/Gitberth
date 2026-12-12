@@ -1,6 +1,7 @@
 using Bunit;
 using Gitberth.Data;
 using Gitberth.Deploy;
+using Microsoft.EntityFrameworkCore;
 using AppPageView = Gitberth.Components.Pages.AppPage;
 using AppsPage = Gitberth.Components.Pages.Apps;
 
@@ -52,6 +53,49 @@ public sealed class ServerAgentScreensTests
         [.. cut.FindAll("nav.gb-tabbar a.gb-tabbar-item").Select(a => PageRig.Text(a.QuerySelector(".gb-tab-text, .gb-lbl-long")!))];
 
     [Fact]
+    public async Task An_agents_tool_reads_a_server_apps_logs_through_its_server_never_this_hosts_docker()
+    {
+        var (page, agent) = await WithServerAppAsync();
+        await using var _ = page;
+        using var __ = agent;
+        agent.Wrote("ready to serve", DateTime.UtcNow.AddSeconds(-3));
+        var commands = page.Rig.Engine.Commands.Count;
+
+        var logs = await page.OkAsync("get_app_logs", new { app = "gb-shop" });
+
+        Assert.Contains(logs["lines"]!.AsArray(), l => l!.GetValue<string>().EndsWith(" ready to serve", StringComparison.Ordinal));
+        Assert.DoesNotContain(page.Rig.Engine.Commands.Skip(commands), c => c.StartsWith("logs", StringComparison.Ordinal));
+
+        // Since and until, as on this host: through its agent there (M6a1).
+        agent.Wrote("an hour ago", DateTime.UtcNow.AddMinutes(-61));
+        var lastHour = await page.OkAsync("get_app_logs", new { app = "gb-shop", since = "1h" });
+        Assert.Equal(1, (int)lastHour["count"]!);
+        Assert.EndsWith(" ready to serve", lastHour["lines"]![0]!.GetValue<string>(), StringComparison.Ordinal);
+        var before = await page.OkAsync("get_app_logs", new { app = "gb-shop", until = "1h" });
+        Assert.Equal(1, (int)before["count"]!);
+        Assert.EndsWith(" an hour ago", before["lines"]![0]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal((400, "until is a duration like 10m, 2h or 1d, or a UTC time like 2026-11-15T10:00:00Z."),
+            await page.RefusedAsync("get_app_logs", new { app = "gb-shop", until = "soon" }));
+    }
+
+    [Fact]
+    public async Task An_agents_tool_says_a_server_apps_server_is_gone_from_settings_before_anything_of_its_container()
+    {
+        var (page, agent) = await WithServerAppAsync();
+        await using var _ = page;
+        using var __ = agent;
+        await using (var db = await page.Rig.Db.CreateDbContextAsync())
+            await db.Apps.Where(a => a.Slug == "shop").ExecuteUpdateAsync(s => s.SetProperty(a => a.EngineId, "pve-9"));
+
+        var (status, said) = await page.RefusedAsync("get_app_logs", new { app = "gb-shop" });
+
+        Assert.Equal(409, status);
+        Assert.Equal("Shop runs on a server that isn't in Settings › Engines any more (pve-9). Add it again to reach the app.", said);
+        // The server's own containers aren't the tools' at all.
+        Assert.Equal(404, (await page.RefusedAsync("get_app_logs", new { app = "pve-1~web" })).Item1);
+    }
+
+    [Fact]
     public async Task A_server_apps_page_has_the_tabs_its_agent_gives_it_and_the_servers_own_container_its_overview_alone()
     {
         var (page, agent) = await WithServerAppAsync();
@@ -59,11 +103,11 @@ public sealed class ServerAgentScreensTests
         using var __ = agent;
         agent.Wrote("ready to serve", DateTime.UtcNow.AddSeconds(-3));
 
-        // Gitberth's own app there has an app's page (M4b2): every tab of one, but Previews, which a server doesn't run yet.
+        // Gitberth's own app there has an app's page (M4b2): every tab of one, its Previews too (M6c).
         var cut = AppPage(page, "gb-shop");
         Assert.Equal("Shop", cut.Find("h1").TextContent);
         cut.WaitForAssertion(() => Assert.Contains("Runs on Rack", PageRig.Text(cut.Find(".gb-hero-meta"))), Wait);
-        cut.WaitForAssertion(() => Assert.Equal(["Overview", "Environment", "Network", "Settings", "Logs", "Terminal", "Files", "Activity"],
+        cut.WaitForAssertion(() => Assert.Equal(["Overview", "Environment", "Network", "Previews", "Settings", "Logs", "Terminal", "Files", "Activity"],
             Tabs(cut).Select(t => t.Split(' ')[0])), Wait);
         Assert.Empty(cut.FindAll(".gb-engine-note"));
         Assert.Empty(cut.FindAll("dl.gb-engine-facts"));
@@ -115,7 +159,7 @@ public sealed class ServerAgentScreensTests
         await using var _ = page;
         using var __ = agent;
         var rig = page.Rig;
-        var actions = new Gitberth.Services.AppActions(rig.Db, rig.Queue, rig.Cli, rig.AppLocks, rig.Options, rig.RepoVariables, rig.Domains, rig.Restarts, rig.Apps,
+        var actions = new Gitberth.Services.AppActions(rig.Db, rig.Queue, rig.Home, rig.AppLocks, rig.Options, rig.RepoVariables, rig.Domains, rig.Restarts, rig.Apps,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<Gitberth.Services.AppActions>.Instance, rig.Catalog, previewGate: rig.PreviewGate,
             servers: new ServerApps(rig.Db, rig.Engines, rig.Protector, rig.AppLocks));
         var shop = (await rig.Catalog.ListAsync("10.1.1.80", badges: false, otherEngines: true)).Apps.Single(a => a.Key == "gb-shop");

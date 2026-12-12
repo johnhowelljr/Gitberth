@@ -176,3 +176,10 @@ jobs.notify:
     A run of an app's scheduled command that fails or runs past its time limit, each time; and a message once one
     passes again after failing.
   more: guides/scheduled-jobs-and-restarts#when-a-run-fails
+
+jobs.place.server:
+  title: In its running container
+  text: >-
+    An app on a server runs its scheduled commands in its running container there, through Gitberth's agent: a second
+    container can't run beside it with its address and volumes. It runs only while the app runs.
+  more: guides/proxmox-servers#scheduled-commands

@@ -35,8 +35,8 @@ public sealed class RevSafetyDataTests : IDisposable
     private PortChanger Changer()
     {
         PortChanger? changer = null;
-        var updater = new ContainerUpdater(_engine, _locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
-        changer = new PortChanger(_engine, _journal, _locks, _host, _host, _host, _host, _host, new GitberthOptions { DataDir = Path.GetTempPath() },
+        var updater = new ContainerUpdater(TestEngines.Home(recreate: _engine), _locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
+        changer = new PortChanger(TestEngines.Home(recreate: _engine), _journal, _locks, _host, _host, _host, _host, _host, new GitberthOptions { DataDir = Path.GetTempPath() },
             NullLogger<PortChanger>.Instance, _clock, updater);
         return changer;
     }

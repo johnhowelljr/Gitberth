@@ -32,7 +32,10 @@ RUN --mount=type=cache,id=nuget,target=/root/.nuget/packages,sharing=locked \
 # the container's first process: one static file (Native AOT, musl, nothing loaded at run time), so it runs on any
 # image, musl's or glibc's. Built for x64, what Proxmox hosts run (arm64 later), from the same package cache as the build
 # above. The stage runs on the builder's own platform, so no builder needs another's emulation: an amd64 builder (the
-# release's) builds it, for every platform of the image; another leaves it out, and the image is built without it.
+# release's) builds it, for every platform of the image (its arm64 image carries the amd64 agent too, for the servers it
+# ships to); another leaves it out, and the image is built without it (Gitberth then says servers can't be used, up
+# front). GITBERTH_REQUIRE_AGENT=1 (the release's) makes a builder that can't build it fail instead, so no published
+# image is ever without it.
 # Static linking needs clang and musl's static C library (build-base); no zlib of the system's: .NET's runtime pack links
 # its own (zlib-ng).
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0-alpine AS agent
@@ -41,8 +44,10 @@ RUN if [ "$BUILDARCH" = amd64 ]; then apk add --no-cache clang build-base; fi
 WORKDIR /src
 COPY src/Gitberth.Agent/ src/Gitberth.Agent/
 ARG GITBERTH_VERSION=
+ARG GITBERTH_REQUIRE_AGENT=
 RUN --mount=type=cache,id=nuget,target=/root/.nuget/packages,sharing=locked \
     mkdir -p /agent \
+    && if [ "$BUILDARCH" != amd64 ] && [ -n "$GITBERTH_REQUIRE_AGENT" ]; then echo "The agent is built on an amd64 builder, and this one is $BUILDARCH: build the image there."; exit 1; fi \
     && if [ "$BUILDARCH" != amd64 ]; then echo "No agent in this image: it's built on an amd64 builder, and this one is $BUILDARCH."; exit 0; fi \
     && version="${GITBERTH_VERSION#v}" \
     && case "$version" in [0-9]*.[0-9]*.[0-9]*) ;; *) version= ;; esac \

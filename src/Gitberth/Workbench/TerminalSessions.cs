@@ -33,9 +33,9 @@ public sealed record TerminalTicketOutcome(string? Ticket, string? Problem);
 /// before Gitberth closes it. An app whose container runs on another engine (a Proxmox server's, where Gitberth's agent
 /// gives it its terminal) has its shell opened through that engine, never this host's Docker.
 /// </remarks>
-/// <param name="engines">The engines, whose own containers' terminals their agents give; none in tests of this host's alone.</param>
-public sealed class TerminalSessions(IDockerApi api, AppCatalog catalog, WorkbenchTickets tickets, ActivityLog activity, ILogger<TerminalSessions> logger,
-    Audit.AuditLog? audit = null, Engines.IEngines? engines = null)
+/// <param name="engines">The engines: this host's containers' terminals come through the home engine, another engine's from its agents.</param>
+public sealed class TerminalSessions(Engines.IEngines engines, AppCatalog catalog, WorkbenchTickets tickets, ActivityLog activity, ILogger<TerminalSessions> logger,
+    Audit.AuditLog? audit = null)
 {
     public static readonly TimeSpan Idle = TimeSpan.FromMinutes(30);
 
@@ -71,7 +71,7 @@ public sealed class TerminalSessions(IDockerApi api, AppCatalog catalog, Workben
     // The API the app's container is reached through: its engine's when it runs on another engine; null when that engine
     // isn't in Settings › Engines any more.
     private IDockerApi? ApiOf(TerminalDetails details) =>
-        details.EngineId is not { } id ? api : engines?.Get(id) is { } engine && engine.Id != Engines.HomeEngine.HomeId ? engine.Api : null;
+        details.EngineId is not { } id ? engines.Home.Api : engines.Get(id) is { } engine && engine.Id != Engines.HomeEngine.HomeId ? engine.Api : null;
 
     /// <summary>The terminal itself, on an accepted socket, until either side ends it.</summary>
     public async Task RunAsync(WebSocket socket, WorkbenchTicket ticket, string? ip, CancellationToken ct)

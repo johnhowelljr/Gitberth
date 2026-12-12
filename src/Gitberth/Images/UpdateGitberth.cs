@@ -28,13 +28,16 @@ public sealed record GitberthUpdateStatus(string Current, string Commit, Gitbert
 /// pulls the new version's image, checks its version, copies its databases (SQLite snapshots, consistent while it runs)
 /// and keys into gitberth-data-before-&lt;version&gt; (the newest 2 copies kept; never the apps' data), and starts the updater, a container of the new version
 /// that swaps the containers and puts the old one back when the new one doesn't answer (<see cref="GitberthUpdater"/>).
-/// When Gitberth starts it reads how the last one ended. Never while a deploy, a backup or a restore runs.
+/// When Gitberth starts it reads how the last one ended. Never while a deploy, a backup or a restore runs. Gitberth's own
+/// container is on this host's engine (<paramref name="home"/>).
 /// </summary>
-public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory http, IDockerApi docker, GitberthOptions options, Notifier notifier,
+public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory http, Engines.HomeEngine home, GitberthOptions options, Notifier notifier,
     IDbContextFactory<GitberthDb> dbFactory, Backup.BackupService backups, Backup.AutoBackups autoBackups, Backup.RestoreGate gate, Backup.IRestoreService restore,
     ILogger<UpdateGitberth> logger, AuditLog? audit = null, TimeProvider? time = null) : BackgroundService
 {
     public const string StateKey = "gitberth.update";
+
+    private readonly IDockerApi _docker = home.Api;
 
     /// <summary>The first check after Gitberth starts, and how often the window and the checks are looked at.</summary>
     internal TimeSpan FirstLook { get; set; } = TimeSpan.FromMinutes(3);
@@ -215,7 +218,7 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
             return UpdateGitberthRules.CantUpdate(false, null, PublishedImage);
         try
         {
-            var me = await docker.InspectContainerAsync(self, ct);
+            var me = await _docker.InspectContainerAsync(self, ct);
             return UpdateGitberthRules.CantUpdate(me is not null, Str(me?["Config"], "Image"), PublishedImage);
         }
         catch (Exception ex) when (ex is DockerApiException or HttpRequestException or TimeoutException or IOException)
@@ -293,7 +296,7 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
     // The steps up to the updater: pull, the version, the data's copy, the plan, the updater.
     private async Task PrepareAndStartAsync(string version, string by, CancellationToken ct)
     {
-        var me = await docker.InspectContainerAsync(options.OwnContainer!, ct) ?? throw new InvalidOperationException("Gitberth's own container isn't there");
+        var me = await _docker.InspectContainerAsync(options.OwnContainer!, ct) ?? throw new InvalidOperationException("Gitberth's own container isn't there");
         var reference = Str(me["Config"], "Image");
         var (pull, run, retag) = UpdateGitberthRules.Target(reference, version);
         var target = ImageReference.Parse(pull)!;
@@ -302,21 +305,21 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
         string pulled;
         try
         {
-            await docker.PullImageAsync(target.FromImage, target.TagOrDigest, null, ct);
+            await _docker.PullImageAsync(target.FromImage, target.TagOrDigest, null, ct);
             pulled = "Pulled.";
         }
         catch (DockerApiException ex)
         {
             // Only the end-to-end rig (GITBERTH_UPDATE_IMAGE set) takes an image the host already has. Anywhere else one built
             // or loaded under the new version's tag would become the updater, which runs as root with Docker's socket.
-            if (!RigImages || await docker.InspectImageAsync(pull, ct) is null)
+            if (!RigImages || await _docker.InspectImageAsync(pull, ct) is null)
                 throw new UpdateRefusedException($"Pulling {pull} failed: {ex.Message.TrimEnd('.')}. Nothing was changed; Gitberth tries again at its next look, or try Update now once the registry answers.");
             pulled = $"The pull failed ({ex.Message.TrimEnd('.')}); this host has the image, so it's used.";
         }
         Step(null, Backup.RestoreStepState.Done, pulled);
 
         Step("Check its version", Backup.RestoreStepState.Running);
-        var image = await docker.InspectImageAsync(pull, ct) ?? throw new InvalidOperationException($"{pull} isn't on this host after its pull");
+        var image = await _docker.InspectImageAsync(pull, ct) ?? throw new InvalidOperationException($"{pull} isn't on this host after its pull");
         var says = Str(image["Config"]?["Labels"], "org.opencontainers.image.version") is { Length: > 0 } label ? label : await VersionOfImageAsync(pull, ct);
         if (UpdateGitberthRules.VersionOf(says) != version)
             throw new UpdateRefusedException($"{pull} says it's version {(string.IsNullOrEmpty(says) ? "nothing" : says)}, not {version}, so it isn't used.");
@@ -324,7 +327,7 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
         if (retag)
         {
             var named = ImageReference.Parse(run)!;
-            await docker.TagImageAsync(pull, named.Name, named.Tag ?? "latest", ct);
+            await _docker.TagImageAsync(pull, named.Name, named.Tag ?? "latest", ct);
         }
 
         Step("Copy Gitberth's databases and keys", Backup.RestoreStepState.Running);
@@ -362,8 +365,8 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
         };
         if (options.DockerHost is { } dockerHost && dockerHost != "unix:///var/run/docker.sock") body["Env"] = new JsonArray($"DOCKER_HOST={dockerHost}");
         var name = "gitberth-updater-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
-        await docker.CreateContainerAsync(name, body, ct);
-        await docker.StartContainerAsync(name, ct);
+        await _docker.CreateContainerAsync(name, body, ct);
+        await _docker.StartContainerAsync(name, ct);
         Step(null, Backup.RestoreStepState.Done, "Gitberth is updating; this page comes back by itself.");
         _ = WatchUpdaterAsync(name);
     }
@@ -377,7 +380,7 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
             await Task.Delay(TimeSpan.FromSeconds(2));
             try
             {
-                if (await docker.InspectContainerAsync(name) is not null) continue;
+                if (await _docker.InspectContainerAsync(name) is not null) continue;
             }
             catch (Exception ex) when (ex is DockerApiException or HttpRequestException or IOException)
             {
@@ -411,12 +414,12 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
                     await Task.Run(() => Backup.BackupService.Snapshot(Path.Combine(options.DataDir, file), Path.Combine(snap, file)), ct);
             try
             {
-                await docker.RemoveVolumeAsync(copy, ct);
+                await _docker.RemoveVolumeAsync(copy, ct);
             }
             catch (DockerApiException)
             {
             }
-            await docker.CreateVolumeAsync(new JsonObject
+            await _docker.CreateVolumeAsync(new JsonObject
             {
                 ["Name"] = copy,
                 ["Labels"] = new JsonObject
@@ -426,19 +429,19 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
                 },
             }, ct);
             var helper = "gitberth-helper-update-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
-            await docker.CreateContainerAsync(helper, Backup.HostFolders.Body(ownImage, [$"{data}:/data:ro", $"{copy}:/copy"], UpdateGitberthRules.HelperKind,
+            await _docker.CreateContainerAsync(helper, Backup.HostFolders.Body(ownImage, [$"{data}:/data:ro", $"{copy}:/copy"], UpdateGitberthRules.HelperKind,
                 ["sh", "-c", UpdateGitberthRules.CopyScript, "sh", "/data", "/copy"]), ct);
             try
             {
-                await docker.StartContainerAsync(helper, ct);
-                var exit = await docker.WaitContainerAsync(helper, ct);
+                await _docker.StartContainerAsync(helper, ct);
+                var exit = await _docker.WaitContainerAsync(helper, ct);
                 if (exit != 0) throw new UpdateRefusedException($"Copying Gitberth's databases and keys failed (exit code {exit.ToString(CultureInfo.InvariantCulture)}), so nothing was changed.");
             }
             finally
             {
                 try
                 {
-                    await docker.RemoveContainerAsync(helper, force: true, CancellationToken.None);
+                    await _docker.RemoveContainerAsync(helper, force: true, CancellationToken.None);
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
@@ -462,14 +465,14 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
     // The newest copies stay (this one with them); older ones go.
     private async Task PruneCopiesAsync(string keep, CancellationToken ct)
     {
-        var copies = (await docker.ListVolumesAsync(ct)).OfType<JsonObject>()
+        var copies = (await _docker.ListVolumesAsync(ct)).OfType<JsonObject>()
             .Where(v => Str(v, "Name").StartsWith("gitberth-data-before-", StringComparison.Ordinal) && Str(v["Labels"], HostScanHelper.Label) == UpdateGitberthRules.HelperKind)
             .Select(v => (Name: Str(v, "Name"), Made: DateTime.TryParse(Str(v["Labels"], "gitberth.made"), CultureInfo.InvariantCulture,
                 DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var at) ? at : DateTime.MinValue));
         foreach (var old in UpdateGitberthRules.CopiesToRemove(copies, keep))
             try
             {
-                await docker.RemoveVolumeAsync(old, ct);
+                await _docker.RemoveVolumeAsync(old, ct);
             }
             catch (DockerApiException ex)
             {
@@ -481,7 +484,7 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
     private async Task<string> VersionOfImageAsync(string image, CancellationToken ct)
     {
         var name = "gitberth-helper-version-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
-        await docker.CreateContainerAsync(name, new JsonObject
+        await _docker.CreateContainerAsync(name, new JsonObject
         {
             ["Image"] = image, ["Cmd"] = new JsonArray("--version"), ["NetworkDisabled"] = true,
             ["Labels"] = new JsonObject { [HostScanHelper.Label] = UpdateGitberthRules.HelperKind },
@@ -490,15 +493,15 @@ public sealed class UpdateGitberth(SettingsService settings, IHttpClientFactory 
         }, ct);
         try
         {
-            await docker.StartContainerAsync(name, ct);
-            await docker.WaitContainerAsync(name, ct);
-            return GitberthUpdater.LastLine(await docker.ContainerLogsAsync(name, 5, ct)) ?? "";
+            await _docker.StartContainerAsync(name, ct);
+            await _docker.WaitContainerAsync(name, ct);
+            return GitberthUpdater.LastLine(await _docker.ContainerLogsAsync(name, 5, ct)) ?? "";
         }
         finally
         {
             try
             {
-                await docker.RemoveContainerAsync(name, force: true, CancellationToken.None);
+                await _docker.RemoveContainerAsync(name, force: true, CancellationToken.None);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {

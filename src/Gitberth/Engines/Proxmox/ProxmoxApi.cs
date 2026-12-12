@@ -272,38 +272,67 @@ public sealed class ProxmoxApi : IDisposable
         var query = !form && values is { Count: > 0 }
             ? "?" + string.Join('&', values.Select(v => $"{Uri.EscapeDataString(v.Key)}={Uri.EscapeDataString(v.Value)}"))
             : "";
-        using var request = new HttpRequestMessage(method, path.TrimStart('/') + query);
-        // Not a standard scheme, so it's added as it is.
-        request.Headers.TryAddWithoutValidation("Authorization", _authorization);
-        if (form) request.Content = new FormUrlEncodedContent(values ?? new Dictionary<string, string>());
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timer.CancelAfter(Timeout);
-        try
+        for (var attempt = 1; ; attempt++)
         {
-            using var response = await _http.SendAsync(request, timer.Token);
-            var body = await response.Content.ReadAsStringAsync(timer.Token);
-            if (!response.IsSuccessStatusCode) throw Failure((int)response.StatusCode, Message(body, response.ReasonPhrase));
-            return Data(body, method, path);
-        }
-        catch (OperationCanceledException) when (timer.IsCancellationRequested && !ct.IsCancellationRequested)
-        {
-            throw new EngineException(0, $"Proxmox at {Address} didn't answer within {Seconds(Timeout)} seconds.");
-        }
-        catch (OperationCanceledException ex) when (ex.InnerException is TimeoutException && !ct.IsCancellationRequested)
-        {
-            // The handler's own limit on a connection (ConnectTimeout): the server took none in time.
-            throw new EngineException(0, $"Couldn't reach Proxmox at {Address}: it took no connection in time.");
-        }
-        catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.SecureConnectionError || ex.InnerException is AuthenticationException)
-        {
-            throw new EngineException(0,
-                $"The certificate Proxmox at {Address} showed isn't the one pinned when it was added. If the server's certificate was renewed, check its new fingerprint and confirm it in Settings › Engines.");
-        }
-        catch (HttpRequestException ex)
-        {
-            throw new EngineException(0, $"Couldn't reach Proxmox at {Address}: {ex.Message}");
+            using var request = new HttpRequestMessage(method, path.TrimStart('/') + query);
+            // Not a standard scheme, so it's added as it is.
+            request.Headers.TryAddWithoutValidation("Authorization", _authorization);
+            if (form) request.Content = new FormUrlEncodedContent(values ?? new Dictionary<string, string>());
+            try
+            {
+                using var response = await _http.SendAsync(request, timer.Token);
+                var body = await response.Content.ReadAsStringAsync(timer.Token);
+                if (!response.IsSuccessStatusCode) throw Failure((int)response.StatusCode, Message(body, response.ReasonPhrase));
+                return Data(body, method, path);
+            }
+            catch (OperationCanceledException) when (timer.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                throw new EngineException(0, $"Proxmox at {Address} didn't answer within {Seconds(Timeout)} seconds.");
+            }
+            catch (Exception ex) when (attempt == 1 && NeverSent(ex) && !timer.IsCancellationRequested)
+            {
+                // One dropped connection never fails the call by itself: it's asked once more, on a new connection, within
+                // the same time limits (the caller's and the call's). A change (POST, PUT, DELETE) too, as what failed was
+                // making the connection, and the handler writes a request only on a connection it has made: none of this
+                // one reached the server.
+                Interlocked.Increment(ref _retried);
+            }
+            catch (OperationCanceledException ex) when (ex.InnerException is TimeoutException && !ct.IsCancellationRequested)
+            {
+                // The handler's own limit on a connection (ConnectTimeout): the server took none in time, twice.
+                throw new EngineException(0, $"Couldn't reach Proxmox at {Address}: it took no connection in time.");
+            }
+            catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.SecureConnectionError || ex.InnerException is AuthenticationException)
+            {
+                throw new EngineException(0,
+                    $"The certificate Proxmox at {Address} showed isn't the one pinned when it was added. If the server's certificate was renewed, check its new fingerprint and confirm it in Settings › Engines.");
+            }
+            catch (HttpRequestException ex)
+            {
+                throw new EngineException(0, $"Couldn't reach Proxmox at {Address}: {ex.Message}");
+            }
         }
     }
+
+    /// <summary>How many calls were asked again after their connection couldn't be made (for the tests).</summary>
+    internal int Retried => _retried;
+
+    private int _retried;
+
+    /// <summary>
+    /// Whether a call failed before its connection was made, so the server never saw its request: the handler's own limit on
+    /// making one (its ConnectTimeout, which covers the TLS handshake too) ran out, or the socket was refused or dropped
+    /// while it was being made (a SocketException of the connect itself; one on a connection that was there comes wrapped
+    /// in an IOException, and isn't this).
+    /// </summary>
+    internal static bool NeverSent(Exception ex) => ex switch
+    {
+        OperationCanceledException { InnerException: TimeoutException } => true,
+        HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError, InnerException: SocketException } => true,
+        _ => false,
+    };
 
     // Proxmox's own words for a failure: its message (and each parameter it refused), else the status line's reason.
     private static string Message(string body, string? reason)

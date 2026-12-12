@@ -59,8 +59,8 @@ public sealed partial class AppSettingsServiceTests
         ((HostFacts)engine).Inner = _engine;
         var options = new GitberthOptions { DataDir = Path.GetTempPath() };
         PortChanger? changer = null;
-        var updater = new ContainerUpdater(_engine, _locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
-        changer = new PortChanger(_engine, new MemoryJournal(), _locks, _host, _host, _host, _host, _host, options, NullLogger<PortChanger>.Instance, _clock, updater);
+        var updater = new ContainerUpdater(TestEngines.Home(recreate: _engine), _locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
+        changer = new PortChanger(TestEngines.Home(recreate: _engine), new MemoryJournal(), _locks, _host, _host, _host, _host, _host, options, NullLogger<PortChanger>.Instance, _clock, updater);
         var service = new AppSettingsService(_apps, changer, updater, engine, options, NullLogger<AppSettingsService>.Instance);
         Container("sample-index", AppSource.Existing);
         var loaded = (await service.LoadAsync("sample-index"))!;

@@ -35,9 +35,10 @@ public sealed class ImageService
 
     /// <param name="dbFactory">Where a pull records that the registry has the reference (ImageChecks), and facts read it back.</param>
     /// <param name="audit">Where pulls and removals are recorded; none in older tests.</param>
-    public ImageService(IDockerApi api, RegistryService registries, GitberthOptions options, IHttpClientFactory http, ILogger<ImageService> logger,
+    /// <param name="home">This host's engine, whose images these are: an app on a server gets its image from here, at its deploy.</param>
+    public ImageService(Engines.HomeEngine home, RegistryService registries, GitberthOptions options, IHttpClientFactory http, ILogger<ImageService> logger,
         IDbContextFactory<GitberthDb>? dbFactory = null, Audit.AuditLog? audit = null)
-        : this((IImageEngine)api, registries, options, http, logger, dbFactory, audit)
+        : this(home.Api, registries, options, http, logger, dbFactory, audit)
     {
     }
 

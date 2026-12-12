@@ -88,9 +88,14 @@ public interface IDatabaseLog
 /// <param name="repoVariables">The repo's GitHub variables, to say when Gitberth's value replaces one.</param>
 /// <param name="changer">The change engine's jobs: a change of any other app's environment waits for the one under way to end.</param>
 /// <param name="locks">Whether something is changing a container right now: waited for the same way.</param>
+/// <param name="home">This host's engine: an app's databases and Redis run there (an app on a server has its own there instead).</param>
+/// <param name="serverApps">
+/// Apps on servers: an app on a server gets a Postgres or a Redis of its own there, a container of its own beside the app's
+/// (made by the app's next deploy, <see cref="Deploy.DeployPipeline"/>), reached at its own address on the LAN.
+/// </param>
 public sealed class DatabaseService(
     IDbContextFactory<GitberthDb> dbFactory,
-    IDockerCli docker,
+    Engines.HomeEngine home,
     SecretProtector protector,
     DatabaseServers servers,
     GitberthOptions options,
@@ -103,7 +108,8 @@ public sealed class DatabaseService(
     Audit.AuditLog? audit = null,
     Lazy<PortChanger>? changer = null,
     ContainerLocks? locks = null,
-    Workbench.AppFiles? appFiles = null)
+    Workbench.AppFiles? appFiles = null,
+    Deploy.ServerApps? serverApps = null)
 {
     /// <summary>How long a change of an app's environment waits for the change engine's change of it under way.</summary>
     internal TimeSpan ChangeWait { get; init; } = TimeSpan.FromMinutes(5);
@@ -114,7 +120,8 @@ public sealed class DatabaseService(
     /// <summary>Where an app's Redis listens.</summary>
     public const int RedisPort = 6379;
 
-    private readonly PostgresAdmin _admin = new(docker);
+    private readonly IDockerCli _docker = home.Cli;
+    private readonly PostgresAdmin _admin = new(home.Cli);
     // One change to an app's databases at a time; one create on the servers at a time, so two never pick the same name.
     private readonly ConcurrentDictionary<int, SemaphoreSlim> _appGates = new();
     private readonly SemaphoreSlim _createGate = new(1, 1);
@@ -134,6 +141,7 @@ public sealed class DatabaseService(
     public async Task<IReadOnlyList<DatabaseView>> ListAsync(int appId, bool sizes = true, CancellationToken ct = default)
     {
         var rows = await RowsAsync(appId, ct);
+        if (rows.Count > 0 && await ServerAppAsync(appId, ct) is { } onServer) return await ListOnServerAsync(onServer, rows, ct);
         var views = new List<DatabaseView>();
         foreach (var group in rows.GroupBy(r => (r.Kind, r.Server)))
         {
@@ -172,11 +180,14 @@ public sealed class DatabaseService(
     /// What a deploy of the app sets from its databases (its own, not a preview's: <see cref="ForPreviewAsync"/>): each
     /// variable with its connection string.
     /// </summary>
-    public async Task<IReadOnlyList<ProvidedVariable>> ValuesAsync(int appId, CancellationToken ct = default)
+    /// <param name="server">Whether the app's deploy is to a server (null: as its row says): a move's deploy is, before its row says so.</param>
+    public async Task<IReadOnlyList<ProvidedVariable>> ValuesAsync(int appId, CancellationToken ct = default, bool? server = null)
     {
         var list = new List<ProvidedVariable>();
-        foreach (var row in await RowsAsync(appId, ct))
-            list.Add(new ProvidedVariable(row.Variable, await UrlAsync(row, null, ct), From(row), protector.TryUnprotect(row.ProtectedPassword)));
+        var rows = await RowsAsync(appId, ct);
+        var onServer = rows.Count > 0 && (server ?? await ServerAppAsync(appId, ct) is not null);
+        foreach (var row in rows)
+            list.Add(new ProvidedVariable(row.Variable, await UrlAsync(row, null, ct, onServer), onServer ? FromServer(row) : From(row), protector.TryUnprotect(row.ProtectedPassword)));
         return list;
     }
 
@@ -191,7 +202,7 @@ public sealed class DatabaseService(
     public async Task<string?> ConnectionStringAsync(int appId, int databaseId, CancellationToken ct = default)
     {
         var row = (await RowsAsync(appId, ct)).FirstOrDefault(r => r.Id == databaseId);
-        return row is null ? null : await UrlAsync(row, null, ct);
+        return row is null ? null : await UrlAsync(row, null, ct, await ServerAppAsync(appId, ct) is not null);
     }
 
     /// <summary>"the Postgres database shop on postgres", "its Redis, shop-redis".</summary>
@@ -199,10 +210,16 @@ public sealed class DatabaseService(
         row.Kind == DatabaseKind.Redis ? $"its Redis, {row.Name}" : $"the Postgres database {row.Name} on {row.Server}";
 
     // The connection string: the server's name on the shared network, or (for a preview's made from production's URL) that
-    // URL with the preview's own role, password and database.
-    private async Task<string> UrlAsync(ManagedDatabase row, PostgresUrl? production, CancellationToken ct)
+    // URL with the preview's own role, password and database. On a server: its container's address on the LAN, as its app
+    // was last given it (its container's name until its first deploy has made it).
+    private async Task<string> UrlAsync(ManagedDatabase row, PostgresUrl? production, CancellationToken ct, bool onServer = false)
     {
         var password = protector.TryUnprotect(row.ProtectedPassword);
+        if (onServer)
+        {
+            var address = await AddressAsync(row.Id, ct) ?? row.Server;
+            return row.Kind == DatabaseKind.Redis ? DatabaseUrls.Redis(password, address, RedisPort) : DatabaseUrls.Postgres(row.Role ?? row.Name, password, address, 5432, row.Name);
+        }
         if (row.Kind == DatabaseKind.Redis) return DatabaseUrls.Redis(password, row.Name, RedisPort);
         var user = row.Role ?? row.Name;
         if (production is not null) return DatabaseUrls.ForPreview(production, user, password, row.Name);
@@ -213,7 +230,7 @@ public sealed class DatabaseService(
     // Where apps reach a Postgres server: its alias on the shared network (its name when it has none there), and its port.
     private async Task<(string Host, int Port)> ServerAddressAsync(string container, CancellationToken ct)
     {
-        var details = (await docker.InspectContainersAsync([container], ct)).FirstOrDefault();
+        var details = (await _docker.InspectContainersAsync([container], ct)).FirstOrDefault();
         if (details is null) return (container, 5432);
         var shared = details.Networks.FirstOrDefault(n => n.Name == options.Network);
         var alias = shared?.Aliases.FirstOrDefault(a => a.Length > 0 && a != details.Name && !(a.Length == 12 && a.All(char.IsAsciiHexDigitLower))) ?? details.Name;
@@ -291,16 +308,16 @@ public sealed class DatabaseService(
         var app = await AppAsync(key, ct);
         if (app is null) return new DatabaseDone(false, $"There's no app called {key}.");
         if (app.IsPreview) return new DatabaseDone(false, "A preview's databases follow its parent's: they're chosen in the parent's Settings › Previews.");
-        if (app.OnServer) return new DatabaseDone(false, Deploy.ServerRules.NotOnServer(app.Name, "databases from Settings › Databases"));
         var gate = _appGates.GetOrAdd(app.Id, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
         try
         {
             var rows = await RowsAsync(app.Id, ct);
             if (rows.FirstOrDefault(r => r.Variable == variable) is { } same)
-                return new DatabaseDone(false, $"{variable} is set from {From(same)} already. Give this one another variable.", app.Id);
+                return new DatabaseDone(false, $"{variable} is set from {(app.OnServer ? FromServer(same) : From(same))} already. Give this one another variable.", app.Id);
             if (request.Kind == DatabaseKind.Redis && rows.FirstOrDefault(r => r.Kind == DatabaseKind.Redis) is { } redis)
                 return new DatabaseDone(false, $"It has a Redis already, in {redis.Variable}.", app.Id);
+            if (app.OnServer) return await AddOnServerAsync(app, request.Kind, variable, rows, ct);
             // Any other app takes it through the change engine: what the engine won't change is said before anything's made.
             if (!app.Deployed && await EnvRefusalAsync(app, ct) is { } refused) return new DatabaseDone(false, refused, app.Id);
 
@@ -364,7 +381,7 @@ public sealed class DatabaseService(
         if (network is null) return "";
         try
         {
-            var details = (await docker.InspectContainersAsync([app.ContainerName], ct)).FirstOrDefault();
+            var details = (await _docker.InspectContainersAsync([app.ContainerName], ct)).FirstOrDefault();
             if (details is null || details.Networks.Any(n => n.Name == options.Network)) return "";
             await WaitForChangeAsync(app.ContainerName, ct);
             var change = await network.JoinAsync(app.ContainerName, options.Network, ct: ct);
@@ -467,21 +484,21 @@ public sealed class DatabaseService(
     private async Task<string?> StartRedisAsync(string container, string volume, string alias, string slug, string password, CancellationToken ct,
         Func<Task>? started = null)
     {
-        if (await docker.ContainerExistsAsync(container, ct))
+        if (await _docker.ContainerExistsAsync(container, ct))
         {
             // One this app's (or preview's) Redis left behind with no row keeping it is taken away; anything else is never touched.
             if (!await LeftOverAsync(container, slug, ct)) return $"There's a container called {container} already.";
-            await docker.RemoveAsync(container, CancellationToken.None);
+            await _docker.RemoveAsync(container, CancellationToken.None);
         }
-        await docker.EnsureNetworkAsync(ct);
-        var args = RedisRunArgs(container, volume, alias, slug, options.Network, await docker.GetLogOptionsAsync(ct));
+        await _docker.EnsureNetworkAsync(ct);
+        var args = RedisRunArgs(container, volume, alias, slug, options.Network, await _docker.GetLogOptionsAsync(ct));
         // docker run -d returns at once; never cut off, so a container it made is always known to be there.
-        var r = await docker.RunAsync(args, new ProcessOptions { Environment = new Dictionary<string, string> { ["REDIS_PASSWORD"] = password }, MaxCapture = 64 * 1024 },
+        var r = await _docker.RunContainerAsync(args, new ProcessOptions { Environment = new Dictionary<string, string> { ["REDIS_PASSWORD"] = password }, MaxCapture = 64 * 1024 },
             CancellationToken.None);
         if (!r.Ok)
         {
             // A run that failed after its create (its start refused) leaves the container behind.
-            if (await docker.ContainerExistsAsync(container, CancellationToken.None)) await docker.RemoveAsync(container, CancellationToken.None);
+            if (await _docker.ContainerExistsAsync(container, CancellationToken.None)) await _docker.RemoveAsync(container, CancellationToken.None);
             return $"Docker didn't start {container}: {PostgresAdmin.FirstLine(r.ErrorText) ?? "docker run failed"}.";
         }
         var answered = false;
@@ -491,24 +508,24 @@ public sealed class DatabaseService(
             // It answers within seconds.
             for (var i = 0; i < 40 && !answered; i++)
             {
-                var ping = await docker.ExecAsync(container, ["redis-cli", "ping"], null, new Dictionary<string, string> { ["REDISCLI_AUTH"] = password }, ct);
+                var ping = await _docker.ExecAsync(container, ["redis-cli", "ping"], null, new Dictionary<string, string> { ["REDISCLI_AUTH"] = password }, ct);
                 answered = ping.Ok && ping.StdOut.Contains("PONG", StringComparison.Ordinal);
                 if (!answered) await Task.Delay(500, ct);
             }
             if (answered) return null;
-            var logs = await docker.LogsTailAsync(container, 5, CancellationToken.None);
+            var logs = await _docker.LogsTailAsync(container, 5, CancellationToken.None);
             return $"{container} didn't answer: {PostgresAdmin.FirstLine(logs.StdOut + logs.StdErr) ?? "it didn't start"}.";
         }
         finally
         {
-            if (!answered) await docker.RemoveAsync(container, CancellationToken.None);
+            if (!answered) await _docker.RemoveAsync(container, CancellationToken.None);
         }
     }
 
     // Whether the container is a Redis Gitberth made for this app (its labels say so) that no row keeps any more.
     private async Task<bool> LeftOverAsync(string container, string slug, CancellationToken ct)
     {
-        var details = (await docker.InspectContainersAsync([container], ct)).FirstOrDefault();
+        var details = (await _docker.InspectContainersAsync([container], ct)).FirstOrDefault();
         if (details is null || !DatabaseNames.IsMember(details.Labels) || details.Labels.GetValueOrDefault("gitberth.app") != slug) return false;
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         return !await db.ManagedDatabases.AsNoTracking().AnyAsync(d => d.Kind == DatabaseKind.Redis && d.Server == container, ct);
@@ -536,9 +553,9 @@ public sealed class DatabaseService(
     // Whether the Redis runs, and how much memory it holds (used_memory).
     private async Task<(bool Running, long? Used)> RedisMemoryAsync(ManagedDatabase row, CancellationToken ct)
     {
-        var r = await docker.ExecAsync(row.Server, ["redis-cli", "info", "memory"], null,
+        var r = await _docker.ExecAsync(row.Server, ["redis-cli", "info", "memory"], null,
             new Dictionary<string, string> { ["REDISCLI_AUTH"] = protector.TryUnprotect(row.ProtectedPassword) }, ct, maxCapture: 16 * 1024);
-        if (!r.Ok) return (await docker.InspectStateAsync(row.Server, ct) is { Running: true }, null);
+        if (!r.Ok) return (await _docker.InspectStateAsync(row.Server, ct) is { Running: true }, null);
         var line = r.StdOut.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("used_memory:", StringComparison.Ordinal));
         return (true, line is not null && long.TryParse(line["used_memory:".Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var used) ? used : null);
     }
@@ -567,16 +584,22 @@ public sealed class DatabaseService(
             if (app is null || row is null) return new DatabaseDone(false, "That database isn't the app's any more.");
             if (deleteData && !row.Created)
                 return new DatabaseDone(false, $"Gitberth didn't make {row.Name}, so it never deletes its data. Remove it and keep the data.", appId);
+            if (app.OnServer && !deleteData) return new DatabaseDone(false, KeptOnServerRefusal(app, row), appId);
 
-            // The data first: a database that can't be dropped stays the app's, so nothing is left that no one keeps.
-            if (await LetGoAsync(row, deleteData, ct) is { } error)
+            // On a server, under the app's lock, as its swap and its deploy's database step are: a deploy at that step
+            // meanwhile reads the app's databases once this is done, so it never makes this one again.
+            using (app.OnServer && serverApps is not null ? await serverApps.LockAsync(app.Id, ct) : null)
             {
-                Audited("app.database.removed", app, $"Couldn't delete {Describe(row)} of {app.Name}: {error.TrimEnd('.')}.", row, Audit.AuditOutcome.Failed,
-                    [new("Variable", row.Variable, row.Variable), new("Data", null, "kept")]);
-                return new DatabaseDone(false, error, appId);
+                // The data first: a database that can't be dropped stays the app's, so nothing is left that no one keeps.
+                if (await (app.OnServer ? LetGoOnServerAsync(app, row, ct) : LetGoAsync(row, deleteData, ct)) is { } error)
+                {
+                    Audited("app.database.removed", app, $"Couldn't delete {Describe(row)} of {app.Name}: {error.TrimEnd('.')}.", row, Audit.AuditOutcome.Failed,
+                        [new("Variable", row.Variable, row.Variable), new("Data", null, "kept")]);
+                    return new DatabaseDone(false, error, appId);
+                }
+                await using (var db = await dbFactory.CreateDbContextAsync(CancellationToken.None))
+                    await db.ManagedDatabases.Where(d => d.Id == row.Id).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();
             }
-            await using (var db = await dbFactory.CreateDbContextAsync(CancellationToken.None))
-                await db.ManagedDatabases.Where(d => d.Id == row.Id).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();
             Audited("app.database.removed", app, deleteData
                     ? $"Deleted {Describe(row)} of {app.Name} with its data; {row.Variable} is no longer set."
                     : $"Took {Describe(row)} off {app.Name}: {KeptText(row)}, and {row.Variable} is no longer set.",
@@ -613,20 +636,134 @@ public sealed class DatabaseService(
     private static string RedisVolumeOf(ManagedDatabase row) =>
         row.Server.EndsWith("_redis", StringComparison.Ordinal) ? row.Server + "-data" : row.Server + "_redis-data";
 
+    // ---- A move to a server (ServerMove) ----
+
+    /// <summary>Who reads a database of this host's for a move: its Postgres server's own login (its container, superuser and password); null when it can't be used now.</summary>
+    internal async Task<ServerLogin?> HereLoginAsync(ManagedDatabase row, CancellationToken ct = default) => (await servers.LoginAsync(row.Server, ct)).Login;
+
+    /// <summary>A database of this host's let go of with its data, once its app works on the server it moved to: null when done, else why not.</summary>
+    internal Task<string?> LetGoHereAsync(ManagedDatabase row, CancellationToken ct = default) => LetGoAsync(row, deleteData: true, ct);
+
+    /// <summary>
+    /// The app's databases' rows once it works on a server it moved to: each its own container there now (gb-&lt;slug&gt;--postgres,
+    /// --redis), its database, role and password kept, as its container there was made with them.
+    /// </summary>
+    internal async Task MovedToServerAsync(int appId, string slug, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        foreach (var row in await db.ManagedDatabases.Where(d => d.AppId == appId).ToListAsync(ct))
+        {
+            row.Server = Engines.ServerNames.Member(slug, MemberOf(row.Kind));
+            if (row.Kind == DatabaseKind.Redis) row.Name = row.Server;
+        }
+        await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>The addresses on a server a move's deploy kept for the app's databases, forgotten: the move didn't work, so they stay this host's.</summary>
+    internal async Task ForgetAddressesAsync(IEnumerable<int> databaseIds, CancellationToken ct = default)
+    {
+        var keys = databaseIds.Select(AddressKey).ToList();
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await db.Settings.Where(s => keys.Contains(s.Key)).ExecuteDeleteAsync(ct).InPlainWords();
+    }
+
+    // ---- A move to this host (ServerMove) ----
+
+    /// <summary>
+    /// Why an app's Postgres database can't be made on this host for a move now, in a sentence that says how to make it
+    /// possible; null when this host's Postgres server for new databases (Settings › Databases) can take one.
+    /// </summary>
+    internal async Task<string?> HerePostgresProblemAsync(CancellationToken ct = default)
+    {
+        string? server;
+        try
+        {
+            server = (await servers.DefaultAsync(null, ct))?.Container;
+        }
+        catch (InvalidOperationException ex)
+        {
+            return $"There's no Postgres server on this host that Gitberth can use for its database now ({ex.Message.TrimEnd('.')}): create one in Settings › Databases (or choose one there for new databases), then move it.";
+        }
+        if (server is null)
+            return "There's no Postgres server on this host that Gitberth can use for its database: create one in Settings › Databases (or choose one there for new databases), then move it.";
+        var (found, login) = await servers.LoginAsync(server, ct);
+        return login is not null ? null
+            : $"Gitberth can't use {server}, this host's Postgres server for new databases, now{(found?.Problem is { Length: > 0 } why ? ": " + why.TrimEnd('.') : "")}. Fix it in Settings › Databases (or choose another there), then move it.";
+    }
+
+    /// <summary>
+    /// A Postgres database of the app's own for a move to this host, made on this host's Postgres server for new databases as
+    /// Add a database makes one (its own name, role and password), its variable the one it had: the row it gets at the switch
+    /// (not kept yet), and that server's container, where its data is loaded.
+    /// </summary>
+    internal async Task<(ManagedDatabase Row, string Container)> MakeHereForMoveAsync(AppDefinition app, ManagedDatabase was, CancellationToken ct = default)
+    {
+        var made = await MakePostgresAsync(app, was.Variable, null, ct);
+        if (made.Error is not null || made.Row is not { } row) throw new InvalidOperationException(made.Error ?? "Its database couldn't be made on this host.");
+        return (row, row.Server);
+    }
+
+    /// <summary>
+    /// An app's Redis on this host for a move, as Add a database makes one (a container and a volume of its own, its alias on
+    /// the shared network), with the password it had: its volume is filled first (<paramref name="fill"/>, given its name), so
+    /// it starts with its data. The row it gets at the switch (not kept yet).
+    /// </summary>
+    internal async Task<ManagedDatabase> MakeRedisHereForMoveAsync(AppDefinition app, ManagedDatabase was, Func<string, Task> fill, CancellationToken ct = default)
+    {
+        var alias = await RedisAliasAsync(app.Slug, ct);
+        var container = DatabaseNames.RedisContainer(app.ContainerName);
+        var volume = DatabaseNames.RedisVolume(app.ContainerName);
+        var password = protector.TryUnprotect(was.ProtectedPassword);
+        if (password.Length == 0) password = NewPassword();
+        await fill(volume);
+        if (await StartRedisAsync(container, volume, alias, app.Slug, password, ct) is { } error) throw new InvalidOperationException(error);
+        return new ManagedDatabase
+        {
+            AppId = app.Id, Kind = DatabaseKind.Redis, Server = container, Name = alias, Role = null,
+            ProtectedPassword = protector.Protect(password), Variable = was.Variable, Created = true,
+        };
+    }
+
+    /// <summary>What a deploy on this host sets from databases a move made here, before the app's rows say so (its variables, their connection strings).</summary>
+    internal async Task<IReadOnlyList<ProvidedVariable>> HereValuesAsync(IEnumerable<ManagedDatabase> rows, CancellationToken ct = default)
+    {
+        var list = new List<ProvidedVariable>();
+        foreach (var row in rows) list.Add(new ProvidedVariable(row.Variable, await UrlAsync(row, null, ct), From(row), protector.TryUnprotect(row.ProtectedPassword)));
+        return list;
+    }
+
+    /// <summary>
+    /// The app's databases' rows once it works where a move from a server took it: each the one made for it (by its ID), its
+    /// server, name, role and password; its variable kept. The addresses its server's containers had are forgotten.
+    /// </summary>
+    internal async Task MovedFromServerAsync(IReadOnlyDictionary<int, ManagedDatabase> made, CancellationToken ct = default)
+    {
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+        {
+            foreach (var row in await db.ManagedDatabases.Where(d => made.Keys.Contains(d.Id)).ToListAsync(ct))
+            {
+                var now = made[row.Id];
+                (row.Server, row.Name, row.Role, row.ProtectedPassword, row.Created) = (now.Server, now.Name, now.Role, now.ProtectedPassword, true);
+            }
+            await db.SaveChangesAsync(ct);
+        }
+        await ForgetAddressesAsync(made.Keys, ct);
+    }
+
     // What letting go of a database does: a Postgres database dropped (with deleteData) or left as it is; a Redis's container
     // removed, and its volume with deleteData. Null when done, else why not.
     private async Task<string?> LetGoAsync(ManagedDatabase row, bool deleteData, CancellationToken ct)
     {
         if (row.Kind == DatabaseKind.Redis)
         {
-            var rm = await docker.RemoveAsync(row.Server, ct);
-            if (!rm.Ok && await docker.ContainerExistsAsync(row.Server, ct)) return $"Docker didn't remove {row.Server}: {PostgresAdmin.FirstLine(rm.ErrorText)}.";
+            var rm = await _docker.RemoveAsync(row.Server, ct);
+            if (!rm.Ok && await _docker.ContainerExistsAsync(row.Server, ct)) return $"Docker didn't remove {row.Server}: {PostgresAdmin.FirstLine(rm.ErrorText)}.";
             if (deleteData)
             {
                 var volume = RedisVolumeOf(row);
                 // A Files tab's helper holds the Redis's volume while the tab is open: it goes first, or it'd stay "in use".
                 if (appFiles is not null) await appFiles.LetGoOfContainersAsync([row.Server]);
-                var v = await docker.RemoveVolumeAsync(volume, ct);
+                var v = await _docker.RemoveVolumeAsync(volume, ct);
                 if (!v.Ok && !v.ErrorText.Contains("no such volume", StringComparison.OrdinalIgnoreCase)) return $"Docker didn't remove the volume {volume}: {PostgresAdmin.FirstLine(v.ErrorText)}.";
             }
             return null;
@@ -654,13 +791,15 @@ public sealed class DatabaseService(
             if (app?.ParentAppId is int parentId) parent = await db.Apps.AsNoTracking().FirstOrDefaultAsync(a => a.Id == parentId, ct);
         }
         if (app is null) return;
-        var drop = deleteData || app.IsPreview;
+        // On a server a database's data is in its container's volume, which goes with it, as the app's own volumes do there
+        // (its deletion is asked for with them: AppActions.KeepsDataOnServerAsync).
+        var drop = deleteData || app.IsPreview || app.OnServer;
         foreach (var row in rows)
         {
             string? error;
             try
             {
-                error = await LetGoAsync(row, drop, ct);
+                error = app.OnServer ? await LetGoOnServerAsync(app, row, ct) : await LetGoAsync(row, drop, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -676,8 +815,8 @@ public sealed class DatabaseService(
                 row, error is null ? Audit.AuditOutcome.Succeeded : Audit.AuditOutcome.Failed,
                 [new("Data", null, error is null && drop && row.Created ? "deleted" : "kept")], target: app.IsPreview ? app.Name : null);
         }
-        // The rows go with the app's; their marks (a copy that never finished, made empty) go now.
-        var marks = rows.SelectMany(r => new[] { CopyingKey(r.Id), EmptyKey(r.Id) }).ToList();
+        // The rows go with the app's; their marks (a copy that never finished, made empty, an address on a server) go now.
+        var marks = rows.SelectMany(r => new[] { CopyingKey(r.Id), EmptyKey(r.Id), AddressKey(r.Id) }).ToList();
         await using (var db = await dbFactory.CreateDbContextAsync(CancellationToken.None))
             await db.Settings.Where(s => marks.Contains(s.Key)).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();
     }
@@ -791,7 +930,287 @@ public sealed class DatabaseService(
         }
     }
 
+    // ---- On a server ----
+    //
+    // An app on a server (AppDefinition.EngineId) gets a Postgres or a Redis of its own there: a container of its own beside
+    // the app's (gb-<slug>--postgres, gb-<slug>--redis), made from the image this host's run, with Gitberth's agent added,
+    // at its own address on the LAN and with its data in a volume of its own. Adding one keeps its row (its password, as
+    // every database's, only in the app's protected settings) and has the app deployed without a build: that deploy makes
+    // the container first, then gives the app the variable, pointing at the container's address (DeployPipeline). Its data
+    // goes with its container, as the app's own volumes do there: removing it deletes it, and so does the app's deletion.
+
+    /// <summary>What one of an app's databases on its server is to the app's containers there: its member name, postgres or redis.</summary>
+    public static string MemberOf(DatabaseKind kind) => kind == DatabaseKind.Redis ? "redis" : "postgres";
+
+    /// <summary>The image a database on a server runs: the one this host's run (its Postgres servers', its apps' Redis).</summary>
+    public static string ServerImageOf(DatabaseKind kind) => kind == DatabaseKind.Redis ? RedisImage : DatabaseServers.ServerImage;
+
+    /// <summary>Where a database on a server listens.</summary>
+    public static int PortOf(DatabaseKind kind) => kind == DatabaseKind.Redis ? RedisPort : 5432;
+
+    /// <summary>
+    /// What an app's Redis runs, through sh, its password read from its environment (REDIS_PASSWORD), never a command line:
+    /// the image's own entrypoint still runs, gives /data to the redis user and drops root.
+    /// </summary>
+    public const string RedisCommand = "exec docker-entrypoint.sh redis-server --appendonly yes --requirepass \"$REDIS_PASSWORD\"";
+
+    /// <summary>
+    /// The database and its user in an app's own Postgres on a server: the slug as an identifier (my_shop), never one Postgres
+    /// keeps for itself (pg_…).
+    /// </summary>
+    public static string ServerDatabaseName(string slug)
+    {
+        var name = DatabaseNames.Identifier(slug);
+        return DatabaseNames.Shorten(name.StartsWith("pg_", StringComparison.Ordinal) || name == "pg" ? "app_" + name : name);
+    }
+
+    /// <summary>The setting that keeps the address on the LAN a database on a server was last given to its app at.</summary>
+    internal static string AddressKey(int databaseId) => "databases.address." + databaseId.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>The address on the LAN its app was last given a database on a server at; null before its first deploy made its container.</summary>
+    public async Task<string?> AddressAsync(int databaseId, CancellationToken ct = default)
+    {
+        var key = AddressKey(databaseId);
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        return await db.Settings.AsNoTracking().Where(s => s.Key == key).Select(s => s.Value).FirstOrDefaultAsync(ct) is { Length: > 0 } address ? address : null;
+    }
+
+    /// <summary>Keeps the address on the LAN a deploy gives the app a database on a server at.</summary>
+    public async Task KeepAddressAsync(int databaseId, string address)
+    {
+        var key = AddressKey(databaseId);
+        await using var db = await dbFactory.CreateDbContextAsync(CancellationToken.None);
+        if (await db.Settings.FirstOrDefaultAsync(s => s.Key == key, CancellationToken.None) is { } kept) kept.Value = address;
+        else db.Settings.Add(new Setting { Key = key, Value = address });
+        await db.SaveChangesAsync(CancellationToken.None);
+    }
+
+    /// <summary>"its own Postgres (gb-shop--postgres)", "its own Redis (gb-shop--redis)": what a server app's variable is set from.</summary>
+    public static string FromServer(ManagedDatabase row) => $"its own {KindText(row.Kind)} ({row.Server})";
+
+    // The app when it's on a server; null for an app on this host.
+    private async Task<AppDefinition?> ServerAppAsync(int appId, CancellationToken ct)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        return await db.Apps.AsNoTracking().FirstOrDefaultAsync(a => a.Id == appId && a.EngineId != null, ct);
+    }
+
+    // The server an app runs on, as Settings › Engines names it (its ID when it isn't there any more).
+    private string ServerNameOf(AppDefinition app)
+    {
+        try
+        {
+            return serverApps?.Of(app)?.Deploys.Name ?? app.EngineId ?? "its server";
+        }
+        catch (InvalidOperationException)
+        {
+            return app.EngineId ?? "its server";
+        }
+    }
+
+    // Adds a Postgres or a Redis of its own on the app's server: its row now, its container by the deploy that follows.
+    private async Task<DatabaseDone> AddOnServerAsync(AppDefinition app, DatabaseKind kind, string variable, IReadOnlyList<ManagedDatabase> rows, CancellationToken ct)
+    {
+        var on = ServerNameOf(app);
+        if (kind == DatabaseKind.Postgres && rows.FirstOrDefault(r => r.Kind == DatabaseKind.Postgres) is { } postgres)
+            return new DatabaseDone(false, $"It has a Postgres of its own on {on} already, in {postgres.Variable}: give its other variables the same connection string.", app.Id);
+        var container = Engines.ServerNames.Member(app.Slug, MemberOf(kind));
+        var name = ServerDatabaseName(app.Slug);
+        var row = new ManagedDatabase
+        {
+            AppId = app.Id, Kind = kind, Server = container, Name = kind == DatabaseKind.Redis ? container : name, Role = kind == DatabaseKind.Redis ? null : name,
+            ProtectedPassword = protector.Protect(NewPassword()), Variable = variable, Created = true,
+        };
+        VariableReplaces replaces;
+        try
+        {
+            replaces = await ReplacesAsync(app.Id, variable, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Couldn't tell what {Variable} replaces for {App}", variable, app.Slug);
+            replaces = VariableReplaces.Nothing;
+        }
+        await KeepAsync(row);
+        Audited("app.database.added", app,
+            $"Added a {KindText(kind)} of its own on {on} to {app.Name}: its container there, {container}, is made by its next deploy, and its connection string is in {variable}.",
+            row, Audit.AuditOutcome.Succeeded,
+            [
+                new("Kind", null, KindText(kind)), new("Server", null, on), new("Container", null, container), new("Variable", null, variable),
+                .. replaces.Any ? new[] { new Audit.AuditChange("Replaces", null, replaces.Environment && replaces.GitHub ? $"the Environment tab's and {replaces.Host}'s value" : replaces.Environment ? "the Environment tab's value" : $"{replaces.Host}'s value") } : [],
+            ]);
+        var deployment = await ApplyGitAsync(app, ct);
+        var taking = deployment is not null ? $"A deploy without a build makes its container on {on} first, then gives {app.Name} {variable}."
+            : app.CurrentImage is null ? $"Its first deploy makes its container on {on} first, and gives it {variable}."
+            : $"Its container on {on} is made when {app.Name} is deployed or started again, which gives it {variable}.";
+        return new DatabaseDone(true, $"Added a {KindText(kind)} of its own on {on}. {taking}", app.Id, row.Id, deployment);
+    }
+
+    // A server app's databases as its Databases section shows them: where each is reached (its address, once its container
+    // is made), and whether its container runs, from the server's list kept while its events are followed (no call). Their
+    // sizes aren't read there.
+    private async Task<IReadOnlyList<DatabaseView>> ListOnServerAsync(AppDefinition app, IReadOnlyList<ManagedDatabase> rows, CancellationToken ct)
+    {
+        var on = ServerNameOf(app);
+        IReadOnlyList<NetworkContainer> seen;
+        try
+        {
+            seen = serverApps is null ? [] : await serverApps.DatabasesAsync(app, ct);
+        }
+        catch (Exception ex) when (ex is EngineException or InvalidOperationException or HttpRequestException or TimeoutException or DockerApiException)
+        {
+            seen = [];
+        }
+        var views = new List<DatabaseView>();
+        foreach (var r in rows)
+        {
+            var address = await AddressAsync(r.Id, ct);
+            var container = seen.FirstOrDefault(c => c.Name == r.Server);
+            var problem = address is null ? $"Its container on {on} is made by {app.Name}'s next deploy."
+                : container is null ? $"Its container {r.Server} isn't on {on} any more: {app.Name}'s next deploy makes it again, empty."
+                : !container.Running ? $"Its container {r.Server} on {on} isn't running." : null;
+            views.Add(View(r, address ?? "", null, problem));
+        }
+        return views.OrderBy(v => v.CreatedAt).ThenBy(v => v.Id).ToList();
+    }
+
+    // Why a database on a server isn't removed with its data kept: there, its data is its container's volume, which goes with it.
+    private string KeptOnServerRefusal(AppDefinition app, ManagedDatabase row) =>
+        $"On {ServerNameOf(app)} the data of {Describe(row)} is in its container's volume, which goes with the container: it's removed only with its data.";
+
+    /// <summary>Why a database on a server keeps no data once it's removed, for its Remove dialog: its data goes with its container.</summary>
+    public static string OnServerRemoves(string server) =>
+        $"On {server} its data is in its container's volume, which goes with the container: removing it deletes its data.";
+
+    // A database on a server let go of: its container there destroyed with its volume (its data), and any template of it
+    // left there deleted. A server gone from Settings › Engines can't be reached: what's on it stays, and the log says so.
+    private async Task<string?> LetGoOnServerAsync(AppDefinition app, ManagedDatabase row, CancellationToken ct)
+    {
+        if (serverApps is null) return $"Gitberth can't reach {ServerNameOf(app)} from here.";
+        try
+        {
+            if (serverApps.Of(app) is { Deploys: var deploys })
+            {
+                var mine = (await serverApps.RefAsync(app, ct)) with { Member = MemberOf(row.Kind) };
+                foreach (var c in await deploys.ContainersAsync(mine, ct)) await deploys.DestroyAsync(mine, c.Vmid, withVolumes: true, ct);
+                foreach (var template in await deploys.TemplatesAsync(mine, ct)) await deploys.DeleteTemplateAsync(mine, template, ct);
+            }
+        }
+        catch (Engines.EngineMissingException ex)
+        {
+            logger.LogWarning("Letting go of {Database} of {App}: {Why} Its container there stays as it is.", row.Name, app.Slug, ex.Message);
+        }
+        catch (Exception ex) when (ex is EngineException or InvalidOperationException or HttpRequestException or TimeoutException)
+        {
+            return $"{ServerNameOf(app)} didn't remove its container {row.Server}: {ex.Message.TrimEnd('.')}.";
+        }
+        await using (var db = await dbFactory.CreateDbContextAsync(CancellationToken.None))
+        {
+            var key = AddressKey(row.Id);
+            await db.Settings.Where(s => s.Key == key).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// A server app's databases whose containers' addresses there changed (DHCP), from the server's list kept while its
+    /// events are followed (<paramref name="seen"/>, no call): each one's new address is kept, said in the app's Activity,
+    /// and the app is deployed without a build, which gives it the new address (one under way is followed; a stopped app
+    /// takes it when it starts). Whether any moved. Nothing for an app on this host, or a container that has no address now.
+    /// </summary>
+    public async Task<bool> FollowAddressesAsync(AppDefinition app, IReadOnlyList<NetworkContainer> seen, CancellationToken ct = default)
+    {
+        if (!app.OnServer || seen.Count == 0) return false;
+        var moved = new List<(ManagedDatabase Row, string Was, string Now)>();
+        foreach (var row in await RowsAsync(app.Id, ct))
+        {
+            if (seen.FirstOrDefault(c => c.Name == row.Server && c.Running) is not { } container || Deploy.ServerApps.AddressOf(container) is not { } now) continue;
+            var was = await AddressAsync(row.Id, ct);
+            // Never given to the app yet: its deploy reads it, and keeps it then.
+            if (was is null || was == now) continue;
+            await KeepAddressAsync(row.Id, now);
+            moved.Add((row, was, now));
+        }
+        if (moved.Count == 0) return false;
+        var deployment = await ApplyGitAsync(app, ct);
+        var on = ServerNameOf(app);
+        foreach (var (row, was, now) in moved)
+            Audited("app.database.moved", app,
+                $"{app.Name}'s {KindText(row.Kind)} on {on} ({row.Server}) is at {now} now, not {was} (its address on the LAN changed): "
+                + (deployment is not null ? $"a deploy without a build gives {app.Name} the new address in {row.Variable}." : $"{app.Name} gets it in {row.Variable} when it's deployed or started again."),
+                row, Audit.AuditOutcome.Succeeded, [new("Address", was, now), new("Variable", null, row.Variable)]);
+        logger.LogInformation("{App}'s databases on its server moved ({Moved}): {What}", app.Slug, string.Join(", ", moved.Select(m => $"{m.Row.Server} {m.Was} -> {m.Now}")),
+            deployment is not null ? $"deploy {deployment} gives the app the new addresses" : "the app takes them at its next deploy or start");
+        return true;
+    }
+
     // ---- Previews ----
+
+    /// <summary>
+    /// The databases of a preview of an app on a server, kept as rows of the preview's own: a Postgres or a Redis of its own
+    /// on the same server for each of its parent's own (<see cref="RowsAsync"/>) whose variable the parent gives previews no
+    /// value of its own for, each in a container of its own there (gb-&lt;preview&gt;--postgres), which the preview's deploy
+    /// makes as an app's (<see cref="AddOnServerAsync"/>'s row, made once and kept; its container and data go with the
+    /// preview). They start empty, or, for a parent whose previews get a copy of production's, its Postgres is marked to take
+    /// one (<see cref="CopiesDueAsync"/>: the deploy copies it once the container answers); a Redis always starts empty, and a
+    /// fork's preview that gets none of the app's secrets gets no copy either. Whether the preview gets databases of its own:
+    /// false when the parent's previews get none (<see cref="PreviewDatabaseMode.Off"/>), whose rows made before then aren't used.
+    /// </summary>
+    public async Task<bool> ForServerPreviewAsync(AppDefinition preview, AppDefinition parent, IReadOnlySet<string> forPreviews, string server, IDatabaseLog log,
+        CancellationToken ct = default)
+    {
+        var mine = await RowsAsync(preview.Id, ct);
+        if (parent.PreviewDatabases == PreviewDatabaseMode.Off)
+        {
+            if (mine.Count > 0) log.Line($"{parent.Name}'s previews get no database of their own (Settings › Previews), so the ones made for this preview before aren't used.");
+            return false;
+        }
+        var wanted = (await RowsAsync(parent.Id, ct)).Where(r => !forPreviews.Contains(r.Variable)).ToList();
+        var copy = parent.PreviewDatabases == PreviewDatabaseMode.CopyOfProduction;
+        var fork = copy && await ForkWithoutSecretsAsync(preview, parent, ct);
+        foreach (var production in wanted)
+        {
+            if (mine.Any(r => r.Kind == production.Kind)) continue;
+            var container = Engines.ServerNames.Member(preview.Slug, MemberOf(production.Kind));
+            var name = ServerDatabaseName(preview.Slug);
+            var row = new ManagedDatabase
+            {
+                AppId = preview.Id, Kind = production.Kind, Server = container, Name = production.Kind == DatabaseKind.Redis ? container : name,
+                Role = production.Kind == DatabaseKind.Redis ? null : name, ProtectedPassword = protector.Protect(NewPassword()), Variable = production.Variable, Created = true,
+            };
+            var copying = copy && !fork && production.Kind == DatabaseKind.Postgres;
+            log.Step($"The preview gets a {KindText(production.Kind)} of its own on {server}, {(copying ? "a copy of production's" : "empty")}, for {production.Variable}: {container}");
+            if (copy && fork && production.Kind == DatabaseKind.Postgres)
+                log.Line("Not a copy of production's: the pull request comes from a fork, and its preview gets none of the app's secrets (its Previews settings). The preview's database starts empty.");
+            await KeepAsync(row, copying: copying, empty: !copying && production.Kind == DatabaseKind.Postgres);
+            mine.Add(row);
+            Audited("preview.database.created", parent,
+                $"Made the preview {preview.Name}'s own {KindText(production.Kind)} on {server} for {production.Variable}, {(copying ? "a copy of production's" : "empty")}, in a container of its own ({container}).",
+                row, Audit.AuditOutcome.Succeeded, [new("Variable", null, production.Variable), new("Data", null, copying ? "copied from production" : "empty")], target: preview.Name);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// A preview on a server's own Postgres databases whose copy of production's data isn't done yet (their mark is still
+    /// there, <see cref="ForServerPreviewAsync"/>), each with its parent's it copies (the one for the same variable).
+    /// </summary>
+    public async Task<IReadOnlyList<(ManagedDatabase Mine, ManagedDatabase Production)>> CopiesDueAsync(AppDefinition preview, AppDefinition parent, CancellationToken ct = default)
+    {
+        var mine = (await RowsAsync(preview.Id, ct)).Where(r => r.Kind == DatabaseKind.Postgres).ToList();
+        if (mine.Count == 0) return [];
+        var marks = mine.Select(r => CopyingKey(r.Id)).ToList();
+        HashSet<string> due;
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+            due = (await db.Settings.AsNoTracking().Where(s => marks.Contains(s.Key)).Select(s => s.Key).ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
+        var production = (await RowsAsync(parent.Id, ct)).Where(r => r.Kind == DatabaseKind.Postgres).ToList();
+        return [.. mine.Where(r => due.Contains(CopyingKey(r.Id)))
+            .Select(r => (r, production.FirstOrDefault(p => string.Equals(p.Variable, r.Variable, StringComparison.OrdinalIgnoreCase)) ?? production.FirstOrDefault()))
+            .Where(p => p.Item2 is not null).Select(p => (p.r, p.Item2!))];
+    }
+
+    /// <summary>A preview's database's copy of production's data is done: its mark goes.</summary>
+    public Task CopyDoneAsync(ManagedDatabase row) => CopiedAsync(row);
 
     // Where a preview's database comes from: one of the parent's own databases, or production's variable pointing at a
     // Postgres server on this host that Gitberth can use.
@@ -1080,7 +1499,7 @@ public sealed class DatabaseService(
     {
         if (row.Id == 0) return;
         await UnkeepAsync(row);
-        await docker.RemoveVolumeAsync(volume, CancellationToken.None);
+        await _docker.RemoveVolumeAsync(volume, CancellationToken.None);
     }
 
     // A preview's database whose copy didn't finish: dropped, then forgotten. One that can't be dropped now stays kept and
@@ -1123,7 +1542,7 @@ public sealed class DatabaseService(
     private async Task UnkeepAsync(ManagedDatabase row)
     {
         if (row.Id == 0) return;
-        string[] marks = [CopyingKey(row.Id), EmptyKey(row.Id)];
+        string[] marks = [CopyingKey(row.Id), EmptyKey(row.Id), AddressKey(row.Id)];
         await using var db = await dbFactory.CreateDbContextAsync(CancellationToken.None);
         await db.ManagedDatabases.Where(d => d.Id == row.Id).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();
         await db.Settings.Where(s => marks.Contains(s.Key)).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();

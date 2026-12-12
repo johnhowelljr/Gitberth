@@ -15,16 +15,17 @@ namespace Gitberth.Domains;
 /// that keeps going down and up (<see cref="FlapChanges"/> changes within <see cref="FlapWindow"/>) only goes back once it
 /// has run steadily for <see cref="SteadyFor"/>.
 /// </summary>
+/// <param name="home">This host's engine, whose containers it looks at for the apps of this host's.</param>
 /// <param name="containers">
-/// The containers' list the background loops share (<see cref="DockerApi.Containers"/>); in tests, one of its own over the
-/// docker CLI (<paramref name="docker"/>), which keeps nothing.
+/// The containers' list the background loops share (<see cref="Engines.HomeEngine.Containers"/>); in tests, one of its own
+/// over <paramref name="home"/>'s docker CLI, which keeps nothing.
 /// </param>
 /// <param name="servers">Gitberth's apps on servers, whose containers run there rather than here; none in tests of this host's.</param>
-public sealed class DownWatcher(DownStates states, DomainService domains, IDockerCli docker, ContainerEventWatcher events,
+public sealed class DownWatcher(DownStates states, DomainService domains, Engines.HomeEngine home, ContainerEventWatcher events,
     IDbContextFactory<GitberthDb> dbFactory, ILogger<DownWatcher> logger, TimeProvider? time = null, ContainerSnapshot? containers = null,
     Deploy.ServerApps? servers = null) : BackgroundService
 {
-    private readonly ContainerSnapshot _containers = containers ?? new ContainerSnapshot(ct => ListWithCliAsync(docker, ct));
+    private readonly ContainerSnapshot _containers = containers ?? new ContainerSnapshot(ct => ListWithCliAsync(home.Cli, ct));
 
     // `docker ps -a`'s containers as the Engine API lists them; what the CLI says when it can't is Docker's failure.
     private static async Task<List<RunningContainer>> ListWithCliAsync(IDockerCli docker, CancellationToken ct)

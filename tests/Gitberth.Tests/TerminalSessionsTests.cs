@@ -155,7 +155,7 @@ public sealed class TerminalSessionsTests
         }));
 
     private static TerminalSessions Sessions(AppsRig rig, DockerApi api, TimeSpan? idle = null) =>
-        new(api, rig.Catalog, new WorkbenchTickets(), rig.Activity, NullLogger<TerminalSessions>.Instance) { IdleAfter = idle ?? TerminalSessions.Idle };
+        new(TestEngines.Of(api: api), rig.Catalog, new WorkbenchTickets(), rig.Activity, NullLogger<TerminalSessions>.Instance) { IdleAfter = idle ?? TerminalSessions.Idle };
 
     [Theory]
     [InlineData(false, """{"type":"exit","code":0}""")]

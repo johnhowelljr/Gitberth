@@ -37,10 +37,16 @@ public sealed class OutputMask(IEnumerable<string> secrets)
 /// none of the app's names on its networks and no address of its own, so nothing reaches it, and it's removed when it
 /// ends.
 /// </summary>
-/// <param name="engine">The Engine API, for a new container made from a create body; without it (a deploy's, in tests) only the docker CLI's runs work.</param>
-public sealed class OneOffRunner(IDockerCli docker, GitberthOptions options, ILogger<OneOffRunner> logger, IDockerApi? engine = null)
+/// <param name="home">
+/// This host's engine, where this host's apps' release and scheduled commands run. An app on a server's scheduled commands
+/// run in its running container there, through the command face its caller gives (the ExecAsync that takes one); its
+/// release command runs in its new container, by its agent (DeployPipeline.Server), never here.
+/// </param>
+public sealed class OneOffRunner(Engines.HomeEngine home, GitberthOptions options, ILogger<OneOffRunner> logger)
 {
-    private IDockerApi Api => engine ?? throw new InvalidOperationException("Gitberth can't make a container from here.");
+    private readonly IDockerCli _docker = home.Cli;
+
+    private IDockerApi Api => home.Api;
 
     /// <summary>The helper label's value on a one-off container.</summary>
     public const string HelperKind = "command";
@@ -127,7 +133,7 @@ public sealed class OneOffRunner(IDockerCli docker, GitberthOptions options, ILo
                 return new OneOffResult(CommandRunStatus.Failed, null, "", NoShell(ex.Message) ?? $"Its container didn't start: {ex.Message.TrimEnd('.')}.");
             }
             // What it prints, as it prints it, until it ends (docker logs --follow ends with it).
-            var follow = docker.RunAsync(["logs", "--follow", name], new ProcessOptions { OnLine = output.Add, MaxCapture = 1024 }, limit.Token);
+            var follow = _docker.LogsAsync(name, new LogsQuery(Follow: true), new ProcessOptions { OnLine = output.Add, MaxCapture = 1024 }, limit.Token);
             int exit;
             try
             {
@@ -171,7 +177,15 @@ public sealed class OneOffRunner(IDockerCli docker, GitberthOptions options, ILo
     /// a command that runs too long is killed in the container too); the command is an argument of its own, never put into
     /// the script.
     /// </summary>
-    public async Task<OneOffResult> ExecAsync(string container, string command, TimeSpan timeout, OutputMask mask, Action<string>? onLine, CancellationToken ct)
+    public Task<OneOffResult> ExecAsync(string container, string command, TimeSpan timeout, OutputMask mask, Action<string>? onLine, CancellationToken ct) =>
+        ExecAsync(_docker, container, command, timeout, mask, onLine, ct);
+
+    /// <summary>
+    /// The same in a container of another engine's (an app on a server's, through Gitberth's agent in it: its command face's
+    /// exec), the container named <paramref name="named"/> in what's said (its ID is no name to show).
+    /// </summary>
+    public async Task<OneOffResult> ExecAsync(IDockerCli cli, string container, string command, TimeSpan timeout, OutputMask mask, Action<string>? onLine,
+        CancellationToken ct, string? named = null)
     {
         var output = new OutputTail(mask, onLine);
         var seconds = Math.Max(1, (int)Math.Ceiling(timeout.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
@@ -181,17 +195,17 @@ public sealed class OneOffRunner(IDockerCli docker, GitberthOptions options, ILo
         ProcessResult r;
         try
         {
-            r = await docker.RunAsync(["exec", container, Shell, "-c", ExecScript, seconds, command],
+            r = await cli.ExecLinesAsync(container, [Shell, "-c", ExecScript, seconds, command],
                 new ProcessOptions { OnLine = output.Add, MaxCapture = 4096 }, limit.Token);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             return new OneOffResult(CommandRunStatus.TimedOut, null, output.Text,
-                $"It didn't finish within {Minutes(timeout)}. The image has no timeout command, so it may still be running in {container}.");
+                $"It didn't finish within {Minutes(timeout)}. The image has no timeout command, so it may still be running in {named ?? container}.");
         }
         if (r.ExitCode == -1) return new OneOffResult(CommandRunStatus.Failed, null, output.Text, r.ErrorText);
         // docker exec's own refusals: the container isn't running (or is gone), or there's no shell in it.
-        if (r.ExitCode != 0 && r.StdErr.Contains("Error response from daemon", StringComparison.Ordinal) && NoContainer(r.StdErr, container) is { } gone)
+        if (r.ExitCode != 0 && r.StdErr.Contains("Error response from daemon", StringComparison.Ordinal) && NoContainer(r.StdErr, named ?? container) is { } gone)
             return new OneOffResult(CommandRunStatus.Failed, null, output.Text, gone);
         if (r.ExitCode is 125 or 126 or 127 && NoShell(output.Text + "\n" + r.StdErr) is { } why)
             return new OneOffResult(CommandRunStatus.Failed, r.ExitCode, output.Text, why);
@@ -223,7 +237,7 @@ public sealed class OneOffRunner(IDockerCli docker, GitberthOptions options, ILo
             ProcessResult r;
             try
             {
-                r = await docker.RunAsync(args, new ProcessOptions { Environment = env, OnLine = output.Add, MaxCapture = 4096 }, limit.Token);
+                r = await _docker.RunContainerAsync(args, new ProcessOptions { Environment = env, OnLine = output.Add, MaxCapture = 4096 }, limit.Token);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -239,7 +253,7 @@ public sealed class OneOffRunner(IDockerCli docker, GitberthOptions options, ILo
         finally
         {
             // docker run without --rm: the container is removed here, also when the run was cut short.
-            await docker.RunAsync(["rm", "-f", name], new ProcessOptions { MaxCapture = 1024 }, CancellationToken.None);
+            await _docker.RemoveAsync(name, CancellationToken.None);
         }
     }
 
@@ -272,7 +286,7 @@ public sealed class OneOffRunner(IDockerCli docker, GitberthOptions options, ILo
     /// <summary>Removes a one-off container by its name (docker rm -f), when it's there: a compose run's that was cut short.</summary>
     public async Task RemoveAsync(string name)
     {
-        var r = await docker.RunAsync(["rm", "-f", name], new ProcessOptions { MaxCapture = 1024 }, CancellationToken.None);
+        var r = await _docker.RemoveAsync(name, CancellationToken.None);
         if (r.ExitCode != 0 && !r.StdErr.Contains("No such container", StringComparison.OrdinalIgnoreCase))
             logger.LogDebug("Couldn't remove the helper {Helper}: {Error}", name, r.ErrorText);
     }

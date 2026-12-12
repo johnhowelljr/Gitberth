@@ -47,6 +47,15 @@ public sealed record ProxmoxNotes(string? Image, IReadOnlyDictionary<string, str
         return $"{about.Trim()}\n\n{Fence}\n{block.ToJsonString()}\n```\n";
     }
 
+    /// <summary>The same notes with other labels: what's above Gitberth's block, the image and the ports as they were.</summary>
+    public static string Relabel(string? description, IReadOnlyDictionary<string, string> labels)
+    {
+        var notes = Read(description);
+        var lines = (description ?? "").Split('\n');
+        var fence = Array.FindIndex(lines, l => l.Trim() == Fence);
+        return Write(fence < 0 ? description ?? "" : string.Join('\n', lines[..fence]), notes.Image ?? "", labels, notes.Ports);
+    }
+
     /// <summary>What the first block of Gitberth's in <paramref name="description"/> says; <see cref="None"/> when it has none or it isn't readable.</summary>
     public static ProxmoxNotes Read(string? description)
     {

@@ -127,4 +127,102 @@ public interface IDockerCli
 
     /// <summary>A small text file from inside a container, copied out as a tar stream; null when it can't be read.</summary>
     Task<string?> ReadContainerFileAsync(string container, string path, CancellationToken ct = default);
+
+    // ---- The docker commands Gitberth runs outside the engines, each by what it does. Each is the docker CLI's command,
+    // run through RunAsync: Docker's and Podman's faces take it as it is, and a face that isn't the CLI's (a Proxmox
+    // server's) answers through RunAsync what it can, and says what it can't. Nothing outside the engines runs RunAsync.
+
+    /// <summary>docker logs [-f] [--timestamps] [--since S] [--tail N]: each line to the options' OnLine as it comes.</summary>
+    Task<ProcessResult> LogsAsync(string container, LogsQuery query, ProcessOptions? processOptions = null, CancellationToken ct = default) =>
+        RunAsync(LogsQuery.Args(container, query), processOptions, ct);
+
+    /// <summary>docker container inspect [--format F]: the containers' JSON, or what the format prints for each.</summary>
+    Task<ProcessResult> ContainerInspectAsync(IEnumerable<string> containers, string? format = null, ProcessOptions? processOptions = null,
+        CancellationToken ct = default) =>
+        RunAsync(["container", "inspect", .. format is null ? Array.Empty<string>() : ["--format", format], .. containers], processOptions, ct);
+
+    /// <summary>docker exec: the command in the running container, its output to the options' OnLine as it comes.</summary>
+    Task<ProcessResult> ExecLinesAsync(string container, IReadOnlyList<string> command, ProcessOptions? processOptions = null, CancellationToken ct = default) =>
+        RunAsync(["exec", container, .. command], processOptions, ct);
+
+    /// <summary>docker rm -f -v: the containers go, with their anonymous volumes (a helper's).</summary>
+    Task<ProcessResult> RemoveWithVolumesAsync(IReadOnlyList<string> containers, CancellationToken ct = default) =>
+        RunAsync(["rm", "-f", "-v", .. containers], null, ct);
+
+    /// <summary>docker ps -aq with the filters: the IDs of the containers, of any state, they let through.</summary>
+    Task<ProcessResult> ContainerIdsAsync(IReadOnlyList<string> filters, CancellationToken ct = default) =>
+        RunAsync(["ps", "-aq", .. filters.SelectMany(f => new[] { "--filter", f })], null, ct);
+
+    /// <summary>docker port: where the container publishes <paramref name="port"/> (80/tcp) on the host.</summary>
+    Task<ProcessResult> PortAsync(string container, string port, CancellationToken ct = default) => RunAsync(["port", container, port], null, ct);
+
+    /// <summary>docker pull [--platform P], its progress to the options' OnLine.</summary>
+    Task<ProcessResult> PullAsync(string image, string? platform = null, ProcessOptions? processOptions = null, CancellationToken ct = default) =>
+        RunAsync(["pull", .. platform is null ? Array.Empty<string>() : ["--platform", platform], image], processOptions, ct);
+
+    /// <summary>docker tag: another name for an image.</summary>
+    Task<ProcessResult> TagAsync(string image, string name, CancellationToken ct = default) => RunAsync(["tag", image, name], null, ct);
+
+    /// <summary>docker image inspect: the image's JSON.</summary>
+    Task<ProcessResult> ImageInspectAsync(string image, ProcessOptions? processOptions = null, CancellationToken ct = default) =>
+        RunAsync(["image", "inspect", image], processOptions, ct);
+
+    /// <summary>docker save [--platform P] -o: the image into a file, as docker save writes it.</summary>
+    Task<ProcessResult> SaveImageAsync(string image, string file, string? platform = null, ProcessOptions? processOptions = null, CancellationToken ct = default) =>
+        RunAsync(["save", .. platform is null ? Array.Empty<string>() : ["--platform", platform], "-o", file, image], processOptions, ct);
+
+    /// <summary>docker network inspect [--format F].</summary>
+    Task<ProcessResult> NetworkInspectAsync(string network, string? format = null, CancellationToken ct = default) =>
+        RunAsync(["network", "inspect", .. format is null ? Array.Empty<string>() : ["--format", format], network], null, ct);
+
+    /// <summary>docker network connect [--alias A] [--gw-priority -1]: the container joins the network.</summary>
+    /// <param name="lowPriority">Joined at gateway priority -1 (API 1.48, Docker 28), so it never becomes the container's gateway.</param>
+    Task<ProcessResult> NetworkConnectAsync(string network, string container, string? alias = null, bool lowPriority = false, CancellationToken ct = default) =>
+        RunAsync(["network", "connect", .. alias is null ? Array.Empty<string>() : ["--alias", alias], .. lowPriority ? ["--gw-priority", "-1"] : Array.Empty<string>(),
+            network, container], null, ct);
+
+    /// <summary>docker network disconnect, not forced.</summary>
+    Task<ProcessResult> NetworkDisconnectAsync(string network, string container, CancellationToken ct = default) =>
+        RunAsync(["network", "disconnect", network, container], null, ct);
+
+    // ---- Three families of docker commands whose arguments are their features' own: a container made and started from
+    // docker run's arguments (an engine that makes containers: EngineCan.Creates), a build or buildx's own commands (one
+    // that builds: EngineCan.Builds, EngineCan.BuildKit; see Engines.EngineBuilds) and a Compose project's commands (one
+    // that runs Compose: EngineCan.Compose). Each takes its command line as its feature wrote it, verb first.
+
+    /// <summary>docker run …: <paramref name="run"/> starts with run.</summary>
+    Task<ProcessResult> RunContainerAsync(IReadOnlyList<string> run, ProcessOptions? processOptions = null, CancellationToken ct = default) =>
+        run is ["run", ..] ? RunAsync(run, processOptions, ct) : throw new ArgumentException($"Not a docker run: docker {string.Join(' ', run.Take(1))}.", nameof(run));
+
+    /// <summary>docker build … or docker buildx …: <paramref name="build"/> starts with build or buildx.</summary>
+    Task<ProcessResult> BuildAsync(IReadOnlyList<string> build, ProcessOptions? processOptions = null, CancellationToken ct = default) =>
+        build is ["build" or "buildx", ..] ? RunAsync(build, processOptions, ct)
+        : throw new ArgumentException($"Not a docker build: docker {string.Join(' ', build.Take(1))}.", nameof(build));
+
+    /// <summary>docker compose …: <paramref name="compose"/> starts with compose.</summary>
+    Task<ProcessResult> ComposeAsync(IReadOnlyList<string> compose, ProcessOptions? processOptions = null, CancellationToken ct = default) =>
+        compose is ["compose", ..] ? RunAsync(compose, processOptions, ct)
+        : throw new ArgumentException($"Not a docker compose: docker {string.Join(' ', compose.Take(1))}.", nameof(compose));
+}
+
+/// <summary>What docker logs is asked for (<see cref="IDockerCli.LogsAsync"/>).</summary>
+/// <param name="Tail">Its last lines (--tail); every line when null.</param>
+/// <param name="Since">From when (--since): a time, or a duration back from now (10m); from its start when null.</param>
+/// <param name="Timestamps">Each line with Docker's time stamp first (--timestamps).</param>
+/// <param name="Follow">Then the rest as it's written, until the container stops (-f).</param>
+/// <param name="Until">Up to when (--until): a time, or a duration back from now; until now when null.</param>
+public sealed record LogsQuery(int? Tail = null, string? Since = null, bool Timestamps = false, bool Follow = false, string? Until = null)
+{
+    /// <summary>docker logs' arguments for the query: logs [-f] [--timestamps] [--since S] [--until U] [--tail N] container.</summary>
+    public static List<string> Args(string container, LogsQuery query)
+    {
+        var args = new List<string> { "logs" };
+        if (query.Follow) args.Add("-f");
+        if (query.Timestamps) args.Add("--timestamps");
+        if (query.Since is { } since) args.AddRange(["--since", since]);
+        if (query.Until is { } until) args.AddRange(["--until", until]);
+        if (query.Tail is { } tail) args.AddRange(["--tail", tail.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+        args.Add(container);
+        return args;
+    }
 }

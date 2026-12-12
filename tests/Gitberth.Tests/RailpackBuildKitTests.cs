@@ -161,7 +161,7 @@ public sealed partial class RailpackBuildKitTests : IDisposable
         var options = new GitberthOptions { DataDir = _logs };
         var api = df is null ? null : new DockerApi("unix:///var/run/docker.sock", df);
         var time = new ManualTime();
-        return (new RailpackBuildKit(new DockerCli(options) { Runner = kit.RunAsync }, options, NullLogger<RailpackBuildKit>.Instance, api)
+        return (new RailpackBuildKit(TestEngines.Home(api: api, cli: new DockerCli(options) { Runner = kit.RunAsync }), options, NullLogger<RailpackBuildKit>.Instance)
         {
             DiskTotal = () => disk, Time = time, ReadyPause = TimeSpan.Zero, ReadyWait = readyWait ?? TimeSpan.FromSeconds(60),
         }, kit, time);
@@ -209,8 +209,8 @@ public sealed partial class RailpackBuildKitTests : IDisposable
         // steps keep the container's resolv.conf. Its settings' stamp differs from Docker's with it.
         var kit = new Kit();
         var options = new GitberthOptions { DataDir = _logs };
-        var buildKit = new RailpackBuildKit(new DockerCli(options) { Runner = kit.RunAsync }, options, NullLogger<RailpackBuildKit>.Instance,
-            engines: Engines.TestEngines.Podman()) { DiskTotal = () => 100_000_000_000, ReadyPause = TimeSpan.Zero };
+        var buildKit = new RailpackBuildKit(TestEngines.Home(api: TestEngines.Podman().Home.Api, cli: new DockerCli(options) { Runner = kit.RunAsync }), options,
+            NullLogger<RailpackBuildKit>.Instance) { DiskTotal = () => 100_000_000_000, ReadyPause = TimeSpan.Zero };
         var (log, _) = Log();
 
         await buildKit.EnsureAsync(log, CancellationToken.None);

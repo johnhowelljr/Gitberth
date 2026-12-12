@@ -10,9 +10,12 @@ namespace Gitberth.Compose;
 /// app's variables only through the .env it writes. Also knows where Gitberth's data folder is on the Docker host: bind
 /// mounts are the host's paths, and Gitberth runs in a container (<see cref="SelfContainer"/>).
 /// </summary>
-/// <param name="self">Gitberth's own container, as Program.cs gives it; made over <paramref name="docker"/> when not given.</param>
-public sealed class ComposeRunner(IDockerCli docker, GitberthOptions options, ILogger<ComposeRunner> logger, SelfContainer? self = null)
+/// <param name="home">This host's engine: Compose apps run there (EngineCan.Compose), never on a server.</param>
+/// <param name="self">Gitberth's own container, as Program.cs gives it; made over <paramref name="home"/>'s docker CLI when not given.</param>
+public sealed class ComposeRunner(Engines.HomeEngine home, GitberthOptions options, ILogger<ComposeRunner> logger, SelfContainer? self = null)
 {
+    private readonly IDockerCli _docker = home.Cli;
+
     /// <summary>The label value of the helper a preview's Compose file is read in.</summary>
     public const string HelperKind = "compose";
 
@@ -21,7 +24,7 @@ public sealed class ComposeRunner(IDockerCli docker, GitberthOptions options, IL
     /// <summary>Stands in for the host's data folder in tests (and outside a container, where it's the folder itself).</summary>
     internal string? DataHostDir { get; init; }
 
-    private SelfContainer Self => _self ??= new SelfContainer(docker, options, Microsoft.Extensions.Logging.Abstractions.NullLogger<SelfContainer>.Instance);
+    private SelfContainer Self => _self ??= new SelfContainer(_docker, options, Microsoft.Extensions.Logging.Abstractions.NullLogger<SelfContainer>.Instance);
 
     /// <summary>
     /// docker compose -p &lt;project&gt; [-f &lt;file&gt;] [--project-directory &lt;dir&gt;] &lt;command&gt;, always from Gitberth's own
@@ -34,10 +37,10 @@ public sealed class ComposeRunner(IDockerCli docker, GitberthOptions options, IL
         // The project's own containers, networks and volumes are announced by its name (DockerCli); the ones the file names
         // itself aren't called after it, so they're announced here.
         var named = file is not null && file.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? NamedIn(ReadModel(file)) : NamedThings.None;
-        using var networks = named.Networks.Count > 0 ? docker.Expect("network", Audit.ExpectedChanges.AnyNetwork, [.. named.Networks]) : null;
-        using var joined = named.External.Count > 0 ? docker.Expect("network", ["connect", "disconnect"], [.. named.External]) : null;
-        using var volumes = named.Volumes.Count > 0 ? docker.Expect("volume", Audit.ExpectedChanges.AnyVolume, [.. named.Volumes]) : null;
-        return await docker.RunAsync(Args(project, file, projectDir, command), Options(onLine, 256 * 1024), ct);
+        using var networks = named.Networks.Count > 0 ? _docker.Expect("network", Audit.ExpectedChanges.AnyNetwork, [.. named.Networks]) : null;
+        using var joined = named.External.Count > 0 ? _docker.Expect("network", ["connect", "disconnect"], [.. named.External]) : null;
+        using var volumes = named.Volumes.Count > 0 ? _docker.Expect("volume", Audit.ExpectedChanges.AnyVolume, [.. named.Volumes]) : null;
+        return await _docker.ComposeAsync(Args(project, file, projectDir, command), Options(onLine, 256 * 1024), ct);
     }
 
     /// <summary>How every docker compose of Gitberth's runs: none of Gitberth's environment, from <see cref="WorkDir"/>.</summary>
@@ -129,11 +132,11 @@ public sealed class ComposeRunner(IDockerCli docker, GitberthOptions options, IL
                 "-e", "HOME=/tmp", "-v", $"{host}:{releaseDir}:ro", "-w", "/tmp", "--entrypoint", "docker", image,
                 .. Args(project, file, projectDir, ["config", "--format", "json"]),
             ];
-            result = await docker.RunAsync(args, new ProcessOptions { CleanEnvironment = true, MaxCapture = 8 * 1024 * 1024 }, ct);
+            result = await _docker.RunContainerAsync(args, new ProcessOptions { CleanEnvironment = true, MaxCapture = 8 * 1024 * 1024 }, ct);
         }
         else
         {
-            result = await docker.RunAsync(Args(project, file, projectDir, ["config", "--format", "json"]), Options(maxCapture: 8 * 1024 * 1024), ct);
+            result = await _docker.ComposeAsync(Args(project, file, projectDir, ["config", "--format", "json"]), Options(maxCapture: 8 * 1024 * 1024), ct);
         }
         if (!result.Ok) return (null, Clean(result.ErrorText));
         try

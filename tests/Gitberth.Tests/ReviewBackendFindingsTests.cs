@@ -132,8 +132,8 @@ public sealed class ReviewBackendFindingsTests : IDisposable
                 throw new EngineException(400, "conflicting options: port exposing and the container type network mode");
         };
         PortChanger? changer = null;
-        var updater = new ContainerUpdater(engine, locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
-        changer = new PortChanger(engine, journal, locks, host, host, host, host, host, new GitberthOptions { DataDir = Path.GetTempPath() },
+        var updater = new ContainerUpdater(TestEngines.Home(recreate: engine), locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
+        changer = new PortChanger(TestEngines.Home(recreate: engine), journal, locks, host, host, host, host, host, new GitberthOptions { DataDir = Path.GetTempPath() },
             NullLogger<PortChanger>.Instance, clock, updater);
         var now = (await engine.InspectContainerAsync("postgres", default))!;
         var loaded = ContainerSettingsJson.Read(now, await engine.InspectImageAsync((string)now["Image"]!, default));
@@ -177,8 +177,8 @@ public sealed class ReviewBackendFindingsTests : IDisposable
         inspect["State"]!["StartedAt"] = "2026-11-01T10:00:00Z";
         engine.Add(inspect).Listens = [5432];
         PortChanger? changer = null;
-        var updater = new ContainerUpdater(engine, locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
-        changer = new PortChanger(engine, new MemoryJournal(), locks, host, host, host, host, host, new GitberthOptions { DataDir = Path.GetTempPath() },
+        var updater = new ContainerUpdater(TestEngines.Home(recreate: engine), locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
+        changer = new PortChanger(TestEngines.Home(recreate: engine), new MemoryJournal(), locks, host, host, host, host, host, new GitberthOptions { DataDir = Path.GetTempPath() },
             NullLogger<PortChanger>.Instance, clock, updater);
         var now = (await engine.InspectContainerAsync("postgres", default))!;
         var loaded = ContainerSettingsJson.Read(now, newImage);
@@ -213,7 +213,7 @@ public sealed class ReviewBackendFindingsTests : IDisposable
             new AppOptions { Name = "whoami" }));
         await using (var db = rig.Db.CreateDbContext())
             await db.Apps.Where(a => a.Id == row.Id).ExecuteUpdateAsync(s => s.SetProperty(a => a.ContainerId, id));
-        var startup = new StartupTasks(rig.Db, rig.Cli, rig.AppLocks, rig.Actions, rig.Pipeline, rig.Options, NullLogger<StartupTasks>.Instance, new DockerEngine(rig.Api));
+        var startup = new StartupTasks(rig.Db, TestEngines.Home(cli: rig.Cli, recreate: new DockerEngine(rig.Api)), rig.AppLocks, rig.Actions, rig.Pipeline, rig.Options, NullLogger<StartupTasks>.Instance);
 
         await startup.CreateMissingAsync(CancellationToken.None);
 

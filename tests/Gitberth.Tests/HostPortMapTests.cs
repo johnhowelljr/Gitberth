@@ -404,10 +404,10 @@ public class HostPortMapTests
             },
         };
         var settings = new SettingsService(db, new SecretProtector(new EphemeralDataProtectionProvider()));
-        var events = new ContainerEventWatcher(api, new StatsStore(options), NullLogger<ContainerEventWatcher>.Instance);
-        var map = new HostPortMap(new NetworkService(api, db, options), db,
-            new DomainService(db, settings, new CloudflareApi(new NoCloudflare()), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance),
-            new HostScanner(cli, options, NullLogger<HostScanner>.Instance) { InContainer = true }, settings, events, NullLogger<HostPortMap>.Instance);
+        var events = new ContainerEventWatcher(TestEngines.Home(api: api), new StatsStore(options), NullLogger<ContainerEventWatcher>.Instance);
+        var map = new HostPortMap(new NetworkService(TestEngines.Home(api: api), db, options), db,
+            new DomainService(db, settings, new CloudflareApi(new NoCloudflare()), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance),
+            new HostScanner(TestEngines.Home(cli: cli), options, NullLogger<HostScanner>.Instance) { InContainer = true }, settings, events, NullLogger<HostPortMap>.Instance);
 
         var before = await map.GetViewAsync();
         Assert.Equal("3000/tcp is used by orb, port 80.", Check(before.Uses, 3000).Sentence);
@@ -447,20 +447,20 @@ public class HostPortMapTests
         using var api = new DockerApi("unix:///var/run/docker.sock", engine);
         var cli = new DockerCli(options) { Runner = (args, _, _) => throw new InvalidOperationException($"docker {string.Join(' ', args)} was run.") };
         var settings = new SettingsService(db, new SecretProtector(new EphemeralDataProtectionProvider()));
-        var domains = new DomainService(db, settings, new CloudflareApi(new NoCloudflare()), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
+        var domains = new DomainService(db, settings, new CloudflareApi(new NoCloudflare()), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
         HostPortChecks Checks(HostScanner scanner) => new(
-            new HostPortMap(new NetworkService(api, db, options), db, domains, scanner, settings,
-                new ContainerEventWatcher(api, new StatsStore(options), NullLogger<ContainerEventWatcher>.Instance), NullLogger<HostPortMap>.Instance),
+            new HostPortMap(new NetworkService(TestEngines.Home(api: api), db, options), db, domains, scanner, settings,
+                new ContainerEventWatcher(TestEngines.Home(api: api), new StatsStore(options), NullLogger<ContainerEventWatcher>.Instance), NullLogger<HostPortMap>.Instance),
             scanner, settings, domains, new CloudflareApi(new NoCloudflare()), options, NullLogger<HostPortChecks>.Instance);
 
         // The host's network couldn't be read, so it may have an IPv6 address the internet reaches: a LAN port goes on
         // IPv4 only, never on every address on a guess.
-        var failed = new HostScanner(cli, options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = false };
+        var failed = new HostScanner(TestEngines.Home(cli: cli), options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = false };
         Assert.NotNull((await failed.GetAsync()).Error);
         Assert.Equal("0.0.0.0", await Checks(failed).LanHostIpAsync(default));
 
         // Read, and without one: every address of the host.
-        var read = new HostScanner(cli, options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = true, ReadFile = path => DockerFixtures.ProcFiles().GetValueOrDefault(path) };
+        var read = new HostScanner(TestEngines.Home(cli: cli), options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = true, ReadFile = path => DockerFixtures.ProcFiles().GetValueOrDefault(path) };
         Assert.Equal("", await Checks(read).LanHostIpAsync(default));
     }
 

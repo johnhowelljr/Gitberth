@@ -60,6 +60,8 @@ public sealed class AgentToolTests : IDisposable
         ["list_shared_variables"] = ApiAccess.Admin, ["set_shared_variable"] = ApiAccess.Admin,
         // [lo-E] A domain's www redirect, as the switch under it on the Domains card: Admin, like the other domain changes.
         ["set_domain_redirect"] = ApiAccess.Admin,
+        // Engines (M6e1): an app moved from this host onto a server, its data included.
+        ["move_app"] = ApiAccess.Admin,
     };
 
     private const string Secret = "s3cr3t-route-7f4e9a";
@@ -107,7 +109,7 @@ public sealed class AgentToolTests : IDisposable
     public void Destructive_tools_take_confirm_and_say_so()
     {
         var destructive = ToolCatalog.All.Where(t => t.Destructive).Select(t => t.Name).Order().ToList();
-        Assert.Equal(["delete_app", "delete_deploy_hook", "remove_database", "remove_domain", "rollback_app", "set_previews", "stop_app"], destructive);
+        Assert.Equal(["delete_app", "delete_deploy_hook", "move_app", "remove_database", "remove_domain", "rollback_app", "set_previews", "stop_app"], destructive);
         foreach (var name in destructive.Where(n => n != "delete_deploy_hook"))
         {
             var tool = ToolCatalog.Find(name)!;
@@ -307,6 +309,7 @@ public sealed class AgentToolTests : IDisposable
     [InlineData("stop_app", null)]
     [InlineData("stop_app", "kanban")]
     [InlineData("delete_app", null)]
+    [InlineData("move_app", "kanban")]
     [InlineData("rollback_app", "Orb2")]
     public async Task A_destructive_tool_without_the_apps_name_in_confirm_is_refused_and_changes_nothing(string tool, string? confirm)
     {
@@ -572,16 +575,16 @@ internal sealed class AgentsRig : IDisposable
         var engine = new DockerEngine(rig.Api);
         var host = new FakeHost(new FakeEngine(new FakeClock()));
         PortChanger? changer = null;
-        var updater = new ContainerUpdater(engine, rig.ContainerLocks, new Lazy<PortChanger>(() => changer!), rig.Activity, NullLogger<ContainerUpdater>.Instance);
-        changer = new PortChanger(engine, rig.Journal, rig.ContainerLocks, host, host, host, host, rig.Containers, rig.Options, NullLogger<PortChanger>.Instance, updater: updater);
-        var settings = new AppSettingsService(rig.Catalog, rig.Apps, new Lazy<AppActions>(() => rig.Actions), changer, updater, engine, rig.AppLocks, rig.Domains,
+        var updater = new ContainerUpdater(TestEngines.Home(recreate: engine), rig.ContainerLocks, new Lazy<PortChanger>(() => changer!), rig.Activity, NullLogger<ContainerUpdater>.Instance);
+        changer = new PortChanger(TestEngines.Home(recreate: engine), rig.Journal, rig.ContainerLocks, host, host, host, host, rig.Containers, rig.Options, NullLogger<PortChanger>.Instance, updater: updater);
+        var settings = new AppSettingsService(rig.Catalog, rig.Apps, new Lazy<AppActions>(() => rig.Actions), changer, updater, TestEngines.Home(recreate: engine), rig.AppLocks, rig.Domains,
             rig.Health, rig.Restarts, rig.Protector, rig.Db, rig.Options, rig.Activity, NullLogger<AppSettingsService>.Instance);
         var imageEngine = ImageEngine;
         var images = new ImageService(imageEngine, new RegistryService(rig.Db, rig.Protector, imageEngine), rig.Options, new ImageKit.NoHttp(), NullLogger<ImageService>.Instance, rig.Db);
         var updates = rig.Updates = new UpdateService(new ImageKit.UpdateSteps(_kitDb), images, rig.Db, NullLogger<UpdateService>.Instance);
         var previews = new PreviewService(rig.Db, rig.Actions, rig.Apps, rig.Domains, new GitHubPulls(new ImageKit.NoHttp(), rig.Settings),
-            new GitClient(rig.Options, rig.Settings), rig.Cli, rig.Activity, new WatchState(), NullLogger<PreviewService>.Instance, gate: rig.PreviewGate);
-        var crons = new CronScheduler(rig.Db, rig.Cli, new ImageKit.NoHttp(), rig.Options, NullLogger<CronScheduler>.Instance);
+            new GitClient(rig.Options, rig.Settings), rig.Home, rig.Activity, new WatchState(), NullLogger<PreviewService>.Instance, gate: rig.PreviewGate);
+        var crons = new CronScheduler(rig.Db, rig.Home, new ImageKit.NoHttp(), rig.Options, NullLogger<CronScheduler>.Instance);
         var down = new DownStates();
         var uptimeSettings = new UptimeSettings(rig.Settings, rig.Db, rig.Domains, down, Audit);
         var store = new UptimeStore(rig.Options);
@@ -597,7 +600,8 @@ internal sealed class AgentsRig : IDisposable
         s.AddSingleton(rig.Protector);
         s.AddSingleton(rig.Cli);
         s.AddSingleton(rig.Api);
-        s.AddSingleton<IDockerCli>(rig.Cli);
+        s.AddSingleton(rig.Home);
+        s.AddSingleton<Gitberth.Engines.IEngines>(rig.Engines);
         s.AddSingleton(rig.Domains);
         s.AddSingleton(rig.Apps);
         s.AddSingleton(rig.Book);
@@ -619,9 +623,9 @@ internal sealed class AgentsRig : IDisposable
         s.AddSingleton(new StatusPage(rig.Db, store, monitor, uptimeSettings));
         s.AddSingleton(notifications);
         s.AddSingleton(Attention);
-        s.AddSingleton(new ComposeApps(rig.Db, rig.Apps, rig.Actions, rig.Protector, rig.Cli, rig.Health, rig.Stats, rig.Options, NullLogger<ComposeApps>.Instance));
+        s.AddSingleton(new ComposeApps(rig.Db, rig.Apps, rig.Actions, rig.Protector, rig.Home, rig.Health, rig.Stats, rig.Options, NullLogger<ComposeApps>.Instance));
         s.AddSingleton(new DeployHooks(rig.Db, rig.Protector, rig.Catalog, Audit));
-        s.AddSingleton(new DatabaseServers(rig.Cli, rig.Settings, rig.Options, NullLogger<DatabaseServers>.Instance));
+        s.AddSingleton(new DatabaseServers(rig.Home, rig.Settings, rig.Options, NullLogger<DatabaseServers>.Instance));
         s.AddSingleton(new GitClient(rig.Options, rig.Settings));
         s.AddSingleton(new ProjectAnalyzer());
         s.AddSingleton(new RepoVariables(new GitHubApi(new ImageKit.NoHttp()), rig.Settings));

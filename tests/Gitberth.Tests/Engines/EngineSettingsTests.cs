@@ -396,6 +396,11 @@ public sealed class EngineSettingsTests : IDisposable
         var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => _settings.RemoveAsync("pve-1"));
 
         Assert.Equal("Blog and Shop run on Rack: delete them first, or Gitberth couldn't reach them any more.", refused.Message);
+        // Said up front too, in the same words (M6a3: Settings › Engines offers no Remove that would be refused).
+        Assert.Equal(refused.Message, await _settings.WhyNotRemoveAsync("pve-1"));
+        Assert.Null(await _settings.WhyNotRemoveAsync("pve-9"));
+        Assert.Equal("A, B, C and 2 more run on Rack: delete them first, or Gitberth couldn't reach them any more.",
+            EngineSettings.AppsThere("Rack", ["E", "D", "C", "B", "A"]));
         Assert.NotNull(_registry.Get("pve-1"));
         Assert.Equal(entries, _audit.Entries.Count);
         await using (var db = _db.CreateDbContext())

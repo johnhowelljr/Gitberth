@@ -50,6 +50,24 @@ public sealed class OutsideChangesTests
     }
 
     [Fact]
+    public void Buildxs_own_builder_made_ahead_of_a_build_on_podman_is_gitberths_own()
+    {
+        // Gitberth makes buildx's default builder before a build (to join it to its network): buildx inspect --bootstrap.
+        var expected = Expected();
+        using (expected.ForCli(["buildx", "inspect", "--bootstrap"]))
+        {
+            Assert.True(expected.Matches(Container(0, "create", ExpectedChanges.BuildxBuilderContainer, "b0b0000000001111")));
+            Assert.True(expected.Matches(Container(1, "start", ExpectedChanges.BuildxBuilderContainer, "b0b0000000001111")));
+            Assert.True(expected.Matches(Event(T0, "volume", "create", "buildx_buildkit_default_state", "buildx_buildkit_default_state")));
+            Assert.False(expected.Matches(Container(1, "start", "postgres")));
+        }
+        // Another builder's, or a look without making anything, is none of it.
+        Assert.Empty(ExpectedChanges.CliExpectations(["buildx", "inspect", "--bootstrap", "gitberth-buildkit"]));
+        Assert.Empty(ExpectedChanges.CliExpectations(["buildx", "inspect", "--bootstrap", "--builder", "gitberth-buildkit"]));
+        Assert.Empty(ExpectedChanges.CliExpectations(["buildx", "inspect"]));
+    }
+
+    [Fact]
     public void Buildxs_own_builder_made_by_a_build_on_podman_is_gitberths_own()
     {
         // Podman has no BuildKit of its own: buildx's default builder falls back to its docker-container driver, and the first
@@ -292,6 +310,65 @@ public sealed class OutsideChangesTests
             Run(buffer, Line("create", "gbe2e-outside-1"), Line("remove", "gbe2e-outside-1")).Select(c => c.Summary));
         using (expected.ForCli(["volume", "rm", "gb-web-data"]))
             Assert.Empty(Run(buffer, Line("remove", "gb-web-data")));
+    }
+
+    [Fact]
+    public void A_network_made_joined_left_and_removed_outside_on_podman_reads_as_dockers_and_gitberths_own_removal_is_its_own()
+    {
+        // docker network create, connect, disconnect and rm on rootful Podman 6.2.1, as its stream sent them: the network by
+        // its name only (a "network" attribute, "name" empty), a join's container as the actor, and a removal as "remove".
+        var (buffer, expected) = Buffer();
+        var at = (long)(T0 - DateTime.UnixEpoch).TotalSeconds;
+        const string Net = "86b8191a9e4f2de4285a803675abc0875b317f2d548491d0f8b298d4a5cec237";
+        const string Box = "226d8831fce8bcefbcf26393a2c4b814fe0820d748508ca628114c6b79b7b81e";
+        DockerChange Line(string action, string actor, string name, string network) => DockerChange.Parse(
+            $$$"""{"Type":"network","Action":"{{{action}}}","Actor":{"ID":"{{{actor}}}","Attributes":{"driver":"bridge","image":"","name":"{{{name}}}","network":"{{{network}}}","podId":""}},"scope":"local","time":{{{at}}},"timeNano":{{{at}}}000000000,"status":"{{{action}}}"}""")!;
+
+        var removed = Line("remove", Net, "", "m5bnet");
+        Assert.Equal(("destroy", "m5bnet"), (removed.Action, removed.Name));
+        var joined = Line("connect", Box, "n1", "m5bnet");
+        Assert.Equal(("m5bnet", Box), (joined.Name, joined.Attributes["container"]));
+
+        Assert.Equal(["Created the network m5bnet outside Gitberth.", "Removed the network m5bnet outside Gitberth."],
+            Run(buffer, Line("create", Net, "", "m5bnet"), removed).Select(c => c.Summary));
+        // Gitberth's own removal (a Compose app's network, say) is its own, by the network's name.
+        using (expected.ForCli(["network", "rm", "gb-shop_default"]))
+            Assert.Empty(Run(buffer, Line("remove", "77", "", "gb-shop_default")));
+        // Docker's own shape is as it was: a network event without Podman's attribute keeps its action and names.
+        var docker = DockerChange.Parse("""{"Type":"network","Action":"remove","Actor":{"ID":"n9","Attributes":{"name":"ingress","type":"overlay"}},"time":1763121600}""")!;
+        Assert.Equal(("remove", "n9", "ingress"), (docker.Action, docker.Id, docker.Name));
+    }
+
+    [Fact]
+    public void BuildKits_image_pulled_while_gitberth_makes_buildxs_builder_is_gitberths_own_and_another_pull_meanwhile_isnt()
+    {
+        // buildx's docker-container driver pulls BuildKit's image when it makes its builder: ahead of a build on Podman
+        // (EngineBuilds.JoinBuilderAsync: buildx inspect --bootstrap) as when a build makes it. Podman 6.2.1 sends the pull
+        // with the image's ID as its actor and its name in full; Docker with the reference it was asked for as both.
+        var (buffer, expected) = Buffer();
+        var at = (long)(T0 - DateTime.UnixEpoch).TotalSeconds;
+        DockerChange Podmans(string id, string image) => DockerChange.Parse(
+            $$$"""{"Type":"image","Action":"pull","Actor":{"ID":"{{{id}}}","Attributes":{"image":"","name":"{{{image}}}","podId":""}},"scope":"local","time":{{{at}}},"timeNano":{{{at}}}000000000}""")!;
+        const string BuildKit = "30ecbe1509090b38ef3260f3609d64d8261230464eaa4d235901db496e9647fb";
+        var dockers = DockerChange.Parse(
+            $$$"""{"status":"pull","id":"moby/buildkit:buildx-stable-1","Type":"image","Action":"pull","Actor":{"ID":"moby/buildkit:buildx-stable-1","Attributes":{"name":"moby/buildkit"}},"scope":"local","time":{{{at}}}}""")!;
+
+        using (expected.ForCli(["buildx", "inspect", "--bootstrap"]))
+        {
+            Assert.Empty(Run(buffer, Podmans(BuildKit, "docker.io/moby/buildkit:buildx-stable-1")));
+            Assert.Empty(Run(buffer, dockers));
+            // Another image pulled meanwhile is someone else's.
+            Assert.Equal(["Pulled the image docker.io/library/redis:8 outside Gitberth."],
+                Run(buffer, Podmans("9d6e" + new string('0', 60), "docker.io/library/redis:8")).Select(c => c.Summary));
+        }
+        // A build that makes the builder expects any image its build pulls, BuildKit's among them.
+        var (built, building) = Buffer();
+        using (building.ForCli(["buildx", "build", "--load", "-t", "gitberth/shop:1a2b3c4", "."]))
+            Assert.Empty(Run(built, Podmans(BuildKit, "docker.io/moby/buildkit:buildx-stable-1")));
+        // With nothing of Gitberth's under way, it's someone else's.
+        var (idle, _) = Buffer();
+        Assert.Equal(["Pulled the image docker.io/moby/buildkit:buildx-stable-1 outside Gitberth."],
+            Run(idle, Podmans(BuildKit, "docker.io/moby/buildkit:buildx-stable-1")).Select(c => c.Summary));
     }
 
     [Fact]

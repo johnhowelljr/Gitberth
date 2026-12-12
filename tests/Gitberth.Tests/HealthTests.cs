@@ -41,8 +41,8 @@ public class HealthTests
         {
             var api = new DockerApi("unix:///var/run/docker.sock", new MovedTagEngine());
             var store = new StatsStore(options);
-            var events = new ContainerEventWatcher(api, store, Microsoft.Extensions.Logging.Abstractions.NullLogger<ContainerEventWatcher>.Instance);
-            var stats = new ContainerStatsCollector(api, new HealthSettings(new SettingsService(db, ImageKit.Protector())), store, events,
+            var events = new ContainerEventWatcher(TestEngines.Home(api: api), store, Microsoft.Extensions.Logging.Abstractions.NullLogger<ContainerEventWatcher>.Instance);
+            var stats = new ContainerStatsCollector(TestEngines.Of(api: api), new HealthSettings(new SettingsService(db, ImageKit.Protector())), store, events,
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<ContainerStatsCollector>.Instance);
 
             await stats.SampleAsync(default);

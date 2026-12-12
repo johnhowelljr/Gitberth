@@ -96,9 +96,9 @@ public static class ServerRules
         $"A server can't run {Join(what)} yet: take {(what.Count == 1 ? "it" : "them")} out, or keep it on this host.";
 
     /// <summary>
-    /// Why something a server can't run yet isn't added to an app on a server (a release command, scheduled commands, config
-    /// files, Docker networks, databases, previews), said wherever it's asked for (a page, an agent's tool, the API), so its
-    /// next deploy is never refused for it: "Shop runs on a server, and release commands don't reach a server yet."
+    /// Why something a server can't run yet isn't added to an app on a server (Docker networks, databases, previews), said
+    /// wherever it's asked for (a page, an agent's tool, the API), so its next deploy is never refused for it: "Shop runs on
+    /// a server, and previews don't reach a server yet."
     /// </summary>
     public static string NotOnServer(string app, string what) => $"{app} runs on a server, and {what} don't reach a server yet.";
 

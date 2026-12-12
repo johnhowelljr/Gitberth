@@ -40,8 +40,8 @@ public sealed class DiskCleanupLeftoversTests : IAsyncLifetime
 
     // The rig's cleanup, with the disk the test reads, a logger, a clock and gitberth-buildkit of the test's.
     private DiskCleanup With(Func<DiskSpace> disk, LogLines<DiskCleanup> log, TimeProvider? time = null, RailpackBuildKit? buildKit = null) =>
-        new(_d.Api, null, _d.Apps.Pipeline, _d.Apps.Db, _d.Apps.Settings, _d.Choices, _d.Apps.AppLocks, _d.Notifier, _d.Board, log, _d.Audit,
-            time: time ?? new ImageKit.Clock(T), engine: _d.Images, actions: _d.Apps.Actions, buildKit: buildKit) { ReadDisk = disk };
+        new(TestEngines.Home(api: _d.Api), null, _d.Apps.Pipeline, _d.Apps.Db, _d.Apps.Settings, _d.Choices, _d.Apps.AppLocks, _d.Notifier, _d.Board, log, _d.Audit,
+            time: time ?? new ImageKit.Clock(T), actions: _d.Apps.Actions, buildKit: buildKit) { Images = _d.Images, ReadDisk = disk };
 
     private async Task SqlAsync(string sql)
     {
@@ -217,7 +217,7 @@ public sealed class DiskCleanupLeftoversTests : IAsyncLifetime
                 ? new ProcessResult(0, $"true {RailpackRelease.BuildKitImage} 0a1b2c3d4e5f\n", "")
                 : new ProcessResult(0, "", ""))),
         };
-        return new RailpackBuildKit(docker, _d.Apps.Options, NullLogger<RailpackBuildKit>.Instance, new DockerApi("unix:///var/run/docker.sock", new VolumeSizes(sizes)));
+        return new RailpackBuildKit(TestEngines.Home(api: new DockerApi("unix:///var/run/docker.sock", new VolumeSizes(sizes)), cli: docker), _d.Apps.Options, NullLogger<RailpackBuildKit>.Instance);
     }
 
     private sealed class VolumeSizes(Queue<long> sizes) : HttpMessageHandler

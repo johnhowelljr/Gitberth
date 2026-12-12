@@ -55,7 +55,7 @@ public sealed partial class ProxmoxEngine
     /// <summary>How long an inspect waits for a container's agent to say its health before it goes on without it.</summary>
     internal static readonly TimeSpan HealthWait = TimeSpan.FromSeconds(3);
 
-    /// <summary>How long a client of an agent nothing asked for is kept before it's let go of.</summary>
+    /// <summary>How long a client of an agent nothing asked for is kept before it's let go of (never closed under a call still reading through it).</summary>
     internal static readonly TimeSpan AgentIdle = TimeSpan.FromHours(1);
 
     /// <summary>Where the keys of Gitberth's agents are; none, and no container on this server has an agent Gitberth can reach.</summary>
@@ -141,7 +141,6 @@ public sealed partial class ProxmoxEngine
         if (await AgentKeyAsync(target.Labels, freshKey, ct) is not { } key) return null;
         if (!target.Running) throw new EngineException(409, $"Container {target.Name} is not running");
         if (target.Address is not { } address) throw new EngineException(409, $"{target.Name} has no address on the LAN yet, so Gitberth's agent in it can't be reached.");
-        List<AgentLink> idle;
         AgentLink link;
         lock (_gate)
         {
@@ -151,14 +150,14 @@ public sealed partial class ProxmoxEngine
                 kept.UsedAt = now;
                 return kept;
             }
-            // Another address or key: the old client goes (nothing reaches the agent through it any more).
-            kept?.Api.Dispose();
+            // Another address or key, or one nothing asked for in an hour: the old client is let go of, but never closed
+            // here, as a call may still be reading through it (a log follow runs for as long as its app does, through the
+            // client it started on, and the engine can't tell when it ends). Its connections close as they end or go
+            // idle, and the runtime frees it once nothing holds it; the engine's own end closes every one it keeps.
             link = new AgentLink(target.Id, target.Name, address, AgentClient(address, key), key) { UsedAt = now };
             _agents[target.Id] = link;
-            idle = [.. _agents.Values.Where(a => now - a.UsedAt > AgentIdle)];
-            foreach (var gone in idle) _agents.Remove(gone.ContainerId);
+            foreach (var gone in _agents.Values.Where(a => now - a.UsedAt > AgentIdle).ToList()) _agents.Remove(gone.ContainerId);
         }
-        foreach (var gone in idle) gone.Api.Dispose();
         return link;
     }
 
@@ -243,7 +242,45 @@ public sealed partial class ProxmoxEngine
         }
     }
 
-    /// <summary>A container's inspect, with its health (<see cref="HealthAsync"/>) when its agent says one.</summary>
+    /// <summary>
+    /// A running container's health check as its agent says it (one call to the agent, GET /gitberth/health), found in the
+    /// list kept while the events are followed (no call to the server), with when it last started as that list read it.
+    /// Status null: its image has no health check. Null when it isn't there, doesn't run, or has no agent (the owner's own
+    /// containers). An agent that refuses the app's key is asked once more with the key read again (the app's key changed
+    /// since it was kept), as the engine's other calls to agents do. An agent that doesn't answer within
+    /// <see cref="HealthWait"/> is a failure, for the caller to say and ask again later; a container with no address yet is too.
+    /// </summary>
+    public async Task<EngineHealth?> HealthAsync(string containerId, CancellationToken ct = default)
+    {
+        if (Keys is null || await TargetAsync(containerId, fresh: false, ct) is not { Running: true } target) return null;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(HealthWait);
+        if (await LinkAsync(target, freshKey: false, limit.Token) is not { } link) return null;
+        DateTime? started;
+        lock (_gate) started = _started.TryGetValue(target.Id, out var at) ? at : null;
+        try
+        {
+            try
+            {
+                return Health(await link.Api.SendAsync(HttpMethod.Get, "gitberth/health", timeout: HealthWait, ct: limit.Token), started);
+            }
+            catch (DockerApiException ex) when (ex.Status == 401)
+            {
+                if (await LinkAsync(target, freshKey: true, limit.Token) is not { } again) return null;
+                return Health(await again.Api.SendAsync(HttpMethod.Get, "gitberth/health", timeout: HealthWait, ct: limit.Token), started);
+            }
+        }
+        catch (DockerApiException ex) when (ex.NotFound)
+        {
+            // The image has no health check.
+            return new EngineHealth(null, started);
+        }
+
+        static EngineHealth Health(string answer, DateTime? started) =>
+            new(JsonNode.Parse(answer)?["Status"] is JsonValue s && s.TryGetValue<string>(out var status) && status.Length > 0 ? status : null, started);
+    }
+
+    /// <summary>A container's inspect, with its health (<see cref="HealthAsync(ProxmoxContainer, CancellationToken)"/>) when its agent says one.</summary>
     internal async Task<JsonObject> InspectOfAsync(ProxmoxContainer c, CancellationToken ct)
     {
         var inspect = ProxmoxShapes.Inspect(c, Now);

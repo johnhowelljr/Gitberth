@@ -29,7 +29,7 @@ public sealed class ComposeMoreLeftoversTests
         """;
 
     private static ComposeApps Apps(AppsRig rig, AuditLog? audit = null) =>
-        new(rig.Db, rig.Apps, rig.Actions, rig.Protector, rig.Cli, rig.Health, rig.Stats, rig.Options, NullLogger<ComposeApps>.Instance, audit: audit);
+        new(rig.Db, rig.Apps, rig.Actions, rig.Protector, rig.Home, rig.Health, rig.Stats, rig.Options, NullLogger<ComposeApps>.Instance, audit: audit);
 
     [Fact]
     public async Task An_inline_app_with_every_service_shared_changes_its_web_service_and_switch_by_saves()
@@ -107,7 +107,7 @@ public sealed class ComposeMoreLeftoversTests
                     _ => answer,
                 }),
             };
-            var runner = new ComposeRunner(cli, options, NullLogger<ComposeRunner>.Instance);
+            var runner = new ComposeRunner(TestEngines.Home(cli: cli), options, NullLogger<ComposeRunner>.Instance);
             var release = Path.Combine(dir, "compose", "shop", "abc1234");
 
             Assert.StartsWith("docker compose config gave something that isn't JSON:", (await runner.ConfigAsync("gb-shop", "compose.yaml", release, release, sandbox: false, default)).Error);
@@ -126,7 +126,7 @@ public sealed class ComposeMoreLeftoversTests
             // The data folder is a file: compose runs from the data folder itself.
             var file = Path.Combine(dir, "a-file");
             await File.WriteAllTextAsync(file, "x");
-            Assert.Equal(file, new ComposeRunner(cli, new GitberthOptions { DataDir = file }, NullLogger<ComposeRunner>.Instance).WorkDir());
+            Assert.Equal(file, new ComposeRunner(TestEngines.Home(cli: cli), new GitberthOptions { DataDir = file }, NullLogger<ComposeRunner>.Instance).WorkDir());
         }
         finally
         {

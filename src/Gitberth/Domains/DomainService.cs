@@ -100,13 +100,18 @@ public sealed record DomainAdd(string? Error, SyncReport Report, bool NeedsHostB
 /// <param name="options">Gitberth's own container, which GitHub's webhook route goes to; without it Gitberth counts as running on the host.</param>
 /// <param name="down">Which apps' domains show the down page (<see cref="DownWatcher"/>, and a deploy's swap); without it only a held-back protected domain does.</param>
 /// <param name="edge">Gitberth's edge, for vercel.json's routing on apps' domains and www redirects; without it neither is routed.</param>
-public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactory, SettingsService settings, CloudflareApi cloudflare, TunnelLocator tunnels, IDockerCli docker,
+/// <param name="home">
+/// This host's engine: cloudflared, Gitberth and its edge run there, and so do the apps of this host's; an app on a server
+/// is routed to its own address there (<paramref name="servers"/>).
+/// </param>
+public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactory, SettingsService settings, CloudflareApi cloudflare, TunnelLocator tunnels, Engines.HomeEngine home,
     ILogger<DomainService> logger, Lazy<HostPortMap>? hostPorts = null, Lazy<AppActions>? actions = null, Lazy<AppSettingsService>? appSettings = null,
     GitberthOptions? options = null, DownStates? down = null, Audit.AuditLog? audit = null, Backup.RestoreGate? restoreGate = null, EdgeService? edge = null,
     Deploy.ServerApps? servers = null)
 {
     public const string TurnedOff = "Domains are turned off in Settings, so Gitberth leaves Cloudflare alone.";
 
+    private readonly IDockerCli _docker = home.Cli;
     private readonly SemaphoreSlim _gate = new(1, 1);
     // Cancelled when domains are turned off: a check that runs without the lock stops talking to Cloudflare and cloudflared.
     private CancellationTokenSource _whileOn = new();
@@ -1093,7 +1098,7 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
         var from = new DateTimeOffset(since.AddSeconds(-10), TimeSpan.Zero).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
         while (true)
         {
-            var r = await docker.RunAsync(["logs", "--since", from, tunnel.ContainerName], new ProcessOptions { MaxCapture = 512 * 1024 }, ct);
+            var r = await _docker.LogsAsync(tunnel.ContainerName, new LogsQuery(Since: from), new ProcessOptions { MaxCapture = 512 * 1024 }, ct);
             if (r.Ok && RunsVersion(r.StdOut + "\n" + r.StdErr, version)) return true;
             if (DateTime.UtcNow >= until) return false;
             await Task.Delay(TunnelPoll, ct);
@@ -1282,7 +1287,7 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
         if (tunnel is null) return new DomainsOverview(true, null, problem, Unchecked("Not routed: there's no tunnel Gitberth can use."));
         if (domains.Count == 0) return new DomainsOverview(true, tunnel, null, []);
         if (!tunnel.HostNetwork && !tunnel.OnAppNetwork)
-            return new DomainsOverview(true, tunnel, $"cloudflared ({tunnel.ContainerName}) is on neither the host's network nor the shared network {docker.Network}, so it can't reach the app. Fix joins it to {docker.Network}.", Unchecked("Not routed.", DomainFix.Sync));
+            return new DomainsOverview(true, tunnel, $"cloudflared ({tunnel.ContainerName}) is on neither the host's network nor the shared network {_docker.Network}, so it can't reach the app. Fix joins it to {_docker.Network}.", Unchecked("Not routed.", DomainFix.Sync));
         if (PortRules.WebOf(app.Ports) is not { } web)
             return await UnservedAsync(token, tunnel, app, domains, Unchecked($"Not routed: {app.Name} has no web port."), ct);
         if (!(await ServicesAsync([app], tunnel, ct)).TryGetValue(app.Id, out var picked) || picked.Service is not { } service)
@@ -1420,7 +1425,7 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
     /// </summary>
     private async Task<Dictionary<int, (string Service, string Container)>> ServicesAsync(IEnumerable<AppDefinition> apps, TunnelInfo tunnel, CancellationToken ct)
     {
-        var (containers, _) = await docker.ListContainersAsync(managedOnly: true, ct);
+        var (containers, _) = await _docker.ListContainersAsync(managedOnly: true, ct);
         var running = containers.Where(c => c.State == "running").ToDictionary(c => c.Name, c => c.Ports);
         var services = new Dictionary<int, (string, string)>();
         foreach (var app in apps)
@@ -1476,8 +1481,8 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
     private async Task<(TunnelInfo? Tunnel, string? Problem)> ReachableAsync(TunnelInfo tunnel, bool connect, CancellationToken ct)
     {
         if (tunnel.HostNetwork || tunnel.OnAppNetwork || !connect) return (tunnel, null);
-        if (await docker.ConnectToNetworkAsync(tunnel.ContainerName, ct) is { } error)
-            return (null, $"cloudflared ({tunnel.ContainerName}) can't reach Gitberth's apps: it's on neither the host's network nor the shared network {docker.Network}, and joining {docker.Network} failed ({error}).");
+        if (await _docker.ConnectToNetworkAsync(tunnel.ContainerName, ct) is { } error)
+            return (null, $"cloudflared ({tunnel.ContainerName}) can't reach Gitberth's apps: it's on neither the host's network nor the shared network {_docker.Network}, and joining {_docker.Network} failed ({error}).");
         return (tunnel with { OnAppNetwork = true }, null);
     }
 

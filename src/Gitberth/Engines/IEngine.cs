@@ -72,7 +72,20 @@ public interface IEngine
     /// inspect says it all. Read from what the engine keeps: it asks nothing of the engine.
     /// </summary>
     IReadOnlyList<EngineFact> Facts(System.Text.Json.Nodes.JsonObject inspect);
+
+    /// <summary>
+    /// A running container's health check as it stands now, and when the container last started, read as cheaply as the
+    /// engine can: for the look that keeps a server's apps' health (<see cref="Keeper.ServerHealth"/>), which mustn't cost
+    /// an inspect a time. Null when there's nothing cheaper to read than the engine's list, which says it already (Docker's
+    /// and Podman's), and when the container doesn't run there or has no agent to ask.
+    /// </summary>
+    Task<EngineHealth?> HealthAsync(string containerId, CancellationToken ct = default) => Task.FromResult<EngineHealth?>(null);
 }
 
 /// <summary>One thing an engine knows of a container, for its page: "Node" and "pve", say.</summary>
 public sealed record EngineFact(string Label, string Value);
+
+/// <summary>A container's health check as its engine read it, and when it last started (as the engine last listed it).</summary>
+/// <param name="Status">healthy, unhealthy or starting, as Docker says them; null when it has no health check.</param>
+/// <param name="StartedAt">When it last started; null when the engine doesn't know yet.</param>
+public sealed record EngineHealth(string? Status, DateTime? StartedAt);

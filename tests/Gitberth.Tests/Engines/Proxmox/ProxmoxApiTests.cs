@@ -596,6 +596,81 @@ public sealed class ProxmoxApiTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => Task.FromException<HttpResponseMessage>(failure);
     }
 
+    /// <summary>A handler that fails its first <paramref name="failing"/> calls as <paramref name="failure"/>, then answers each with Proxmox's {"data": …}.</summary>
+    private sealed class FailingFirst(Exception failure, int failing = 1) : HttpMessageHandler
+    {
+        public List<string> Asked { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Asked.Add($"{request.Method} {request.RequestUri!.PathAndQuery}");
+            return Asked.Count <= failing
+                ? Task.FromException<HttpResponseMessage>(failure)
+                : Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"data":"UPID:pve:1:2:3:vzstart:9000:gitberth@pve!test:"}""") });
+        }
+    }
+
+    // ---- M6a3: one dropped connection never fails a call ----
+
+    private static Exception NoConnectionInTime() =>
+        new TaskCanceledException("The operation was canceled.", new TimeoutException("A connection could not be established within the configured ConnectTimeout."));
+
+    private static Exception Refused() =>
+        new HttpRequestException(HttpRequestError.ConnectionError, "Connection refused (pve.test:8006)", new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionRefused));
+
+    [Fact]
+    public async Task A_call_whose_connection_couldnt_be_made_is_asked_once_more_on_a_new_one_reads_and_changes_alike()
+    {
+        foreach (var (failure, method) in new[] { (NoConnectionInTime(), "GET"), (Refused(), "GET"), (NoConnectionInTime(), "POST"), (Refused(), "PUT"), (NoConnectionInTime(), "DELETE") })
+        {
+            var handler = new FailingFirst(failure);
+            using var api = new ProxmoxApi(ProxmoxStandIn.Address, "a@pam!b", "s", ProxmoxStandIn.Fingerprint, handler);
+
+            var answer = method switch
+            {
+                "GET" => await api.GetAsync("nodes/pve/lxc/9000/status/current"),
+                "POST" => await api.PostAsync("nodes/pve/lxc/9000/status/start"),
+                "PUT" => await api.PutAsync("nodes/pve/lxc/9000/config", new Dictionary<string, string> { ["onboot"] = "1" }),
+                _ => await api.DeleteAsync("nodes/pve/lxc/9000"),
+            };
+
+            Assert.NotNull(answer);
+            Assert.Equal(2, handler.Asked.Count);
+            Assert.Equal(1, api.Retried);
+        }
+    }
+
+    [Fact]
+    public async Task A_call_is_asked_again_only_once_and_never_when_the_request_may_have_reached_the_server()
+    {
+        // Twice without a connection: the call fails, as before, after its second try.
+        var twice = new FailingFirst(NoConnectionInTime(), failing: 2);
+        using (var api = new ProxmoxApi(ProxmoxStandIn.Address, "a@pam!b", "s", ProxmoxStandIn.Fingerprint, twice))
+        {
+            var failed = await Assert.ThrowsAsync<EngineException>(() => api.GetAsync("version"));
+            Assert.Equal("Couldn't reach Proxmox at pve.test:8006: it took no connection in time.", failed.Message);
+            Assert.Equal(2, twice.Asked.Count);
+        }
+        // A connection that was there and broke while the request went (the socket's error wrapped in an IOException):
+        // a change may have been made, so it's never asked again.
+        var broken = new FailingFirst(new HttpRequestException(HttpRequestError.ConnectionError, "Error while copying content to a stream.",
+            new IOException("Broken pipe", new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionReset))));
+        using (var api = new ProxmoxApi(ProxmoxStandIn.Address, "a@pam!b", "s", ProxmoxStandIn.Fingerprint, broken))
+        {
+            await Assert.ThrowsAsync<EngineException>(() => api.PostAsync("nodes/pve/lxc/9000/status/start"));
+            Assert.Single(broken.Asked);
+        }
+        // The caller's own cancel is never outlived by a second try.
+        using var cancel = new CancellationTokenSource();
+        var cancelling = new FailingFirst(NoConnectionInTime());
+        using (var api = new ProxmoxApi(ProxmoxStandIn.Address, "a@pam!b", "s", ProxmoxStandIn.Fingerprint, cancelling))
+        {
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => api.GetAsync("version", ct: cancel.Token));
+            Assert.True(cancelling.Asked.Count <= 1);
+        }
+    }
+
     /// <summary>
     /// A TLS server on loopback with a certificate the test makes (self-signed, as Proxmox's own is), answering every
     /// request with GET /version's answer.

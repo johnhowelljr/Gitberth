@@ -400,13 +400,13 @@ public sealed partial class ZeroDowntimeTests : IAsyncLifetime
         _cloudflare = new Cloudflare(_timeline, _docker);
         var docker = new DockerCli(_options) { Runner = _docker.RunAsync };
         var http = new Factory(_cloudflare);
-        _domains = new DomainService(_db, _settings, new CloudflareApi(http), new TunnelLocator(docker), docker, NullLogger<DomainService>.Instance)
+        _domains = new DomainService(_db, _settings, new CloudflareApi(http), new TunnelLocator(TestEngines.Home(cli: docker)), TestEngines.Home(cli: docker), NullLogger<DomainService>.Instance)
         {
             TunnelPoll = TimeSpan.FromMilliseconds(5),
         };
         _restarts = new RestartSchedules(_settings);
         var watch = new WatchState();
-        _apps = new AppService(_db, _protector, docker, _settings, new HealthSettings(_settings), _domains, _options, _restarts, watch);
+        _apps = new AppService(_db, _protector, TestEngines.Of(cli: docker), _settings, new HealthSettings(_settings), _domains, _options, _restarts, watch);
         var locks = new AppLocks();
         var hub = new LiveLogHub();
         var repoVariables = new RepoVariables(new GitHubApi(http), _settings);
@@ -414,10 +414,10 @@ public sealed partial class ZeroDowntimeTests : IAsyncLifetime
         // sockets aren't read here.
         _engine = new MemoryEngine(_docker);
         _api = new DockerApi("unix:///var/run/docker.sock", _engine);
-        var hostPorts = _hostPorts = new HostPortMap(new NetworkService(_api, _db, _options), _db, _domains,
-            new HostScanner(docker, _options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = false }, _settings,
-            new ContainerEventWatcher(_api, new StatsStore(_options), NullLogger<ContainerEventWatcher>.Instance), NullLogger<HostPortMap>.Instance);
-        _pipeline = new DeployPipeline(_db, Git(), docker, new ProjectAnalyzer(), locks, hub, _protector,
+        var hostPorts = _hostPorts = new HostPortMap(new NetworkService(TestEngines.Home(api: _api), _db, _options), _db, _domains,
+            new HostScanner(TestEngines.Home(cli: docker), _options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = false }, _settings,
+            new ContainerEventWatcher(TestEngines.Home(api: _api), new StatsStore(_options), NullLogger<ContainerEventWatcher>.Instance), NullLogger<HostPortMap>.Instance);
+        _pipeline = new DeployPipeline(_db, Git(), TestEngines.Of(cli: docker), new ProjectAnalyzer(), locks, hub, _protector,
             _options, http, repoVariables, _domains, watch, new Lifetime(), NullLogger<DeployPipeline>.Instance, hostPorts)
         {
             StableFor = TimeSpan.FromMilliseconds(40),
@@ -429,8 +429,8 @@ public sealed partial class ZeroDowntimeTests : IAsyncLifetime
             ListenWait = TimeSpan.Zero,
         };
         var queue = new DeployQueue(_pipeline, hub, _db, new Lifetime(), NullLogger<DeployQueue>.Instance);
-        _actions = new AppActions(_db, queue, docker, locks, _options, repoVariables, _domains, _restarts, _apps, NullLogger<AppActions>.Instance);
-        _restarter = new RestartScheduler(_db, docker, _restarts, _actions, locks, NullLogger<RestartScheduler>.Instance);
+        _actions = new AppActions(_db, queue, TestEngines.Home(cli: docker), locks, _options, repoVariables, _domains, _restarts, _apps, NullLogger<AppActions>.Instance);
+        _restarter = new RestartScheduler(_db, TestEngines.Home(cli: docker), _restarts, _actions, locks, NullLogger<RestartScheduler>.Instance);
     }
 
     public async Task InitializeAsync()
@@ -684,7 +684,7 @@ public sealed partial class ZeroDowntimeTests : IAsyncLifetime
     private DeployPipeline SharingPipeline()
     {
         var http = new Factory(_cloudflare);
-        return new DeployPipeline(_db, Git(), new DockerCli(_options) { Runner = _docker.RunAsync }, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(),
+        return new DeployPipeline(_db, Git(), TestEngines.Of(cli: new DockerCli(_options) { Runner = _docker.RunAsync }), new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(),
             _protector, _options, http, new RepoVariables(new GitHubApi(http), _settings), _domains, new WatchState(), new Lifetime(),
             NullLogger<DeployPipeline>.Instance, _hostPorts, containers: _api.Containers)
         {
@@ -877,7 +877,7 @@ public sealed partial class ZeroDowntimeTests : IAsyncLifetime
         var host = new FakeHost(engine);
         var journal = new MemoryJournal();
         var locks = new ContainerLocks();
-        return (new PortChanger(engine, journal, locks, host, host, host, host, host, _options, NullLogger<PortChanger>.Instance, clock), journal, locks);
+        return (new PortChanger(TestEngines.Home(recreate: engine), journal, locks, host, host, host, host, host, _options, NullLogger<PortChanger>.Instance, clock), journal, locks);
     }
 
     // A change of postgres a restart of Gitberth cut short, which recovery hasn't settled yet.
@@ -899,7 +899,7 @@ public sealed partial class ZeroDowntimeTests : IAsyncLifetime
         _docker.Containers.Add(new Container { Name = "postgres", Image = "postgres:18", StartedAt = DateTime.UtcNow.AddDays(-2) });
         await _restarts.SetAsync("postgres", new RestartInterval(1, RestartUnit.Days));
         var (changer, journal, locks) = Changer();
-        var restarter = new RestartScheduler(_db, new DockerCli(_options) { Runner = _docker.RunAsync }, _restarts, _actions, new AppLocks(),
+        var restarter = new RestartScheduler(_db, TestEngines.Home(cli: new DockerCli(_options) { Runner = _docker.RunAsync }), _restarts, _actions, new AppLocks(),
             NullLogger<RestartScheduler>.Instance, locks, changer);
 
         // A port change holds it: the restart waits for its next tick, and counts as not done.
@@ -966,11 +966,11 @@ public sealed partial class ZeroDowntimeTests : IAsyncLifetime
     private ContainerService Containers(DockerCli docker, ContainerLocks locks, PortChanger? changer, GitberthOptions? options = null)
     {
         var api = new DockerApi(_options);
-        var events = new ContainerEventWatcher(api, new StatsStore(_options), NullLogger<ContainerEventWatcher>.Instance);
-        var stats = new ContainerStatsCollector(api, new HealthSettings(_settings), new StatsStore(_options), events, NullLogger<ContainerStatsCollector>.Instance);
-        var apps = new AppService(_db, _protector, docker, _settings, new HealthSettings(_settings), _domains, _options, _restarts, new WatchState());
-        return new ContainerService(docker, apps, _actions, new ContainerTitles(_settings), stats, options ?? _options, _db, locks,
-            changer is null ? null : new Lazy<PortChanger>(() => changer), new NetworkService(api, _db, _options));
+        var events = new ContainerEventWatcher(TestEngines.Home(api: api), new StatsStore(_options), NullLogger<ContainerEventWatcher>.Instance);
+        var stats = new ContainerStatsCollector(TestEngines.Of(api: api), new HealthSettings(_settings), new StatsStore(_options), events, NullLogger<ContainerStatsCollector>.Instance);
+        var apps = new AppService(_db, _protector, TestEngines.Of(cli: docker), _settings, new HealthSettings(_settings), _domains, _options, _restarts, new WatchState());
+        return new ContainerService(TestEngines.Home(cli: docker), apps, _actions, new ContainerTitles(_settings), stats, options ?? _options, _db, locks,
+            changer is null ? null : new Lazy<PortChanger>(() => changer), new NetworkService(TestEngines.Home(api: api), _db, _options));
     }
 
     [Fact]
@@ -1057,7 +1057,7 @@ public sealed partial class ZeroDowntimeTests : IAsyncLifetime
                 });
             },
         };
-        var startup = new StartupTasks(_db, docker, new AppLocks(), _actions, _pipeline, options, NullLogger<StartupTasks>.Instance);
+        var startup = new StartupTasks(_db, TestEngines.Home(cli: docker), new AppLocks(), _actions, _pipeline, options, NullLogger<StartupTasks>.Instance);
 
         await startup.StartAsync(CancellationToken.None);
         if (startup.ExecuteTask is { } pass) await pass.WaitAsync(TimeSpan.FromSeconds(30));

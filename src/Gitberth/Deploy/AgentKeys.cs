@@ -29,6 +29,25 @@ public sealed class AgentKeys(IDbContextFactory<GitberthDb> dbFactory, SecretPro
     // Each app's server and key as last read, and when.
     private readonly Dictionary<int, (string? EngineId, string? Key, DateTime ReadAt)> _apps = [];
 
+    // The apps on their way to a server (a move), by app: the server's ID.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> _moving = new();
+
+    public IDisposable Moving(int appId, string engineId)
+    {
+        _moving[appId] = engineId;
+        lock (_gate) _apps.Remove(appId);
+        return new Done(() =>
+        {
+            _moving.TryRemove(new KeyValuePair<int, string>(appId, engineId));
+            lock (_gate) _apps.Remove(appId);
+        });
+    }
+
+    private sealed class Done(Action done) : IDisposable
+    {
+        public void Dispose() => done();
+    }
+
     private DateTime Now => _clock.GetUtcNow().UtcDateTime;
 
     public async Task<string?> InstallIdAsync(CancellationToken ct = default)
@@ -59,7 +78,9 @@ public sealed class AgentKeys(IDbContextFactory<GitberthDb> dbFactory, SecretPro
         if (ServerNames.AppOf(labels, await InstallIdAsync(ct)) is not int appId) return null;
         (string? EngineId, string? Key, DateTime ReadAt) kept;
         lock (_gate) kept = _apps.GetValueOrDefault(appId);
-        if (fresh || kept.ReadAt == default || Now - kept.ReadAt > Keep)
+        // An app on its way there: its key is made by the move's deploy, so it's read each time until the move ends.
+        var moving = _moving.TryGetValue(appId, out var movingTo) && movingTo == engineId;
+        if (fresh || moving || kept.ReadAt == default || Now - kept.ReadAt > Keep)
         {
             try
             {
@@ -73,6 +94,6 @@ public sealed class AgentKeys(IDbContextFactory<GitberthDb> dbFactory, SecretPro
             }
             lock (_gate) _apps[appId] = kept;
         }
-        return kept.EngineId == engineId && kept.Key is { Length: > 0 } key ? key : null;
+        return (kept.EngineId == engineId || moving) && kept.Key is { Length: > 0 } key ? key : null;
     }
 }

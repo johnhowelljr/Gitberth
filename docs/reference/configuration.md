@@ -147,7 +147,8 @@ numbers:
 | Container | `gb-<app>--next` | A deploy's new container, until it takes over. |
 | Container | `gb-<app>--prev` | The one before, kept stopped to go back to when a deploy fails. |
 | Container | `gb-<app>--old` | The one before that, while the deploy that replaces it isn't over. |
-| Template | `gitberth-<app>-<install>-<image>.tar` | The app's image with the agent, on the template storage: the start of this Gitberth's install ID, and of the image's ID. Templates no container uses go after each deploy. |
+| Container | `gb-<app>--postgres`, `gb-<app>--redis` | The app's own Postgres or Redis (**Settings › Databases**), from `postgres:18` or `redis:8-alpine` with the agent, at its own address, its data in a volume of its own. It starts when the server does, and goes, with its data, when the database is removed or the app deleted. Its notes carry the app's labels and `gitberth.database` (`postgres`, `redis`). Its template goes once it's made. |
+| Template | `gitberth-<app>-<install>-<image>.tar` | The app's image with the agent, on the template storage: the start of this Gitberth's install ID, and of the image's ID. Templates no container uses go after each deploy, and the daily disk clean-up deletes this Gitberth's that no app of it keeps (a deleted app's, say). |
 | Disk | The container's own disk and its volumes (`mp0`, `mp1`…) | On the disk storage. A volume is 8 GiB when it's made, and moves to each new container. |
 
 Each container's notes in Proxmox say what it is, then hold a fenced `gitberth` block of JSON: the image it was made

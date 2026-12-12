@@ -116,6 +116,64 @@ public sealed class AgentDockerApiTests
     }
 
     [Fact]
+    public async Task An_agents_client_keeps_tcp_keepalive_on_its_connections_the_one_an_exec_writes_by_hand_too()
+    {
+        // Linux says which sockets have their keepalive timer running (/proc/net/tcp's tr 2): a server gone without a word
+        // is then found out in about a minute, not at a scheduled command's time limit.
+        if (!OperatingSystem.IsLinux()) return;
+        using var agent = new Gitberth.Tests.Engines.AgentStandIn();
+        using var running = new ManualResetEventSlim();
+        using var end = new ManualResetEventSlim();
+        agent.Run = (_, _, _, _) =>
+        {
+            running.Set();
+            end.Wait(TimeSpan.FromSeconds(30));
+            return 0;
+        };
+        using var api = agent.ClientFor("192.0.2.10", Gitberth.Tests.Engines.AgentStandIn.Key);
+        Task<Gitberth.Backup.ExecResult>? exec = null;
+        try
+        {
+            // A call through its HTTP client (its connection kept for the next), then a command that says nothing for a while
+            // on a connection of its own.
+            Assert.Equal("OK", await api.SendAsync(HttpMethod.Get, "_ping"));
+            exec = api.ExecAsync("app", ["sleep", "30"], null, null, Stream.Null, Stream.Null, Timeout.InfiniteTimeSpan);
+            Assert.True(running.Wait(TimeSpan.FromSeconds(10)), "the command didn't start");
+            var timers = await Eventually.UntilAsync(async () =>
+            {
+                await Task.Yield();
+                return ClientTimers(agent.Server.Port) is { Count: >= 2 } t && t.All(x => x == 2) ? t : null;
+            }, "the client's connections to the agent, each with its keepalive timer", TimeSpan.FromSeconds(10));
+            Assert.True(timers.Count >= 2);
+            Assert.Equal(30, DockerApi.AgentKeepAliveIdle);
+        }
+        finally
+        {
+            end.Set();
+        }
+        Assert.Equal(0, (await exec!.WaitAsync(TimeSpan.FromSeconds(30))).ExitCode);
+    }
+
+    // The timer of each established connection to the port, from the client's side (its remote port is the agent's): 0 none,
+    // 1 a retransmit, 2 keepalive.
+    private static List<int> ClientTimers(int port)
+    {
+        var timers = new List<int>();
+        foreach (var file in new[] { "/proc/net/tcp", "/proc/net/tcp6" })
+        {
+            if (!File.Exists(file)) continue;
+            foreach (var line in File.ReadAllLines(file).Skip(1))
+            {
+                var f = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (f.Length < 6 || f[3] != "01") continue;
+                if (Convert.ToInt32(f[2][(f[2].LastIndexOf(':') + 1)..], 16) != port) continue;
+                timers.Add(Convert.ToInt32(f[5].Split(':')[0], 16));
+            }
+        }
+        return timers;
+    }
+
+    [Fact]
     public async Task Reaches_an_agent_directly_never_through_the_proxy_the_tests_set()
     {
         // The unit tests' network guard is a proxy for every non-loopback host: an agent's client goes around it (a

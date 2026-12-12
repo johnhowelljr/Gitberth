@@ -46,7 +46,7 @@
             <p class="gb-help" id="bk-total">@BackupText.Total(items, ticked)</p>
 
             <SwitchRow Title="Stop everything while saving" Value="stopAll" ValueChanged="v => stopAll = v" Disabled="Saving" Tip="settings.backup.stop-everything"
-                       Sub="One moment for every container, at the cost of downtime for the whole save: Gitberth notes which containers run, stops them, saves, and starts exactly those again. Off, databases are dumped while they serve, and a container pauses only while its own volume is copied." />
+                       Sub="One moment for every container, at the cost of downtime for the whole save: Gitberth notes which containers run, stops them (apps on servers too), saves, and starts exactly those again. Off, databases are dumped while they serve, and a container pauses only while its own volume is copied." />
 
             <div class="gb-fgrid">
                 <Field Label="Passphrase" For="bk-pass" Tip="settings.backup.passphrase" Help="@($"{BackupText.MinPassphrase} characters at least. {BackupText.NeverKept}")" Error="@BackupText.TooShort(pass)">
@@ -74,6 +74,14 @@
                     <SvgIcon Icon="@(p.Problem is not null ? Icons.Material.Outlined.ErrorOutline : p.Done ? Icons.Material.Outlined.CheckCircle : Icons.Material.Outlined.Download)" />
                     <span>@BackupText.Progress(p)</span>
                 </div>
+                @* What it couldn't save (an app on a server that didn't answer): the rest of it is saved. *@
+                @foreach (var note in p.Notes ?? [])
+                {
+                    <div class="gb-impact-row gb-tone-warn gb-bk-savenote">
+                        <SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" />
+                        <span>@note</span>
+                    </div>
+                }
             }
             else if (ticket is not null)
             {
@@ -247,6 +255,8 @@
         public bool On;
         public RestoreAction Action;
         public string CopyName = "";
+        // An app saved on a server, brought onto this host instead.
+        public bool Here;
     }
 
     // Why the picks can't go yet: a copy without a good name.
@@ -474,6 +484,18 @@
         @if (targets.FirstOrDefault(t => t.ItemId == item.Id) is { } target && picks.TryGetValue(item.Id, out var p) && (p.On || target.Note is { Length: > 0 }))
         {
             <div class="gb-bk-pickopts">
+                @* Where it comes back: this host, or the server it ran on (a copy too, beside it), or this host when that's picked. *@
+                @if (p.On && target.Where is { Length: > 0 } where)
+                {
+                    var here = p.Here && p.Action != RestoreAction.Replace;
+                    <span class="gb-help gb-bk-where">@BackupText.Where(here ? "on this host" : where, p.Action)</span>
+                    @if (where != "on this host" && p.Action != RestoreAction.Replace)
+                    {
+                        <label class="gb-bk-opt gb-bk-here">
+                            <input type="checkbox" checked="@p.Here" @onchange="e => p.Here = e.Value is true" />Bring it onto this host instead, its data in volumes and databases of its own here
+                        </label>
+                    }
+                }
                 @if (p.On && target.Here)
                 {
                     <div class="gb-stack" role="radiogroup" aria-label="@($"How {item.Title} comes back")" style="gap:6px">
@@ -635,7 +657,7 @@
     {
         if (summary is not { } s || PickProblem is not null) return;
         var chosen = picks.Where(p => p.Value.On)
-            .Select(p => new RestorePick(p.Key, p.Value.Action, p.Value.Action == RestoreAction.Copy ? p.Value.CopyName.Trim() : null))
+            .Select(p => new RestorePick(p.Key, p.Value.Action, p.Value.Action == RestoreAction.Copy ? p.Value.CopyName.Trim() : null, p.Value.Here && p.Value.Action != RestoreAction.Replace))
             .ToList();
         if (chosen.Count == 0) return;
         var lines = chosen.Select(p => BackupText.PickLine(p, s.Items.FirstOrDefault(i => i.Id == p.ItemId)?.Title ?? p.ItemId))

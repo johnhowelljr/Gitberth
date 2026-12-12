@@ -313,7 +313,6 @@ public sealed class AgentContractTests
                      ("write", AppFiles.WriteScript, ["sub", "a", Marker], "deep\n" + Marker),
                      ("write", AppFiles.WriteScript, ["", "sub", Marker], "x" + Marker),
                      ("write", AppFiles.WriteScript, ["missing", "x", Marker], "x" + Marker),
-                     ("write", AppFiles.WriteScript, ["", "link-in", Marker], "through\n" + Marker),
                      ("folder", AppFiles.FolderScript, ["", "made"], null), ("folder", AppFiles.FolderScript, ["", "sub"], null),
                      ("folder", AppFiles.FolderScript, ["", "dangling"], null), ("folder", AppFiles.FolderScript, ["missing", "x"], null),
                      ("rename", AppFiles.RenameScript, ["", "big.bin", "moved.bin"], null), ("rename", AppFiles.RenameScript, ["", "missing", "y"], null),
@@ -331,6 +330,18 @@ public sealed class AgentContractTests
             Assert.True(agent.Exit == helper.Exit && agent.Err == helper.Err && treeA == treeB,
                 $"{op} {string.Join(' ', args)}: the agent gave {agent.Exit} \"{agent.Err}\", the script {helper.Exit} \"{helper.Err}\"; trees:\n{treeA}\n---\n{treeB}");
         }
+
+        // M6a3: the one write the agent does otherwise than the helper script. Over a link (link-in, to note.txt, 0600), the
+        // upload takes the folder's owner and its own mode, as a new file does, never the link's target's: the helper's
+        // chown/chmod --reference followed the link, and so could pass a setuid bit on to the admin's upload.
+        var tree = $"{root}/twin-a";
+        await SetUpTreeAsync(api, tree, root);
+        Assert.Equal(0, (await FilesAsync(api, "write", tree, "rw", ["", "link-in", Marker], "through\n" + Marker)).Exit);
+        Assert.Equal(0, (await FilesAsync(api, "write", tree, "rw", ["", "new.txt", Marker], "fresh\n" + Marker)).Exit);
+        var lines = (await TreeAsync(api, tree)).Split('\n');
+        string[] Kind(string path) => lines.Single(l => l.EndsWith(" " + path, StringComparison.Ordinal)).Split(' ') is var f ? [f[0], f[2], f[3]] : [];
+        Assert.Equal(Kind("./new.txt"), Kind("./link-in"));
+        Assert.Equal("600", Kind("./note.txt")[1]);
     }
 
     [AgentContractFact]
@@ -480,6 +491,235 @@ public sealed class AgentContractTests
             Assert.Contains("sample: got USR1", console);
             Assert.Contains("gitberth-agent: the app ended: exit code 42", console);
         }
+    }
+
+    // ---- M6a1: the release step, and logs until ----
+
+    /// <summary>
+    /// The release step's agents: "ok=host fail=host exit=host health=host", started with run --release 7 (their run.json has a
+    /// release command; the fail and exit ones' exits 3), the exit one with --release-wait 3 as well, so that nothing stops
+    /// it; the health one's run.json has a health check too, and its release command runs for 10 minutes.
+    /// </summary>
+    public const string ReleaseVariable = "GITBERTH_AGENT_CONTRACT_RELEASE";
+
+    private static string? ReleaseHost(string which) =>
+        (Environment.GetEnvironmentVariable(ReleaseVariable) ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => p.Split('=', 2)).FirstOrDefault(p => p.Length == 2 && p[0] == which)?[1];
+
+    private static async Task<JsonNode> ReleaseAsync(DockerApi api, long from = 0) =>
+        JsonNode.Parse(await api.SendAsync(HttpMethod.Get, $"gitberth/release?from={from}"))!;
+
+    private static string Output(JsonNode release) => Encoding.UTF8.GetString(Convert.FromBase64String((string?)release["Output"] ?? ""));
+
+    [AgentContractFact]
+    public async Task Runs_a_deploys_release_command_once_before_the_app_and_keeps_its_output_out_of_the_apps_logs()
+    {
+        var host = ReleaseHost("ok");
+        Assert.False(string.IsNullOrEmpty(host), $"{ReleaseVariable} names the release step's agents.");
+        using var api = Api(host!);
+        var release = await Eventually.UntilAsync(async () => await ReleaseAsync(api) is var r && (string?)r["State"] != "running" ? r : null, "the release command's end");
+        Assert.Equal(("succeeded", 0, 7), ((string?)release["State"], (int?)release["ExitCode"], (int?)release["Deployment"]));
+        // As the app's user, in its folder, with the container's variables; its stderr too.
+        Assert.Contains("release ran as 65534 in /srv/sample with hi", Output(release));
+        Assert.Contains("release to stderr", Output(release));
+        // Then the app: it answers, and its logs have its own lines, none of the release's.
+        var logs = await Eventually.UntilAsync(async () => LogStream.Text(await api.ContainerLogsAsync(Container, 100), tty: false) is var text
+            && text.Contains("sample: hello", StringComparison.Ordinal) ? text : null, "the app's first lines");
+        Assert.DoesNotContain("release ran", logs);
+        using (var tcp = new TcpClient())
+            await tcp.ConnectAsync(host!, 8080);
+        Assert.Equal("7\n", Text((await RunAsync(api, ["cat", "/.gitberth/release-done"])).Out));
+
+        // A restart of the container (the server's boot, a person's Restart) doesn't run it again.
+        var docker = Environment.GetEnvironmentVariable(DockerVariable);
+        Assert.False(string.IsNullOrEmpty(docker), $"{DockerVariable} names the Docker engine the agents run on.");
+        using var engine = new DockerApi(new GitberthOptions { DataDir = Path.GetTempPath(), DockerHost = docker! });
+        await engine.SendAsync(HttpMethod.Post, $"containers/{host}/restart?t=10");
+        var again = await Eventually.UntilAsync(async () =>
+        {
+            try
+            {
+                using var restarted = Api(host!);
+                return await ReleaseAsync(restarted) is var r && (string?)r["State"] == "ran" ? r : null;
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or DockerApiException)
+            {
+                return null;
+            }
+        }, "the restarted agent to say its release ran before", TimeSpan.FromSeconds(30));
+        Assert.Equal(7, (int?)again["Deployment"]);
+        using var after = Api(host!);
+        Assert.Equal("ran\n", Text((await RunAsync(after, ["cat", "/tmp/release-count"])).Out));
+    }
+
+    [AgentContractFact]
+    public async Task While_its_release_command_runs_an_agent_whose_image_has_a_health_check_says_it_is_starting()
+    {
+        // Never "no health check" (a 404), which Gitberth's look at the apps' health would take for an image without one.
+        var host = ReleaseHost("health");
+        Assert.False(string.IsNullOrEmpty(host), $"{ReleaseVariable} names the release step's agents.");
+        using var api = Api(host!);
+        Assert.Equal("running", (string?)(await ReleaseAsync(api))["State"]);
+
+        var health = JsonNode.Parse(await api.SendAsync(HttpMethod.Get, "gitberth/health"))!;
+
+        Assert.Equal(("starting", 0, 0), ((string?)health["Status"], (int?)health["FailingStreak"], health["Log"]!.AsArray().Count));
+        Assert.Equal("running", (string?)(await ReleaseAsync(api))["State"]);
+    }
+
+    [AgentContractFact]
+    public async Task A_release_command_that_fails_leaves_the_app_unstarted_until_its_container_is_stopped()
+    {
+        var host = ReleaseHost("fail");
+        Assert.False(string.IsNullOrEmpty(host), $"{ReleaseVariable} names the release step's agents.");
+        using var api = Api(host!);
+        var release = await Eventually.UntilAsync(async () => await ReleaseAsync(api) is var r && (string?)r["State"] != "running" ? r : null, "the release command's end");
+        Assert.Equal(("failed", 3), ((string?)release["State"], (int?)release["ExitCode"]));
+        Assert.Equal("cannot migrate\n", Output(release));
+        // Read on from where it ended: nothing more.
+        Assert.Equal("", Output(await ReleaseAsync(api, (long)release["Next"]!)));
+        // The app never started: no lines, nothing on its port; the agent still answers, so the deploy reads why.
+        Assert.Equal("", LogStream.Text(await api.ContainerLogsAsync(Container, 100), tty: false));
+        using (var tcp = new TcpClient())
+            await Assert.ThrowsAnyAsync<SocketException>(() => tcp.ConnectAsync(host!, 8080));
+        Assert.Equal("OK", await api.SendAsync(HttpMethod.Get, "_ping"));
+
+        // Stopped (the deploy puts the old container back): it ends with the release command's exit code.
+        var docker = Environment.GetEnvironmentVariable(DockerVariable);
+        using var engine = new DockerApi(new GitberthOptions { DataDir = Path.GetTempPath(), DockerHost = docker! });
+        var waiting = engine.WaitContainerAsync(host!);
+        await engine.SendAsync(HttpMethod.Post, $"containers/{host}/kill?signal=SIGPWR");
+        Assert.Equal(3, await waiting.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Contains("gitberth-agent: the release command failed (exit code 3): the app isn't started", LogStream.Text(await engine.ContainerLogsAsync(host!, 50), tty: false));
+    }
+
+    [AgentContractFact]
+    public async Task A_release_command_that_fails_with_nothing_to_stop_its_container_ends_the_agent_after_its_wait()
+    {
+        // A start no deploy follows (a person's Start, the server's boot during a release): its wait (3 s here, 2 minutes
+        // unless said) passes, the agent ends with the release command's exit code, and the container stops, as it shows.
+        var host = ReleaseHost("exit");
+        Assert.False(string.IsNullOrEmpty(host), $"{ReleaseVariable} names the release step's agents.");
+        var docker = Environment.GetEnvironmentVariable(DockerVariable);
+        Assert.False(string.IsNullOrEmpty(docker), $"{DockerVariable} names the Docker engine the agents run on.");
+        using var engine = new DockerApi(new GitberthOptions { DataDir = Path.GetTempPath(), DockerHost = docker! });
+
+        Assert.Equal(3, await engine.WaitContainerAsync(host!).WaitAsync(TimeSpan.FromSeconds(60)));
+        var console = LogStream.Text(await engine.ContainerLogsAsync(host!, 50), tty: false);
+        Assert.Contains("gitberth-agent: the release command failed (exit code 3): the app isn't started", console);
+        Assert.Contains("gitberth-agent: nothing stopped the container within 3 s: the agent ends, and the container with it", console);
+        Assert.DoesNotContain("sample: hello", console);
+    }
+
+    [AgentContractFact]
+    public Task Gives_the_apps_logs_until_a_time_and_ends_a_follow_there() => EachAsync(async (_, host, api) =>
+    {
+        // Two lines one after the other (the app says "got HUP" on SIGHUP): only the first is until the time between them.
+        async Task<List<DateTime>> HupsAsync()
+        {
+            var lines = new List<RawLine>();
+            new LogFrames(tty: false).Push(await RawLogsAsync(host, "timestamps=1&tail=all"), lines);
+            return [.. lines.Where(l => l.Text == "sample: got HUP").Select(l => l.Time)];
+        }
+        var before = (await HupsAsync()).Count;
+        await RunAsync(api, ["sh", "-c", "kill -HUP $(cat /tmp/sample.pid)"]);
+        await Eventually.UntilAsync(async () => (await HupsAsync()).Count == before + 1, "the first HUP's line");
+        await RunAsync(api, ["sh", "-c", "kill -HUP $(cat /tmp/sample.pid)"]);
+        await Eventually.UntilAsync(async () => (await HupsAsync()).Count == before + 2, "the second HUP's line");
+        var hups = await HupsAsync();
+        var (first, second) = (hups[^2], hups[^1]);
+        Assert.True(second > first, $"{second:O} isn't after {first:O}");
+        var until = first + (second - first) / 2;
+        Assert.Equal(["sample: got HUP"], Lines(LogStream.Text(await RawLogsAsync(host, $"since={Seconds(first)}&until={Seconds(until)}"), tty: false)));
+
+        // A follow whose until is a moment ahead ends by itself once it's passed, while the app runs on.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        await RawLogsAsync(host, $"follow=1&tail=0&until={Seconds(DateTime.UtcNow.AddSeconds(2))}").WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.InRange(clock.Elapsed, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(10));
+        Assert.Equal("OK", await api.SendAsync(HttpMethod.Get, "_ping"));
+    });
+
+    // ---- M6d1: a restore's held container, and a save's paused copy ----
+
+    /// <summary>The held agent's host: started with run --hold (a restore's new container), with the sample's run.json.</summary>
+    public const string HoldVariable = "GITBERTH_AGENT_CONTRACT_HOLD";
+
+    [AgentContractFact]
+    public async Task A_held_agent_answers_but_starts_its_app_only_once_its_data_is_back_and_at_once_after_a_restart()
+    {
+        var host = Environment.GetEnvironmentVariable(HoldVariable);
+        Assert.False(string.IsNullOrEmpty(host), $"{HoldVariable} names the held agent.");
+        using var api = Api(host!);
+        // It answers (a restore puts the data back through it), and nothing of the app runs: no lines, nothing on its port.
+        // (The run said it's held before the contract began: its hold lasts an hour.)
+        Assert.Equal("OK", await api.SendAsync(HttpMethod.Get, "_ping"));
+        Assert.Equal("", LogStream.Text(await api.ContainerLogsAsync(Container, 100), tty: false));
+        using (var tcp = new TcpClient())
+            await Assert.ThrowsAnyAsync<SocketException>(() => tcp.ConnectAsync(host!, 8080));
+
+        // Its data goes back (a folder of the test's), then POST /gitberth/start: the app starts, and finds it.
+        await api.PutArchiveAsync(Container, "/tmp", Tar(w => w.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "restored.txt")
+        {
+            DataStream = new MemoryStream("back\n"u8.ToArray()), Mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead,
+        })));
+        // Never through an archive: the agent's own folder isn't offered.
+        await Assert.ThrowsAsync<DockerApiException>(() => api.PutArchiveAsync(Container, "/.gitberth", Tar(w => w.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "hold-done")
+        {
+            DataStream = new MemoryStream("restored\n"u8.ToArray()), Mode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+        }))));
+        await api.SendAsync(HttpMethod.Post, "gitberth/start");
+        await Eventually.UntilAsync(async () => LogStream.Text(await api.ContainerLogsAsync(Container, 100), tty: false).Contains("sample: hello", StringComparison.Ordinal)
+            ? "started" : null, "the held app to start once hold-done is there");
+        await Eventually.UntilAsync(async () =>
+        {
+            using var tcp = new TcpClient();
+            try
+            {
+                await tcp.ConnectAsync(host!, 8080);
+                return "open";
+            }
+            catch (SocketException)
+            {
+                return null;
+            }
+        }, "the held app's port to open");
+        Assert.Equal("back\n", Text((await RunAsync(api, ["cat", "/tmp/restored.txt"])).Out));
+
+        // A restart (the server's boot) starts it at once: it isn't held again.
+        var docker = Environment.GetEnvironmentVariable(DockerVariable);
+        Assert.False(string.IsNullOrEmpty(docker), $"{DockerVariable} names the Docker engine the agents run on.");
+        using var engine = new DockerApi(new GitberthOptions { DataDir = Path.GetTempPath(), DockerHost = docker! });
+        await engine.SendAsync(HttpMethod.Post, $"containers/{host}/restart?t=10");
+        var console = await Eventually.UntilAsync(async () => LogStream.Text(await engine.ContainerLogsAsync(host!, 200), tty: false) is var text
+            && text.Split("gitberth-agent: the app started").Length == 3 ? text : null, "the restarted agent to start its app again", TimeSpan.FromSeconds(30));
+        Assert.Equal(2, console.Split("gitberth-agent: held:").Length);
+    }
+
+    [AgentContractFact]
+    public async Task A_copy_with_pause_comes_back_whole_and_leaves_no_process_of_the_app_stopped()
+    {
+        await EachAsync(async (_, host, api) =>
+        {
+            using var copy = new MemoryStream();
+            await using (var tar = await api.GetArchiveAsync(Container, "/sample", pauseApp: true))
+                await tar.CopyToAsync(copy);
+            copy.Position = 0;
+            var names = new List<string>();
+            using (var reader = new TarReader(copy))
+                while (await reader.GetNextEntryAsync() is { } entry) names.Add(entry.Name);
+            Assert.Contains("sample/app.sh", names);
+            // Every process goes on: none is left stopped (T) by the pause.
+            var states = Text((await RunAsync(api, ["sh", "-c", "for f in /proc/[0-9]*/stat; do cut -d' ' -f3 \"$f\" 2>/dev/null; done"])).Out);
+            Assert.DoesNotContain("T", states.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync(host, 8080);
+        });
+    }
+
+    private static string Seconds(DateTime at)
+    {
+        var ticks = (at - DateTime.UnixEpoch).Ticks;
+        return $"{ticks / TimeSpan.TicksPerSecond}.{ticks % TimeSpan.TicksPerSecond * 100:D9}";
     }
 
     // ---- Helpers ----

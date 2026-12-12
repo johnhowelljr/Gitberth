@@ -8,7 +8,7 @@ Short answers, each with a link to the page that has the detail.
 A host with Docker, or with Podman. Gitberth is one container that uses the host's Docker (or Podman) socket and keeps its data in SQLite files in one volume: there's no database server, Kubernetes or reverse proxy to set up. The install guide uses a Proxmox LXC. See [Install](getting-started/install.md) and [Architecture](concepts/architecture.md).
 
 **Does it work with Podman?**
-Yes, rootful Podman, which serves Docker's API on its socket. The installer sets up Docker only, so on Podman you install by hand; a few things, such as `vercel.json`'s rules on an app's domains, don't work there yet. Rootless Podman isn't supported yet. See [On Podman instead of Docker](getting-started/install.md#on-podman-instead-of-docker) and [Engines](concepts/engines.md#podman).
+Yes, rootful Podman 5 or later, which serves Docker's API on its socket. On a machine without Docker Engine whose `docker` command is Podman's, or that has Docker's CLI to talk to Podman, the installer sets Gitberth up on Podman. Rootless Podman isn't supported yet. See [On Podman instead of Docker](getting-started/install.md#on-podman-instead-of-docker) and [Engines](concepts/engines.md#podman).
 
 **Is it free? What's the license?**
 See the [License section of the README](../README.md#license).
@@ -20,7 +20,7 @@ Yes. Every container on the host is an app, whoever started it: a database, clou
 One Docker (or Podman) host: the one it runs on. Besides it, Gitberth works with the Proxmox VE servers you add in **Settings › Engines**: their containers show in **Apps**, and apps can be deployed there. It doesn't manage other Docker hosts. See [Engines](concepts/engines.md).
 
 **Can it deploy apps to Proxmox LXC containers?**
-Yes, on Proxmox VE 9.1 or later. Pick the server in **Runs on** in **New app**: Gitberth builds or pulls the image on its own host, adds its agent, ships it to the server and runs it in an LXC container of its own, at its own address on your LAN. Git apps, uploads and image apps can go there; Compose apps, templates and previews can't yet. See [Proxmox VE servers](guides/proxmox-servers.md).
+Yes, on Proxmox VE 9.1 or later. Pick the server in **Runs on** in **New app**: Gitberth builds or pulls the image on its own host, adds its agent, ships it to the server and runs it in an LXC container of its own, at its own address on your LAN. Git apps (with their previews), uploads, image apps and templates with one service can go there; Compose apps can't yet. See [Proxmox VE servers](guides/proxmox-servers.md).
 
 **Does a Proxmox server need Docker?**
 No. Nothing is installed on the server: Proxmox VE makes each app's container from its image, and Gitberth's agent comes inside that image. Builds run on Gitberth's own host. See [What you need](guides/proxmox-servers.md#what-you-need).

@@ -83,16 +83,18 @@ public sealed record EngineReadings(string EngineId, string Name, Gitberth.Engin
 /// </para>
 /// </summary>
 /// <param name="self">Gitberth's own container, whose image the stats helper runs; none (tests): Docker's API alone.</param>
-/// <param name="engines">The engines, whose other ones' containers are read too; none in tests of this host's alone.</param>
+/// <param name="engines">The engines: this host's containers are read through the home engine, and the other ones' too.</param>
 public sealed class ContainerStatsCollector(
-    IDockerApi docker,
+    Gitberth.Engines.IEngines engines,
     HealthSettings settings,
     StatsStore store,
     ContainerEventWatcher events,
     ILogger<ContainerStatsCollector> logger,
-    SelfContainer? self = null,
-    Gitberth.Engines.IEngines? engines = null) : BackgroundService
+    SelfContainer? self = null) : BackgroundService
 {
+    // This host's round reads the home engine.
+    private readonly IDockerApi _docker = engines.Home.Api;
+
     public static readonly TimeSpan Interval = TimeSpan.FromSeconds(5);
 
     /// <summary>How long readings are kept and shown.</summary>
@@ -140,7 +142,7 @@ public sealed class ContainerStatsCollector(
     /// The host's cgroup files, through the stats helper: none outside Gitberth's own container (in tests unless one is
     /// given), and every reading is Docker's API's.
     /// </summary>
-    internal HostStats? Host { get; init; } = self is null ? null : new HostStats(docker, OwnImageOf(self), logger);
+    internal HostStats? Host { get; init; } = self is null ? null : new HostStats(engines.Home.Api, OwnImageOf(self), logger);
 
     /// <summary>
     /// The image the stats helper runs, Gitberth's own: none only outside a container, where there's never a helper. One
@@ -197,7 +199,7 @@ public sealed class ContainerStatsCollector(
         {
             await RestoreAsync(stoppingToken);
             // The other engines' rounds go on beside this host's, so neither waits for the other; both end at Gitberth's stop.
-            var others = engines is null ? Task.CompletedTask : SampleEnginesLoopAsync(stoppingToken);
+            var others = SampleEnginesLoopAsync(stoppingToken);
             try
             {
                 using var timer = new PeriodicTimer(Interval);
@@ -299,13 +301,13 @@ public sealed class ContainerStatsCollector(
             // Gitberth's own short-lived helpers have no history worth charting, and don't count as running. The list is the
             // shared one, read again after a change (Docker's event, or one Gitberth made) and at least once a minute: each
             // running container's readings are still taken every sample.
-            listed = (await docker.Containers.ListAsync(ContainerSnapshot.Followed, ct)).Where(c => !HostScanHelper.IsHelper(c.Labels)).ToList();
-            _host ??= await docker.GetHostInfoAsync(ct);
+            listed = (await _docker.Containers.ListAsync(ContainerSnapshot.Followed, ct)).Where(c => !HostScanHelper.IsHelper(c.Labels, c.Name)).ToList();
+            _host ??= await _docker.GetHostInfoAsync(ct);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             // Keep the last good readings on screen; the error says they're stale.
-            Publish(Current with { Error = $"Can't reach the Docker engine at {docker.Endpoint}: {Reason(ex)}" });
+            Publish(Current with { Error = $"Can't reach the Docker engine at {_docker.Endpoint}: {Reason(ex)}" });
             return;
         }
 
@@ -327,7 +329,7 @@ public sealed class ContainerStatsCollector(
             {
                 try
                 {
-                    readings[i] = (await docker.GetStatsAsync(shown[i].Id, token), DateTime.UtcNow);
+                    readings[i] = (await _docker.GetStatsAsync(shown[i].Id, token), DateTime.UtcNow);
                 }
                 catch (Exception ex) when (!token.IsCancellationRequested)
                 {
@@ -424,7 +426,7 @@ public sealed class ContainerStatsCollector(
         {
             try
             {
-                _configImages[c.Id] = ContainerPorts.Str((await docker.InspectContainerAsync(c.Id, ct))?["Config"], "Image");
+                _configImages[c.Id] = ContainerPorts.Str((await _docker.InspectContainerAsync(c.Id, ct))?["Config"], "Image");
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
@@ -598,7 +600,7 @@ public sealed class ContainerStatsCollector(
     /// </summary>
     internal async Task SampleEnginesAsync(CancellationToken ct)
     {
-        var others = engines is null ? [] : engines.All.Where(e => !ReferenceEquals(e, engines.Home) && e.Id != Gitberth.Engines.HomeEngine.HomeId).ToList();
+        var others = engines.All.Where(e => !ReferenceEquals(e, engines.Home) && e.Id != Gitberth.Engines.HomeEngine.HomeId).ToList();
         if (others.Count == 0 && _engineReadings.Count == 0 && _engineTracks.IsEmpty && _engineAddresses.Count == 0) return;
         // A server removed in Settings › Engines, or moved to another address: what was read of it goes, on disk too, so none
         // of it shows under a server that's added with its ID next, or under the machine it points at now.
@@ -692,6 +694,13 @@ public sealed class ContainerStatsCollector(
             var c = shown[i];
             var key = Key(c);
             tracks.TryGetValue(key, out var track);
+            // A name is no container's own on a server (two may share a host name, and a numbered one's changes as others
+            // come and go): readings under it that were another app's or container's never run on into this one's.
+            if (track is not null && track.Owner is { } was && was != OwnerOf(c))
+            {
+                tracks.Remove(key);
+                track = null;
+            }
             if (skipped.Contains(key) || !IsUp(c.State))
             {
                 track?.Trim(now - Kept);
@@ -699,7 +708,7 @@ public sealed class ContainerStatsCollector(
                     Recent(track, now), History(track, now), [], []) { Id = c.Id });
                 continue;
             }
-            if (track is null) tracks[key] = track = new Track();
+            if (track is null) tracks[key] = track = new Track { Owner = OwnerOf(c) };
             if (readings[i] is { Reading: { } reading, At: var at } && !IsPlaceholder(reading))
             {
                 var sample = new RawSample(c.Id, at, reading);
@@ -722,6 +731,13 @@ public sealed class ContainerStatsCollector(
         string Key(RunningContainer c) => Gitberth.Engines.EngineKeys.Of(engine.Id, c.Name);
     }
 
+    // Whose a server container's readings are: an app's of a Gitberth (by the labels it gave it, the same across its
+    // deploys), else that very container (its number there).
+    private static string OwnerOf(RunningContainer c) =>
+        c.Labels.GetValueOrDefault(Gitberth.Engines.ServerNames.InstallLabel) is { Length: > 0 } install && c.Labels.GetValueOrDefault(Gitberth.Engines.ServerNames.AppLabel) is { Length: > 0 } app
+            ? $"app:{install}/{app}"
+            : c.Labels.GetValueOrDefault(Gitberth.Engines.Proxmox.ProxmoxShapes.VmidLabel) is { Length: > 0 } vmid ? $"vmid:{vmid}" : $"id:{c.Id}";
+
     private static string Reason(Exception ex)
     {
         while (ex is HttpRequestException { InnerException: { } inner }) ex = inner;
@@ -731,6 +747,8 @@ public sealed class ContainerStatsCollector(
     private sealed class Track
     {
         public RawSample? Last;
+        /// <summary>Whose readings these are, for a server's container (<see cref="OwnerOf"/>); null for this host's, and for one restored from disk.</summary>
+        public string? Owner;
         /// <summary>When the container was last seen up; for one restored from disk, its newest reading.</summary>
         public DateTime LastUp;
         public readonly List<StatsPoint> Points = [];

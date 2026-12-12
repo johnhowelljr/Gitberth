@@ -18,10 +18,11 @@ namespace Gitberth.Services;
 /// <param name="hostScanner">Detects the host's LAN address; without it (in tests) the browser's host name stands in.</param>
 /// <param name="hostPorts">Who holds each host port; without it (in tests) no host port counts as taken.</param>
 /// <param name="network">The names already taken on the shared network; without it (in tests) only apps' and routes' names are.</param>
+/// <param name="engines">The engines: the servers a new app may run on, and this host's, whose docker builds and runs this host's apps.</param>
 public sealed partial class AppService(
     IDbContextFactory<GitberthDb> dbFactory,
     SecretProtector protector,
-    IDockerCli docker,
+    Engines.IEngines engines,
     SettingsService settings,
     HealthSettings health,
     DomainService domains,
@@ -33,9 +34,12 @@ public sealed partial class AppService(
     NetworkService? network = null,
     Notifications.NotificationSettings? notify = null,
     Audit.AuditLog? audit = null,
-    Engines.IEngines? engines = null)
+    Deploy.IAgentFiles? agentFiles = null)
 {
     public static readonly string[] RestartPolicies = ["unless-stopped", "always", "on-failure", "no"];
+
+    // This host's docker: its apps' containers, and every app's images (built here, an app on a server's too).
+    private readonly IDockerCli _docker = engines.Home.Cli;
 
     /// <summary>Gitberth's own container's name, which no app may answer to on the shared network.</summary>
     private const string GitberthName = "gitberth";
@@ -116,8 +120,9 @@ public sealed partial class AppService(
         if (app is null) return null;
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var deployments = await db.Deployments.AsNoTracking().Where(d => d.AppId == id).OrderByDescending(d => d.Id).Take(50).ToListAsync(ct);
-        // An Existing app's container isn't labelled as Gitberth's.
-        var (containers, dockerError) = await docker.ListContainersAsync(managedOnly: app.Source != AppSource.Existing, ct);
+        // An Existing app's container isn't labelled as Gitberth's. An app on a server has none here: its server's is read
+        // through its engine (AppCatalog), never looked for among this host's.
+        var (containers, dockerError) = app.OnServer ? ([], null) : await _docker.ListContainersAsync(managedOnly: app.Source != AppSource.Existing, ct);
         var container = containers.FirstOrDefault(c => c.Name == app.ContainerName);
         var status = AppStatusResolver.Resolve(app, container, deployments.FirstOrDefault(d => d.IsActive), dockerError is null);
         return new AppDetail(app, status, deployments, container, dockerError);
@@ -323,7 +328,7 @@ public sealed partial class AppService(
     {
         var key = $"{image}|{app.UpdatedAt.Ticks}";
         if (_labels.TryGetValue(key, out var known)) return known;
-        var labels = await docker.ImageLabelsAsync(image, ct);
+        var labels = await _docker.ImageLabelsAsync(image, ct);
         if (labels.Count > 0) _labels[key] = labels;
         return labels;
     }
@@ -336,16 +341,18 @@ public sealed partial class AppService(
     /// Gitberth's apps. Null when it can.
     /// </summary>
     public string? ServerProblem(string engineId) =>
-        engines?.Get(engineId) is not { } engine || ReferenceEquals(engine, engines.Home)
+        engines.Get(engineId) is not { } engine || ReferenceEquals(engine, engines.Home)
             ? "That server isn't in Settings › Engines any more: pick where it runs again."
-            : engine.Can.HasFlag(Engines.EngineCan.Creates) ? null : $"{engine.Name} doesn't run Gitberth's apps: pick another server, or this host.";
+            : !engine.Can.HasFlag(Engines.EngineCan.Creates) ? $"{engine.Name} doesn't run Gitberth's apps: pick another server, or this host."
+            // This Gitberth's image has no agent (built on a machine that isn't amd64): no server can run its apps.
+            : Deploy.ServerImages.MissingAgent(agentFiles) is { } noAgent ? $"{noAgent} Keep it on this host." : null;
 
     /// <summary>
     /// <see cref="ServerProblem"/>, with what the server itself says: one whose version makes no app containers is said
     /// (<see cref="Engines.IEngineDeploys.WhyNotAppsAsync"/>). Null when a new app can run there.
     /// </summary>
     public async Task<string?> ServerProblemAsync(string engineId, CancellationToken ct = default) =>
-        engines?.Get(engineId) is { Deploys: { } deploys } engine && !ReferenceEquals(engine, engines.Home) && await deploys.WhyNotAppsAsync(ct) is { } why
+        engines.Get(engineId) is { Deploys: { } deploys } engine && !ReferenceEquals(engine, engines.Home) && await deploys.WhyNotAppsAsync(ct) is { } why
             ? $"{why.TrimEnd('.')}: pick another server, or this host."
             : ServerProblem(engineId);
 
@@ -355,12 +362,12 @@ public sealed partial class AppService(
     /// server that isn't there any more, which <see cref="ServerProblem"/> says).
     /// </summary>
     public string? VariableProblem(string engineId, string name, string value, bool fromImage = false, string? fix = null) =>
-        engines?.Get(engineId) is { Deploys: { } deploys } && deploys.EnvProblem(name, value) is { } why
+        engines.Get(engineId) is { Deploys: { } deploys } && deploys.EnvProblem(name, value) is { } why
             ? $"{ServerRules.Variable(name, deploys.Name, why, fromImage)} {fix ?? (fromImage ? "Give it a value of its own, or keep it on this host." : "Change it, or keep it on this host.")}"
             : null;
 
     /// <summary>A server as Settings › Engines names it; its ID when it isn't there any more.</summary>
-    public string ServerName(string engineId) => engines?.Get(engineId)?.Name ?? engineId;
+    public string ServerName(string engineId) => engines.Get(engineId)?.Name ?? engineId;
 
     // A new app's server, checked: null for this host.
     private async Task<string?> ServerOfAsync(AppSettingsModel m, CancellationToken ct) =>
@@ -581,12 +588,12 @@ public sealed partial class AppService(
         // IPv4 only when the host has an IPv6 address the internet can reach, or couldn't be read. That's from the host's
         // last scan, whatever its age: the app's page asks for this every few seconds, and mustn't start the scan's helper
         // container each time.
-        var api = await docker.ServerApiVersionAsync();
+        var api = await _docker.ServerApiVersionAsync();
         var lanIpv4Only = hostScanner?.Last?.LanIpv4Only == true;
         // An image Railpack built runs a Command of several words as one, through its bash -c: read off the image only then.
         var railpack = app.CurrentImage is { } current && GitExtras.Parse(app.RuntimeExtras)?.Command is { Count: > 1 }
-            && await docker.ImageLabelAsync(current, ImageLabels.Builder) == "railpack";
-        return ContainerSpecFactory.For(app, image, env, options.Network, await docker.GetLogOptionsAsync(),
+            && await _docker.ImageLabelAsync(current, ImageLabels.Builder) == "railpack";
+        return ContainerSpecFactory.For(app, image, env, options.Network, await _docker.GetLogOptionsAsync(),
             gatewayPriority: api is not null && api >= DockerCli.GwPriorityApi, lanIpv4Only: lanIpv4Only, railpackImage: railpack).ToDisplayString();
     }
 

@@ -26,11 +26,12 @@ internal sealed class AgentStandIn : IDisposable
     private readonly string _dir = Directory.CreateTempSubdirectory("gbagent-standin-").FullName;
     private readonly ExecTable _execs = new();
 
-    public AgentStandIn(string key = Key)
+    /// <param name="at">Where it listens: a port of its own on 127.0.0.1 unless a test gives one (an address of the loopback's own at the agents' port).</param>
+    public AgentStandIn(string key = Key, IPEndPoint? at = null)
     {
         Logs = LogStore.Open(Path.Combine(_dir, "logs"));
         Launcher = new ScriptedLauncher(c => new ScriptedProcess(c, (i, o, e) => Body(c, i, o, e)));
-        Server = new AgentServer(new IPEndPoint(IPAddress.Loopback, 0), new AgentApi(new AgentKey(key), Logs, _execs, Launcher, () => Health,
+        Server = new AgentServer(at ?? new IPEndPoint(IPAddress.Loopback, 0), new AgentApi(new AgentKey(key), Logs, _execs, Launcher, () => Health,
             new ContainerArchive(Path.Combine(_dir, "agent"))));
         Server.Start();
     }

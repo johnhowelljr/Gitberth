@@ -1,6 +1,6 @@
 # Image updates
 
-Apps that run an image, rather than being built from Git, can be checked for a newer image and updated from their page, or updated by Gitberth on its own at night. This page covers how checks work, the update choices, updating an app, what happens when an update fails, and how to roll an update back. A Git app updates when it deploys a new commit instead (see [Deploys and rollbacks](deploys-and-rollbacks.md)). Gitberth doesn't check the image of an app on a [Proxmox server](proxmox-servers.md) for updates yet: **Deploy** pulls a registry image's tag again, so it takes a newer one. An app there made by hand uses the image this host has (it's pulled only when this host hasn't got it), and a local image is used as it is.
+Apps that run an image, rather than being built from Git, can be checked for a newer image and updated from their page, or updated by Gitberth on its own at night. This page covers how checks work, the update choices, updating an app, what happens when an update fails, and how to roll an update back. A Git app updates when it deploys a new commit instead (see [Deploys and rollbacks](deploys-and-rollbacks.md)). An image app on a [Proxmox server](proxmox-servers.md) follows its tag too, and its update is a deploy there: see [Apps on a Proxmox server](#apps-on-a-proxmox-server).
 
 ```mermaid
 flowchart TD
@@ -151,6 +151,31 @@ The app now follows the tag you chose. To stop an app moving forward by itself, 
 For a database (Postgres, MySQL, Redis and the like), a tag that may be another major version is refused: a new major
 version can't read the older one's data files. Pick a tag of the same major version, or dump the data and restore it
 into a new app.
+
+## Apps on a Proxmox server
+
+An app from an image that runs on a [Proxmox server](proxmox-servers.md) has the same **Updates** choices, and its
+**Updates** card, badge and **Check for update** work as here. What's different is what it runs, and how it's updated:
+
+- **What it runs** is the image its last deploy that worked pulled on this host, with Gitberth's agent added, shipped to the
+  server as a template. That deploy keeps the image's digest in its registry, and that digest is what the registry's
+  newest is compared with: never what the tag names on this host now, which another app may have pulled since. The
+  **Updates** card says **Running is what its last deploy shipped to Rack**.
+- **Update** is a deploy there (the button in its header says **Update** while there's one, in place of **Deploy**): its
+  tag is pulled again here for linux/amd64, the agent added, and the result shipped and swapped in as any deploy to a
+  server is. The app is down for a few seconds while its container is replaced. The deploy log says what was pulled.
+- **Automatically** deploys it in the same nightly window, one app at a time, each deploy waited for, and none once the
+  window has closed. A database is never updated by itself. If the deploy doesn't work, its container before runs again
+  (as a deploy's swap puts it back), the app goes back to **Tell me**, and its **Activity** says **Automatic update to …
+  failed**. Two cases wait for the next night instead, still set to **Automatically**, and its **Activity** says so once:
+  a deploy someone cancelled isn't started again that night, and an app whose server doesn't answer first gets no deploy.
+- **Roll back** deploys the image an earlier deploy shipped again, by its digest, through the same swap: the last earlier
+  deploy that shipped another image, while that image is still on this host (the card's button names it by that deploy's
+  own tag, like **Roll back to nginx:1.28 (3a42…)**). Gitberth asks first, then shows the deploy. An app set to
+  **Automatically** goes back to **Tell me**, so the next night doesn't take it forward again. Its row keeps showing the
+  tag it follows, and **Update** offers the newer image again.
+- **A deploy made before Gitberth kept the digest** (an app deployed by an older version) is compared with what its tag
+  names on this host, until its next deploy keeps one.
 
 ## Related
 

@@ -12,13 +12,11 @@ flowchart TB
     gitberth --- data[("gitberth-data<br/>volume")]
     gitberth -->|"Docker socket"| engine["Docker or<br/>Podman on<br/>the host"]
     gitberth -->|"Proxmox API"| pve["Proxmox VE<br/>servers"]
-    gitberth -->|"git and API"| git["GitHub<br/>or GitLab"]
-    gitberth -->|"API"| cfapi["Cloudflare<br/>API"]
+    gitberth -->|"git and APIs"| outside["GitHub or<br/>GitLab, and<br/>Cloudflare's<br/>API"]
     gitberth -->|"notifications"| notify["Email,<br/>Discord,<br/>Slack, ntfy,<br/>webhooks"]
-    engine --> apps["App containers,<br/>on the gitberth<br/>network"]
-    engine --> helpers["Helper<br/>containers"]
+    engine --> apps["App and<br/>helper<br/>containers"]
     engine -->|"pulls"| registries["Image<br/>registries"]
-    pve --> lxc["LXC containers,<br/>with Gitberth's agent<br/>in its apps'"]
+    pve --> lxc["LXC containers,<br/>Gitberth's agent<br/>in each app's"]
 ```
 
 Visitors on your domains and devices on your LAN reach the apps without going through Gitberth. The tunnel brings
@@ -28,11 +26,9 @@ Gitberth only webhooks, and visits to its status page and down page:
 flowchart TB
     visitors["Visitors on<br/>your domains"] --> cfedge["Cloudflare"]
     cloudflared["cloudflared<br/>container"] -->|"tunnel"| cfedge
-    cloudflared -->|"host port<br/>or name"| apps["App containers,<br/>on the gitberth<br/>network"]
+    cloudflared -->|"host port, name,<br/>or own LAN address"| apps["Apps: containers<br/>here, or on a<br/>Proxmox server"]
     cloudflared -->|"webhooks, status<br/>page, down page"| gitberth["Gitberth container"]
     lan["Devices on<br/>your LAN"] -->|"host address and port,<br/>or own LAN address"| apps
-    cloudflared -->|"own LAN address"| lxc["Apps on a<br/>Proxmox server"]
-    lan -->|"own LAN address"| lxc
 ```
 
 - **Gitberth container.** An ASP.NET Core app with a Blazor Server UI. The page in your browser keeps a live connection to it, so pages update as things change. It signs you in with a cookie and runs its background work in the same process. AI agents and scripts reach the same app at `/mcp` and `/api/v1`, with tokens of their own (see [AI agents and the API](../guides/ai-agents.md)).

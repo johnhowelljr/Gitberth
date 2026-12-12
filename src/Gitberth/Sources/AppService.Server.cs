@@ -32,6 +32,8 @@ public sealed partial class AppService
             Slug = plan.Slug,
             Source = draft.Source,
             ImageRef = settings.Image,
+            // Its registry's sign-in (Settings › Registries), which each deploy pulls the image with on this host.
+            RegistryId = draft.RegistryId,
             EngineId = engineId,
             // A deployed app goes in the menu, as a Git app does.
             Pinned = true,
@@ -64,6 +66,54 @@ public sealed partial class AppService
             ],
         });
         return app.Id;
+    }
+
+    /// <summary>
+    /// Adds a template's app on a server (<see cref="Templates.TemplateInstaller"/>): an image app made as New app makes one
+    /// there, from the template's service (<see cref="Templates.TemplateOnServer.Settings"/>), its web port reached at its own
+    /// address on the LAN and checked at <paramref name="healthPath"/>. It keeps the template's ID: each deploy sets its
+    /// built-ins and fills in its file's values. The caller adds its databases and deploys it. Its ID and key (gb-&lt;slug&gt;).
+    /// </summary>
+    public async Task<(int Id, string Key)> CreateTemplateOnServerAsync(string name, string slug, string engineId, ContainerSettings settings, string templateId,
+        string healthPath, CancellationToken ct = default)
+    {
+        if (await ServerProblemAsync(engineId, ct) is { } server) throw new InvalidOperationException(server);
+        if ((await ChooseSlugAsync(name, ct)).Slug != slug) throw new InvalidOperationException($"gb-{slug} was taken meanwhile: try again for the name it gets now.");
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var app = new AppDefinition
+        {
+            Name = name.Trim(),
+            Slug = slug,
+            Source = AppSource.Registry,
+            ImageRef = settings.Image,
+            EngineId = engineId,
+            TemplateId = templateId,
+            Pinned = true,
+            HealthCheckPath = NullIfBlank(healthPath.Trim()),
+            UpdatePolicy = UpdatePolicy.Off,
+            AutoDeploy = false,
+            VercelVariables = false,
+        };
+        GitAppSettings.Apply(app, settings, ServerRules.Carried, protector);
+        foreach (var p in app.Ports) p.IsWeb = p.Protocol == "tcp" && !app.Ports.Any(o => o.IsWeb);
+        if (settings.Env.Where(e => e.Secret).Select(e => e.Key).ToList() is { Count: > 0 } secretKeys) app.SecretKeys = System.Text.Json.JsonSerializer.Serialize(secretKeys);
+        db.Apps.Add(app);
+        await db.SaveChangesAsync(ct);
+        if (notify is not null) await notify.SetMutedAsync(app.ContainerName, false, ct);
+        audit?.Record(new Audit.AuditEntry("app.created", $"Created {app.Name} from the template {templateId}, to run on {ServerName(engineId)}.")
+        {
+            AppId = app.Id, AppName = app.Name, Container = app.ContainerName,
+            Changes =
+            [
+                new("Source", null, $"template {templateId}"),
+                new("Image", null, settings.Image),
+                new("Runs on", null, ServerName(engineId)),
+                new("Ports", null, SettingsAudit.Ports(app.Ports)),
+                .. app.Volumes.Count > 0 ? new Audit.AuditChange[] { new("Volumes", null, string.Join(", ", app.Volumes.Select(v => v.Target))) } : [],
+                .. app.EnvVars.Count > 0 ? new Audit.AuditChange[] { new("Variables", null, string.Join(", ", app.EnvVars.Select(v => v.Key).Order(StringComparer.Ordinal))) } : [],
+            ],
+        });
+        return (app.Id, app.ContainerName);
     }
 
     private static string From(AppSource source, string image) => source switch

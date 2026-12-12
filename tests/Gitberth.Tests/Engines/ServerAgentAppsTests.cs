@@ -12,6 +12,7 @@ using Gitberth.Logs;
 using Gitberth.Network;
 using Gitberth.Workbench;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Gitberth.Tests.Engines;
@@ -259,7 +260,7 @@ public sealed class ServerAgentAppsTests : IAsyncLifetime
             return 0;
         };
         var tickets = new WorkbenchTickets();
-        var terminals = new TerminalSessions(_rig.Api, _rig.Catalog, tickets, _rig.Activity, NullLogger<TerminalSessions>.Instance, engines: _rig.Engines);
+        var terminals = new TerminalSessions(_rig.Engines, _rig.Catalog, tickets, _rig.Activity, NullLogger<TerminalSessions>.Instance);
         var issued = await terminals.IssueAsync("gb-shop", null, root: true, 80, 24, "admin");
         Assert.Null(issued.Problem);
         var ticket = tickets.Take(issued.Ticket, TicketKind.Terminal, "admin")!;
@@ -308,7 +309,7 @@ public sealed class ServerAgentAppsTests : IAsyncLifetime
             return 0;
         };
         var tickets = new WorkbenchTickets();
-        var terminals = new TerminalSessions(_rig.Api, _rig.Catalog, tickets, _rig.Activity, NullLogger<TerminalSessions>.Instance, engines: _rig.Engines);
+        var terminals = new TerminalSessions(_rig.Engines, _rig.Catalog, tickets, _rig.Activity, NullLogger<TerminalSessions>.Instance);
         var issued = await terminals.IssueAsync("gb-shop", null, root: false, 80, 24, "admin");
         Assert.Null(issued.Problem);
         var ticket = tickets.Take(issued.Ticket, TicketKind.Terminal, "admin")!;
@@ -333,8 +334,8 @@ public sealed class ServerAgentAppsTests : IAsyncLifetime
     [Fact]
     public async Task A_server_apps_files_are_its_agents_to_give_as_root_with_the_helpers_own_words()
     {
-        await using var files = new AppFiles(_rig.Api, new SelfContainer(_rig.Cli, _rig.Options, NullLogger<SelfContainer>.Instance), _rig.Options,
-            NullLogger<AppFiles>.Instance, engines: _rig.Engines);
+        await using var files = new AppFiles(_rig.Engines, new SelfContainer(_rig.Cli, _rig.Options, NullLogger<SelfContainer>.Instance), _rig.Options,
+            NullLogger<AppFiles>.Instance);
         var mount = Assert.Single(AppFiles.MountsOf(await Server.Api.InspectContainerAsync("gb-shop"), null, "pve-1"));
         Assert.Equal(new FileMount("local-lvm:vm-9001-disk-1", "local-lvm:vm-9001-disk-1", "/data", false, "pve-1"), mount);
         var of = new FilesOf("Shop", _shopId, "gb-shop", mount);
@@ -387,8 +388,8 @@ public sealed class ServerAgentAppsTests : IAsyncLifetime
     {
         _agent.Wrote("ready", DateTime.UtcNow.AddSeconds(-2));
         var settings = new LogSettings(_rig.Settings);
-        var collector = new LogCollector(_rig.Api, new Gitberth.Logs.LogStore(_rig.Options), settings,
-            new LogShipper(settings, _rig.Http, NullLogger<LogShipper>.Instance), NullLogger<LogCollector>.Instance, engines: _rig.Engines);
+        var collector = new LogCollector(_rig.Engines, new Gitberth.Logs.LogStore(_rig.Options), settings,
+            new LogShipper(settings, _rig.Http, NullLogger<LogShipper>.Instance), NullLogger<LogCollector>.Instance);
         var id = (await Server.Api.ListAllAsync()).Single(c => c.Name == "gb-shop").Id;
 
         await collector.LookAsync(CancellationToken.None);
@@ -406,6 +407,62 @@ public sealed class ServerAgentAppsTests : IAsyncLifetime
         // Only Gitberth's own app's container there: the owner's own and another Gitberth's are never followed.
         Assert.Single(_agent.Addresses.Distinct());
         Assert.DoesNotContain(queued, l => l.Source.Key.Contains("web", StringComparison.Ordinal) || l.Source.Key.Contains("cart", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_server_container_that_has_started_without_its_address_yet_is_waited_for_quietly_and_followed_once_it_has_one()
+    {
+        _agent.Wrote("ready", DateTime.UtcNow.AddSeconds(-2));
+        var settings = new LogSettings(_rig.Settings);
+        var logger = new ListLogger<LogCollector>();
+        var collector = new LogCollector(_rig.Engines, new Gitberth.Logs.LogStore(_rig.Options), settings,
+            new LogShipper(settings, _rig.Http, NullLogger<LogShipper>.Instance), logger);
+        // It has just started: Proxmox doesn't have its address on the LAN yet.
+        var address = _rig.Proxmox.Guests[9001].Address;
+        _rig.Proxmox.Guests[9001].Address = null;
+
+        await collector.LookAsync(CancellationToken.None);
+        await Eventually.UntilAsync(() => !Followers(collector), "the first try to end");
+
+        // Nothing said while it starts, and it's looked at again at the next look (not in five minutes).
+        Assert.DoesNotContain(logger.Lines, l => l.Level >= LogLevel.Information);
+        _rig.Proxmox.Guests[9001].Address = address;
+        await collector.LookAsync(CancellationToken.None);
+        var queued = new List<PendingLine>();
+        await Eventually.UntilAsync(() =>
+        {
+            queued.AddRange(Queued(collector));
+            return queued.Any(l => l.Text == "ready");
+        }, "the server app's line to be kept once it has its address");
+        Assert.DoesNotContain(logger.Lines, l => l.Level >= LogLevel.Information);
+    }
+
+    // Whether the collector follows any container now.
+    private static bool Followers(LogCollector collector) =>
+        ((System.Collections.ICollection)typeof(LogCollector).GetField("_followers", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(collector)!).Count > 0;
+
+    /// <summary>A logger that keeps what it's told.</summary>
+    private sealed class ListLogger<T> : ILogger<T>
+    {
+        private readonly List<(LogLevel Level, string Text)> _lines = [];
+
+        public IReadOnlyList<(LogLevel Level, string Text)> Lines
+        {
+            get
+            {
+                lock (_lines) return [.. _lines];
+            }
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (_lines) _lines.Add((logLevel, formatter(state, exception)));
+        }
     }
 
     private static List<PendingLine> Queued(LogCollector collector)

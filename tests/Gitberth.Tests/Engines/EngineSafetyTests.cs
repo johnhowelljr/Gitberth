@@ -139,14 +139,14 @@ public sealed class EngineSafetyTests
         await rig.Settings.SetAsync(SettingKeys.RestartSchedules, "{\"pve-1~postgres\":60}");
         await rig.Restarts.LoadAsync();
         Assert.Equal(60, rig.Restarts.All["pve-1~postgres"]);
-        var scheduler = new RestartScheduler(rig.Db, rig.Cli, rig.Restarts, rig.Actions, rig.AppLocks, NullLogger<RestartScheduler>.Instance, rig.ContainerLocks);
+        var scheduler = new RestartScheduler(rig.Db, rig.Home, rig.Restarts, rig.Actions, rig.AppLocks, NullLogger<RestartScheduler>.Instance, rig.ContainerLocks);
         var asked = Asked(rig);
 
         Assert.Empty(await scheduler.TickAsync(DateTime.UtcNow.AddDays(30)));
         Assert.Equal(asked, Asked(rig));
 
         // The terminal (its tab is never offered there): no app by that key.
-        var terminals = new Gitberth.Workbench.TerminalSessions(rig.Api, rig.Catalog, new Gitberth.Workbench.WorkbenchTickets(), rig.Activity,
+        var terminals = new Gitberth.Workbench.TerminalSessions(rig.Engines, rig.Catalog, new Gitberth.Workbench.WorkbenchTickets(), rig.Activity,
             NullLogger<Gitberth.Workbench.TerminalSessions>.Instance);
         var ticket = await terminals.IssueAsync("pve-1~postgres", null, root: false, 80, 24, "admin");
         Assert.Null(ticket.Ticket);
@@ -335,9 +335,9 @@ public sealed class EngineSafetyTests
     }
 
     /// <summary>Engines whose registry can't be read: every lookup fails.</summary>
-    private sealed class BrokenEngines(IEngine home) : IEngines
+    private sealed class BrokenEngines(HomeEngine home) : IEngines
     {
-        public IEngine Home => home;
+        public HomeEngine Home => home;
         public IReadOnlyList<IEngine> All => [home];
         public IEngine? Get(string id) => throw new InvalidOperationException("The engines can't be read.");
         public IEngine For(AppDefinition app) => home;
@@ -361,43 +361,65 @@ public sealed class EngineSafetyTests
             [.. files.Where(f => System.Text.RegularExpressions.Regex.IsMatch(Code(File.ReadAllText(f.Path)), pattern)).Select(f => f.Relative).Order(StringComparer.Ordinal)];
 
         // The engines themselves (IEngines, IEngine): the catalogue and the stats read other engines; the app page names one
-        // that's gone; Settings › Engines lists them; the owner's click acts there. The builds ask only the home engine
-        // what it can do (EngineBuilds.CanAsync), and Program.cs registers them. A deploy reaches the server its app is on
-        // (DeployPipeline.Server), and ServerApps is the one way to Gitberth's own apps on servers. The logs that last, the
-        // live log, the terminal and the files reach a container through its own engine, and only one that engine says has
-        // Gitberth's agent (IEngine.CanForAsync: the owner's own containers there have none). New app's Runs on (its form,
-        // the Git and upload forms, the page) and AppService's check of a new app's server read only the servers' names and
-        // what they can do, to offer one: none of them reaches a container. Nothing else that runs by itself is among them:
-        // not the keep-running check, the schedules, updates, alerts, disk clean-up, AppSync, domains, the tunnel, the edge,
-        // backups, the address book or the agents' tools.
+        // that's gone; Settings › Engines lists them; the owner's click acts there. What only ever works on this host takes the
+        // home engine itself (HomeEngine: the builds, the helpers, the edge, the backups...), and Program.cs registers them. A
+        // deploy reaches the server its app is on (DeployPipeline.Server), and ServerApps is the one way to Gitberth's own
+        // apps on servers. The logs that last, the live log, the agents' read of an app's logs, the terminal and the files
+        // reach a container through its own engine, and only one that engine says has Gitberth's agent (IEngine.CanForAsync:
+        // the owner's own containers there have none). New app's Runs on (its form, the Git and upload forms, the page) and
+        // AppService's check of a new app's server read only the servers' names and what they can do, to offer one: none of
+        // them reaches a container. Gitberth's own apps on servers are watched (M6a2): the look at their health asks each one's
+        // agent, by its container in its server's list (Keeper/ServerHealth); the alerts read their readings by that container's
+        // ID and their server's own CPUs and memory; the disk clean-up lists only this install's templates on each server. The
+        // automatic updates ask an app's own server whether it answers (its CPUs and memory, as the alerts read them) before
+        // they queue its deploy, and reach no container there. Nothing else that runs by itself is among them: not the
+        // keep-running check, the schedules, the update checks, AppSync, domains, the tunnel, the edge, backups or the address book.
+        // A move to a server (M6e1) acts on this host's home engine for the app's own container there, and names the servers
+        // it can go to; it reaches the server only through ServerApps and a deploy. A move from a server (M6e2) names where it
+        // comes from and goes, and reaches both only through ServerApps and a deploy.
         Assert.Equal(
         [
-            "Apps/AppCatalog.cs", "Apps/EngineContainerActions.cs", "Backup/AutoDestinations.cs", "Components/Apps/AppFilesTab.razor",
+            "Agents/Tools/AppReadTools.cs", "Apps/AppCatalog.cs", "Apps/EngineContainerActions.cs", "Components/Apps/AppFilesTab.razor",
             "Components/NewApp/ConfigureForm.razor", "Components/NewApp/GitSource.razor", "Components/NewApp/NewAppPage.razor", "Components/NewApp/RunsOnField.razor",
             "Components/NewApp/UploadSource.razor", "Components/Pages/AppPage.razor",
             "Components/Shared/ContainerLogs.razor", "Components/Shared/EnginesSection.razor", "Deploy/DeployPipeline.Server.cs", "Deploy/DeployPipeline.cs",
-            "Deploy/ServerApps.cs", "Health/ContainerStatsCollector.cs", "Logs/LogCollector.cs", "Program.cs", "Railpack/RailpackBuildKit.cs", "Services/AppService.cs",
+            "Deploy/ServerApps.cs", "Deploy/ServerMove.From.cs", "Deploy/ServerMove.cs", "Disk/ServerTemplates.cs", "Health/ContainerStatsCollector.cs", "Health/ResourceAlerts.cs", "Images/UpdateWatcher.cs",
+            "Keeper/ServerHealth.cs", "Logs/LogCollector.cs", "Program.cs", "Services/AppService.cs",
             "Workbench/AppFiles.cs", "Workbench/TerminalSessions.cs",
         ], Using(@"\bIEngines?\b"));
         // Gitberth's own apps on servers, through ServerApps alone (each by its row, its containers there by the labels
         // Gitberth gave them, never a server's other containers): their deploys, the keep-running check's look and start,
         // their deletion, where they're reached (the domains and the edge, the down page, the address book, uptime), the
-        // catalogue's own pick of each one's container among its server's, and their Settings' look at that container's
-        // volumes (what a change there would leave behind).
+        // catalogue's own pick of each one's container among its server's, their Settings' look at that container's
+        // volumes (what a change there would leave behind), and what they run on a schedule (M6a1: their scheduled commands
+        // in their running container, their vercel.json jobs at their own address, their scheduled restarts there), and (M6a2)
+        // their health, read from their agents, the restarts of the unhealthy ones there, and their templates in the clean-up;
+        // (M6b) their databases there (Settings › Databases), containers of their own by the app's labels and a database's:
+        // where each is, whether it runs, and its removal with the database or the app; (M6c) their previews on the Previews
+        // tab: whether each runs there and its address, from its server's kept list, by its own labels; (M6d1) their data in
+        // a backup: a save reads it through their containers' agents there, and a restore hands it to their deploy there;
+        // (M6e1) an app moved from this host: its deploy there, its data handed to it, what a cut-short move left removed first,
+        // and what it made removed when the move fails; (M6e2) an app moved from its server: its data read there through its
+        // agents, stopped there and started again when the move fails, removed from there once it works elsewhere, and what
+        // a move a restart cut short left there removed at Gitberth's start.
         Assert.Equal(
         [
-            "Apps/AppCatalog.cs", "Apps/AppSettingsService.cs", "Deploy/DeployPipeline.cs", "Deploy/ServerApps.cs", "Domains/DomainService.cs", "Domains/DownWatcher.cs",
-            "Keeper/AppKeeper.cs", "Network/AddressBook.cs", "Program.cs", "Services/AppActions.cs", "Uptime/UptimeMonitor.cs",
+            "Apps/AppCatalog.cs", "Apps/AppSettingsService.cs", "Backup/BackupService.cs", "Backup/RestoreService.cs", "Databases/DatabaseService.cs", "Deploy/CommandJobs.cs", "Deploy/CronScheduler.cs", "Deploy/DeployPipeline.cs", "Deploy/ServerApps.cs", "Deploy/ServerMove.From.cs", "Deploy/ServerMove.cs",
+            "Disk/ServerTemplates.cs", "Domains/DomainService.cs", "Domains/DownWatcher.cs", "Keeper/AppKeeper.cs", "Keeper/ServerHealth.cs",
+            "Keeper/UnhealthyRestarts.cs", "Network/AddressBook.cs", "Previews/PreviewService.cs", "Program.cs", "Services/AppActions.cs",
+            "Services/RestartScheduler.cs", "Uptime/UptimeMonitor.cs",
         ], Using(@"\bServerApps\b").Where(f => !f.StartsWith("Data/Migrations/", StringComparison.Ordinal)));
         // The owner's own Start, Stop and Restart: only AppCommands, from the Apps list's rows and the app's page.
         Assert.Equal(["Apps/EngineContainerActions.cs", "Components/Apps/AppCommands.cs", "Components/Pages/AppPage.razor", "Components/Pages/Apps.razor", "Program.cs"],
             Using(@"\bEngineContainerActions\b"));
-        // The catalogue's lists with other engines' containers: the screens that show them, and nothing else.
-        Assert.Equal(["Components/Layout/NavMenu.razor", "Components/Layout/TopSearch.razor", "Components/Pages/AppPage.razor", "Components/Pages/Apps.razor"],
+        // The catalogue's lists with other engines' containers: the screens that show them (the dashboard too, M6a2), and nothing else.
+        Assert.Equal(["Components/Layout/NavMenu.razor", "Components/Layout/TopSearch.razor", "Components/Pages/AppPage.razor", "Components/Pages/Apps.razor",
+                "Components/Pages/Home.razor"],
             Using(@"otherEngines:\s*true"));
-        // Other engines' readings: what shows them, and the stats that make them. The alerts, the host's figures and the
-        // agents' tools look at this host's containers alone (HealthSnapshot.Containers).
-        Assert.Equal(["Components/Pages/Health.razor", "Components/Shared/EnginesSection.razor", "Health/ContainerStatsCollector.cs"],
+        // Other engines' readings: what shows them, the stats that make them, and the alerts, which take only those of Gitberth's
+        // own apps there, by their containers' IDs (M6a2). The host's figures and the agents' tools look at this host's containers
+        // alone (HealthSnapshot.Containers).
+        Assert.Equal(["Components/Pages/Health.razor", "Components/Shared/EnginesSection.razor", "Health/ContainerStatsCollector.cs", "Health/ResourceAlerts.cs"],
             Using(@"\b(?:snapshot|Current|Snapshot)\.Engines\b"));
     }
 

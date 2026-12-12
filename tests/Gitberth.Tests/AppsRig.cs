@@ -82,43 +82,47 @@ internal sealed class AppsRig : IDisposable
         Engine = new HostEngine();
         Api = new DockerApi("unix:///var/run/docker.sock", Engine);
         Cli = new DockerCli(Options) { Runner = Engine.RunAsync };
+        // This host's engine over them, as Program.cs has it: every service of this host's takes it.
+        Home = new Gitberth.Engines.HomeEngine(Api, Cli, new DockerEngine(Api));
         var http = Http;
-        Domains = new DomainService(Db, Settings, new CloudflareApi(http), new TunnelLocator(Cli), Cli, NullLogger<DomainService>.Instance);
+        Domains = new DomainService(Db, Settings, new CloudflareApi(http), new TunnelLocator(Home), Home, NullLogger<DomainService>.Instance);
         Health = new HealthSettings(Settings);
         Titles = new ContainerTitles(Settings);
         Restarts = new RestartSchedules(Settings);
-        Network = new NetworkService(Api, Db, Options, ContainerLocks, AppLocks);
+        Network = new NetworkService(Home, Db, Options, ContainerLocks, AppLocks);
         // The engines: this host's, and any Proxmox server a test adds (AddServerAsync), answered by the stand-in; their
         // containers' agents reached through AgentClient (by default nowhere: a refused loopback port, never the LAN).
         // Gitberth's own apps on those servers are reached through Servers, as Program.cs has it.
-        Home = new Gitberth.Engines.HomeEngine(Api, Cli, new DockerEngine(Api));
         Keys = new AgentKeys(Db, Protector);
         Engines = new Gitberth.Engines.EngineRegistry(Home, Db, Protector, keys: Keys) { Handler = _ => Proxmox, Agents = _ => (address, key) => AgentClient(address, key) };
         Servers = new ServerApps(Db, Engines, Protector, AppLocks);
-        Apps = new AppService(Db, Protector, Cli, Settings, Health, Domains, Options, Restarts, new WatchState(), network: Network, engines: Engines);
+        // The look at their health (their agents'), which the catalogue shows: a test makes its looks by hand, at the time its
+        // clock says (the system's, moved ahead when a test says so).
+        ServerHealth = new Gitberth.Keeper.ServerHealth(Db, Engines, Servers, NullLogger<Gitberth.Keeper.ServerHealth>.Instance, ServerHealthClock);
+        Apps = new AppService(Db, Protector, Engines, Settings, Health, Domains, Options, Restarts, new WatchState(), network: Network);
         Book = new AddressBook(Network, Apps, Domains, Db, Servers);
         Store = new StatsStore(Options);
-        Events = new ContainerEventWatcher(Api, Store, NullLogger<ContainerEventWatcher>.Instance);
-        Stats =new ContainerStatsCollector(Api, Health, Store, Events, NullLogger<ContainerStatsCollector>.Instance, engines: Engines);
+        Events = new ContainerEventWatcher(Home, Store, NullLogger<ContainerEventWatcher>.Instance);
+        Stats =new ContainerStatsCollector(Engines, Health, Store, Events, NullLogger<ContainerStatsCollector>.Instance);
         Journal = new DbChangeJournal(Db);
         Activity = new ActivityLog(Db, Store);
         Catalog = new AppCatalog(Db, Network, Book, Apps, Stats, Titles, Health, Restarts, Journal, Domains, Protector, Options, Activity,
             new Lazy<UpdateService>(() => Updates ?? throw new InvalidOperationException("No update checks here.")), NullLogger<AppCatalog>.Instance,
-            databases: new Lazy<Gitberth.Databases.DatabaseService>(() => Databases!), engines: Engines)
+            databases: new Lazy<Gitberth.Databases.DatabaseService>(() => Databases!), engines: Engines, serverHealth: ServerHealth)
         {
             ReadSettings = ReadSettings,
         };
-        Databases = new Gitberth.Databases.DatabaseService(Db, Cli, Protector,
-            new Gitberth.Databases.DatabaseServers(Cli, Settings, Options, NullLogger<Gitberth.Databases.DatabaseServers>.Instance), Options,
-            NullLogger<Gitberth.Databases.DatabaseService>.Instance, catalog: Catalog);
+        Databases = new Gitberth.Databases.DatabaseService(Db, Home, Protector,
+            new Gitberth.Databases.DatabaseServers(Home, Settings, Options, NullLogger<Gitberth.Databases.DatabaseServers>.Instance), Options,
+            NullLogger<Gitberth.Databases.DatabaseService>.Instance, catalog: Catalog, serverApps: Servers);
         var hub = Hub = new LiveLogHub();
         var repoVariables = RepoVariables = new RepoVariables(new GitHubApi(http), Settings);
-        var pipeline = new DeployPipeline(Db, new GitClient(Options, Settings), Cli, new ProjectAnalyzer(), AppLocks, hub, Protector, Options, http, repoVariables,
-            Domains, new WatchState(), new Stopping(), NullLogger<DeployPipeline>.Instance, engines: Engines, servers: Servers);
+        var pipeline = new DeployPipeline(Db, new GitClient(Options, Settings), Engines, new ProjectAnalyzer(), AppLocks, hub, Protector, Options, http, repoVariables,
+            Domains, new WatchState(), new Stopping(), NullLogger<DeployPipeline>.Instance, servers: Servers);
         Pipeline = pipeline;
         var queue = Queue = new DeployQueue(pipeline, hub, Db, new Stopping(), NullLogger<DeployQueue>.Instance);
         ContainerService? containers = null;
-        Actions = new AppActions(Db, queue, Cli, AppLocks, Options, repoVariables, Domains, Restarts, Apps, NullLogger<AppActions>.Instance,
+        Actions = new AppActions(Db, queue, Home, AppLocks, Options, repoVariables, Domains, Restarts, Apps, NullLogger<AppActions>.Instance,
             Catalog, new Lazy<ContainerService>(() => containers!), changer: null, settings: null, Network, Titles, Health, PreviewGate, servers: Servers)
         {
             Create = (request, _) =>
@@ -127,7 +131,7 @@ internal sealed class AppsRig : IDisposable
                 return Task.FromResult(CreateAnswer);
             },
         };
-        Containers = containers = new ContainerService(Cli, Apps, Actions, Titles, Stats, Options, Db, ContainerLocks, changer: null, Network);
+        Containers = containers = new ContainerService(Home, Apps, Actions, Titles, Stats, Options, Db, ContainerLocks, changer: null, Network);
     }
 
     public int OrbId { get; }
@@ -162,6 +166,11 @@ internal sealed class AppsRig : IDisposable
     public AgentKeys Keys { get; }
     /// <summary>Gitberth's own apps on the servers a test adds, as the pipeline, the actions and the address book reach them.</summary>
     public ServerApps Servers { get; }
+    /// <summary>The look at the health of Gitberth's apps on servers, as their agents say it; its looks are made by hand (LookAsync).</summary>
+    public Gitberth.Keeper.ServerHealth ServerHealth { get; }
+
+    /// <summary>The health look's clock: the system's, which a test moves ahead to make a later look now.</summary>
+    public AheadClock ServerHealthClock { get; } = new();
 
     /// <summary>
     /// How the servers' engines reach their containers' agents (address, key): by default a loopback port nothing answers,
@@ -485,7 +494,8 @@ internal sealed class HostEngine : HttpMessageHandler
             lock (_gate) Writes.Add($"engine {request.Method} {path}");
             return Answer("""{"message":"refused: the tests never change a container"}""", HttpStatusCode.InternalServerError);
         }
-        var rest = path.StartsWith("/v1.56/", StringComparison.Ordinal) ? path["/v1.56/".Length..] : path.TrimStart('/');
+        // Docker's API version (1.56), or the one an engine a test stands in for speaks (Podman's 1.44).
+        var rest = System.Text.RegularExpressions.Regex.Replace(path, @"^/v1\.\d+/", "").TrimStart('/');
         lock (_gate)
         {
             return rest switch
@@ -651,4 +661,12 @@ internal sealed class HostEngine : HttpMessageHandler
 
     private static HttpResponseMessage Answer(string body, HttpStatusCode status = HttpStatusCode.OK) =>
         new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+}
+
+/// <summary>The system's clock, moved ahead by what a test says: a look that's due later, made now.</summary>
+public sealed class AheadClock : TimeProvider
+{
+    public TimeSpan Ahead { get; set; }
+
+    public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + Ahead;
 }

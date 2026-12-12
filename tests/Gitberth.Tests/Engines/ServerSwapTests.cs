@@ -229,14 +229,83 @@ public sealed class ServerSwapTests : IDisposable
         Assert.Contains("It stays on Rack, stopped, with its volumes: the next deploy takes the app's data from it.", _said);
         Assert.Contains("local-lvm:vm-9000-disk-1", _server.Disks);
 
-        // The next deploy moves its volume to the new one, and keeps it as the one before.
+        // The next deploy moves its volume to the new one; the one that never worked is no way back, so it goes.
         _server.Templates[TemplateOf(42)] = 1;
         var next = await Swap.RunAsync(Spec(42), [new NewVolume("/data", false, 8)], 10, Check());
 
         Assert.True(next.Ok);
         var after = await ByNameAsync();
         Assert.Equal("local-lvm:vm-9001-disk-1", Assert.Single(after["gb-shop"].Volumes).Volume);
-        Assert.Empty(after["gb-shop--prev"].Volumes);
+        Assert.Equal(["gb-shop"], after.Keys);
+        Assert.False(_server.Guests.ContainsKey(9000));
+    }
+
+    // ---- M6a3: nothing that never worked is a way back ----
+
+    [Fact]
+    public async Task A_deploy_that_fails_after_a_first_container_that_never_worked_keeps_its_own_stopped_with_the_volumes_and_starts_nothing()
+    {
+        _server.Templates[TemplateOf(41)] = 1;
+        var first = await Swap.RunAsync(Spec(41), [new NewVolume("/data", false, 8)], 10, Check("It exited."));
+        Assert.False(first.Ok);
+        _server.Templates[TemplateOf(42)] = 1;
+        var changes = ChangesFromNow();
+
+        var second = await Swap.RunAsync(Spec(42), [new NewVolume("/data", false, 8)], 10, Check("It exited again."));
+
+        Assert.False(second.Ok);
+        Assert.False(second.RolledBack);
+        Assert.Equal("It exited again.", second.Error);
+        // The first container, which never worked, is never started again; the new one has the app's name and its data, stopped.
+        Assert.DoesNotContain("POST nodes/pve/lxc/9000/status/start", changes());
+        var after = await ByNameAsync();
+        Assert.Equal(["gb-shop"], after.Keys);
+        Assert.Equal((9001, false, "/data"), (after["gb-shop"].Vmid, after["gb-shop"].Running, Assert.Single(after["gb-shop"].Volumes).Path));
+        Assert.Equal(0, (int)_server.Guests[9001].Config["onboot"]!);
+        Assert.Equal((9001, false), (second.Container!.Vmid, second.Container.Running));
+        Assert.Contains("It stays on Rack, stopped, with its volumes: the next deploy takes the app's data from it.", _said);
+    }
+
+    [Fact]
+    public async Task A_step_that_fails_mid_swap_after_a_first_container_that_never_worked_gives_it_the_volumes_back_but_never_starts_it()
+    {
+        _server.Templates[TemplateOf(41)] = 1;
+        await Swap.RunAsync(Spec(41), [new NewVolume("/data", false, 8)], 10, Check("It exited."));
+        _server.Templates[TemplateOf(42)] = 1;
+        // The volume's move is refused: the swap is undone as a crash's would be.
+        _server.Answer = (request, call) => call == "POST nodes/pve/lxc/9000/move_volume"
+            ? ProxmoxStandIn.Fail(System.Net.HttpStatusCode.InternalServerError, "lvrename failed: device busy")
+            : null;
+        var changes = ChangesFromNow();
+
+        var second = await Swap.RunAsync(Spec(42), [new NewVolume("/data", false, 8)], 10, Check());
+
+        Assert.False(second.Ok);
+        Assert.False(second.RolledBack);
+        Assert.DoesNotContain("POST nodes/pve/lxc/9000/status/start", changes());
+        var after = await ByNameAsync();
+        Assert.Equal(["gb-shop"], after.Keys);
+        Assert.Equal((9000, false, "/data"), (after["gb-shop"].Vmid, after["gb-shop"].Running, Assert.Single(after["gb-shop"].Volumes).Path));
+        Assert.Equal(0, (int)_server.Guests[9000].Config["onboot"]!);
+    }
+
+    [Fact]
+    public async Task A_cut_short_swap_whose_one_before_never_worked_keeps_the_new_one_and_the_one_before_goes()
+    {
+        // Deploy 41 (the app's first) failed its checks; deploy 42's swap was cut short after the renames.
+        await ExistingAsync("gb-shop", 42, running: false, "/data");
+        _succeeded.Remove(42);
+        await ExistingAsync("gb-shop--prev", 41, running: false);
+        _succeeded.Remove(41);
+        var changes = ChangesFromNow();
+
+        var settled = await Swap.SettleAsync();
+
+        Assert.Equal((9000, false), (settled.Current!.Vmid, settled.Current.Running));
+        Assert.Null(settled.Previous);
+        Assert.Equal(["gb-shop"], (await ByNameAsync()).Keys);
+        Assert.DoesNotContain(changes(), c => c.Contains("/status/start", StringComparison.Ordinal));
+        Assert.Contains(_said, s => s.Contains("never worked either, so there's nothing to go back to", StringComparison.Ordinal));
     }
 
     [Fact]

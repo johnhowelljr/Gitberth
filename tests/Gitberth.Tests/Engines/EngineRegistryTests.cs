@@ -60,11 +60,14 @@ public sealed class EngineRegistryTests
     }
 
     [Fact]
-    public void Podman_can_do_what_Docker_can_but_build_with_buildkit_of_its_own_or_answer_names_at_127_0_0_11()
+    public void Podman_can_do_what_Docker_can_but_build_with_buildkit_of_its_own_answer_names_at_127_0_0_11_or_list_a_moved_tag_by_its_image()
     {
-        // It answers buildx's /grpc with 404 (buildx builds in a BuildKit container of its own there), and its networks'
-        // names are answered at their gateways (aardvark-dns).
-        Assert.Equal(HomeEngine.CanOf(EngineKind.Docker) & ~(EngineCan.OwnBuildKit | EngineCan.EmbeddedDns), HomeEngine.CanOf(EngineKind.Podman));
+        // It answers buildx's /grpc with 404 (buildx builds in a BuildKit container of its own there), its networks' names
+        // are answered at their gateways (aardvark-dns), and its list keeps the name a container was made from once the tag
+        // names another image (Docker's says the image's ID).
+        Assert.Equal(HomeEngine.CanOf(EngineKind.Docker) & ~(EngineCan.OwnBuildKit | EngineCan.EmbeddedDns | EngineCan.ListsMovedTags),
+            HomeEngine.CanOf(EngineKind.Podman));
+        Assert.True(HomeEngine.CanOf(EngineKind.Docker).HasFlag(EngineCan.ListsMovedTags));
         Assert.True(HomeEngine.CanOf(EngineKind.Podman).HasFlag(EngineCan.PublishHostPorts | EngineCan.Compose | EngineCan.BuildKit | EngineCan.Builds));
     }
 

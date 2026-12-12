@@ -88,7 +88,7 @@ public sealed class DomainSwitchTests : IDisposable
         _options = new GitberthOptions { DataDir = _dir, DockerPath = WriteFakeDocker(_dir) };
         _settings = new SettingsService(_db, _protector);
         _docker = new DockerCli(_options);
-        _domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(_docker), _docker, NullLogger<DomainService>.Instance);
+        _domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(TestEngines.Home(cli: _docker)), TestEngines.Home(cli: _docker), NullLogger<DomainService>.Instance);
     }
 
     public void Dispose()
@@ -454,7 +454,7 @@ public sealed class DomainSwitchTests : IDisposable
         }
         Assert.Equal([(3001, (int?)null, Hostname)], await _domains.RoutedHostPortsAsync());
         Assert.Equal(["web"], await _domains.RoutedNamesAsync());
-        var apps = new AppService(_db, _protector, _docker, _settings, new HealthSettings(_settings), _domains, _options, new RestartSchedules(_settings), new Gitberth.Deploy.WatchState());
+        var apps = new AppService(_db, _protector, TestEngines.Of(cli: _docker), _settings, new HealthSettings(_settings), _domains, _options, new RestartSchedules(_settings), new Gitberth.Deploy.WatchState());
         var id = await apps.CreateAsync(new GitHubRepoRef("acme", "other"), new AppSettingsModel { Name = "Web" }, null);
         Assert.Equal("web-2", (await apps.GetAsync(id))!.Slug);
         Assert.Empty(_cloudflare.Calls);

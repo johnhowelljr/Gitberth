@@ -49,13 +49,14 @@ public sealed record ComposeMember(string Service, string? Container, string Sta
 
 /// <summary>
 /// Compose apps beyond their deploys: making an inline one from a whole Compose file (what templates call), saving a
-/// Compose app's file and web service, and its services as its page shows them.
+/// Compose app's file and web service, and its services as its page shows them. Compose apps run on this host's engine
+/// (<paramref name="home"/>): a server can't run one.
 /// </summary>
-public sealed class ComposeApps(IDbContextFactory<GitberthDb> dbFactory, AppService apps, AppActions actions, SecretProtector protector, IDockerCli docker,
+public sealed class ComposeApps(IDbContextFactory<GitberthDb> dbFactory, AppService apps, AppActions actions, SecretProtector protector, Engines.HomeEngine home,
     HealthSettings health, ContainerStatsCollector stats, GitberthOptions options, ILogger<ComposeApps> logger,
     Notifications.NotificationSettings? notify = null, Audit.AuditLog? audit = null, ComposeRunner? composer = null)
 {
-    private readonly ComposeRunner _composer = composer ?? new ComposeRunner(docker, options, Microsoft.Extensions.Logging.Abstractions.NullLogger<ComposeRunner>.Instance);
+    private readonly ComposeRunner _composer = composer ?? new ComposeRunner(home, options, Microsoft.Extensions.Logging.Abstractions.NullLogger<ComposeRunner>.Instance);
 
     /// <summary>Whether the app puts every service on Gitberth's shared network (<see cref="InlineComposeApp.EveryServiceOnSharedNetwork"/>).</summary>
     public async Task<bool> EveryServiceSharedAsync(int appId, CancellationToken ct = default)
@@ -308,7 +309,7 @@ public sealed class ComposeApps(IDbContextFactory<GitberthDb> dbFactory, AppServ
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
             images = Deploy.DeployPipeline.ParseImages(await db.Deployments.AsNoTracking().Where(d => d.AppId == app.Id && d.Status == DeployStatus.Succeeded)
                 .OrderByDescending(d => d.Id).Select(d => d.Images).FirstOrDefaultAsync(ct));
-        var (containers, _) = await docker.ListContainersAsync(managedOnly: true, ct);
+        var (containers, _) = await home.Cli.ListContainersAsync(managedOnly: true, ct);
         var mine = containers.Where(c => c.Labels.GetValueOrDefault("gitberth.app") == app.Slug && c.Labels.ContainsKey(ComposeNames.ServiceLabel))
             .GroupBy(c => c.Labels[ComposeNames.ServiceLabel], StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
         var readings = stats.Current.Containers.GroupBy(h => h.Name, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
@@ -327,7 +328,7 @@ public sealed class ComposeApps(IDbContextFactory<GitberthDb> dbFactory, AppServ
     public async Task<string?> RestartServiceAsync(AppDefinition app, string service, CancellationToken ct = default)
     {
         if (!ComposeNames.IsServiceName(service)) return $"There's no service {service}.";
-        var result = await docker.RunAsync(ComposeRunner.Args(app.ComposeProject, null, null, ["restart", "-t", "20", service]), _composer.Options(), ct);
+        var result = await _composer.RunAsync(app.ComposeProject, null, null, ["restart", "-t", "20", service], ct: ct);
         var ok = result.Ok;
         audit?.Record(new Audit.AuditEntry("app.restarted", ok ? $"Restarted {app.Name}'s {service} service." : $"Couldn't restart {app.Name}'s {service} service: {result.ErrorText.Trim()}")
         {

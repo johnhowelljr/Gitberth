@@ -53,6 +53,9 @@ internal sealed record LogQuery(bool Stdout, bool Stderr, int Tail, long Since, 
             : null;
     }
 
+    /// <summary>Whether a time is past the query's until: a follow ends there, as Docker's does. Never without one.</summary>
+    public bool Over(long nanos) => Until > 0 && nanos > Until;
+
     /// <summary>Whether a record is one the query wants (its stream and time); the tail is taken after.</summary>
     public bool Wants(LogRecord r) =>
         (r.Stream == 1 ? Stdout : Stderr) && (Since <= 0 || r.Time >= Since) && (Until <= 0 || r.Time <= Until);

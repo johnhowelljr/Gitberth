@@ -236,6 +236,33 @@ public sealed class ProxmoxDeployContractTests(ProxmoxContractTests.Rig rig) : I
                 Assert.Equal((0, "kept by the contract\n"), await ExecAsync(agent, "cat /data/note"));
             report.Add($"failed swap put back at {clock.Elapsed.TotalSeconds:0.0} s: {third.Error}");
 
+            // M6d2: a restore's Replace sets them aside (stopped, out of the app's face, called --aside, not started at boot,
+            // their volumes kept), then brings them back as they were: the one that ran runs again, at its address, its file there.
+            var all = await deploys.ContainersAsync(app);
+            foreach (var c in all) await deploys.SetAsideAsync(app, c.Vmid, 10);
+            Assert.Empty(await deploys.ContainersAsync(app));
+            var aside = await deploys.ContainersAsync(app with { Member = ServerNames.Aside });
+            Assert.Equal(all.Select(c => c.Vmid).Order(), aside.Select(c => c.Vmid).Order());
+            Assert.All(aside, c => Assert.Equal((ServerNames.Member(app.Slug, ServerNames.Aside), false), (c.Name, c.Running)));
+            Assert.Equal(2, aside.Single(c => c.Vmid == now.Vmid).Volumes.Count);
+            Assert.False((await rig.Raw.ConfigAsync(rig.Where.Node, now.Vmid)).OnBoot);
+            foreach (var c in aside)
+            {
+                var (back, ran) = await deploys.BringBackAsync(app, c.Vmid);
+                if (ran) await deploys.StartAsync(app, back.Vmid);
+            }
+            byName = (await deploys.ContainersAsync(app)).ToDictionary(c => c.Name);
+            Assert.Equal(["gb-" + app.Slug, "gb-" + app.Slug + "--prev"], byName.Keys.Order(StringComparer.Ordinal));
+            Assert.Equal((now.Vmid, true), (byName[ServerNames.Current(app.Slug)].Vmid, byName[ServerNames.Current(app.Slug)].Running));
+            Assert.True((await rig.Raw.ConfigAsync(rig.Where.Node, now.Vmid)).OnBoot);
+            Assert.False(byName[ServerNames.Current(app.Slug)].Labels.ContainsKey(ServerNames.AsideLabel));
+            for (var i = 0; i < 180 && await deploys.AddressAsync(app, now.Vmid) != address; i++) await Task.Delay(500);
+            Assert.Equal(address, await deploys.AddressAsync(app, now.Vmid));
+            Assert.Equal("hello two", await AnsweredAsync(address));
+            using (var agent = DockerApi.ForAgent(address, key))
+                Assert.Equal((0, "kept by the contract\n"), await ExecAsync(agent, "cat /data/note"));
+            report.Add($"set aside and brought back at {clock.Elapsed.TotalSeconds:0.0} s");
+
             // Removed: nothing of it is left there, its containers, their disks and its template.
             var vmids = (await deploys.ContainersAsync(app)).Select(c => c.Vmid).ToList();
             var gone = await swap.RemoveAsync();
@@ -257,6 +284,140 @@ public sealed class ProxmoxDeployContractTests(ProxmoxContractTests.Rig rig) : I
                 report.Add("cleanup failed (the sweep takes what's left): " + ex.Message);
             }
             if (ReportFile is { } path) await File.AppendAllLinesAsync(path, [.. report, "--- what the swap said:", .. _said]);
+        }
+    }
+
+    // ---- M6a1: a release command in the new container, and logs since and until ----
+
+    // The new container's release command, as a deploy follows it through its agent: null once it worked, else why not.
+    private static async Task<string?> ReleaseEndedAsync(string address, string key, TimeSpan wait, List<string> said)
+    {
+        using var agent = DockerApi.ForAgent(address, key);
+        var until = DateTime.UtcNow + wait;
+        long from = 0;
+        while (DateTime.UtcNow < until)
+        {
+            JsonNode? state = null;
+            try
+            {
+                state = JsonNode.Parse(await agent.SendAsync(HttpMethod.Get, $"gitberth/release?from={from}", timeout: TimeSpan.FromSeconds(5)));
+            }
+            catch (Exception ex) when (ex is DockerApiException or HttpRequestException or TaskCanceledException or IOException)
+            {
+            }
+            if (state is not null)
+            {
+                said.Add(Encoding.UTF8.GetString(Convert.FromBase64String((string?)state["Output"] ?? "")));
+                from = (long?)state["Next"] ?? from;
+                switch ((string?)state["State"])
+                {
+                    case "succeeded" or "ran": return null;
+                    case "running": break;
+                    default: return $"The release command ended {state["State"]} (exit code {state["ExitCode"]}).";
+                }
+            }
+            await Task.Delay(300);
+        }
+        return "The release command didn't end in time.";
+    }
+
+    // Gitberth's check of a new container that runs a release command first: its address, its agent, the release's end, its app.
+    private Func<ServerContainer, CancellationToken, Task<ServerCheck>> ReleaseCheck(IEngineDeploys deploys, ServerAppRef app, string key, List<string> said) => async (c, ct) =>
+    {
+        var until = DateTime.UtcNow + TimeSpan.FromSeconds(90);
+        string? address = null;
+        while (DateTime.UtcNow < until && (address = await deploys.AddressAsync(app, c.Vmid, ct)) is null) await Task.Delay(200, ct);
+        if (address is null) return new ServerCheck("It got no address.");
+        if (await ReleaseEndedAsync(address, key, TimeSpan.FromSeconds(90), said) is { } failed) return new ServerCheck(failed);
+        return await AnsweredAsync(address) is { } answer && answer.StartsWith("hello", StringComparison.Ordinal)
+            ? new ServerCheck(null, DateTime.UtcNow) : new ServerCheck($"Its app didn't answer at {address}:8080.");
+    };
+
+    [ContractFact]
+    public async Task Runs_a_release_command_in_the_new_container_before_its_app_and_puts_the_old_one_back_when_it_fails()
+    {
+        var app = new ServerAppRef(11, $"gbc-{_run}r", Guid.NewGuid().ToString("D"));
+        var key = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        var keys = new KeysStandIn(app.InstallId);
+        using var engine = rig.EngineWith(keys);
+        keys.Apps[app.AppId] = (engine.Id, key);
+        var deploys = engine.Deploys;
+        var succeeded = new HashSet<int>();
+        var swap = new ServerSwap(deploys, app, (id, _) => Task.FromResult(succeeded.Contains(id)), s => _said.Add("==> " + s), l => _said.Add(l));
+        var report = new List<string>();
+        var clock = Stopwatch.StartNew();
+        var mac = ServerNames.DrawMac();
+        var name = ServerNames.Current(app.Slug);
+        var released = new List<string>();
+        try
+        {
+            string id;
+            await using (var file = File.OpenRead(Image!)) id = Convert.ToHexStringLower(await SHA256.HashDataAsync(file));
+            var template = await deploys.ShipAsync(app, Image!, ServerNames.TemplateFile(app, id));
+
+            // Its first deploy runs the release command (run.json's, for deploy 1) before its app: in its volume, as the app's.
+            var first = await swap.RunAsync(Spec(app, template, mac, key, 1, "GREETING=one") with { ReleaseFor = 1 }, [new NewVolume("/data", false, 1)], 10,
+                ReleaseCheck(deploys, app, key, released));
+            Assert.True(first.Ok, first.Error + "\n" + string.Join("\n", _said));
+            succeeded.Add(1);
+            var current = Assert.Single(await deploys.ContainersAsync(app));
+            Assert.Equal($"{ProxmoxDeploys.AgentEntrypoint} --release 1", (await rig.Raw.ConfigAsync(rig.Where.Node, current.Vmid)).Entrypoint);
+            Assert.Contains("release for one", string.Concat(released));
+            var address = (await deploys.AddressAsync(app, current.Vmid))!;
+            Assert.Equal("hello one", await AnsweredAsync(address));
+            using (var agent = DockerApi.ForAgent(address, key))
+                Assert.Equal((0, "one\n"), await ExecAsync(agent, "cat /data/released"));
+            report.Add($"release: first deploy's release ran and its app answers at {clock.Elapsed.TotalSeconds:0.0} s");
+
+            // Its logs since and until, through the engine's command face (its agent there).
+            var api = engine.Api;
+            await Eventually.UntilAsync(async () => (await api.ListContainersAsync()).Any(c => c.Name == name && c.Running), $"the engine to list {name} running", TimeSpan.FromSeconds(60));
+            var cli = engine.Cli;
+            var all = await Eventually.UntilAsync(async () => (await cli.LogsAsync(name, new LogsQuery(Since: "10m", Timestamps: true))) is { Ok: true } r
+                && r.StdOut.Contains("greeting one", StringComparison.Ordinal) ? r.StdOut : null, "its app's first line since 10 minutes ago", TimeSpan.FromSeconds(30));
+            Assert.DoesNotContain("release for one", all);
+            // Until ten minutes ago, and since an hour from now: nothing; until an hour from now (an RFC 3339 time): its lines.
+            Assert.Equal("", (await cli.LogsAsync(name, new LogsQuery(Until: "10m"))).StdOut);
+            string Later(int minutes) => DateTime.UtcNow.AddMinutes(minutes).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+            Assert.Equal("", (await cli.LogsAsync(name, new LogsQuery(Since: Later(60)))).StdOut);
+            Assert.Contains("greeting one", (await cli.LogsAsync(name, new LogsQuery(Since: "10m", Until: Later(60)))).StdOut);
+            report.Add($"logs since and until at {clock.Elapsed.TotalSeconds:0.0} s");
+
+            // A second deploy whose release command fails: the deploy puts the first container back, with its volume and address.
+            var second = await swap.RunAsync(Spec(app, template, mac, key, 2, "GREETING=two", "SAMPLE_RELEASE_FAIL=1") with { ReleaseFor = 2 }, [new NewVolume("/data", false, 1)], 10,
+                ReleaseCheck(deploys, app, key, released));
+            Assert.False(second.Ok);
+            Assert.True(second.RolledBack, second.Error + "\n" + string.Join("\n", _said));
+            Assert.Equal("The release command ended failed (exit code 4).", second.Error);
+            Assert.Contains("release failing", string.Concat(released));
+            var byName = (await deploys.ContainersAsync(app)).ToDictionary(c => c.Name);
+            Assert.Equal((current.Vmid, true), (byName[name].Vmid, byName[name].Running));
+            Assert.Equal("/data", Assert.Single(byName[name].Volumes).Path);
+            Assert.Equal(address, await deploys.AddressAsync(app, current.Vmid));
+            Assert.Equal("hello one", await AnsweredAsync(address));
+            using (var agent = DockerApi.ForAgent(address, key))
+            {
+                // The failed release wrote nothing to the volume, and the old container's release didn't run again on its start.
+                Assert.Equal((0, "one\n"), await ExecAsync(agent, "cat /data/released"));
+                Assert.Equal("ran", (string?)JsonNode.Parse(await agent.SendAsync(HttpMethod.Get, "gitberth/release"))!["State"]);
+            }
+            report.Add($"release: a failed release put the old container back at {clock.Elapsed.TotalSeconds:0.0} s: {second.Error}");
+
+            var gone = await swap.RemoveAsync();
+            report.Add("release: removed: " + string.Join("; ", gone));
+            Assert.Empty(await deploys.ContainersAsync(app));
+        }
+        finally
+        {
+            try
+            {
+                if ((await deploys.ContainersAsync(app)).Count > 0 || (await deploys.TemplatesAsync(app)).Count > 0) await swap.RemoveAsync();
+            }
+            catch (Exception ex) when (ex is EngineException or HttpRequestException)
+            {
+                report.Add("release: cleanup failed (the sweep takes what's left): " + ex.Message);
+            }
+            if (ReportFile is { } path) await File.AppendAllLinesAsync(path, [.. report, "--- what the release printed:", .. released.Where(s => s.Length > 0), "--- what the swap said:", .. _said]);
         }
     }
 
@@ -365,8 +526,8 @@ public sealed class ProxmoxDeployContractTests(ProxmoxContractTests.Rig rig) : I
             // Its files, through AppFiles, on its volume: its agent's own files command, as root.
             var engines = new EngineSet(TestEngines.Docker().Home, engine);
             var options = new GitberthOptions { DataDir = Path.GetTempPath() };
-            await using (var files = new AppFiles(engines.Home.Api, new SelfContainer(new DockerCli(options), options, NullLogger<SelfContainer>.Instance), options,
-                NullLogger<AppFiles>.Instance, engines: engines))
+            await using (var files = new AppFiles(engines, new SelfContainer(new DockerCli(options), options, NullLogger<SelfContainer>.Instance), options,
+                NullLogger<AppFiles>.Instance))
             {
                 var inspected = await api.InspectContainerAsync(name);
                 var mounts = AppFiles.MountsOf(inspected, null, engine.Id);
@@ -396,6 +557,19 @@ public sealed class ProxmoxDeployContractTests(ProxmoxContractTests.Rig rig) : I
             Assert.Equal(0, (int)health["FailingStreak"]!);
             Assert.Equal("healthy", (await engine.Cli.InspectStateAsync(name))!.Health);
 
+            // The look at the apps on servers reads it from its agent alone (M6a2): healthy, with when it started; then its
+            // check failing (the sample's fails while /tmp/sick is there), unhealthy once its retries are spent; then passing again.
+            var containerId = (await api.ListContainersAsync()).Single(c => c.Name == name).Id;
+            var read = await engine.HealthAsync(containerId);
+            Assert.Equal("healthy", read?.Status);
+            Assert.NotNull(read!.StartedAt);
+            Assert.True(DateTime.UtcNow - read.StartedAt.Value < TimeSpan.FromMinutes(10), $"It started at {read.StartedAt:O}.");
+            Assert.Equal(0, (await ExecOnAsync(api, name, "touch /tmp/sick")).Code);
+            await Eventually.UntilAsync(async () => (await engine.HealthAsync(containerId))?.Status == "unhealthy", "its health check to say unhealthy", TimeSpan.FromSeconds(60));
+            Assert.Equal(0, (await ExecOnAsync(api, name, "rm -f /tmp/sick")).Code);
+            await Eventually.UntilAsync(async () => (await engine.HealthAsync(containerId))?.Status == "healthy", "its health check to pass again", TimeSpan.FromSeconds(60));
+            report.Add($"faces: health read from the agent alone, healthy, unhealthy, healthy again at {clock.Elapsed.TotalSeconds:0.0} s");
+
             // The rig's own container, which has no agent: none of it, and nothing of a health check.
             if (rig.Subject is { } subject)
             {
@@ -421,6 +595,176 @@ public sealed class ProxmoxDeployContractTests(ProxmoxContractTests.Rig rig) : I
                 report.Add("faces: cleanup failed (the sweep takes what's left): " + ex.Message);
             }
             if (ReportFile is { } path) await File.AppendAllLinesAsync(path, [.. report, "--- what the swap said:", .. _said]);
+        }
+    }
+
+    /// <summary>The variable with the path of postgres:18's image archive with the agent layer (M6b); without it the database case says so and passes.</summary>
+    public const string PostgresImageVariable = "GITBERTH_CONTRACT_PROXMOX_POSTGRES";
+
+    private static string? PostgresImage => Environment.GetEnvironmentVariable(PostgresImageVariable)?.Trim() is { Length: > 0 } path && File.Exists(path) ? path : null;
+
+    [ContractFact]
+    public async Task A_database_of_its_own_runs_from_the_postgres_image_with_the_agent_answers_at_its_address_and_keeps_its_data_across_a_restart()
+    {
+        // M6b: an app's own Postgres on its server, as a deploy makes it (DeployPipeline.Databases.cs): its own face (the app's
+        // IDs and the member postgres), shipped, made with its user, password and database in its environment and a new volume
+        // at the image's data path, its template deleted once it's made, started; a client reaching it at its address; its
+        // data kept across a restart; then destroyed with its volume.
+        if (PostgresImage is null)
+        {
+            if (ReportFile is { } skipped) await File.AppendAllLinesAsync(skipped, [$"database case not run: set {PostgresImageVariable}"]);
+            return;
+        }
+        var deploys = rig.Proxmox.Deploys;
+        var app = new ServerAppRef(9, $"gbc-{_run}", Guid.NewGuid().ToString("D"), Member: "postgres");
+        var key = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        var password = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        var report = new List<string>();
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            string id;
+            await using (var file = File.OpenRead(PostgresImage)) id = Convert.ToHexStringLower(await SHA256.HashDataAsync(file));
+            var name = ServerNames.TemplateFile(app, id);
+            Assert.StartsWith($"gitberth-gbc-{_run}--postgres-", name, StringComparison.Ordinal);
+            var template = await deploys.ShipAsync(app, PostgresImage, name);
+            report.Add($"database: shipped {new FileInfo(PostgresImage).Length} bytes as {name} at {clock.Elapsed.TotalSeconds:0.0} s");
+            var spec = new ServerContainerSpec(ServerNames.Member(app.Slug, "postgres"), template, ServerNames.DrawMac(),
+                ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/18/bin", "LANG=en_US.utf8", "PGDATA=/var/lib/postgresql/18/docker",
+                    "POSTGRES_USER=gbc", $"POSTGRES_PASSWORD={password}", "POSTGRES_DB=gbc", $"{ServerImages.AgentKeyName}={key}"],
+                new Dictionary<string, string> { ["gbcontract"] = _run }, [(5432, "tcp")], "gbc-postgres-agent:1", 2, 512, 1,
+                [new NewVolume("/var/lib/postgresql", false, 1)], [ProxmoxContractTests.Rig.Tag], $"Made by Gitberth's Proxmox contract (run {_run}); removed when it ends.");
+            var made = await deploys.CreateAsync(app, spec);
+            await deploys.DeleteTemplateAsync(app, template);
+            Assert.Empty(await deploys.TemplatesAsync(app));
+            Assert.Equal((ServerNames.Member(app.Slug, "postgres"), "/var/lib/postgresql"), (made.Name, Assert.Single(made.Volumes).Path));
+            Assert.Equal("postgres", made.Labels[ServerNames.MemberLabel]);
+            // The app's own face never sees it.
+            Assert.Empty(await deploys.ContainersAsync(app with { Member = null }));
+            await deploys.StartAsync(app, made.Vmid);
+            await deploys.RenameAsync(app, made.Vmid, made.Name, startsAtBoot: true);
+
+            async Task<string> AddressAsync()
+            {
+                string? found = null;
+                await Eventually.UntilAsync(async () => (found = await deploys.AddressAsync(app, made.Vmid)) is not null, "the database's container to have an address", TimeSpan.FromSeconds(90));
+                return found!;
+            }
+            async Task<(int Code, string Output)> PsqlAsync(string address, string sql)
+            {
+                using var agent = DockerApi.ForAgent(address, key);
+                (int Code, string Output) last = (-1, "");
+                await Eventually.UntilAsync(async () =>
+                {
+                    try
+                    {
+                        last = await ExecAsync(agent, $"PGPASSWORD={password} psql -h {address} -U gbc -d gbc -tAc \"{sql}\" 2>&1");
+                    }
+                    catch (Exception ex) when (ex is DockerApiException or HttpRequestException or IOException or TaskCanceledException)
+                    {
+                        last = (-1, ex.Message);
+                    }
+                    return last.Code == 0;
+                }, "Postgres to take a client at its address", TimeSpan.FromSeconds(120));
+                return last;
+            }
+            var address = await AddressAsync();
+            report.Add($"database: container {made.Vmid} at {address} at {clock.Elapsed.TotalSeconds:0.0} s");
+            // A client on the LAN reaches its port at its address.
+            await Eventually.UntilAsync(async () =>
+            {
+                using var tcp = new System.Net.Sockets.TcpClient();
+                try
+                {
+                    await tcp.ConnectAsync(address, 5432).WaitAsync(TimeSpan.FromSeconds(2));
+                    return true;
+                }
+                catch (Exception ex) when (ex is System.Net.Sockets.SocketException or TimeoutException)
+                {
+                    return false;
+                }
+            }, "Postgres to open port 5432 at its address", TimeSpan.FromSeconds(120));
+            // Signed in with its password over the network, at that address: a table and a row.
+            var (code, output) = await PsqlAsync(address, "create table kept(x int); insert into kept values (42); select x from kept");
+            // psql says what each statement did (CREATE TABLE, INSERT 0 1), then the row.
+            Assert.Equal((0, "42"), (code, output.Trim().Split('\n')[^1].Trim()));
+            report.Add($"database: answered with its password at {clock.Elapsed.TotalSeconds:0.0} s");
+
+            // A restart (as the server's reboot would): its data is still there.
+            await deploys.StopAsync(app, made.Vmid, 30);
+            Assert.False(await deploys.RunningAsync(app, made.Vmid));
+            await deploys.StartAsync(app, made.Vmid);
+            var again = await AddressAsync();
+            var (code2, output2) = await PsqlAsync(again, "select x from kept");
+            Assert.Equal((0, "42"), (code2, output2.Trim().Split('\n')[^1].Trim()));
+            report.Add($"database: data kept across a restart (at {again}) at {clock.Elapsed.TotalSeconds:0.0} s");
+
+            // Removed with its data: nothing of it is left there.
+            await deploys.DestroyAsync(app, made.Vmid, withVolumes: true);
+            Assert.Empty(await deploys.ContainersAsync(app));
+            var disks = await rig.Raw.ContentAsync(rig.Where.Node, rig.Where.Disks);
+            Assert.DoesNotContain(disks, d => d.Contains($":vm-{made.Vmid.ToString(CultureInfo.InvariantCulture)}-", StringComparison.Ordinal));
+            report.Add($"database: removed at {clock.Elapsed.TotalSeconds:0.0} s");
+        }
+        finally
+        {
+            try
+            {
+                foreach (var c in await deploys.ContainersAsync(app)) await deploys.DestroyAsync(app, c.Vmid, withVolumes: true);
+                foreach (var t in await deploys.TemplatesAsync(app)) await deploys.DeleteTemplateAsync(app, t);
+            }
+            catch (Exception ex) when (ex is EngineException or HttpRequestException)
+            {
+                report.Add("database cleanup failed (the sweep takes what's left): " + ex.Message);
+            }
+            if (ReportFile is { } path) await File.AppendAllLinesAsync(path, report);
+        }
+    }
+
+    [ContractFact]
+    public async Task The_clean_up_deletes_this_installs_leftover_templates_and_never_another_installs_or_any_other()
+    {
+        // M6a2: a deleted app's template of this install (its server couldn't be reached at the deletion); another install's
+        // of the same kind of name; and a template that isn't Gitberth's at all. Only the first goes.
+        var (node, storage, _) = rig.Where;
+        var install = Guid.NewGuid().ToString("D");
+        var leftover = ServerNames.TemplateFile(new ServerAppRef(0, $"gbc-{_run}l", install), "sha256:" + new string('a', 64));
+        var another = ServerNames.TemplateFile(new ServerAppRef(0, $"gbc-{_run}o", Guid.NewGuid().ToString("D")), "sha256:" + new string('b', 64));
+        var plain = $"gbcontract-{_run}.tar";
+        var archive = Path.Combine(Path.GetTempPath(), $"gbc-{_run}-template.tar");
+        await using (var file = File.Create(archive))
+        await using (var tar = new System.Formats.Tar.TarWriter(file))
+            await tar.WriteEntryAsync(new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.RegularFile, "hello.txt") { DataStream = new MemoryStream("gbc"u8.ToArray()) });
+        using var db = new ImageKit.Db();
+        try
+        {
+            foreach (var name in new[] { leftover, another, plain }) await rig.Raw.UploadAsync(node, storage, "vztmpl", name, archive);
+            var before = await rig.Raw.ContentAsync(node, storage, "vztmpl");
+            Assert.Contains(before, v => v.EndsWith("/" + leftover, StringComparison.Ordinal));
+            // This install as its database keeps it, with no app on the server.
+            await using (var c = db.CreateDbContext())
+            {
+                c.Settings.Add(new Gitberth.Data.Setting { Key = Gitberth.Services.SettingKeys.InstallId, Value = install });
+                await c.SaveChangesAsync();
+            }
+            var engines = new EngineSet(TestEngines.Docker().Home, rig.Proxmox);
+            var locks = new AppLocks();
+            var cleanup = new Gitberth.Disk.ServerTemplates(db, engines, new ServerApps(db, engines, ImageKit.Protector(), locks), locks,
+                NullLogger<Gitberth.Disk.ServerTemplates>.Instance);
+
+            var (removed, problem) = await cleanup.CleanAsync();
+
+            Assert.Null(problem);
+            Assert.Equal([$"{rig.Proxmox.Name}: {leftover}"], removed);
+            var after = await rig.Raw.ContentAsync(node, storage, "vztmpl");
+            Assert.Equal(before.Where(v => !v.EndsWith("/" + leftover, StringComparison.Ordinal)).Order(StringComparer.Ordinal), after.Order(StringComparer.Ordinal));
+        }
+        finally
+        {
+            foreach (var volume in (await rig.Raw.ContentAsync(node, storage, "vztmpl")).Where(v => v.EndsWith("/" + leftover, StringComparison.Ordinal)
+                         || v.EndsWith("/" + another, StringComparison.Ordinal) || v.EndsWith("/" + plain, StringComparison.Ordinal)))
+                await rig.Raw.DeleteContentAsync(node, storage, volume);
+            File.Delete(archive);
         }
     }
 }

@@ -62,6 +62,21 @@ internal sealed class PickPlan
     public string Folder(string source) => HostFolders.Clean(source) is { } path && FolderRenames.TryGetValue(path, out var copy) ? copy : source;
 
     public bool IsApp => Saved is not null;
+
+    /// <summary>An app on a server: its server and its data there, as the backup has them; null for an app of this host's.</summary>
+    public SavedServerApp? OnServer { get; set; }
+
+    /// <summary>
+    /// An app saved on a server that comes back on this host (its server isn't in Settings › Engines here, or the pick says so):
+    /// its data goes into volumes and databases of its own here (<see cref="Deploy.ServerMove.RestoreHereAsync"/>).
+    /// </summary>
+    public bool Here { get; set; }
+
+    /// <summary>A Replace on a server set the app's containers there aside: they go once it works, or come back when it fails.</summary>
+    public bool SetAside { get; set; }
+
+    /// <summary>While the Replace runs, the app's settles leave what it set aside for it (<see cref="Deploy.ServerApps.KeepAside"/>).</summary>
+    public IDisposable? KeptAside { get; set; }
 }
 
 public sealed partial class RestoreService
@@ -180,6 +195,7 @@ public sealed partial class RestoreService
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
             sharedHere = await db.SharedVariables.AsNoTracking().ToListAsync(ct);
         var targets = new List<RestoreTarget>();
+        var anyOnServer = saved.Values.Any(r => r.App.EngineId is not null);
         foreach (var item in Pickable(manifest))
         {
             var (containers, volumes) = PartsOf(manifest, item.Id);
@@ -207,7 +223,13 @@ public sealed partial class RestoreService
                         && _protector?.TryUnprotect(h.ProtectedValue) != _protector?.TryUnprotect(v.ProtectedValue))
                     .Select(v => $"The shared variable {(global::Gitberth.Apps.EnvScopes.Named(v.Key, v.Scope))} is here with another value: it keeps that one, and the app uses it.")
                     .FirstOrDefault();
-                targets.Add(new RestoreTarget(item.Id, match is not null || orphan || blocked is not null, copyName, note));
+                // An app on a server comes back there; one whose server isn't in Settings › Engines here comes back on this host.
+                var server = app.EngineId is { } engineId ? ServerOf(manifest, app.Id, engineId) : null;
+                var missing = server is not null && _servers?.Server(server.Engine) is null;
+                if (missing) note = MissingServer(app.Name, server!);
+                // Where it comes back, said for each app once the backup holds one on a server (else they all come back here).
+                targets.Add(new RestoreTarget(item.Id, match is not null || orphan || blocked is not null, copyName, note,
+                    server is not null && !missing ? $"on {_servers?.Server(server.Engine)?.Name ?? server.Server}" : anyOnServer ? "on this host" : null));
             }
             else
             {
@@ -223,6 +245,22 @@ public sealed partial class RestoreService
         }
         return targets;
     }
+
+    /// <summary>
+    /// A saved app on a server as the backup has it: its data there (or why it isn't in the file), from the manifest; one saved
+    /// before apps on servers had their data saved has its settings alone.
+    /// </summary>
+    internal static SavedServerApp ServerOf(BackupManifest manifest, int appId, string engineId) =>
+        manifest.AppsOnServers?.FirstOrDefault(s => s.AppId == appId) ?? new SavedServerApp
+        {
+            AppId = appId, Engine = engineId, Server = engineId,
+            Problem = "This backup was made before an app's data on a server was saved with it: it comes back with its settings alone.",
+        };
+
+    /// <summary>Where an app saved on a server that isn't in Settings › Engines here comes back, in one sentence.</summary>
+    internal static string MissingServer(string name, SavedServerApp server) =>
+        $"{name} ran on {server.Server}, which isn't in Settings › Engines here: it comes back on this host, its data in volumes and databases of its own here "
+        + "(add that server first to bring it back there).";
 
     // Why an item that isn't here can't come back as it was, only as a copy (the picks refuse it so too); null when it can.
     private static string? OnlyAsCopy(BackupManifest manifest, List<SavedContainer> containers, List<SavedVolume> volumes, SavedAppRows? rows, HereNow here)
@@ -267,6 +305,12 @@ public sealed partial class RestoreService
             {
                 if (!saved.TryGetValue(id, out var rows)) throw new InvalidOperationException($"{item.Title}'s settings aren't in this backup.");
                 plan = AppPlan(pick, item, rows, containers, volumes, here, copies);
+                if (rows.App.EngineId is { } engineId)
+                {
+                    plan.OnServer = ServerOf(manifest, id, engineId);
+                    // On this host: picked so, or its server isn't here to come back to.
+                    plan.Here = pick.Here || _servers?.Server(engineId) is null;
+                }
             }
             else plan = ContainerPlan(pick, item, containers, volumes, here, copies);
             // Its host folders the backup holds; a copy gets its own of each, next to the original (it shares none).
@@ -296,6 +340,26 @@ public sealed partial class RestoreService
     {
         var title = plan.Item.Title;
         var action = plan.Pick.Action;
+
+        // An app on a server comes back on it (a copy too, beside it), the app it replaces on it; or on this host, its data in
+        // volumes and databases of its own here, which needs a Postgres server here for its Postgres.
+        if (plan.OnServer is { } onServer && plan.Here)
+        {
+            if (_move is null) throw new InvalidOperationException($"{title} was saved on {onServer.Server}, and this Gitberth can't make it on this host.");
+            if (action == RestoreAction.Replace)
+                throw new InvalidOperationException($"{title} was saved on {onServer.Server}: a Replace brings it back where it runs, so it doesn't come onto this host. "
+                    + "Restore it as a copy instead, or remove it here first.");
+            if (plan.Saved?.Databases.Any(d => d.Kind == DatabaseKind.Postgres) == true && onServer.Postgres is not null && _databases is not null
+                && await _databases.HerePostgresProblemAsync(ct) is { } noServer)
+                throw new InvalidOperationException(noServer.Replace("then move it", $"then restore {title}", StringComparison.Ordinal));
+        }
+        else if (plan.OnServer is { } onTheServer)
+        {
+            if (_servers?.Server(onTheServer.Engine) is not { } server) throw new InvalidOperationException(MissingServer(title, onTheServer));
+            if (action == RestoreAction.Replace && plan.Current is { } current && current.EngineId != onTheServer.Engine)
+                throw new InvalidOperationException($"{title} runs {(current.OnServer ? "on another server" : "on this host")} here, and was saved on {server.Name}: replacing it "
+                    + $"would bring it back on another engine than the one it runs on. Move it to {server.Name} first (Settings › General › Move), or restore it as a copy: the copy runs on {server.Name}.");
+        }
 
         // A database server's dump is the whole server's: it only ever goes into a server with no data yet.
         var servers = manifest.Databases.Where(d => plan.Containers.Any(c => c.Name == d.Container)).ToList();
@@ -331,7 +395,8 @@ public sealed partial class RestoreService
                 if (here.VolumeUsers.TryGetValue(v, out var users) && users.FirstOrDefault(u => !plan.Replaced.Contains(u)) is { } other)
                     throw new InvalidOperationException($"The volume {v} is here and {other} uses it too: replacing {title} would empty it under {other}. Restore it as a copy instead.");
 
-        foreach (var d in plan.Saved?.Databases.Where(d => d.Kind == DatabaseKind.Postgres) ?? [])
+        // An app on a server has its own Postgres there, made again by its deploy: none of this host's is asked for.
+        foreach (var d in plan.OnServer is null ? plan.Saved?.Databases.Where(d => d.Kind == DatabaseKind.Postgres) ?? [] : [])
         {
             // Its server runs here (or a pick before it brings it back), and the backup has the server's dump.
             var comes = before.Any(p => p.Pick.Action == RestoreAction.Restore && p.Containers.Any(c => c.Name == d.Server));
@@ -469,6 +534,27 @@ public sealed partial class RestoreService
             void Add(string stage, string title) => steps.Add(new RestoreStepRecord { Id = $"{plan.Item.Id}:{stage}", Title = $"{plan.Name}: {title}", Phase = 1 });
             var app = plan.Saved?.App;
             var verb = plan.Pick.Action switch { RestoreAction.Replace => "replace", RestoreAction.Copy => $"copy of {plan.Item.Title}", _ => "restore" };
+            if (plan.OnServer is { } savedOn && app is not null && plan.Here)
+            {
+                // On this host: its settings, then its data into volumes and databases of its own here, and it's made here.
+                var data = savedOn.Problem is null && (savedOn.Volumes.Count > 0 || savedOn.Postgres is not null || savedOn.Redis is not null);
+                Add("app", $"settings ({verb}), on this host");
+                if (app.DesiredState == DesiredState.Running) Add("here", $"made on this host{(data ? $", its data from {savedOn.Server} put in first" : "")}");
+                if (app.Domains.Count > 0 && plan.Pick.Action != RestoreAction.Copy) Add("domains", "domains");
+                continue;
+            }
+            if (plan.OnServer is { } onServer && app is not null)
+            {
+                // On its server: what it has there now goes (Replace), its settings come back, and its deploy there makes its
+                // containers again and puts its data back into them before they start.
+                var data = onServer.Problem is null && (onServer.Volumes.Count > 0 || onServer.Postgres is not null || onServer.Redis is not null);
+                if (plan.Pick.Action == RestoreAction.Replace) Add("stop", $"set what it has on {onServer.Server} aside, stopped, with its data there");
+                Add("app", $"settings ({verb})");
+                if (app.DesiredState == DesiredState.Running) Add("deploy", $"deploy on {onServer.Server}{(data ? ", its data put back" : "")}");
+                if (plan.Pick.Action == RestoreAction.Replace) Add("aside", $"what it had on {onServer.Server}: gone once it works, back as it was if it fails");
+                if (app.Domains.Count > 0 && plan.Pick.Action != RestoreAction.Copy) Add("domains", "domains");
+                continue;
+            }
             if (plan.Replaced.Count > 0) Add("stop", "stop it");
             if (plan.Containers.Any(c => c.How != ComesBack.Deploy) || plan.Saved?.Databases.Any(d => d.Kind == DatabaseKind.Postgres) == true) Add("images", "images");
             // Its database before its volumes: restored aside first, it's the step most likely to fail, and nothing here has
@@ -631,9 +717,25 @@ public sealed partial class RestoreService
         }
         await Stage("volumes", () => PickVolumesAsync(plan, key, ct));
         await Stage("app", () => PickRowsAsync(plan, ct));
+        await Stage("here", () => PickHereAsync(plan, key, ct));
         await Stage("container", () => PickContainersAsync(plan, manifest, ct));
         await Stage("dump", () => PickDumpAsync(plan, manifest, key, ct));
-        await Stage("deploy", () => PickDeployAsync(plan, key, ct));
+        // Whether a deploy ran (made something there), whatever it ended with; not when it was skipped (the app was stopped).
+        var deployed = false;
+        await Stage("deploy", async () =>
+        {
+            deployed = true;
+            var note = await PickDeployAsync(plan, key, ct);
+            if (note.StartsWith(SkipMark, StringComparison.Ordinal)) deployed = false;
+            return note;
+        });
+        // What a Replace on a server set aside: gone once the restored app works, back as it was when anything failed (what
+        // its deploy made there going first), and back but stopped when no deploy ran (the app was saved stopped).
+        if (plan.OnServer is not null
+            && !await StepAsync($"{plan.Item.Id}:aside", () => plan.SetAside ? SettleAsideAsync(plan, failed, deployed, ct) : Task.FromResult(Skip("Nothing was set aside."))))
+            failed = true;
+        // From here what's left aside (a settle that failed) is the app's next settle's to finish.
+        plan.KeptAside?.Dispose();
         await Stage("domains", async () =>
         {
             if (_domains is null || !await _domains.EnabledAsync(ct)) return Skip("Domains aren't turned on.");
@@ -644,6 +746,20 @@ public sealed partial class RestoreService
 
     private async Task<string> StopReplacedAsync(PickPlan plan, List<string> stopped, CancellationToken ct)
     {
+        // Replace on a server: the app's containers there and its databases' are stopped and set aside with their data (the
+        // deploy makes them again, and puts the backup's data into them); they go once the restored app works, and come back
+        // as they were when its restore fails (SettleAsideAsync).
+        if (plan.OnServer is { } onServer && plan.Current is { } current && _servers is not null)
+        {
+            using (await _servers.LockAsync(current.Id, ct))
+            {
+                // Before anything is set aside: one that fails halfway brings back what it did.
+                plan.SetAside = true;
+                plan.KeptAside ??= _servers.KeepAside(current.Id);
+                var aside = await _servers.SetAsideAsync(current, ct);
+                return aside.Count == 0 ? $"It had nothing on {onServer.Server}." : $"Stopped and set aside on {onServer.Server} until it works: {string.Join(", ", aside)}.";
+            }
+        }
         foreach (var name in plan.Replaced)
             if (await _engine.InspectContainerAsync(name, ct) is { } c && BackupInventory.Running(c))
             {
@@ -651,6 +767,30 @@ public sealed partial class RestoreService
                 stopped.Add(name);
             }
         return stopped.Count == 0 ? "Nothing of it was running." : "Stopped " + string.Join(", ", stopped) + ".";
+    }
+
+    // A Replace on a server, once its deploy is over: what it set aside there goes when the restored app works, and comes back
+    // as it was when a step of it failed (what its deploy made goes first). When no deploy ran (the app was saved stopped,
+    // so nothing of it was found to work), it comes back too, the app's own container stopped: nothing is removed unchecked.
+    private async Task<string> SettleAsideAsync(PickPlan plan, bool failed, bool deployed, CancellationToken ct)
+    {
+        if (_servers is null || plan.Current is not { } current) return Skip("Nothing was set aside.");
+        AppDefinition row;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+            row = await db.Apps.AsNoTracking().FirstOrDefaultAsync(a => a.Id == (plan.AppId ?? current.Id), ct) ?? current;
+        var server = plan.OnServer?.Server ?? _servers.ServerName(row);
+        using (await _servers.LockAsync(row.Id, ct))
+        {
+            if (failed || !deployed)
+            {
+                var back = await _servers.BringBackAsync(row, deployed, line => Log.Line($"{plan.Name}: {line}"), ct, appStopped: !failed);
+                return failed
+                    ? $"Its restore failed, so what it had on {server} is back as it was: {string.Join(", ", back)}."
+                    : $"It was saved stopped, so nothing of it was deployed to work: what it had on {server} stays with it, stopped: {string.Join(", ", back)}.";
+            }
+            var gone = await _servers.DropAsideAsync(row, ct);
+            return gone.Count == 0 ? Skip("Nothing was left aside.") : $"It works, so what it had on {server} before goes: {string.Join("; ", gone)}.";
+        }
     }
 
     // Images: the ones its containers run (pulled, or loaded from the file), and its database server's for the dump's helper.
@@ -1117,6 +1257,23 @@ public sealed partial class RestoreService
             row.ContainerId = null;
             row.Pinned = app.Pinned;
         }
+        // On its server: there again (a copy beside it), its card's address its own (a copy draws one), and a new agent key,
+        // made at its deploy (the saved one is the saved Gitberth's).
+        if (plan.OnServer is { } onServer && !plan.Here)
+        {
+            row.EngineId = onServer.Engine;
+            if (plan.Current is null)
+            {
+                row.LanMac = copy ? null : app.LanMac;
+                row.ProtectedAgentKey = null;
+            }
+        }
+        else if (plan.Here)
+        {
+            // On this host: its databases' rows as they were saved, until its data is in databases of its own here.
+            row.EngineId = null;
+            row.ProtectedAgentKey = null;
+        }
         if (copy)
         {
             row.PreviewMode = PreviewMode.Off;
@@ -1174,7 +1331,20 @@ public sealed partial class RestoreService
             d.AppId = row.Id;
             db.ManagedDatabases.Add(d);
         }
-        foreach (var redis in saved.Databases.Where(d => d.Kind == DatabaseKind.Redis))
+        // On a server: its own Postgres and Redis there, containers of the app's (gb-<slug>--postgres), made again by its deploy
+        // with their saved names and passwords. A copy's are its own containers, beside the original's, and its Postgres's
+        // database and role are named after it, as the copy's own (its dump's are renamed so once it's loaded: ServerAppFill).
+        foreach (var d in plan.OnServer is null ? [] : saved.Databases)
+        {
+            var server = Engines.ServerNames.Member(plan.Slug, Databases.DatabaseService.MemberOf(d.Kind));
+            var own = copy && d.Kind == DatabaseKind.Postgres ? Databases.DatabaseService.ServerDatabaseName(plan.Slug) : null;
+            db.ManagedDatabases.Add(new ManagedDatabase
+            {
+                AppId = row.Id, Kind = d.Kind, Server = server, Name = d.Kind == DatabaseKind.Redis ? server : own ?? d.Name, Role = own ?? d.Role,
+                ProtectedPassword = d.ProtectedPassword, Variable = d.Variable, Created = d.Created,
+            });
+        }
+        foreach (var redis in plan.OnServer is null ? saved.Databases.Where(d => d.Kind == DatabaseKind.Redis) : [])
             db.ManagedDatabases.Add(new ManagedDatabase
             {
                 AppId = row.Id, Kind = DatabaseKind.Redis, Server = plan.Rename(redis.Server), Variable = redis.Variable, Created = redis.Created,
@@ -1521,6 +1691,16 @@ public sealed partial class RestoreService
         }
         if (app.DesiredState != DesiredState.Running) return Skip(uploads + "It was stopped: it's deployed when you start it.");
         if (_actions is null) return Skip("Nothing here deploys it.");
+        // On a server: its deploy there makes its containers held and puts the backup's data back into them before they start
+        // (as its own rows here have its Postgres: a copy's dump is renamed to its own database and role once loaded).
+        List<ManagedDatabase> own = [];
+        if (plan.OnServer is not null)
+            await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+                own = await db.ManagedDatabases.AsNoTracking().Where(d => d.AppId == appId).ToListAsync(ct);
+        using var fill = plan.OnServer is { Problem: null } onServer && _servers is not null && (onServer.Volumes.Count > 0 || onServer.Postgres is not null || onServer.Redis is not null)
+            ? _servers.FillNextDeploy(appId, new ServerAppFill(onServer, OpenUpload, key, PostgresLogin(own, plan.Saved!.Databases)))
+            : null;
+        if (plan.OnServer is { Problem: { } missing }) Log.Line($"{plan.Name}: {missing}");
         AppDefinition row;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
             row = await db.Apps.AsNoTracking().FirstAsync(a => a.Id == appId, ct);
@@ -1548,4 +1728,137 @@ public sealed partial class RestoreService
 
     /// <summary>How often a deploy is looked at until it ends.</summary>
     internal TimeSpan DeployPoll { get; init; } = TimeSpan.FromSeconds(2);
+
+    // ---- an app saved on a server, made on this host (M6e2) ----
+
+    // Its data out of the file into a folder of its own (each volume's files by its path, its Redis's, and its database taken out
+    // of its Postgres's dump as pg_dump's custom format), then made on this host with it, as a move from a server makes an app
+    // here; the folder goes either way. Nothing of the data reaches the log.
+    private async Task<string> PickHereAsync(PickPlan plan, BackupKey key, CancellationToken ct)
+    {
+        if (!plan.Here || plan.OnServer is not { } onServer || plan.AppId is not { } appId) return Skip("It doesn't come onto this host.");
+        if (_move is null) throw new InvalidOperationException("This Gitberth can't make apps on this host from a server's data.");
+        var dir = Path.Combine(_options.WorkDir, "restore-here-" + appId.ToString(CultureInfo.InvariantCulture));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var volumes = new List<(string Path, string File)>();
+            string? redis = null, postgres = null;
+            if (onServer.Problem is { } problem) Log.Line($"{plan.Name}: {problem}");
+            else
+            {
+                var parts = onServer.Volumes.ToDictionary(v => v.Part, StringComparer.Ordinal);
+                var wanted = parts.Keys.ToHashSet(StringComparer.Ordinal);
+                if (onServer.Redis is { } savedRedis) wanted.Add(savedRedis.Part);
+                if (wanted.Count > 0)
+                {
+                    await using var file = OpenUpload();
+                    using var reader = await BackupReader.OpenAsync(file, key, ct);
+                    var n = 0;
+                    while (wanted.Count > 0 && await reader.NextPartAsync(ct) is { } part)
+                    {
+                        if (part.Kind is not (BackupPartKind.Volume or BackupPartKind.Dump) || !wanted.Remove(part.Name)) continue;
+                        var to = Path.Combine(dir, $"part{(n++).ToString(CultureInfo.InvariantCulture)}.tar");
+                        await using (var target = File.Create(to)) await part.Content.CopyToAsync(target, ct);
+                        if (parts.TryGetValue(part.Name, out var v)) volumes.Add((v.Path, to));
+                        else redis = to;
+                    }
+                    if (wanted.Count > 0) throw new InvalidOperationException("Some of its data isn't in the file: it's cut short, or not the file that was read.");
+                }
+                if (onServer.Postgres is { } dump && plan.Saved?.Databases.FirstOrDefault(d => d.Kind == DatabaseKind.Postgres) is { } saved)
+                {
+                    postgres = Path.Combine(dir, "postgres.dump");
+                    await using var into = File.Create(postgres);
+                    await DatabaseOutOfServerDumpAsync(dump.Part, saved.Name, into, key, ct);
+                }
+            }
+            return await _move.Value.RestoreHereAsync(appId, new Deploy.ServerMove.Staged(volumes, redis, postgres), $"what was saved on {onServer.Server}", ct);
+        }
+        finally
+        {
+            Deploy.DeployPaths.TryDeleteDirectory(dir);
+        }
+    }
+
+    // A server app's Postgres's dump (pg_dumpall of its own Postgres there) loaded into a throwaway server of that image here
+    // (its own volume, no network), and only its database taken out of it, as pg_dump's custom format, into the stream.
+    private async Task DatabaseOutOfServerDumpAsync(string part, string savedName, Stream into, BackupKey key, CancellationToken ct)
+    {
+        var image = Databases.DatabaseServers.ServerImage;
+        if (await _engine.InspectImageAsync(image, ct) is null)
+        {
+            var colon = image.LastIndexOf(':');
+            await _engine.PullImageAsync(image[..colon], image[(colon + 1)..], null, ct);
+        }
+        var helper = Helper("restore-db");
+        var volume = helper + "-data";
+        const string user = "postgres";
+        var password = DatabaseService.NewPassword();
+        var paths = ((await _engine.InspectImageAsync(image, ct))?["Config"]?["Volumes"] as JsonObject ?? []).Select(v => v.Key).ToList();
+        if (paths.Count == 0) paths.Add("/var/lib/postgresql");
+        Log.Line($"Taking its database {savedName} out of its Postgres's dump in a throwaway server: this takes as long as the dump's load.");
+        await _engine.CreateVolumeAsync(new JsonObject { ["Name"] = volume, ["Labels"] = new JsonObject { [HostScanHelper.Label] = "restore" } }, ct);
+        try
+        {
+            var body = new JsonObject
+            {
+                ["Image"] = image,
+                ["Env"] = new JsonArray($"POSTGRES_USER={user}", $"POSTGRES_PASSWORD={password}"),
+                ["Labels"] = new JsonObject { [HostScanHelper.Label] = "restore" },
+                ["HostConfig"] = new JsonObject
+                {
+                    ["NetworkMode"] = "none",
+                    ["Mounts"] = new JsonArray([.. paths.Select((p, i) => (JsonNode?)new JsonObject { ["Type"] = "volume", ["Source"] = i == 0 ? volume : $"{volume}-{i}", ["Target"] = p })]),
+                },
+            };
+            await _engine.CreateContainerAsync(helper, body, ct);
+            try
+            {
+                await _engine.StartContainerAsync(helper, ct);
+                var plan = new DatabasePlan(helper, "postgres", user, password, [], [], true, true);
+                await WaitReadyAsync(plan, ct);
+                await using (var file = OpenUpload())
+                using (var reader = await BackupReader.OpenAsync(file, key, ct))
+                {
+                    var loaded = false;
+                    while (!loaded && await reader.NextPartAsync(ct) is { } p)
+                    {
+                        if (p.Kind != BackupPartKind.Dump || p.Name != part) continue;
+                        var r = await _engine.ExecAsync(helper, LoadCommand(plan), BackupInventory.DumpEnv(plan), p.Content, Stream.Null, ct);
+                        if (!r.Ok) throw new InvalidOperationException($"Loading its Postgres's dump failed (exit code {r.ExitCode.ToString(CultureInfo.InvariantCulture)}).");
+                        loaded = true;
+                    }
+                    if (!loaded) throw new InvalidOperationException("Its Postgres's dump isn't in the file.");
+                }
+                var dumped = await _engine.ExecAsync(helper, ["pg_dump", "-Fc", "-U", user, "-d", savedName], BackupInventory.DumpEnv(plan), null, into, ct);
+                if (!dumped.Ok) throw new InvalidOperationException($"Taking {savedName} out of its Postgres's dump failed: {FirstLine(dumped.StdErr) ?? "it said nothing"}");
+            }
+            finally
+            {
+                await RemoveQuietlyAsync(helper);
+            }
+        }
+        finally
+        {
+            foreach (var i in Enumerable.Range(0, paths.Count))
+                try
+                {
+                    await _engine.RemoveVolumeAsync(i == 0 ? volume : $"{volume}-{i}", CancellationToken.None);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    _logger.LogWarning(ex, "Couldn't remove the throwaway volume {Volume}", volume);
+                }
+        }
+    }
+
+    // Who a server app's own Postgres's dump is loaded as: its user, and its password (in the client's environment); and, when its
+    // own database and role aren't the saved ones (a copy's), the saved ones its dump makes, renamed to its own once loaded.
+    private ServerAppFill.Login? PostgresLogin(IReadOnlyList<ManagedDatabase> own, IReadOnlyList<ManagedDatabase>? saved = null)
+    {
+        if (own.FirstOrDefault(d => d.Kind == DatabaseKind.Postgres) is not { } pg) return null;
+        var was = saved?.FirstOrDefault(d => d.Kind == DatabaseKind.Postgres);
+        var renamed = was is not null && (was.Name != pg.Name || (was.Role ?? was.Name) != (pg.Role ?? pg.Name));
+        return new ServerAppFill.Login(pg.Role ?? pg.Name, _protector?.TryUnprotect(pg.ProtectedPassword), pg.Name, renamed ? was!.Name : null, renamed ? was!.Role ?? was.Name : null);
+    }
 }

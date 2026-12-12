@@ -32,15 +32,17 @@ internal sealed class ProxmoxDockerCli(ProxmoxEngine engine) : IDockerCli
     }
 
     /// <summary>
-    /// docker logs [-f|--follow] [-t|--timestamps] [-n|--tail N|all] &lt;container&gt;, as the command answers it, through the
-    /// container's agent: each line (stamped as Docker stamps them, with --timestamps) to the options' OnLine as it comes,
-    /// stdout's lines in its stdout and stderr's in its stderr, until the container's app ends (with --follow) or the lines
-    /// are given. A container without the agent can't give its logs (not available yet), and one that isn't there is the
-    /// command's own failure.
+    /// docker logs [-f|--follow] [-t|--timestamps] [-n|--tail N|all] [--since T] [--until T] &lt;container&gt;, as the command
+    /// answers it, through the container's agent: each line (stamped as Docker stamps them, with --timestamps) to the
+    /// options' OnLine as it comes, stdout's lines in its stdout and stderr's in its stderr, until the container's app ends
+    /// (with --follow, or --until's time passes) or the lines are given. --since and --until take what the docker command
+    /// takes (<see cref="Timestamp"/>). A container without the agent can't give its logs (not available yet), and one that
+    /// isn't there is the command's own failure.
     /// </summary>
     private async Task<ProcessResult> LogsAsync(IReadOnlyList<string> args, ProcessOptions? options, CancellationToken ct)
     {
         var (follow, timestamps, tail, container) = (false, false, "all", (string?)null);
+        string? since = null, until = null;
         for (var i = 1; i < args.Count; i++)
         {
             var arg = args[i];
@@ -48,13 +50,21 @@ internal sealed class ProxmoxDockerCli(ProxmoxEngine engine) : IDockerCli
             else if (arg is "-t" or "--timestamps") timestamps = true;
             else if (arg is "-n" or "--tail" && i + 1 < args.Count) tail = args[++i];
             else if (arg.StartsWith("--tail=", StringComparison.Ordinal)) tail = arg["--tail=".Length..];
+            else if (arg is "--since" or "--until" && i + 1 < args.Count)
+            {
+                var value = args[++i];
+                if (Timestamp(value, engine.Now) is not { } at) return new ProcessResult(1, "", $"invalid value for \"{arg[2..]}\": {value}");
+                if (arg == "--since") since = at;
+                else until = at;
+            }
             else if (arg.StartsWith('-')) return new ProcessResult(1, "", $"docker logs {arg} isn't available on Proxmox LXC yet.");
             else container = arg;
         }
         if (container is null) return new ProcessResult(1, "", "\"docker logs\" requires exactly 1 argument.");
         if (tail != "all" && (!int.TryParse(tail, NumberStyles.None, CultureInfo.InvariantCulture, out var lines) || lines < 0))
             return new ProcessResult(1, "", $"invalid value for \"tail\": {tail}");
-        var query = $"stdout=1&stderr=1&timestamps=1&tail={Uri.EscapeDataString(tail)}{(follow ? "&follow=1" : "")}";
+        var query = $"stdout=1&stderr=1&timestamps=1&tail={Uri.EscapeDataString(tail)}{(follow ? "&follow=1" : "")}"
+            + (since is null ? "" : $"&since={since}") + (until is null ? "" : $"&until={until}");
         var max = options?.MaxCapture ?? 4 * 1024 * 1024;
         var stdout = new StringBuilder();
         var stderr = new StringBuilder();
@@ -93,6 +103,157 @@ internal sealed class ProxmoxDockerCli(ProxmoxEngine engine) : IDockerCli
             }
             read.Clear();
         }
+    }
+
+    /// <summary>
+    /// A time as docker logs' --since and --until take one, as the agent's API takes it (Unix seconds and nanoseconds,
+    /// "1733750000.000000000"): a duration back from <paramref name="now"/> (10m, 1h30m, 2.5h, 300ms), Unix seconds (with up to
+    /// nine decimals), or an RFC 3339 time or date (UTC unless it says). Null for anything else.
+    /// </summary>
+    internal static string? Timestamp(string value, DateTime now)
+    {
+        var text = value.Trim();
+        if (text.Length == 0) return null;
+        DateTime at;
+        if (GoDuration(text) is { } back) at = now - back;
+        else if (UnixSeconds(text)) return text.Contains('.') ? text : text + ".000000000";
+        else if (DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed)) at = parsed.UtcDateTime;
+        else return null;
+        var ticks = (DateTime.SpecifyKind(at, DateTimeKind.Utc) - DateTime.UnixEpoch).Ticks;
+        if (ticks < 0) ticks = 0;
+        return $"{(ticks / TimeSpan.TicksPerSecond).ToString(CultureInfo.InvariantCulture)}.{(ticks % TimeSpan.TicksPerSecond * 100).ToString("D9", CultureInfo.InvariantCulture)}";
+    }
+
+    // Unix seconds as the docker command sends them: digits, and up to nine decimals.
+    private static bool UnixSeconds(string text)
+    {
+        var dot = text.IndexOf('.');
+        var whole = dot < 0 ? text : text[..dot];
+        var fraction = dot < 0 ? null : text[(dot + 1)..];
+        return whole.Length > 0 && whole.All(char.IsAsciiDigit) && (fraction is null || fraction.Length is >= 1 and <= 9 && fraction.All(char.IsAsciiDigit));
+    }
+
+    // A duration as Go writes one (what the docker command takes): numbers with units, ns, us (or µs), ms, s, m and h, one
+    // after another (1h30m). Null when the text isn't one.
+    private static TimeSpan? GoDuration(string text)
+    {
+        var total = 0.0;
+        var i = 0;
+        while (i < text.Length)
+        {
+            var start = i;
+            while (i < text.Length && (char.IsAsciiDigit(text[i]) || text[i] == '.')) i++;
+            if (i == start || !double.TryParse(text[start..i], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var n)) return null;
+            var unit = i;
+            while (i < text.Length && !char.IsAsciiDigit(text[i]) && text[i] != '.') i++;
+            double? seconds = text[unit..i] switch
+            {
+                "ns" => n / 1e9, "us" or "µs" => n / 1e6, "ms" => n / 1e3, "s" => n, "m" => n * 60, "h" => n * 3600, _ => null,
+            };
+            if (seconds is not { } s) return null;
+            total += s;
+        }
+        return text.Length > 0 ? TimeSpan.FromSeconds(total) : null;
+    }
+
+    /// <summary>
+    /// docker exec, with each line of the command's output to the options' OnLine as it comes (a scheduled command's),
+    /// through the container's agent: stdout's and stderr's lines in the order they come, its exit code, and the end of
+    /// each (up to the options' most kept). There's no wait for a command that says nothing: its own time limit ends it.
+    /// A container that doesn't run, or isn't there, is the command's own failure (Docker's words).
+    /// </summary>
+    public async Task<ProcessResult> ExecLinesAsync(string container, IReadOnlyList<string> command, ProcessOptions? processOptions = null, CancellationToken ct = default)
+    {
+        var max = processOptions?.MaxCapture ?? 1024 * 1024;
+        var gate = new object();
+        using var stdout = new LineWriter(processOptions?.OnLine, max, gate);
+        using var stderr = new LineWriter(processOptions?.OnLine, max, gate);
+        try
+        {
+            var ran = await engine.ViaAgentAsync(container, "Running a command in a container",
+                a => a.Api.ExecAsync(a.Name, command, null, null, stdout, stderr, Timeout.InfiniteTimeSpan, ct), () => stdout.Count == 0 && stderr.Count == 0, ct);
+            stdout.Flush();
+            stderr.Flush();
+            return new ProcessResult(ran.ExitCode, stdout.Text, stderr.Text);
+        }
+        catch (NotSupportedException)
+        {
+            // A container without Gitberth's agent (the owner's own): as the command's other faces say it.
+            return ProxmoxEngine.NotYetRun("docker exec");
+        }
+        catch (Exception ex) when (ex is EngineException or DockerApiException or HttpRequestException or IOException or TimeoutException)
+        {
+            stdout.Flush();
+            stderr.Flush();
+            return new ProcessResult(1, stdout.Text, $"Error response from daemon: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// A command's stdout or stderr, cut into lines as they come: each to the line's watcher (both streams', one at a time),
+    /// and the last <c>max</c> characters kept.
+    /// </summary>
+    private sealed class LineWriter(Action<string>? onLine, int max, object gate) : Stream
+    {
+        private readonly List<byte> _pending = [];
+        private readonly StringBuilder _text = new();
+
+        public long Count { get; private set; }
+
+        public string Text => _text.ToString();
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => Count; set => throw new NotSupportedException(); }
+
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            Count += buffer.Length;
+            foreach (var b in buffer)
+            {
+                if (b != (byte)'\n')
+                {
+                    _pending.Add(b);
+                    continue;
+                }
+                Say();
+            }
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Write(buffer.Span);
+            return ValueTask.CompletedTask;
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            Write(buffer.AsSpan(offset, count));
+            return Task.CompletedTask;
+        }
+
+        /// <summary>What's left without its newline, as the last line.</summary>
+        public override void Flush()
+        {
+            if (_pending.Count > 0) Say();
+        }
+
+        private void Say()
+        {
+            var line = Encoding.UTF8.GetString([.. _pending]).TrimEnd('\r');
+            _pending.Clear();
+            lock (gate) onLine?.Invoke(line);
+            _text.Append(line).Append('\n');
+            if (_text.Length > max) _text.Remove(0, _text.Length - max);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
     }
 
     /// <summary>docker exec, through the container's agent: its exit code, its stdout and stderr (their end, up to <paramref name="maxCapture"/>).</summary>

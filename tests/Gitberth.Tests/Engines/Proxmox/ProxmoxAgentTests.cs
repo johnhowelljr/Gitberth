@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Formats.Tar;
 using System.Net;
 using System.Net.Sockets;
@@ -62,6 +63,24 @@ public sealed class ProxmoxAgentTests : IDisposable
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         listener.Stop();
         return port;
+    }
+
+    [Fact]
+    public async Task A_client_nothing_asked_for_in_an_hour_is_let_go_of_but_never_closed_under_a_call_still_reading_through_it()
+    {
+        var clock = new HeldClock();
+        _keys.Apps[9] = ("pve-1", AgentStandIn.Key);
+        _server.App(9004, "gb-other", notes: ServerAgents.Notes(9, "other"));
+        using var engine = _server.Engine(_keys, _agent.ClientFor, clock);
+        // A long follow starts through the shop's client, and nothing asks for that client again.
+        var following = (await engine.AgentAsync(Shop, fresh: false, default))!;
+
+        clock.Advance(TimeSpan.FromHours(2));
+        await engine.AgentAsync("gb-other", fresh: false, default);
+
+        // The shop's was let go of (the next call makes another), but what still reads through it goes on.
+        Assert.NotSame(following, await engine.AgentAsync(Shop, fresh: false, default));
+        Assert.Equal("OK", (await following.Api.SendAsync(HttpMethod.Get, "_ping")).Trim());
     }
 
     [Fact]
@@ -409,10 +428,121 @@ public sealed class ProxmoxAgentTests : IDisposable
         Assert.Contains("A=1", _agent.Launcher.Started[^1].Env ?? []);
 
         // What it doesn't do, as the command would say it.
-        Assert.Equal("docker logs --since isn't available on Proxmox LXC yet.", (await cli.RunAsync(["logs", "--since", "1h", Shop])).ErrorText);
+        Assert.Equal("docker logs --details isn't available on Proxmox LXC yet.", (await cli.RunAsync(["logs", "--details", Shop])).ErrorText);
+        Assert.Equal("invalid value for \"since\": soon", (await cli.RunAsync(["logs", "--since", "soon", Shop])).ErrorText);
         Assert.Equal("\"docker logs\" requires exactly 1 argument.", (await cli.RunAsync(["logs", "-f"])).ErrorText);
         Assert.Equal("invalid value for \"tail\": x", (await cli.RunAsync(["logs", "--tail", "x", Shop])).ErrorText);
         Assert.Equal("Error response from daemon: No such container: nope", (await cli.RunAsync(["logs", "nope"])).ErrorText);
         Assert.Equal("docker ps isn't available on Proxmox LXC yet.", (await cli.RunAsync(["ps"])).ErrorText);
+    }
+
+    [Fact]
+    public async Task Its_command_face_gives_docker_logs_since_and_until_through_the_agent()
+    {
+        var t0 = new DateTime(2026, 12, 9, 10, 0, 0, DateTimeKind.Utc);
+        _agent.Wrote("early", t0);
+        _agent.Wrote("middle", t0.AddMinutes(2));
+        _agent.Wrote("late", t0.AddMinutes(4));
+        var cli = _engine.Cli;
+
+        // A time each, as the docker command takes them: RFC 3339, and Unix seconds.
+        var between = await cli.LogsAsync(Shop, new LogsQuery(Since: "2026-12-09T10:01:00Z", Until: Seconds(t0.AddMinutes(3)), Timestamps: true));
+        Assert.True(between.Ok, between.ErrorText);
+        Assert.Equal("2026-12-09T10:02:00.000000000Z middle\n", between.StdOut);
+        Assert.Equal("early\n", (await cli.RunAsync(["logs", "--until", "2026-12-09T10:01:00Z", Shop])).StdOut);
+        // A duration back from now: everything here is older than a minute ago, and newer than a year ago.
+        Assert.Equal("", (await cli.RunAsync(["logs", "--since", "1m", Shop])).StdOut);
+        Assert.Equal("early\nmiddle\nlate\n", (await cli.RunAsync(["logs", "--since", "8760h", Shop])).StdOut);
+    }
+
+    private static string Seconds(DateTime at) => ((at - DateTime.UnixEpoch).Ticks / TimeSpan.TicksPerSecond).ToString(CultureInfo.InvariantCulture);
+
+    [Theory]
+    [InlineData("10m", "1797011634.000000000")]
+    [InlineData("1h30m", "1797006834.000000000")]
+    [InlineData("1.5s", "1797012232.500000000")]
+    [InlineData("1797012000", "1797012000.000000000")]
+    [InlineData("1797012000.25", "1797012000.25")]
+    [InlineData("2026-12-11T18:00:00Z", "1797012000.000000000")]
+    [InlineData("2026-12-11T19:00:00+01:00", "1797012000.000000000")]
+    [InlineData("yesterday", null)]
+    [InlineData("10x", null)]
+    public void Takes_since_and_until_as_the_docker_command_does(string value, string? expected)
+    {
+        var now = new DateTime(2026, 12, 11, 18, 3, 54, DateTimeKind.Utc);
+        Assert.Equal(expected, ProxmoxDockerCli.Timestamp(value, now));
+    }
+
+    [Fact]
+    public async Task Its_command_face_gives_a_commands_lines_as_they_come_through_the_agent()
+    {
+        _agent.Run = (c, _, stdout, stderr) =>
+        {
+            stdout.Write("one\ntw"u8);
+            stdout.Flush();
+            stderr.Write("trouble\n"u8);
+            stdout.Write("o\nlast"u8);
+            return 5;
+        };
+        var lines = new List<string>();
+
+        var ran = await _engine.Cli.ExecLinesAsync(Shop, ["/bin/sh", "-c", "./report"], new ProcessOptions { OnLine = l => { lock (lines) lines.Add(l); } });
+
+        Assert.Equal((5, "one\ntwo\nlast\n", "trouble\n"), (ran.ExitCode, ran.StdOut, ran.StdErr));
+        // Each line once, stdout's in their order (stderr's may come between them).
+        Assert.Equal(["last", "one", "trouble", "two"], lines.Order(StringComparer.Ordinal));
+        Assert.Equal(["one", "two", "last"], lines.Where(l => l != "trouble"));
+        Assert.Equal(["/bin/sh", "-c", "./report"], _agent.Launcher.Started[^1].Cmd);
+        // A container that isn't there: the command's own words.
+        Assert.StartsWith("Error response from daemon: ", (await _engine.Cli.ExecLinesAsync("nope", ["true"])).ErrorText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Its_deploys_face_copies_files_and_runs_commands_through_the_containers_agent_and_reaches_none_that_doesnt_run()
+    {
+        var deploys = _engine.Deploys!;
+        var r = new ServerAppRef(7, "shop", ServerAgents.Install);
+        var folder = Directory.CreateTempSubdirectory("gbagent-deploys-").FullName;
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(folder, "note.txt"), "kept");
+            await using (var tar = await deploys.ReadFilesAsync(r, 9001, folder, pauseApp: false))
+            {
+                using var reader = new TarReader(tar);
+                var names = new List<string>();
+                while (await reader.GetNextEntryAsync() is { } entry) names.Add(entry.Name);
+                Assert.Contains(names, n => n.EndsWith("note.txt", StringComparison.Ordinal));
+            }
+            using var into = new MemoryStream();
+            await using (var writer = new TarWriter(into, leaveOpen: true))
+                await writer.WriteEntryAsync(new PaxTarEntry(TarEntryType.RegularFile, "put.txt") { DataStream = new MemoryStream("put"u8.ToArray()) });
+            into.Position = 0;
+            await deploys.WriteFilesAsync(r, 9001, folder, into);
+            Assert.Equal("put", await File.ReadAllTextAsync(Path.Combine(folder, "put.txt")));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        // A command: what it printed, and its exit code.
+        _agent.Run = (_, _, stdout, _) =>
+        {
+            stdout.Write("hi\n"u8);
+            return 3;
+        };
+        using var output = new MemoryStream();
+        var done = await deploys.ExecAsync(r, 9001, ["say", "hi"], null, null, output);
+        Assert.Equal(3, done.ExitCode);
+        Assert.Equal("hi\n", Encoding.UTF8.GetString(output.ToArray()));
+        _agent.Run = (_, _, _, _) => 0;
+
+        // Nothing is held in it: there's nothing to let start.
+        await Assert.ThrowsAnyAsync<Exception>(() => deploys.LetStartAsync(r, 9001));
+
+        // One that doesn't run: its agent can't be reached, said before anything is asked of it.
+        _server.Guests[9001].Status = "stopped";
+        var stopped = await Assert.ThrowsAsync<EngineException>(() => deploys.ReadFilesAsync(r, 9001, "/", pauseApp: false));
+        Assert.Contains("doesn't run, so Gitberth's agent in it can't be reached", stopped.Message, StringComparison.Ordinal);
     }
 }

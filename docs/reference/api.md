@@ -73,14 +73,18 @@ an Admin token creates can reach the whole host.
 The tools act on an app Gitberth deployed to a [Proxmox VE server](../guides/proxmox-servers.md) as its page does,
 through its server, and refuse what its page refuses:
 
-- `create_app` makes apps on this host only: it has no argument for a server. Make an app on a server with **Runs on**
-  in **New app**.
+- `create_app` makes apps on this host only: it has no argument for a server. Make an app on a server (an image app, or a
+  template with one service) with **Runs on** in **New app**.
 - A settings change (`update_app_settings`, `set_env_vars`) is made live by a deploy, which replaces its container
   there.
-- What doesn't reach a server yet is refused with the sentence its page shows, like `shop runs on a server, and previews
-  don't reach a server yet.`: previews on (`set_previews`, `set_preview_settings`), `add_database`, and a setting its
-  server can't run, such as `restart_retries`. A `deploy_app` that its server would refuse ends failed, with that
+- What doesn't reach a server yet is refused with the sentence its page shows, like `shop runs on a server, and Docker
+  networks don't reach a server yet.`: a Docker network, and a setting its server can't run, such as
+  `restart_retries`. Its previews run on the same server (`set_previews`), with a database of their own there: none, an
+  empty one or a copy of production's (`set_preview_settings` with `databases`). `add_database` gives it a Postgres or a Redis of its own there, a container its next deploy
+  makes (see [Its databases](../guides/proxmox-servers.md#its-databases)). A `deploy_app` that its server would refuse ends failed, with that
   sentence.
+- `get_app_logs` takes `since` and `until` through Gitberth's agent there, and `run_cron_now` calls the app at its own
+  address there. Of an app whose server is gone from **Settings › Engines**, the tools say so.
 - `delete_app` of an app whose containers there hold volumes needs `remove_volumes: true`, since its data goes with
   them. Without it the answer is 409, like `shop runs on Rack: deleting it destroys its containers there, and the data
   in its volumes goes with them for good. Pass remove_volumes: true to delete it with them, or keep it.`
@@ -113,7 +117,7 @@ Access: **Read** · read-only
 
 ### `get_app_logs`
 
-The app's container logs (stdout and stderr, with timestamps), newest last, as its Logs tab shows them. Filter with grep, limit with tail and since. A Compose app's logs are its web service's unless you name another service. A line longer than 8 KB is cut, and at most about 1 MB comes back (the oldest lines go first): truncated says when.
+The app's container logs (stdout and stderr, with timestamps), newest last, as its Logs tab shows them. Filter with grep, limit with tail, since and until. A Compose app's logs are its web service's unless you name another service. A line longer than 8 KB is cut, and at most about 1 MB comes back (the oldest lines go first): truncated says when.
 
 Access: **Read** · read-only
 
@@ -124,6 +128,7 @@ Access: **Read** · read-only
 | `since` | string | no | Only lines since then: a duration like 10m, 2h or 1d, or a UTC time like 2026-11-15T10:00:00Z. |
 | `grep` | string | no | Only lines that contain this text (case-insensitive), or match it as a regular expression when it starts and ends with / (at most 200 characters; no backreferences or lookarounds). |
 | `service` | string | no | A Compose app's service whose logs to read; leave out for its web service. |
+| `until` | string | no | Only lines until then: a duration back from now like 10m, 2h or 1d, or a UTC time like 2026-11-15T11:00:00Z. |
 
 ### `get_app_stats`
 
@@ -341,7 +346,7 @@ Access: **Operate** · destructive: needs `confirm`, idempotent
 
 ### `rollback_app`
 
-Rolls the app back. A Git or Compose app goes back to an earlier successful deploy whose image is still kept (list_deployments says can_roll_back): pass its deployment_id. An app that runs a registry's image goes back to the image it ran before its last update: leave deployment_id out. Pass confirm with the app's name. Returns at once (with the new deployment_id, for a Git app); with wait it follows it to the end.
+Rolls the app back. A Git or Compose app goes back to an earlier successful deploy whose image is still kept (list_deployments says can_roll_back): pass its deployment_id. An app that runs a registry's image goes back to the image it ran before its last update: leave deployment_id out (on a Proxmox server, that's a deploy of the image its deploy before shipped there). Pass confirm with the app's name. Returns at once (with the new deployment_id, for a Git app or an app on a server); with wait it follows it to the end.
 
 Access: **Operate** · destructive: needs `confirm`
 
@@ -385,7 +390,7 @@ Access: **Operate** · idempotent
 
 ### `apply_update`
 
-Updates an app that runs a registry's tag, like Update on its page: pulls the tag and recreates the app on the new image, putting the old one back if the new one doesn't stay up. Returns once it started; with wait it follows it to the end.
+Updates an app that runs a registry's tag, like Update on its page: pulls the tag and recreates the app on the new image, putting the old one back if the new one doesn't stay up (on a Proxmox server, a deploy there, which pulls the tag again and ships it). Returns once it started; with wait it follows it to the end.
 
 Access: **Operate**
 
@@ -418,6 +423,19 @@ Access: **Operate** · destructive: needs `confirm`, idempotent
 | `confirm` | string | no | When mode is off and the app has previews: the app's name, repeated, to show removing them is meant. |
 
 ## Admin tools
+
+### `move_app`
+
+Moves an app, its data included, as its Settings' Move does: from this host onto a Proxmox server in Settings › Engines, or from its server back to this host (server: "this host") or onto another server. It's down while its data is copied: on this host it's stopped and its volumes' files, its Postgres database and its Redis are read; on a server it's stopped first, and they're read through its agents while its app doesn't run (its container held). It's made where it goes with its data in place (on this host: its volumes, a database of its own on this host's Postgres server for new databases, a Redis container of its own), and only once it passes its checks is it switched there and what it had where it was removed. On a server it gets its own address on the LAN (moved between servers, its network card stays its own, so DHCP may give it the same one); on this host, this host's address and a port of it. Its domains follow it; its previews are removed and come back at their next commit. If anything fails before the switch, it stays where it was, started again as it was. Pass confirm with the app's name. Returns at once with the deployment_id of the move's run; with wait it follows it (up to 10 minutes).
+
+Access: **Admin** · destructive: needs `confirm`
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
+| `confirm` | string | no | The app's name, repeated, to show the move is meant. |
+| `server` | string | no | Where it goes: a server's ID or name in Settings › Engines, or "this host". Leave out when there's only one place it can go. |
+| `wait` | boolean | no | Wait for the move to end (up to 10 minutes) and return how it went. |
 
 ### `create_app`
 
@@ -519,7 +537,7 @@ Access: **Admin** · idempotent
 
 ### `add_database`
 
-Gives the app a database of its own, as its Settings tab › Databases does: a Postgres database and role on a Postgres server, or a Redis of its own. Its connection string goes in the variable (DATABASE_URL or REDIS_URL by default), and the app is redeployed or recreated with it. The connection string is never returned.
+Gives the app a database of its own, as its Settings tab › Databases does: a Postgres database and role on a Postgres server, or a Redis of its own. An app on a Proxmox server gets a Postgres or a Redis container of its own there instead, made by its next deploy. Its connection string goes in the variable (DATABASE_URL or REDIS_URL by default), and the app is redeployed or recreated with it. The connection string is never returned.
 
 Access: **Admin**
 
@@ -528,7 +546,7 @@ Access: **Admin**
 | `app` | string | yes | The app: its key, name or number. |
 | `kind` | string | yes | postgres or redis. |
 | `variable` | string | no | The variable the connection string goes in; DATABASE_URL for Postgres, REDIS_URL for Redis when left out. |
-| `server` | string | no | Postgres: the server's container (list_databases lists them); the default server when left out. |
+| `server` | string | no | Postgres on this host: the server's container (list_databases lists them); the default server when left out. Not used for an app on a Proxmox server. |
 
 ### `remove_database`
 

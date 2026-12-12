@@ -19,10 +19,18 @@ namespace Gitberth.Keeper;
 /// After that Gitberth stops trying, says so (a notification and the attention board) and leaves it as it is until its
 /// health check passes again or someone restarts it. Never while a deploy, a change or a removal has it, or Gitberth holds
 /// its lock; never Gitberth itself, its helpers, or a deploy's containers beside the app. Each restart goes to the app's
-/// Activity, the audit log (as Gitberth, through the keep-running check) and notifications (UnhealthyRestarted).
+/// Activity, the audit log (as Gitberth, through the keep-running check) and notifications (UnhealthyRestarted). It looks
+/// at this host's containers (<paramref name="home"/>'s list), and at Gitberth's apps on servers as the look at their
+/// health last found them (<paramref name="serverHealth"/>: their health check runs in their agent, which only that look
+/// asks). An unhealthy app on a server is restarted through its server, as a scheduled restart is (a clean shutdown, then a
+/// start): under its lock when it's free, read again there (a person's Stop, a deletion or a deploy that came meanwhile
+/// wins), with the same limits and the same exclusions.
 /// </summary>
+/// <param name="serverHealth">The apps on servers' health, as their agents last said it; none in older tests (this host's apps alone).</param>
+/// <param name="servers">Restarts an app on a server through its server.</param>
+/// <param name="appLocks">The apps' locks, which a deploy's swap and a person's Stop hold: a restart on a server takes the app's when it's free.</param>
 public sealed class UnhealthyRestarts(
-    IDockerApi docker,
+    Engines.HomeEngine home,
     HealthRules rules,
     AppActions actions,
     ContainerLocks locks,
@@ -36,10 +44,15 @@ public sealed class UnhealthyRestarts(
     AuditLog? audit = null,
     DownStates? downStates = null,
     Lazy<PortChanger>? changer = null,
-    TimeProvider? time = null) : BackgroundService
+    TimeProvider? time = null,
+    ServerHealth? serverHealth = null,
+    ServerApps? servers = null,
+    AppLocks? appLocks = null) : BackgroundService
 {
     /// <summary>Its items on the attention board.</summary>
     public const string Source = "unhealthy";
+
+    private readonly IDockerApi _docker = home.Api;
 
     /// <summary>The restarts an app gets in an hour before Gitberth stops trying.</summary>
     public const int MaxPerHour = 3;
@@ -53,6 +66,8 @@ public sealed class UnhealthyRestarts(
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly SemaphoreSlim _one = new(1, 1);
     private readonly Dictionary<string, Track> _tracks = new(StringComparer.Ordinal);
+    // Gitberth's apps on servers, by their ID: kept apart from this host's containers, whose names they could share.
+    private readonly Dictionary<int, Track> _serverTracks = [];
 
     private sealed class Track
     {
@@ -62,6 +77,10 @@ public sealed class UnhealthyRestarts(
         // When Docker said it started, right after the last restart: another start since is someone else's.
         public string? StartedAt;
         public string Name = "";
+        // On a server: Gitberth restarted it, and the start the next look sees is that restart's.
+        public bool AwaitingStart;
+        // On a server: when Gitberth last restarted it; what the look read before then is from before the restart.
+        public DateTime? RestartedAt;
     }
 
     /// <summary>A container's health as `docker ps` says it: unhealthy, healthy, starting, or no health check.</summary>
@@ -74,7 +93,7 @@ public sealed class UnhealthyRestarts(
         : HealthState.None;
 
     /// <summary>The containers Gitberth stopped restarting, by name.</summary>
-    public IReadOnlyList<string> GaveUp => [.. _tracks.Where(t => t.Value.GaveUpAt is not null).Select(t => t.Key).Order(StringComparer.Ordinal)];
+    public IReadOnlyList<string> GaveUp => [.. _tracks.Values.Concat(_serverTracks.Values).Where(t => t.GaveUpAt is not null).Select(t => t.Name).Order(StringComparer.Ordinal)];
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -110,13 +129,14 @@ public sealed class UnhealthyRestarts(
             var changed = false;
             if (!rules.Current.RestartUnhealthy)
             {
-                if (_tracks.Count > 0) board.Replace(Source, []);
+                if (_tracks.Count + _serverTracks.Count > 0) board.Replace(Source, []);
+                _serverTracks.Clear();
                 _tracks.Clear();
                 return;
             }
             var now = _time.GetUtcNow().UtcDateTime;
             // The shared list, kept since the last change: a health change is one.
-            var listed = await docker.Containers.ListAsync(ContainerSnapshot.Followed, ct);
+            var listed = await _docker.Containers.ListAsync(ContainerSnapshot.Followed, ct);
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var c in listed)
             {
@@ -173,6 +193,8 @@ public sealed class UnhealthyRestarts(
                 changed |= _tracks[gone].GaveUpAt is not null;
                 _tracks.Remove(gone);
             }
+            // Gitberth's apps on servers, as the look at their health last found them.
+            changed |= await ServerPassAsync(now, ct);
             if (changed) board.Replace(Source, await ItemsAsync(ct));
         }
         finally
@@ -181,9 +203,176 @@ public sealed class UnhealthyRestarts(
         }
     }
 
+    // ---- Gitberth's apps on servers ----
+
+    // Each app on a server whose container runs, as the look at their health last found it (ServerHealth: nothing is asked
+    // here): the unhealthy ones restarted through their server, or given up on; the healthy ones forgiven. Whether the
+    // board changed.
+    private async Task<bool> ServerPassAsync(DateTime now, CancellationToken ct)
+    {
+        if (serverHealth is null || servers is null || appLocks is null) return false;
+        var changed = false;
+        var seen = new HashSet<int>();
+        foreach (var h in serverHealth.All)
+        {
+            seen.Add(h.AppId);
+            _serverTracks.TryGetValue(h.AppId, out var track);
+            // Another container (a deploy made it): what was counted was the one before's.
+            if (track is not null && track.Id != h.ContainerId)
+            {
+                changed |= track.GaveUpAt is not null;
+                _serverTracks.Remove(h.AppId);
+                track = null;
+            }
+            // Its agent didn't say this time, or said it before Gitberth's own restart: it stays as it was.
+            if (track?.RestartedAt is { } restarted && h.ReadAt <= restarted) continue;
+            if (!h.Known) continue;
+            if (h.Status is null or "healthy" || !rules.RestartsUnhealthy(h.Key))
+            {
+                // Healthy again, no health check, or left out: it starts afresh.
+                if (track is not null)
+                {
+                    changed |= track.GaveUpAt is not null;
+                    _serverTracks.Remove(h.AppId);
+                }
+                continue;
+            }
+            if (h.Status != "unhealthy") continue;
+            var started = Stamp(h.StartedAt);
+            track ??= _serverTracks[h.AppId] = new Track { Id = h.ContainerId, Name = h.Key, StartedAt = started };
+            // The first start seen after Gitberth's own restart is that restart's.
+            if (track.AwaitingStart && started is not null) (track.StartedAt, track.AwaitingStart) = (started, false);
+            if (track.GaveUpAt is not null)
+            {
+                // Someone restarted it since: Gitberth tries again.
+                if (started is not null && started != track.StartedAt)
+                {
+                    track.GaveUpAt = null;
+                    track.Restarts.Clear();
+                    track.StartedAt = started;
+                    changed = true;
+                }
+                else continue;
+            }
+            track.Restarts.RemoveAll(at => now - at >= Window);
+            if (await ServerBusyAsync(h.AppId, ct) is { } busy)
+            {
+                logger.LogDebug("{App} on {Server} is unhealthy, but waits: {Why}", h.Key, h.EngineName, busy);
+                continue;
+            }
+            if (track.Restarts.Count >= MaxPerHour)
+            {
+                await ServerGiveUpAsync(h, track, now, ct);
+                changed = true;
+                continue;
+            }
+            await ServerRestartAsync(h, track, now, ct);
+        }
+        // Not seen running this time: its restart may be under way (the look saw it stopped), or its server wasn't read. What was
+        // counted stays, so a restart never starts the count afresh; it goes once the app is gone, or meant to be stopped.
+        var unseen = _serverTracks.Keys.Where(k => !seen.Contains(k)).ToList();
+        if (unseen.Count > 0)
+        {
+            HashSet<int> wanted;
+            await using (var db = await dbFactory.CreateDbContextAsync(ct))
+                wanted = (await db.Apps.AsNoTracking().Where(a => unseen.Contains(a.Id) && a.EngineId != null && a.DesiredState == DesiredState.Running)
+                    .Select(a => a.Id).ToListAsync(ct)).ToHashSet();
+            foreach (var gone in unseen.Where(id => !wanted.Contains(id) || actions.IsDeleting(id)))
+            {
+                changed |= _serverTracks[gone].GaveUpAt is not null;
+                _serverTracks.Remove(gone);
+            }
+        }
+        return changed;
+    }
+
+    private static string? Stamp(DateTime? at) => at?.ToString("O", CultureInfo.InvariantCulture);
+
+    /// <summary>What has an app on a server now (its deletion, a deploy that replaces its container), in words; null when nothing does.</summary>
+    internal async Task<string?> ServerBusyAsync(int appId, CancellationToken ct)
+    {
+        if (actions.IsDeleting(appId)) return "it's being deleted";
+        if (downStates?.IsUpdating(appId) == true) return "a deploy is replacing its container";
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        return await db.Deployments.AnyAsync(d => d.AppId == appId && (d.Status == DeployStatus.Queued || d.Status == DeployStatus.Cloning
+                || d.Status == DeployStatus.Building || d.Status == DeployStatus.Starting), ct)
+            ? "a deploy of it is queued or running"
+            : null;
+    }
+
+    // Read again under the app's lock, which a person's Stop holds for its shutdown: the app as it is now, while it's still
+    // to be restarted (meant to run, not being deleted, no deploy queued or under way); else null.
+    private async Task<AppDefinition?> StillWantedAsync(int appId, CancellationToken ct)
+    {
+        if (actions.IsDeleting(appId)) return null;
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        if (await db.Apps.AsNoTracking().FirstOrDefaultAsync(a => a.Id == appId, ct) is not { OnServer: true, DesiredState: DesiredState.Running } app) return null;
+        return await db.Deployments.AsNoTracking().AnyAsync(d => d.AppId == appId
+            && (d.Status == DeployStatus.Queued || d.Status == DeployStatus.Cloning || d.Status == DeployStatus.Building || d.Status == DeployStatus.Starting), ct)
+            ? null
+            : app;
+    }
+
+    // A restart through its server, as a scheduled restart's: under the app's lock when it's free (else it waits for the next
+    // pass, uncounted), read again there; then a clean shutdown and a start.
+    private async Task ServerRestartAsync(ServerAppHealth h, Track track, DateTime now, CancellationToken ct)
+    {
+        string? error;
+        AppDefinition app;
+        using (var held = await appLocks!.TryAcquireAsync(h.AppId))
+        {
+            if (held is null || await StillWantedAsync(h.AppId, ct) is not { } wanted)
+            {
+                logger.LogInformation("{App} on {Server} is unhealthy, but its restart waits: it's being changed, stopped or deployed", h.Key, h.EngineName);
+                return;
+            }
+            app = wanted;
+            track.Restarts.Add(now);
+            var (found, failed) = await servers!.PowerAsync(app, ContainerAction.Restart, ServerApps.StopTimeout(app), ct: ct);
+            error = found ? failed : $"{app.Name} has no container on {h.EngineName}.";
+        }
+        (track.AwaitingStart, track.RestartedAt) = (true, _time.GetUtcNow().UtcDateTime);
+        var n = track.Restarts.Count;
+        var count = $"{n.ToString(CultureInfo.InvariantCulture)} of at most {MaxPerHour.ToString(CultureInfo.InvariantCulture)} in an hour";
+        await NoteAsync(h.Key, h.AppId, ActivityKind.Restarted, error is null
+            ? $"Restarted by Gitberth on {h.EngineName}: its health check said it was unhealthy ({count})."
+            : $"Gitberth tried to restart it on {h.EngineName} because its health check said it was unhealthy, and it didn't work: {error.TrimEnd('.')}.",
+            error is null ? ActivityTone.Warning : ActivityTone.Danger, ct);
+        audit?.Record(new AuditEntry("app.restarted", error is null
+            ? $"Restarted {app.Name} on {h.EngineName}: its health check said it was unhealthy ({count})."
+            : $"Couldn't restart {app.Name} on {h.EngineName}: {AuditLog.Clean(error, 300)?.TrimEnd('.')}.")
+        {
+            Outcome = error is null ? AuditOutcome.Succeeded : AuditOutcome.Failed, AppId = h.AppId, AppName = app.Name, Container = h.Key,
+        });
+        notifier.Publish(new Notice(NotifyEvent.UnhealthyRestarted, NoticeLevel.Warning,
+            error is null ? $"{app.Name} was unhealthy, so Gitberth restarted it" : $"Gitberth couldn't restart {app.Name}",
+            error is null
+                ? $"Its health check kept failing on {h.EngineName}. That's restart {count}; after that Gitberth stops trying and tells you."
+                : $"Its health check kept failing on {h.EngineName}, and the restart didn't work: {error.TrimEnd('.')}. Gitberth tries again in a moment.",
+            await notifier.LinkAsync($"apps/{Uri.EscapeDataString(h.Key)}/logs", ct), app.Name, h.Key, now) { AppId = h.AppId });
+        logger.LogInformation("Restarted {App} on {Server}: its health check said it was unhealthy ({Count}){Error}", h.Key, h.EngineName, count,
+            error is null ? "" : $"; it failed: {error}");
+    }
+
+    private async Task ServerGiveUpAsync(ServerAppHealth h, Track track, DateTime now, CancellationToken ct)
+    {
+        track.GaveUpAt = now;
+        track.StartedAt = Stamp(h.StartedAt) ?? track.StartedAt;
+        track.AwaitingStart = false;
+        await NoteAsync(h.Key, h.AppId, ActivityKind.GaveUp, GaveUpText, ActivityTone.Danger, ct);
+        audit?.Record(new AuditEntry("app.unhealthy.stopped", $"Stopped restarting {h.Name} on {h.EngineName}: it turned unhealthy again after {MaxPerHour} restarts in an hour.")
+        {
+            AppId = h.AppId, AppName = h.Name, Container = h.Key, Outcome = AuditOutcome.Failed,
+            Changes = [new("Restarts in an hour", null, MaxPerHour.ToString(CultureInfo.InvariantCulture))],
+        });
+        notifier.Publish(new Notice(NotifyEvent.UnhealthyRestarted, NoticeLevel.Critical, $"Gitberth stopped restarting {h.Name}", GaveUpText,
+            await notifier.LinkAsync($"apps/{Uri.EscapeDataString(h.Key)}/logs", ct), h.Name, h.Key, now) { AppId = h.AppId });
+        logger.LogWarning("Stopped restarting {App} on {Server}: it turned unhealthy again after {Max} restarts in an hour", h.Key, h.EngineName, MaxPerHour);
+    }
+
     // Gitberth itself, its helpers, and the containers a deploy starts beside an app are never restarted.
     private bool Never(RunningContainer c) =>
-        HostScanHelper.IsHelper(c.Labels)
+        HostScanHelper.IsHelper(c.Labels, c.Name)
         || options.OwnContainer is { Length: > 0 } self && (c.Id.StartsWith(self, StringComparison.Ordinal) || c.Name == self)
         || c.Name.EndsWith(DeployPipeline.BridgeSuffix, StringComparison.Ordinal)
         || c.Name.EndsWith(DeployPipeline.PreviousSuffix, StringComparison.Ordinal);
@@ -247,7 +436,7 @@ public sealed class UnhealthyRestarts(
     private async Task<List<AttentionItem>> ItemsAsync(CancellationToken ct)
     {
         var items = new List<AttentionItem>();
-        foreach (var t in _tracks.Values.Where(t => t.GaveUpAt is not null).OrderBy(t => t.Name, StringComparer.Ordinal))
+        foreach (var t in _tracks.Values.Concat(_serverTracks.Values).Where(t => t.GaveUpAt is not null).OrderBy(t => t.Name, StringComparer.Ordinal))
         {
             var (name, _) = await AppOfAsync(t.Name, ct);
             var href = $"apps/{Uri.EscapeDataString(t.Name)}";
@@ -267,8 +456,8 @@ public sealed class UnhealthyRestarts(
         try
         {
             var inspect = afterRestart
-                ? await docker.InspectContainerAsync(id, ct)
-                : await docker.Containers.InspectAsync(id, ContainerSnapshot.Followed, docker.InspectContainerAsync, ct);
+                ? await _docker.InspectContainerAsync(id, ct)
+                : await _docker.Containers.InspectAsync(id, ContainerSnapshot.Followed, _docker.InspectContainerAsync, ct);
             return inspect?["State"]?["StartedAt"]?.GetValue<string>();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

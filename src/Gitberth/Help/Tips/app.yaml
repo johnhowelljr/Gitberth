@@ -2417,8 +2417,9 @@ app.settings.server-advanced:
 app.settings.server-updates:
   title: Updates
   text: >-
-    Gitberth doesn't look for a newer image of an app on a server yet. Each deploy pulls its tag again, so **Deploy** takes
-    a newer one.
+    On a server an update is a deploy: Gitberth pulls the tag again on this host, adds its agent and ships it, and the
+    app is down for a few seconds while its container is replaced. What runs there is what its last deploy shipped, and
+    that is what the registry's newest is compared with.
 
 app.settings.server-volumes:
   title: Its data would be left behind
@@ -2430,7 +2431,7 @@ app.settings.server-restart:
   title: How it comes back
   text: >-
     It starts when its server does, and Gitberth's keep-running check starts it again when it stops by itself. There's no
-    restart policy to pick, and scheduled restarts don't reach a server yet.
+    restart policy to pick. A scheduled restart restarts its container there, as Restart does.
 
 app.settings.server-limits:
   title: What its server can't run
@@ -2447,5 +2448,6 @@ app.settings.server-limits-clear:
 app.settings.server-alerts:
   title: Alerts and unhealthy restarts
   text: >-
-    Gitberth's health alerts and its restarts of unhealthy apps look at the containers on this host only, so an app on a
-    server gets neither yet. Its health check still runs there, and its page shows what it says.
+    The same rules as for this host's apps. Its CPU and memory are read from its server, against its own CPUs and memory
+    or the server's. Its health check runs in Gitberth's agent in its container, which Gitberth asks every 30 seconds, and
+    a restart is a clean shutdown and a start of its container there.

@@ -71,4 +71,11 @@ public enum EngineCan
     /// server, until Gitberth deploys there) its containers are looked at, started, stopped and restarted, and that's all.
     /// </summary>
     Creates = 1 << 16,
+
+    /// <summary>
+    /// Its container list names a container's image by its ID once the tag it was made from names another image (Docker's
+    /// does), so the list alone says the tag has moved on. Without it (Podman, whose list keeps the name), the image ID the
+    /// tag names now is looked up and compared with the container's.
+    /// </summary>
+    ListsMovedTags = 1 << 17,
 }

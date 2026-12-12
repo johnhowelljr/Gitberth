@@ -71,6 +71,10 @@ internal sealed class ProxmoxDeploys(ProxmoxEngine engine) : IEngineDeploys
     public async Task<IReadOnlyList<string>> TemplatesAsync(ServerAppRef app, CancellationToken ct = default) =>
         [.. (await Api.ContentAsync(Server.Node, Server.TemplateStorage, "vztmpl", ct)).Where(v => IsAppsTemplate(app, v)).Order(StringComparer.Ordinal)];
 
+    public async Task<IReadOnlyList<string>> InstallTemplatesAsync(string installId, CancellationToken ct = default) =>
+        [.. (await Api.ContentAsync(Server.Node, Server.TemplateStorage, "vztmpl", ct))
+            .Where(v => v.StartsWith(TemplateVolume(""), StringComparison.Ordinal) && ServerNames.TemplateSlug(v, installId) is not null).Order(StringComparer.Ordinal)];
+
     public async Task DeleteTemplateAsync(ServerAppRef app, string template, CancellationToken ct = default)
     {
         if (!IsAppsTemplate(app, template)) throw new EngineException(403, $"{template} isn't one of {app.Slug}'s templates on {Name}, so it's left alone.");
@@ -118,7 +122,8 @@ internal sealed class ProxmoxDeploys(ProxmoxEngine engine) : IEngineDeploys
         if (!InRange(vmid)) return null;
         var labels = ProxmoxNotes.Read(config.Description).Labels;
         if (!ServerNames.IsApps(labels, app)) return null;
-        return new ServerContainer(vmid, config.Hostname, running, config.Nics.FirstOrDefault()?.MacAddress ?? "", config.MountPoints, labels, config.RootVolume);
+        return new ServerContainer(vmid, config.Hostname, running, config.Nics.FirstOrDefault()?.MacAddress ?? "", config.MountPoints, labels, config.RootVolume,
+            IsHeld(config));
     }
 
     /// <summary>
@@ -173,7 +178,7 @@ internal sealed class ProxmoxDeploys(ProxmoxEngine engine) : IEngineDeploys
             // Proxmox takes what it runs and its environment from the image at create, whatever the create says: they're set now.
             var config = new Dictionary<string, string>
             {
-                ["entrypoint"] = AgentEntrypoint,
+                ["entrypoint"] = EntrypointFor(spec.ReleaseFor, spec.Hold),
                 ["env"] = ProxmoxEnv.Encode(spec.Env),
             };
             var memory = spec.MemoryMib ?? (int)Math.Max(512, (await engine.NodeAsync(ct)).MemoryBytes / MiB);
@@ -211,6 +216,131 @@ internal sealed class ProxmoxDeploys(ProxmoxEngine engine) : IEngineDeploys
     /// <summary>What every app container runs: Gitberth's agent, which starts the image's own command (run.json).</summary>
     public const string AgentEntrypoint = "/.gitberth/gitberth-agent run";
 
+    /// <summary>
+    /// A container's first process: the agent, and for a deploy whose release command runs in it, --release with the deploy's
+    /// number (Proxmox splits the line at its spaces); for a restore's, --hold (its app waits for its data).
+    /// </summary>
+    public static string EntrypointFor(int? release, bool hold = false) =>
+        (release is int deployment ? $"{AgentEntrypoint} --release {deployment.ToString(CultureInfo.InvariantCulture)}" : AgentEntrypoint) + (hold ? " --hold" : "");
+
+    /// <summary>
+    /// Where a move's or a save's held start keeps the agent's own files (its --dir), the copy's number after it: a folder of
+    /// its own, so the hold-done a restore's hold left in /.gitberth never lets the app start (that one holds only at a first start).
+    /// </summary>
+    public const string HeldDir = "/.gitberth/held-";
+
+    private static bool IsHeld(ProxmoxConfig config) => config.Entrypoint?.Contains(" --dir " + HeldDir, StringComparison.Ordinal) == true;
+
+    /// <summary>A move's or a save's held start: the agent answers, the app doesn't start, for as long as the line stays.</summary>
+    public static string HeldEntrypoint(int heldFor) => $"{AgentEntrypoint} --dir {HeldDir}{heldFor.ToString(CultureInfo.InvariantCulture)} --hold";
+
+    public async Task<bool> HoldAsync(ServerAppRef app, int vmid, int? heldFor, CancellationToken ct = default)
+    {
+        var (_, config) = await MineAsync(app, vmid, ct);
+        var was = IsHeld(config);
+        if (heldFor is null && !was) return false;
+        try
+        {
+            await Api.PutAsync($"{ContainerPath(vmid)}/config", new Dictionary<string, string> { ["entrypoint"] = heldFor is int id ? HeldEntrypoint(id) : AgentEntrypoint }, ct);
+        }
+        finally
+        {
+            engine.Touched(Server.Node, vmid);
+        }
+        return was;
+    }
+
+    public async Task<Stream> ReadFilesAsync(ServerAppRef app, int vmid, string path, bool pauseApp, CancellationToken ct = default)
+    {
+        var id = await AgentTargetAsync(app, vmid, ct);
+        return await engine.ViaAgentAsync(id, "Copying files out of a container", a => a.Api.GetArchiveAsync(a.Name, path, pauseApp, ct), null, ct);
+    }
+
+    public async Task WriteFilesAsync(ServerAppRef app, int vmid, string path, Stream tar, CancellationToken ct = default)
+    {
+        var id = await AgentTargetAsync(app, vmid, ct);
+        var sent = new ProxmoxDockerApi.CountingReadStream(tar);
+        await engine.ViaAgentAsync(id, "Copying files into a container", async a =>
+        {
+            await a.Api.PutArchiveAsync(a.Name, path, sent, ct);
+            return true;
+        }, () => sent.Count == 0, ct);
+    }
+
+    public async Task LetStartAsync(ServerAppRef app, int vmid, CancellationToken ct = default)
+    {
+        var id = await AgentTargetAsync(app, vmid, ct);
+        await engine.ViaAgentAsync(id, "Letting a held container start its app", async a =>
+        {
+            await a.Api.SendAsync(HttpMethod.Post, "gitberth/start", ct: ct);
+            return true;
+        }, null, ct);
+    }
+
+    public async Task<Backup.ExecResult> ExecAsync(ServerAppRef app, int vmid, IReadOnlyList<string> command, IReadOnlyDictionary<string, string>? env, Stream? stdin,
+        Stream? stdout, CancellationToken ct = default)
+    {
+        var id = await AgentTargetAsync(app, vmid, ct);
+        var input = stdin is null ? null : new ProxmoxDockerApi.CountingReadStream(stdin);
+        var output = stdout is null ? null : new ProxmoxDockerApi.CountingWriteStream(stdout);
+        return await engine.ViaAgentAsync(id, "Running a command in a container", a => a.Api.ExecAsync(a.Name, command, env, input, output, ct),
+            () => (input?.Count ?? 0) == 0 && (output?.Count ?? 0) == 0, ct);
+    }
+
+    public async Task SetAsideAsync(ServerAppRef app, int vmid, int stopSeconds, CancellationToken ct = default)
+    {
+        if (app.Member == ServerNames.Aside) throw new EngineException(400, $"Container {Number(vmid)} is set aside already.");
+        var (c, config) = await MineAsync(app, vmid, ct);
+        if (c.Running) await StopAsync(app, vmid, stopSeconds, ct);
+        var labels = new Dictionary<string, string>(c.Labels, StringComparer.Ordinal)
+        {
+            [ServerNames.MemberLabel] = ServerNames.Aside,
+            [ServerNames.AsideLabel] = $"{app.Member}|{c.Name}|{(config.OnBoot ? "1" : "0")}|{(c.Running ? "1" : "0")}",
+        };
+        await RelabelAsync(vmid, config, labels, ServerNames.Member(app.Slug, ServerNames.Aside), startsAtBoot: false, ct);
+    }
+
+    public async Task<(ServerContainer Container, bool Ran)> BringBackAsync(ServerAppRef app, int vmid, CancellationToken ct = default)
+    {
+        var (c, config) = await MineAsync(app with { Member = ServerNames.Aside }, vmid, ct);
+        var was = c.Labels.GetValueOrDefault(ServerNames.AsideLabel, "").Split('|');
+        var mine = app with { Member = was.Length == 4 && was[0].Length > 0 ? was[0] : null };
+        var name = was.Length == 4 && IsAppsName(mine, was[1]) ? was[1] : mine.Member is { } member ? ServerNames.Member(app.Slug, member) : ServerNames.Current(app.Slug);
+        var labels = new Dictionary<string, string>(c.Labels, StringComparer.Ordinal);
+        labels.Remove(ServerNames.AsideLabel);
+        if (mine.Member is { } own) labels[ServerNames.MemberLabel] = own;
+        else labels.Remove(ServerNames.MemberLabel);
+        await RelabelAsync(vmid, config, labels, name, startsAtBoot: was.Length == 4 && was[2] == "1", ct);
+        return ((await MineAsync(mine, vmid, ct)).Container, was.Length == 4 && was[3] == "1");
+    }
+
+    // A container's labels, name and start at boot changed together (its notes rewritten, what's above Gitberth's block kept).
+    private async Task RelabelAsync(int vmid, ProxmoxConfig config, IReadOnlyDictionary<string, string> labels, string name, bool startsAtBoot, CancellationToken ct)
+    {
+        try
+        {
+            await Api.PutAsync($"{ContainerPath(vmid)}/config", new Dictionary<string, string>
+            {
+                ["hostname"] = name,
+                ["onboot"] = startsAtBoot ? "1" : "0",
+                ["description"] = ProxmoxNotes.Relabel(config.Description, labels),
+            }, ct);
+        }
+        finally
+        {
+            engine.Touched(Server.Node, vmid);
+        }
+    }
+
+    // The engine's ID of one of the app's containers, read now (the app's, by its number and its labels), for its agent; one
+    // that doesn't run has no agent to reach.
+    private async Task<string> AgentTargetAsync(ServerAppRef app, int vmid, CancellationToken ct)
+    {
+        var (c, config) = await MineAsync(app, vmid, ct);
+        if (!c.Running) throw new EngineException(409, $"{c.Name} ({Number(vmid)}) on {Name} doesn't run, so Gitberth's agent in it can't be reached.");
+        return ProxmoxText.ContainerId(engine.Id, Server.Node, vmid, config.Created?.ToString(CultureInfo.InvariantCulture) ?? config.RootVolume ?? "");
+    }
+
     // A new volume as a mount point's value: a disk of its own on the disk storage, thin, mounted at its path.
     private string MountPoint(NewVolume v) => $"{Server.DiskStorage}:{v.SizeGiB.ToString(CultureInfo.InvariantCulture)},mp={v.Path}{(v.ReadOnly ? ",ro=1" : "")}";
 
@@ -220,7 +350,8 @@ internal sealed class ProxmoxDeploys(ProxmoxEngine engine) : IEngineDeploys
     // in the range and its labels).
     private sealed record CardHolder(int Vmid, string Name, string Node, bool InRange, IReadOnlyDictionary<string, string> Labels)
     {
-        public bool Apps(ServerAppRef app) => InRange && ServerNames.IsApps(Labels, app);
+        // The app's, or one of its set aside (a restore's Replace keeps it, stopped, until the restored app works).
+        public bool Apps(ServerAppRef app) => InRange && (ServerNames.IsApps(Labels, app) || ServerNames.IsApps(Labels, app with { Member = ServerNames.Aside }));
     }
 
     // Every container of the cluster with a network card of this address, read now: the cluster's list (another node's
@@ -292,8 +423,10 @@ internal sealed class ProxmoxDeploys(ProxmoxEngine engine) : IEngineDeploys
     private static bool Taken(EngineException ex) =>
         ex.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase) || ex.Message.Contains("already in use", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsAppsName(ServerAppRef app, string name) =>
-        name == ServerNames.Current(app.Slug) || name == ServerNames.Next(app.Slug) || name == ServerNames.Previous(app.Slug) || name == ServerNames.Old(app.Slug);
+    // The app's own four names; one of its databases' has its own one only.
+    private static bool IsAppsName(ServerAppRef app, string name) => app.Member is { } member
+        ? name == ServerNames.Member(app.Slug, member)
+        : name == ServerNames.Current(app.Slug) || name == ServerNames.Next(app.Slug) || name == ServerNames.Previous(app.Slug) || name == ServerNames.Old(app.Slug);
 
     public async Task StartAsync(ServerAppRef app, int vmid, CancellationToken ct = default)
     {

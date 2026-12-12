@@ -156,7 +156,7 @@ public sealed class AuditLeftoversTests : IDisposable
     {
         var audit = new AuditLog();
         var log = new LogLines<OutsideChanges>();
-        var follower = new OutsideChanges(new DockerApi("tcp://127.0.0.1:2375", new Answers(answer)), new ExpectedChanges(), audit,
+        var follower = new OutsideChanges(TestEngines.Home(api: new DockerApi("tcp://127.0.0.1:2375", new Answers(answer))), new ExpectedChanges(), audit,
             new GitberthOptions { DataDir = _dir }, db, log) { RetryAfter = TimeSpan.FromMilliseconds(20) };
         return (follower, audit, log);
     }
@@ -183,7 +183,7 @@ public sealed class AuditLeftoversTests : IDisposable
     {
         using var db = new ImageKit.Db();
         var log = new LogLines<OutsideChanges>();
-        using var slow = new OutsideChanges(new DockerApi("tcp://127.0.0.1:2375", new Answers((_, _) => EngineAnswers.Error(HttpStatusCode.InternalServerError, "no"))),
+        using var slow = new OutsideChanges(TestEngines.Home(api: new DockerApi("tcp://127.0.0.1:2375", new Answers((_, _) => EngineAnswers.Error(HttpStatusCode.InternalServerError, "no")))),
             new ExpectedChanges(), new AuditLog(), new GitberthOptions { DataDir = _dir }, db, log);
 
         await slow.StartAsync(CancellationToken.None);

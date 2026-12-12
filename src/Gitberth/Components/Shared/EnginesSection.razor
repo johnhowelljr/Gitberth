@@ -4,6 +4,7 @@
 @inject ContainerStatsCollector Stats
 @inject IDialogService Dialogs
 @inject ISnackbar Snackbar
+@inject IServiceProvider ServiceProvider
 
 @*
     Settings › Engines: where apps run. This host's engine (Docker or Podman, as it said itself), and the Proxmox servers
@@ -55,9 +56,17 @@
                         <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.VerifiedUser" OnClick="() => TestAsync(s)" Busy="@(testing == s.Id)" Disabled="busy" Tip="settings.engines.test">Test</Btn>
                         <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@(form?.Editing?.Id == s.Id ? Icons.Material.Outlined.ExpandLess : Icons.Material.Outlined.Tune)" OnClick="() => ToggleEditAsync(s)" Disabled="busy"
                              Tip="settings.engines.edit" aria-expanded="@(form?.Editing?.Id == s.Id ? "true" : "false")">@(form?.Editing?.Id == s.Id ? "Close" : "Edit")</Btn>
-                        <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Delete" OnClick="() => RemoveAsync(s)" Disabled="busy" Tip="settings.engines.remove" Label="@($"Remove {s.Name}")">Remove</Btn>
+                        @if (!keeps.ContainsKey(s.Id))
+                        {
+                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Delete" OnClick="() => RemoveAsync(s)" Disabled="busy" Tip="settings.engines.remove" Label="@($"Remove {s.Name}")">Remove</Btn>
+                        }
                     </span>
                 </div>
+                @if (keeps.GetValueOrDefault(s.Id) is { } kept)
+                {
+                    @* Its apps keep it: said in place of a Remove that would be refused. *@
+                    <p class="gb-help gb-engrow-keeps" data-engine-keeps="@s.Id">@kept</p>
+                }
                 @if (form?.Editing?.Id == s.Id)
                 {
                     <div class="gb-gith-panel" @key="@($"edit-{s.Id}")">@Form(form)</div>
@@ -73,11 +82,17 @@
             Containers on a Proxmox server show in Apps with its mark, and their stats on the Health page. Gitberth starts, stops and restarts one only when you do;
             it changes nothing else there.
         </p>
+        @if (Deploy.ServerImages.MissingAgent(ServiceProvider.GetService(typeof(Deploy.IAgentFiles)) as Deploy.IAgentFiles) is not null)
+        {
+            <p class="gb-help gb-engrow-warn" data-engines-no-agent>@Deploy.ServerImages.NoAgentUpFront</p>
+        }
     </div>
 </section>
 
 @code {
     private IReadOnlyList<EngineInfo> servers = [];
+    // Why each server can't be removed now (Gitberth's apps run on it), by its ID: its Remove isn't offered.
+    private readonly Dictionary<string, string> keeps = new(StringComparer.Ordinal);
     private string? homeVersion;
     private EngineKind homeKind = EngineKind.Docker;
     private bool busy;
@@ -131,7 +146,13 @@
 
     private async Task LoadAsync()
     {
-        try { servers = await EngineSettings.ListAsync(); }
+        try
+        {
+            servers = await EngineSettings.ListAsync();
+            keeps.Clear();
+            foreach (var s in servers)
+                if (await EngineSettings.WhyNotRemoveAsync(s.Id) is { } why) keeps[s.Id] = why;
+        }
         catch (Exception ex)
         {
             Snackbar.Add(ex.Message, Severity.Error);
@@ -450,6 +471,22 @@
 
     private async Task RemoveAsync(EngineInfo s)
     {
+        // An app made there since the list was read: said, before anything is asked. (When that can't be read now, the
+        // removal itself says why.)
+        string? keeping = null;
+        try
+        {
+            keeping = await EngineSettings.WhyNotRemoveAsync(s.Id);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+        }
+        if (keeping is not null)
+        {
+            keeps[s.Id] = keeping;
+            Snackbar.Add(keeping, Severity.Warning);
+            return;
+        }
         var confirmed = await Dialogs.ShowMessageBoxAsync($"Remove {s.Name}?",
             "Gitberth forgets the server and its token. Its containers stay on it as they are, and leave Gitberth's lists.",
             yesText: "Remove", cancelText: "Cancel");

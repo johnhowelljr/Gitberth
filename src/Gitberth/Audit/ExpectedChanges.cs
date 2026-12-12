@@ -119,7 +119,16 @@ public sealed class ExpectedChanges
             case "volume":
                 return rest.Count > 0 ? VolumeCommand(rest[0], rest.Skip(1).ToList(), specs) : specs;
             case "buildx":
-                return rest.Count > 0 && rest[0] is "build" or "b" ? ImageCommand("build", rest.Skip(1).ToList(), specs) : specs;
+                if (rest.Count > 0 && rest[0] is "build" or "b") return ImageCommand("build", rest.Skip(1).ToList(), specs);
+                // Its default builder made and started ahead of a build (EngineBuilds.JoinBuilderAsync), on an engine without BuildKit
+                // of its own, from BuildKit's image, which buildx pulls when it makes it (as it does when a build makes it).
+                if (rest is ["inspect", ..] && rest.Contains("--bootstrap") && !rest.Any(a => a == "--builder" || a.StartsWith("--builder=", StringComparison.Ordinal))
+                    && rest.Skip(1).All(a => a.StartsWith('-')))
+                {
+                    BuildxBuilder(specs);
+                    specs.Add(new Spec("image", ImagePull, BuildxBuilderImageNames, null, false));
+                }
+                return specs;
             case "builder":
                 return specs;
             case "compose":
@@ -298,14 +307,18 @@ public sealed class ExpectedChanges
     /// The container of buildx's own builder on an engine without BuildKit of its own (Podman): the docker context's default
     /// builder falls back to buildx's docker-container driver there, whose container this is.
     /// </summary>
-    internal const string BuildxBuilderContainer = "buildx_buildkit_default";
+    internal const string BuildxBuilderContainer = Engines.EngineBuilds.BuildxBuilder;
+
+    // The names a pull of buildx's BuildKit image goes by in an event: Docker's (its ID is the reference as asked for) and
+    // Podman's (its name, written in full).
+    private static readonly string[] BuildxBuilderImageNames = [Engines.EngineBuilds.BuildxBuilderImage, "docker.io/" + Engines.EngineBuilds.BuildxBuilderImage];
 
     // A build (docker's or Compose's) on an engine without BuildKit of its own makes buildx's builder (its container and its
     // state volume) the first time, and starts it again when it was stopped. Where BuildKit is the engine's own, it never does.
     private static void BuildxBuilder(List<Spec> specs)
     {
         specs.Add(new Spec("container", Created, [BuildxBuilderContainer], null, false));
-        specs.Add(new Spec("volume", ["create"], [BuildxBuilderContainer + "_state"], null, false));
+        specs.Add(new Spec("volume", ["create"], [Engines.EngineBuilds.BuildxBuilderVolume], null, false));
     }
 
     /// <summary>What an Engine API call changes; empty for a read.</summary>

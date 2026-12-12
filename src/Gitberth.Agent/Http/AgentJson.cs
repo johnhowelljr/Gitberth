@@ -86,6 +86,13 @@ internal sealed record HealthAnswer(string Status, int FailingStreak, List<Healt
 
 internal sealed record HealthLogAnswer(string Start, string End, int ExitCode, string Output);
 
+/// <summary>
+/// GET /gitberth/release: the deploy's release command in this start of the container (Gitberth's, not Docker's). State is
+/// none, running, succeeded, failed, timedout or ran (at an earlier start); Output is what it printed from byte From to
+/// byte Next (base64), Dropped when some of what was asked for isn't kept any more.
+/// </summary>
+internal sealed record ReleaseAnswer(string State, int? Deployment, int? ExitCode, string? Error, long From, long Next, byte[] Output, bool Dropped);
+
 /// <summary>The X-Docker-Container-Path-Stat header of an archive's answer (base64 JSON, Go's FileMode bits).</summary>
 internal sealed record PathStatAnswer(
     [property: JsonPropertyName("name")] string Name,
@@ -105,5 +112,6 @@ internal sealed record PathStatAnswer(
 [JsonSerializable(typeof(IdAnswer))]
 [JsonSerializable(typeof(ExecInspectAnswer))]
 [JsonSerializable(typeof(HealthAnswer))]
+[JsonSerializable(typeof(ReleaseAnswer))]
 [JsonSerializable(typeof(PathStatAnswer))]
 internal sealed partial class AgentJson : JsonSerializerContext;

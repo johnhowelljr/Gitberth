@@ -255,11 +255,13 @@ internal sealed class FilesCommand
             Libc.UnlinkAt(folder.Fd, tmpName, 0);
             return Fail("cut short", CutShort);
         }
-        // chown and chmod --reference (the file it replaces, links followed; else the folder), through the file's own descriptor.
-        if (FileStat.Of(t) is { } existing)
+        // chown and chmod --reference, through the file's own descriptor: the file it replaces, read in the held folder
+        // without following a link (one the app put in its place never lends the upload another file's owner or mode), its
+        // set-ID and sticky bits dropped (an upload is never made setuid or setgid); else, a link or nothing there, the folder's owner.
+        if (folder.Stat(name, out _) is { IsRegularFile: true } existing)
         {
             if (Libc.FChown(fd, existing.Uid, existing.Gid) != 0) Say(_stderr, $"chown: changing ownership of '{tmp}': {Errno()}");
-            if (Libc.FChmod(fd, existing.Permissions) != 0) Say(_stderr, $"chmod: changing permissions of '{tmp}': {Errno()}");
+            if (Libc.FChmod(fd, existing.Permissions & 0x1FF) != 0) Say(_stderr, $"chmod: changing permissions of '{tmp}': {Errno()}");
         }
         else if (Libc.FChown(fd, own.Uid, own.Gid) != 0)
         {

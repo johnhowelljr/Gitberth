@@ -163,5 +163,6 @@ health.engine:
   title: A server's containers
   text: >-
     The containers of a Proxmox server from **Settings › Engines**, read through it every 5 seconds: their CPU, memory
-    and network, kept as this host's are. Their starts, stops and restarts aren't counted here, and Health alerts don't
-    watch them: those are for this host's apps. Their own Proxmox settings stay Proxmox's.
+    and network, kept as this host's are. Their starts, stops and restarts aren't counted here. Health alerts watch
+    Gitberth's own apps there from these readings, and none of the server's other containers. Their own Proxmox settings
+    stay Proxmox's.

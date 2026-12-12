@@ -136,7 +136,7 @@ The buttons are:
 A [preview](previews.md)'s own page has no **Environment**, **Previews** or **Settings** tab: its settings are its
 parent's.
 
-An app Gitberth deployed to a Proxmox server has every tab but **Previews**, and its header says **Runs on** and the
+An app Gitberth deployed to a Proxmox server has every tab, and its header says **Runs on** and the
 server, with its own LAN address and **Open in Proxmox** in **⋯**. A container on a server that Gitberth didn't deploy has
 its **Overview** (its addresses, charts, and what the server knows of it) and **Open in Proxmox**, and none of the other
 tabs. See [Proxmox VE servers](proxmox-servers.md).

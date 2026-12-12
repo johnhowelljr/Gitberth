@@ -51,8 +51,8 @@ public sealed class PortChangerSettingsTests
     private PortChanger Changer(ContainerLocks? locks = null)
     {
         PortChanger? changer = null;
-        var updater = new ContainerUpdater(_engine, locks ?? _locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
-        changer = new PortChanger(_engine, _journal, locks ?? _locks, _host, _host, _host, _host, _host, new GitberthOptions { DataDir = Path.GetTempPath() },
+        var updater = new ContainerUpdater(TestEngines.Home(recreate: _engine), locks ?? _locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
+        changer = new PortChanger(TestEngines.Home(recreate: _engine), _journal, locks ?? _locks, _host, _host, _host, _host, _host, new GitberthOptions { DataDir = Path.GetTempPath() },
             NullLogger<PortChanger>.Instance, _clock, updater, _probe);
         return changer;
     }

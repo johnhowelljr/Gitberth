@@ -4,6 +4,7 @@ using System.Text.Json;
 using Gitberth.Apps;
 using Gitberth.Data;
 using Gitberth.Docker;
+using Gitberth.Network;
 using Gitberth.Notifications;
 using Microsoft.EntityFrameworkCore;
 
@@ -27,11 +28,19 @@ public sealed record JobOutcome(bool Ok, string Message, int? CommandId = null);
 /// runs (in the running container with docker exec, or in a new container of the app's image) and a time limit (30 minutes
 /// unless it says). A run due while the one before it still runs is skipped. Run now runs one at once. Each run's when, how
 /// long, exit code and last 64 KB of output (masked) are kept, the newest 20. A failed run tells Notifications (JobFailed;
-/// JobOk once one passes again) and the app's Activity; adding, changing, removing and Run now go in the audit log.
+/// JobOk once one passes again) and the app's Activity; adding, changing, removing and Run now go in the audit log. This
+/// host's apps' run on this host's engine (<paramref name="home"/>). An app on a server's always run in its running
+/// container there, through Gitberth's agent in it (<paramref name="servers"/>): a second container can't run beside it
+/// with its address and its volumes, so a new container isn't a place there. What a run prints is masked with the app's
+/// secret values as Gitberth keeps them (<paramref name="protector"/> reads them) and as its container has them.
 /// </summary>
-public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffRunner runner, IDockerApi api, ActivityLog activity, Notifier notifier,
-    ILogger<CommandJobs> logger, Lazy<AppCatalog>? catalog = null, Audit.AuditLog? audit = null)
+public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffRunner runner, Engines.HomeEngine home, ActivityLog activity, Notifier notifier,
+    ILogger<CommandJobs> logger, Lazy<AppCatalog>? catalog = null, Audit.AuditLog? audit = null, ServerApps? servers = null,
+    Security.SecretProtector? protector = null)
 {
+    /// <summary>What's said when a command of an app on a server was asked to run in a new container: it runs in the running one.</summary>
+    internal const string OnServerPlace = "On a server it runs in the app's running container: a second container can't run beside it with its address and volumes.";
+
     public const int KeptRuns = 20;
     public const int DefaultMinutes = 30;
     public const int MaxCommand = 2000;
@@ -108,11 +117,10 @@ public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffR
         {
             return new JobOutcome(false, ex.Message);
         }
-        if (app.OnServer) return new JobOutcome(false, ServerRules.NotOnServer(app.Name, "scheduled commands"));
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var command = new ScheduledCommand
         {
-            AppId = app.Id, Name = input.Name.Trim(), Schedule = input.Schedule.Trim(), Command = input.Command.Trim(), Place = input.Place,
+            AppId = app.Id, Name = input.Name.Trim(), Schedule = input.Schedule.Trim(), Command = input.Command.Trim(), Place = PlaceFor(app, input.Place),
             Service = app.IsCompose && input.Service is { Length: > 0 } s && s != app.WebService ? s : null, TimeoutMinutes = input.TimeoutMinutes,
         };
         db.ScheduledCommands.Add(command);
@@ -122,8 +130,13 @@ public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffR
             AppId = app.Id, AppName = app.Name, Container = app.ContainerName, Target = command.Name, Changes = Lines(null, command),
         });
         Changed?.Invoke(app.Id);
-        return new JobOutcome(true, $"Added {command.Name}: it runs {JobSchedules.Describe(command.Schedule)} ({JobSchedules.ZoneName()}).", command.Id);
+        return new JobOutcome(true, $"Added {command.Name}: it runs {JobSchedules.Describe(command.Schedule)} ({JobSchedules.ZoneName()}).{PlaceNote(app, input.Place)}", command.Id);
     }
+
+    // An app on a server's commands run in its running container, whatever was asked.
+    private static CommandPlace PlaceFor(AppDefinition app, CommandPlace asked) => app.OnServer ? CommandPlace.Exec : asked;
+
+    private static string PlaceNote(AppDefinition app, CommandPlace asked) => app.OnServer && asked == CommandPlace.NewContainer ? " " + OnServerPlace : "";
 
     public async Task<JobOutcome> ChangeAsync(int commandId, JobInput input, CancellationToken ct = default)
     {
@@ -136,7 +149,7 @@ public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffR
         command.Name = input.Name.Trim();
         command.Schedule = input.Schedule.Trim();
         command.Command = input.Command.Trim();
-        command.Place = input.Place;
+        command.Place = PlaceFor(app, input.Place);
         command.Service = app.IsCompose && input.Service is { Length: > 0 } s && s != app.WebService ? s : null;
         command.TimeoutMinutes = input.TimeoutMinutes;
         var changes = Lines(before, command);
@@ -148,7 +161,7 @@ public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffR
             AppId = app.Id, AppName = app.Name, Container = app.ContainerName, Target = command.Name, Changes = changes,
         });
         Changed?.Invoke(app.Id);
-        return new JobOutcome(true, $"Saved {command.Name}: it runs {JobSchedules.Describe(command.Schedule)} ({JobSchedules.ZoneName()}).", command.Id);
+        return new JobOutcome(true, $"Saved {command.Name}: it runs {JobSchedules.Describe(command.Schedule)} ({JobSchedules.ZoneName()}).{PlaceNote(app, input.Place)}", command.Id);
     }
 
     public async Task<JobOutcome> RemoveAsync(int commandId, CancellationToken ct = default)
@@ -203,6 +216,7 @@ public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffR
         var started = 0;
         foreach (var command in commands)
         {
+            // A preview's never run.
             if (!apps.TryGetValue(command.AppId, out var app) || app.IsPreview) continue;
             if (!JobSchedules.Due(command.Schedule, lastUtc, nowUtc)) continue;
             // A stopped app's commands wait for it: nothing runs in (or like) a container that's meant to be down.
@@ -262,10 +276,21 @@ public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffR
         OneOffResult result;
         try
         {
-            var mask = new OutputMask(await SecretsAsync(container, app));
-            result = command.Place == CommandPlace.NewContainer
-                ? await runner.RunLikeAsync(container, null, command.Command, limit, mask, null, CancellationToken.None)
-                : await runner.ExecAsync(container, command.Command, limit, mask, null, CancellationToken.None);
+            if (app.OnServer)
+            {
+                result = await RunOnServerAsync(command, app, limit);
+            }
+            else if (await SecretsAsync(home.Api, container, app) is not { } secrets)
+            {
+                result = new OneOffResult(CommandRunStatus.Failed, null, "", Unmaskable);
+            }
+            else
+            {
+                var mask = new OutputMask(secrets);
+                result = command.Place == CommandPlace.NewContainer
+                    ? await runner.RunLikeAsync(container, null, command.Command, limit, mask, null, CancellationToken.None)
+                    : await runner.ExecAsync(container, command.Command, limit, mask, null, CancellationToken.None);
+            }
         }
         catch (Exception ex) when (ex is DockerApiException or HttpRequestException or TimeoutException or IOException or InvalidOperationException)
         {
@@ -288,6 +313,43 @@ public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffR
         }
         await TellAsync(command, app, container, run, before);
     }
+
+    /// <summary>
+    /// A command of an app on a server: in its running container there, through Gitberth's agent (the server's own exec), as
+    /// this host's run with docker exec (under timeout, masked). An app that has no container there, or one that isn't
+    /// running, or whose server can't be reached, fails in a sentence that says so; nothing is started anywhere else.
+    /// </summary>
+    private async Task<OneOffResult> RunOnServerAsync(ScheduledCommand command, AppDefinition app, TimeSpan limit)
+    {
+        static OneOffResult Failed(string why) => new(CommandRunStatus.Failed, null, "", why);
+        if (servers is null) return Failed($"{app.Name} runs on a server, and this Gitberth can't reach servers.");
+        // Its server through ServerApps alone: its name, and its two faces, which reach its container's agent.
+        (string Name, IDockerApi Api, IDockerCli Cli) on;
+        NetworkContainer? container;
+        try
+        {
+            var engine = servers.Of(app)!.Value.Engine;
+            on = (engine.Name, engine.Api, engine.Cli);
+            container = await servers.ContainerAsync(app, CancellationToken.None);
+        }
+        catch (Engines.EngineMissingException ex)
+        {
+            return Failed(ex.Message);
+        }
+        catch (Exception ex) when (ex is EngineException or InvalidOperationException or HttpRequestException or TimeoutException)
+        {
+            return Failed($"Its server didn't answer, so the command didn't run: {ex.Message.TrimEnd('.')}.");
+        }
+        if (container is null) return Failed($"{app.Name} has no container on {on.Name} now, so the command didn't run. Deploy it, then run the command again.");
+        if (!container.Running) return Failed($"{app.Name} isn't running on {on.Name}, so the command didn't run in it. Start it, then run the command again.");
+        // Its server's inspect and its agent are two ways in: what it prints is masked with Gitberth's own values for the app
+        // whether or not the inspect answers.
+        if (await SecretsAsync(on.Api, container.Id, app) is not { } secrets) return Failed(Unmaskable);
+        return await runner.ExecAsync(on.Cli, container.Id, command.Command, limit, new OutputMask(secrets), null, CancellationToken.None, named: app.ContainerName);
+    }
+
+    /// <summary>What a run says when Gitberth can't read the app's own secret values to hide them in what it prints: it doesn't run.</summary>
+    internal const string Unmaskable = "Gitberth couldn't read the app's secret values to hide them in what the command prints, so the command didn't run. Run it again in a moment.";
 
     // A run due while the one before it still runs: written down as skipped, and nothing else.
     private async Task SkippedAsync(ScheduledCommand command, AppDefinition app, CancellationToken ct)
@@ -333,29 +395,52 @@ public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffR
             DateTime.UtcNow) { AppId = app.Id, Preview = app.IsPreview });
     }
 
-    // The values to mask in what a command prints: the container's variables that are secret (marked on the app, or looking it).
-    private async Task<IReadOnlyList<string>> SecretsAsync(string container, AppDefinition app)
+    /// <summary>
+    /// The values to mask in what a command prints. Gitberth's own for the app first, from its database: its variables that
+    /// are secret (marked, or looking it), the secret shared variables that reach it (marked, or looking it), and an app on
+    /// a server's agent key. Then its container's variables that are secret (marked on the app, or looking it), as its
+    /// engine inspects it, when the inspect answers: an app on a server's inspect goes through its server's API, and its
+    /// command through its agent, so one can fail while the other works. Null when Gitberth's own can't be read: the command
+    /// doesn't run then (<see cref="Unmaskable"/>). (Without a <c>protector</c>, which only a test leaves out, the values
+    /// aren't read: an app of this host's is masked by its container's alone, as before, and an app on a server's doesn't run.)
+    /// </summary>
+    private async Task<IReadOnlyList<string>?> SecretsAsync(IDockerApi api, string container, AppDefinition app)
     {
+        if (app.OnServer && protector is null) return null;
+        var values = new List<string>();
+        // [B6] Names marked secret on a deployed app's Environment tab, and secret shared variables that reach the app, are
+        // masked in its container's variables too, as its deploys mask them.
+        var marked = new List<string>();
+        void Own(string key, string sealedValue, bool secret)
+        {
+            if (secret) marked.Add(key);
+            if (protector?.TryUnprotect(sealedValue) is { Length: > 0 } value && (secret || Security.Masking.IsSecret(key, value))) values.Add(value);
+        }
         try
         {
-            if (await api.InspectContainerAsync(container, CancellationToken.None) is not { } inspect) return [];
-            var body = new System.Text.Json.Nodes.JsonObject { ["Env"] = inspect["Config"]?["Env"]?.DeepClone() };
-            // [B6] Names marked secret on a deployed app's Environment tab, and secret shared variables that reach the app,
-            // are masked too, as its deploys mask them.
-            List<string> marked;
-            await using (var db = await dbFactory.CreateDbContextAsync())
-            {
-                var owner = app.ParentAppId ?? app.Id;
-                marked = await db.EnvVars.AsNoTracking().Where(v => v.AppId == owner && v.IsSecret).Select(v => v.Key)
-                    .Concat(db.SharedVariables.AsNoTracking().Where(v => v.IsSecret && (v.EveryApp || v.Apps.Any(a => a.AppId == owner))).Select(v => v.Key))
-                    .ToListAsync();
-            }
-            return ReleaseCommands.SecretValues(body, app, marked);
+            await using var db = await dbFactory.CreateDbContextAsync();
+            var owner = app.ParentAppId ?? app.Id;
+            foreach (var v in await db.EnvVars.AsNoTracking().Where(v => v.AppId == owner).ToListAsync()) Own(v.Key, v.ProtectedValue, v.IsSecret);
+            foreach (var v in await db.SharedVariables.AsNoTracking().Where(v => v.EveryApp || v.Apps.Any(a => a.AppId == owner)).ToListAsync())
+                Own(v.Key, v.ProtectedValue, v.IsSecret);
+            if (app.ProtectedAgentKey is { } key && protector?.TryUnprotect(key) is { Length: > 0 } agentKey) values.Add(agentKey);
         }
-        catch (Exception ex) when (ex is DockerApiException or HttpRequestException or TimeoutException or IOException or Microsoft.Data.Sqlite.SqliteException)
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or DbUpdateException or InvalidOperationException)
         {
-            return [];
+            logger.LogWarning(ex, "The secret values of {App} couldn't be read to mask what its command prints", app.Slug);
+            return null;
         }
+        try
+        {
+            if (await api.InspectContainerAsync(container, CancellationToken.None) is { } inspect)
+                values.AddRange(ReleaseCommands.SecretValues(new System.Text.Json.Nodes.JsonObject { ["Env"] = inspect["Config"]?["Env"]?.DeepClone() }, app, marked));
+        }
+        catch (Exception ex) when (ex is DockerApiException or HttpRequestException or TimeoutException or IOException)
+        {
+            // Gitberth's own values stand.
+            logger.LogDebug(ex, "{App}'s container couldn't be inspected for the values to mask in what its command prints", app.Slug);
+        }
+        return values.Where(v => v.Length > 0).Distinct(StringComparer.Ordinal).ToList();
     }
 
     private async Task<AppDefinition> AppOfAsync(string key, CancellationToken ct)

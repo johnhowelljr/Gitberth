@@ -112,7 +112,7 @@ public sealed partial class UptimeTests : IDisposable
     {
         var cli = new DockerCli(_options);
         var domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(new Answer(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError)))),
-            new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
+            new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
         return new UptimeMonitor(_db, _store, new UptimeChecker(new Factory(handler ?? new Answer(_ => new HttpResponseMessage(HttpStatusCode.OK))), clock),
             new UptimeCertificates(), _settings, domains, _notifier, new DownStates(), _options, NullLogger<UptimeMonitor>.Instance, time: clock);
     }

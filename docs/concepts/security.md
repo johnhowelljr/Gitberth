@@ -99,7 +99,8 @@ What Gitberth does there is bounded (see [What Gitberth touches on a server](../
 - It starts, stops or restarts a container it didn't make only when you click, and changes nothing else of it.
 - It changes only its own containers: in the server's **Container numbers**, with this Gitberth's install ID and the
   app's ID in their notes, read again right before each change. Their containers are unprivileged.
-- It ships and deletes only the app's own templates.
+- It ships and deletes only the app's own templates, and the daily disk clean-up deletes only this Gitberth's own that no
+  app of it keeps any more (by the install ID in their names): never another Gitberth's, nor any other template there.
 
 Each app container Gitberth deploys there runs [Gitberth's agent](engines.md#gitberths-agent) as its first process. It
 answers on port 7781 at the container's LAN address, to calls with the app's own key (32 random bytes, kept encrypted
@@ -110,6 +111,11 @@ here); anything else gets 401. Two things to know:
 - **The key is in the container's configuration on the server**, with the app's variables, as Proxmox keeps a container's
   environment. Whoever can read that container's configuration in Proxmox can read them. The agent wipes the key from its
   own environment as it starts, and neither the app nor a command run through it gets it.
+- **Its config files and release command are in its image on the server.** Each deploy ships them in the image it adds
+  to the server's template storage, a secret config file too: whoever can read that storage, or the container's own disk,
+  can read them. On this host, the copy made for that image's build goes as soon as it's built, and the image once it's
+  shipped, but where Docker's BuildKit builds it, its build cache keeps the files until that's cleared or cleaned up.
+  Gitberth's data folder never has them ([Config files](../guides/proxmox-servers.md#config-files) says exactly where).
 
 ## Putting a domain in front of Gitberth
 

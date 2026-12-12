@@ -99,6 +99,11 @@ starts. A new path, or another service, is mounted as a new file is.
 Click the bin next to it. A Git, uploaded or Compose app's next deploy leaves it out; any other app's goes with
 **Review and apply**.
 
+An app on a [Proxmox server](proxmox-servers.md#config-files) has no folder of this host to mount from: its config files
+go into the image each of its deploys ships there, each at its path with its mode, so every change, a file's contents
+too, takes effect at its next deploy, and none can be at or under `/.gitberth`, the agent's own folder there. A secret one
+is then in that image on the server too: its page says [where its contents are](proxmox-servers.md#config-files).
+
 Config files are part of Gitberth's data, so a [backup](backups-and-restore.md) carries them, and restoring an app (or a
 copy of it) brings them back. Adding, changing and removing one goes in the [audit log](audit-log.md), without its
 contents.

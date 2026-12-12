@@ -159,9 +159,9 @@ public sealed class ServerAppSettingsTests
             Image = "nginx:1.29-alpine", Mounts = [new MountSetting(MountKind.Bind, "/srv/notes", "/data")], Logging = new LogSetting("json-file"),
         }, registry: 4, networks: [new NetworkJoin("backend", [])]));
         Assert.False(refused.CanCreate);
+        // A registry Gitberth signs in to reaches a server (M6a1): its deploys pull the image here with the saved login.
         Assert.Equal(
         [
-            "A server can't pull from a registry Gitberth signs in to yet: use a public image, or keep it on this host.",
             "A server can't run a folder of this host (/srv/notes) mounted at /data yet: take it out, or keep it on this host.",
             "On a server it has no networks of its own: it gets its own address on your LAN. Take the networks out.",
         ], refused.Problems.Select(p => p.Message));
@@ -434,14 +434,18 @@ public sealed class ServerAppSettingsTests
         Assert.Null(await pipeline.WhyNotOnServerAsync(id));
         Assert.Null(await pipeline.WhyNotOnServerAsync(page.Rig.OrbId));
 
+        // A release command reaches a server (M6a1), and so do previews (M6c).
         await using (var db = page.Rig.Db.CreateDbContext())
             await db.Apps.Where(a => a.Id == id).ExecuteUpdateAsync(s => s.SetProperty(a => a.ReleaseCommand, "./migrate"));
-        Assert.Equal("Shop has a release command, which Rack can't run yet: take it out of its Settings.", await pipeline.WhyNotOnServerAsync(id));
+        Assert.Null(await pipeline.WhyNotOnServerAsync(id));
+        await using (var db = page.Rig.Db.CreateDbContext())
+            await db.Apps.Where(a => a.Id == id).ExecuteUpdateAsync(s => s.SetProperty(a => a.PreviewMode, PreviewMode.PullRequests));
+        Assert.Null(await pipeline.WhyNotOnServerAsync(id));
 
         // Its settings saved elsewhere (an agent's tool) moved its volume: the move its deploy would refuse.
         await using (var db = page.Rig.Db.CreateDbContext())
         {
-            await db.Apps.Where(a => a.Id == id).ExecuteUpdateAsync(s => s.SetProperty(a => a.ReleaseCommand, (string?)null));
+            await db.Apps.Where(a => a.Id == id).ExecuteUpdateAsync(s => s.SetProperty(a => a.PreviewMode, PreviewMode.Off));
             await db.Volumes.Where(v => v.AppId == id).ExecuteUpdateAsync(s => s.SetProperty(v => v.Target, "/srv/data"));
         }
         Assert.StartsWith("shop's container 9001 on Rack has a volume at /data, which the app's settings don't have any more", await pipeline.WhyNotOnServerAsync(id));

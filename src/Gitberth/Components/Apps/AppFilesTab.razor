@@ -2,7 +2,6 @@
 @implements IAsyncDisposable
 @inject AppFiles Files
 @inject WorkbenchTickets Tickets
-@inject IDockerApi Api
 @inject Gitberth.Engines.IEngines Engines
 @inject IJSRuntime JS
 @inject IDialogService Dialogs
@@ -254,7 +253,7 @@ else
         }
         try
         {
-            var inspect = await (engine?.Api ?? Api).InspectContainerAsync(target);
+            var inspect = await (engine?.Api ?? Engines.Home.Api).InspectContainerAsync(target);
             mounts = AppFiles.MountsOf(inspect, engine is null ? await Files.DataHostDirAsync() : null, engine?.Id);
             if (inspect is null) problem = $"{container} has no container now.";
         }

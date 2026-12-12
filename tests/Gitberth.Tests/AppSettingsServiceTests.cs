@@ -31,9 +31,9 @@ public sealed partial class AppSettingsServiceTests
         _engine.Images["nginx:stable-alpine"] = ContainerSettingsJsonTests.NginxImage();
         _apps = new FakeApps(_engine);
         PortChanger? changer = null;
-        var updater = new ContainerUpdater(_engine, _locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
+        var updater = new ContainerUpdater(TestEngines.Home(recreate: _engine), _locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
         var options = new GitberthOptions { DataDir = Path.GetTempPath() };
-        changer = new PortChanger(_engine, new MemoryJournal(), _locks, _host, _host, _host, _host, _host, options, NullLogger<PortChanger>.Instance, _clock, updater);
+        changer = new PortChanger(TestEngines.Home(recreate: _engine), new MemoryJournal(), _locks, _host, _host, _host, _host, _host, options, NullLogger<PortChanger>.Instance, _clock, updater);
         _service = new AppSettingsService(_apps, changer, updater, _engine, options, NullLogger<AppSettingsService>.Instance);
     }
 

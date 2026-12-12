@@ -1,7 +1,8 @@
 @*
     Removing one of an app's databases: its variable goes either way. Keep the data leaves a Postgres database on its server
     as it is (or a Redis's volume); Delete the data drops it, once its name is typed in. A database Gitberth didn't make is
-    only ever kept.
+    only ever kept. On a server (Server), a database's data is its container's volume, which goes with the container: Keep
+    the data isn't offered there, and says why.
 *@
 <MudDialog>
     <TitleContent>
@@ -11,7 +12,8 @@
     <DialogContent>
         <div class="gb-stack" style="gap:12px">
             <div class="gb-choices" role="radiogroup" aria-label="Its data" style="grid-template-columns:minmax(0,1fr)">
-                <button type="button" role="radio" aria-checked="@(deleteData ? "false" : "true")" class="gb-choice @(deleteData ? null : "on")" data-tip="app.settings.databases.keep" @onclick="() => deleteData = false">
+                <button type="button" role="radio" aria-checked="@(deleteData ? "false" : "true")" class="gb-choice @(deleteData ? null : "on")" disabled="@(Server is not null)"
+                        data-tip="app.settings.databases.keep" data-tip-detail="@(Server is { } on ? DatabaseService.OnServerRemoves(on) : null)" @onclick="() => deleteData = false">
                     <span class="gb-radio @(deleteData ? null : "on")"></span>
                     <span>
                         <span class="gb-choice-title">Keep the data</span>
@@ -45,15 +47,25 @@
     [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
     [Parameter, EditorRequired] public DatabaseView Database { get; set; } = default!;
     [Parameter] public string AppTitle { get; set; } = "";
+    /// <summary>The server an app on a server runs on, by its name: its database there goes with its data. Null for an app on this host.</summary>
+    [Parameter] public string? Server { get; set; }
 
     private bool deleteData;
     private string typed = "";
 
-    private string KeepText => Database.Kind == DatabaseKind.Redis
+    // On a server, only Delete the data: it's chosen from the start.
+    protected override void OnParametersSet()
+    {
+        if (Server is not null) deleteData = true;
+    }
+
+    private string KeepText => Server is { } on ? DatabaseService.OnServerRemoves(on)
+        : Database.Kind == DatabaseKind.Redis
         ? $"Its container goes; its data stays in the volume {Database.Server}-data."
         : $"{Database.Name} stays on {Database.Server} as it is, with its role: Gitberth forgets it.";
 
-    private string DeleteText => Database.Kind == DatabaseKind.Redis
+    private string DeleteText => Server is { } server ? $"Its container {Database.Server} on {server} goes with its volume: the data is gone for good."
+        : Database.Kind == DatabaseKind.Redis
         ? "Its container and its volume go: the data is gone for good."
         : $"{Database.Name} and its role are dropped from {Database.Server}, whoever is connected: the data is gone for good.";
 

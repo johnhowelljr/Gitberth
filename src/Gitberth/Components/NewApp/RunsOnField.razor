@@ -1,4 +1,5 @@
 @inject IEngines Engines
+@inject IServiceProvider ServiceProvider
 
 @*
     New app's "Runs on": this host (the default) or one of the servers in Settings › Engines that runs Gitberth's apps,
@@ -47,6 +48,10 @@
             if (said[i] is { } why) notApps[servers[i].Id] = why;
     }
 
+    // This Gitberth's image has no agent for servers' containers (built on a machine that isn't amd64): every server is
+    // off, and the line under them says why. Asked of the agent's files when they're there to ask (not in every test).
+    private string? NoAgent => Deploy.ServerImages.MissingAgent(ServiceProvider.GetService(typeof(Deploy.IAgentFiles)) as Deploy.IAgentFiles) is null ? null : Deploy.ServerImages.NoAgentUpFront;
+
     private string HostLine => $"Next to Gitberth, in {(Engines.Home.Kind == EngineKind.Podman ? "Podman" : "Docker")}";
 
     private string? Help
@@ -54,6 +59,7 @@
         get
         {
             if (Unavailable is { } why) return why;
+            if (NoAgent is { } noAgent) return noAgent;
             var picked = Value is null ? null
                 : "It gets a container of its own there, at its own address on your LAN. Gitberth builds or pulls its image here and ships it.";
             var off = Servers.Where(s => notApps.ContainsKey(s.Id)).Select(s => notApps[s.Id]).ToList();
@@ -65,7 +71,7 @@
     private RenderFragment Choice(string? id, string title, string sub, string icon, string Tip)
     {
         var on = Value == id;
-        var off = Disabled || id is not null && (Unavailable is not null || notApps.ContainsKey(id));
+        var off = Disabled || id is not null && (Unavailable is not null || NoAgent is not null || notApps.ContainsKey(id));
         return @<button type="button" class="gb-choice gb-runson-choice @(on ? "on" : null)" role="radio" aria-checked="@(on ? "true" : "false")" disabled="@off"
                         data-tip="@Tip" data-server="@(id ?? "here")" @onclick="() => PickAsync(id)">
             <span class="gb-radio @(on ? "on" : null)"></span>

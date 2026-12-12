@@ -43,6 +43,13 @@ How the app shows up in Gitberth. Nothing here restarts it.
 | **Gather stats** | Reads its CPU, memory and network every 5 seconds and keeps 6 hours, for the Health page and the Overview charts. Turn it off for a container you don't care about. | On | At once |
 | **Notifications** | Whether [notifications](../guides/notifications.md) tell about this app: its deploys, crashes and health check. Off leaves it out, wherever Settings › Notifications sends them. | On | At once |
 
+Under them, **Runs on** says where the app runs, once **Settings › Engines** has a Proxmox server: **this host**, or the
+server's name. An app on this host has **Move to a server**, which moves it there with its data (its volumes, its Postgres
+and its Redis), after a dialog that says what happens first: it's down while its data is copied, it gets its own address
+on your LAN, and the address it had here stops answering. An app on a server has **Move…**, back to this host (its data
+into volumes and databases of its own here, reached on a port of this host) or onto another server (its network card
+its own, so it may get the same address). See [Moving an app](../guides/proxmox-servers.md#moving-an-app).
+
 ### Source
 
 Git apps only: where the code comes from and how it's built. The section names the repository and what Gitberth last
@@ -397,7 +404,7 @@ Every app has it but Gitberth's own containers and previews. See
 
 | Field or button | What it does | Default | Applies |
 |---|---|---|---|
-| **Add** | Schedules a command: its **Name**, **Command**, when it **Runs** (**Every N minutes**, **Hourly**, **Daily**, **Weekly** or **Cron**), **Where it runs** (**In the running container** or **In a new container**), a Compose app's **Service**, and its **Time limit** (1 minute to 24 hours). | Daily at 03:00, in the running container, 30 minutes | At once, saved on its own |
+| **Add** | Schedules a command: its **Name**, **Command**, when it **Runs** (**Every N minutes**, **Hourly**, **Daily**, **Weekly** or **Cron**), **Where it runs** (**In the running container** or **In a new container**; an app on a Proxmox server's always run in its running container there), a Compose app's **Service**, and its **Time limit** (1 minute to 24 hours). | Daily at 03:00, in the running container, 30 minutes | At once, saved on its own |
 | **Run now** | Runs the command at once, unless it's running. | | |
 | **Last runs** (clock) | Its last 20 runs, each with how it ended, when, how long and what started it; click one to see its output. | | |
 | **Change** (pencil), **Remove** (bin) | Changes the command, or removes it with its runs, after asking. | | At once |
@@ -406,19 +413,29 @@ Every app has it but Gitberth's own containers and previews. See
 
 An app Gitberth deployed to a [Proxmox VE server](../guides/proxmox-servers.md) has the same three tabs, with what a
 server's container can carry. The line at the top of its **Settings** tab says: **A change here is saved, then made live
-by a deploy, which replaces its container on** the server, and that previews, release and scheduled commands, config
-files, databases from **Settings › Databases**, and save and restore don't reach an app on a server yet.
+by a deploy, which replaces its container on** the server.
 
 - **Everything applies at its next deploy**, which **Apply** starts while the app runs: its container there takes its
   memory and CPUs when it's made, as the line under **Resources** says. **Save for next deploy** keeps a change for
   later.
-- **Not there:** **Logging** (Gitberth's agent keeps its logs), **Config files** and **Databases**; **Previews** and
-  **Release command** only while the app still has them, to take them out. **Restart** has no policy to pick: the app
-  starts when its server does, Gitberth starts it again when it stops by itself, and scheduled restarts don't reach it
-  yet. **Health alerts and restarts** says they don't reach it yet; its health check still runs.
-- **Updates**: Gitberth doesn't check its image for updates there yet. **Deploy** pulls a registry image's tag again;
-  an app made by hand uses the image this host has (pulled only when this host hasn't got it), and a local image is used
-  as it is.
+- **Not there:** **Logging** (Gitberth's agent keeps its logs) and **Databases**; **Previews** only while the app still
+  has them on, to turn them off. **Restart** has no policy to pick: the app starts when its server does, and Gitberth
+  starts it again when it stops by itself; its **Scheduled restart** restarts its container there as **Restart** does (a
+  clean shutdown, then a start). **Health alerts and restarts** is there as for any app: its CPU and memory are read
+  from the server, and its health check runs in Gitberth's agent there (see
+  [Health, alerts and updates](../guides/proxmox-servers.md#health-alerts-and-updates)).
+- **Release command**: it runs in the app's new container there, once the old one has stopped and its volumes have
+  moved, before its app starts, so the app is down while it runs; one that fails puts the old container back. See
+  [Release command](../guides/proxmox-servers.md#release-command).
+- **Config files**: each goes into the image its deploys ship there, with its mode, so every change (its contents too)
+  takes effect at its next deploy; a row says **In its container** or **At the next deploy**. None can be at or under
+  `/.gitberth`, the agent's own folder there. A secret one is in that image on the server too. See
+  [Config files](../guides/proxmox-servers.md#config-files), which says exactly where its contents are.
+- **Scheduled commands** (its **Overview**): each runs in its running container there, through Gitberth's agent; the
+  dialog has no **Where it runs**. See [Scheduled commands](../guides/proxmox-servers.md#scheduled-commands).
+- **Updates** (an app from an image): the same choices as here. Its update is a deploy there, which pulls its tag again
+  here and ships it, and **Automatically** deploys it in the nightly window. What it runs is what its last deploy shipped.
+  See [Apps on a Proxmox server](../guides/updates.md#apps-on-a-proxmox-server).
 - **Resources and Advanced**: a CPU priority, a process limit or a shared memory size keeps it from deploying there. They
   show while they're set, with **Clear them** (**Clear it** for one), which clears them and keeps its memory and CPUs.
   Under **Advanced**, its host name, DNS, devices, capabilities and Docker's other settings don't apply on a server yet;

@@ -242,7 +242,7 @@ public sealed class UnifiedServicesTests : IDisposable
             Outcome = ChangeOutcome.Running, StartedAt = DateTime.UtcNow,
         });
         _rig.Engine.Remove("gb-kanban");
-        var startup = new StartupTasks(_rig.Db, _rig.Cli, _rig.AppLocks, _rig.Actions, _rig.Pipeline, _rig.Options, NullLogger<StartupTasks>.Instance, new DockerEngine(_rig.Api));
+        var startup = new StartupTasks(_rig.Db, TestEngines.Home(cli: _rig.Cli, recreate: new DockerEngine(_rig.Api)), _rig.AppLocks, _rig.Actions, _rig.Pipeline, _rig.Options, NullLogger<StartupTasks>.Instance);
 
         await startup.CreateMissingAsync(CancellationToken.None);
 
@@ -260,7 +260,7 @@ public sealed class UnifiedServicesTests : IDisposable
         await WhoamiAsync();
         await _rig.Restarts.SetAsync("gb-whoami", new RestartInterval(1, RestartUnit.Hours));
         await _rig.Restarts.SetAsync("gb-kanban", new RestartInterval(6, RestartUnit.Hours));
-        var scheduler = new RestartScheduler(_rig.Db, _rig.Cli, _rig.Restarts, _rig.Actions, _rig.AppLocks, NullLogger<RestartScheduler>.Instance, _rig.ContainerLocks);
+        var scheduler = new RestartScheduler(_rig.Db, _rig.Home, _rig.Restarts, _rig.Actions, _rig.AppLocks, NullLogger<RestartScheduler>.Instance, _rig.ContainerLocks);
 
         var done = await scheduler.TickAsync(new DateTime(2026, 11, 9, 12, 0, 0, DateTimeKind.Utc));
 

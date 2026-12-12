@@ -176,7 +176,7 @@ public sealed class BackupRestoreTests
         host.Engine.Calls.Clear();
         host.Engine.OnCall = null;
 
-        var again = new RestoreService(host.Engine, host.Db, host.Options, new RestoreGate(), NullLogger<RestoreService>.Instance, new BackupHost.Lifetime())
+        var again = new RestoreService(TestEngines.Home(backup: host.Engine), host.Db, host.Options, new RestoreGate(), NullLogger<RestoreService>.Instance, new BackupHost.Lifetime())
         {
             ExitDelay = TimeSpan.Zero, DatabaseReady = TimeSpan.FromSeconds(5), Exit = () => { },
         };
@@ -283,7 +283,7 @@ public sealed class BackupRestoreTests
         using var rig = new AppsRig();
         var gate = new RestoreGate();
         gate.Close();
-        var domains = new DomainService(rig.Db, rig.Settings, new CloudflareApi(new FakeHttp()), new TunnelLocator(rig.Cli), rig.Cli,
+        var domains = new DomainService(rig.Db, rig.Settings, new CloudflareApi(new FakeHttp()), new TunnelLocator(rig.Home), rig.Home,
             NullLogger<DomainService>.Instance, restoreGate: gate);
         await rig.Settings.SetAsync(SettingKeys.DomainsEnabled, "true");
         Assert.Empty((await domains.SyncAsync()).Notes);

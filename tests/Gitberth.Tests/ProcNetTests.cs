@@ -341,7 +341,7 @@ public class ProcNetTests
     public async Task Outside_a_container_the_scan_reads_proc_itself_and_on_windows_nothing()
     {
         var files = DockerFixtures.ProcFiles();
-        var linux = new HostScanner(new DockerCli(Options), Options, NullLogger<HostScanner>.Instance)
+        var linux = new HostScanner(TestEngines.Home(cli: new DockerCli(Options)), Options, NullLogger<HostScanner>.Instance)
         {
             InContainer = false,
             OnLinux = true,
@@ -349,7 +349,7 @@ public class ProcNetTests
         };
         Assert.Equal("10.1.1.80", (await linux.GetAsync()).Address);
 
-        var windows = new HostScanner(new DockerCli(Options), Options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = false };
+        var windows = new HostScanner(TestEngines.Home(cli: new DockerCli(Options)), Options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = false };
         var skipped = await windows.GetAsync();
         Assert.NotNull(skipped.Error);
         Assert.Empty(skipped.Sockets);
@@ -383,7 +383,7 @@ public class ProcNetTests
     public async Task In_a_container_the_scan_runs_the_helper_from_gitberths_image_and_keeps_it_for_30_seconds()
     {
         var calls = new List<IReadOnlyList<string>>();
-        var scanner = new HostScanner(Cli(calls), Options, NullLogger<HostScanner>.Instance) { InContainer = true };
+        var scanner = new HostScanner(TestEngines.Home(cli: Cli(calls)), Options, NullLogger<HostScanner>.Instance) { InContainer = true };
 
         var scan = await scanner.GetAsync();
         Assert.Equal(("eth0", "10.1.1.80"), (scan.Interface, scan.Address));
@@ -402,7 +402,7 @@ public class ProcNetTests
         var calls = new List<IReadOnlyList<string>>();
         var docker = Cli(calls, _ => Task.FromResult(
             new ProcessResult(125, "", "docker: Error response from daemon: No such image: sha256:0c1a38670237\nRun 'docker run --help' for more information")));
-        var scan = await new HostScanner(docker, Options, NullLogger<HostScanner>.Instance) { InContainer = true }.GetAsync();
+        var scan = await new HostScanner(TestEngines.Home(cli: docker), Options, NullLogger<HostScanner>.Instance) { InContainer = true }.GetAsync();
 
         Assert.Equal("docker: Error response from daemon: No such image: sha256:0c1a38670237", scan.Error);
         Assert.Empty(scan.Sockets);
@@ -420,7 +420,7 @@ public class ProcNetTests
             await Task.Delay(Timeout.Infinite, ct);
             return new ProcessResult(0, "", "");
         }, leftovers: "4e1b1c0ffee0\n");
-        var scanner = new HostScanner(docker, Options, NullLogger<HostScanner>.Instance) { InContainer = true, HelperTimeout = TimeSpan.FromMilliseconds(200) };
+        var scanner = new HostScanner(TestEngines.Home(cli: docker), Options, NullLogger<HostScanner>.Instance) { InContainer = true, HelperTimeout = TimeSpan.FromMilliseconds(200) };
 
         var timedOut = await scanner.GetAsync();
         Assert.Equal("the helper container didn't finish within 0 seconds", timedOut.Error);
@@ -456,7 +456,7 @@ public class ProcNetTests
             await Task.Delay(Timeout.Infinite, ct);
             return new ProcessResult(0, "", "");
         });
-        var scanner = new HostScanner(docker, Options, NullLogger<HostScanner>.Instance) { InContainer = true, HelperTimeout = TimeSpan.FromMilliseconds(200) };
+        var scanner = new HostScanner(TestEngines.Home(cli: docker), Options, NullLogger<HostScanner>.Instance) { InContainer = true, HelperTimeout = TimeSpan.FromMilliseconds(200) };
         Assert.Equal("10.1.1.80", (await scanner.LatestAsync()).Address);
 
         // A read that fails is kept, and says why...
@@ -486,12 +486,12 @@ public class ProcNetTests
     {
         var calls = new List<IReadOnlyList<string>>();
         DateTime? ranAt = null;
-        var scanner = new HostScanner(Cli(calls, async _ =>
+        var scanner = new HostScanner(TestEngines.Home(cli: Cli(calls, async _ =>
         {
             ranAt ??= DateTime.UtcNow;
             await Task.Delay(5);
             return new ProcessResult(0, HelperOutput(), "");
-        }), Options, NullLogger<HostScanner>.Instance) { InContainer = true };
+        })), Options, NullLogger<HostScanner>.Instance) { InContainer = true };
         int Runs() => calls.Count(c => c[0] == "run");
 
         var first = await scanner.GetAsync();
@@ -520,7 +520,7 @@ public class ProcNetTests
         var runs = 0;
         var docker = Cli(calls, _ => Interlocked.Increment(ref runs) == 1 ? Task.FromResult(new ProcessResult(0, output, "")) : release.Task);
         // Every scan is out of date at once.
-        var scanner = new HostScanner(docker, Options, NullLogger<HostScanner>.Instance) { InContainer = true, KeptFor = TimeSpan.Zero };
+        var scanner = new HostScanner(TestEngines.Home(cli: docker), Options, NullLogger<HostScanner>.Instance) { InContainer = true, KeptFor = TimeSpan.Zero };
 
         // The very first look waits for the helper.
         Assert.Equal("10.1.1.80", await scanner.DetectedAddressAsync());

@@ -262,7 +262,7 @@ public class GitSourceComponentTests
             ("api/index.html", "<div id=root></div>"));
         // The host's own ports can't be read, nor Docker asked which names and host ports are taken: it goes on without them.
         // (AppService as Program.cs makes it, with the host's ports; its LAN address as saved in Settings.)
-        rig.Page.Services.AddSingleton(new Gitberth.Network.HostScanner(new Gitberth.Docker.DockerCli(rig.Page.Rig.Options) { Runner = (_, _, _) => throw new InvalidOperationException("No helper can run.") },
+        rig.Page.Services.AddSingleton(new Gitberth.Network.HostScanner(TestEngines.Home(cli: new Gitberth.Docker.DockerCli(rig.Page.Rig.Options) { Runner = (_, _, _) => throw new InvalidOperationException("No helper can run.") }),
             rig.Page.Rig.Options, NullLogger<Gitberth.Network.HostScanner>.Instance) { InContainer = true });
         rig.Page.Services.AddSingleton<AppService>();
         await rig.Page.Rig.Settings.SetAsync(SettingKeys.PublicHost, "10.1.1.80");

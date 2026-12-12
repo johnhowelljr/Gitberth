@@ -17,7 +17,7 @@ namespace Gitberth.Tests;
 public sealed class RevSafetyBackgroundTests
 {
     private static StartupTasks Startup(AppsRig rig) =>
-        new(rig.Db, rig.Cli, rig.AppLocks, rig.Actions, rig.Pipeline, rig.Options, NullLogger<StartupTasks>.Instance, new DockerEngine(rig.Api));
+        new(rig.Db, rig.Home, rig.AppLocks, rig.Actions, rig.Pipeline, rig.Options, NullLogger<StartupTasks>.Instance);
 
     /// <summary>
     /// The owner made an app with New app; its first start failed, so AppCreator left the row it wrote (AppCreator.cs:296,

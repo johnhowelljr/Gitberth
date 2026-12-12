@@ -33,6 +33,18 @@ public sealed record ImageInspect(string Id, string Os, string Architecture, lon
     /// <summary>Its environment, NAME=value each, in its order.</summary>
     public IReadOnlyList<string> Env => Config["Env"] is JsonArray env ? [.. env.Select(e => e is JsonValue v && v.TryGetValue<string>(out var s) ? s : null).OfType<string>()] : [];
 
+    /// <summary>Its RepoDigests: the repositories it was pulled from, with their digest (nginx@sha256:…); none for a local build.</summary>
+    public IReadOnlyList<string> RepoDigests { get; init; } = [];
+
+    /// <summary>
+    /// The registry's digest (sha256:…) of it in the repository <paramref name="reference"/> names (the one an app follows);
+    /// null when it wasn't pulled from there.
+    /// </summary>
+    public string? DigestIn(string? reference) =>
+        Images.ImageReference.Parse(reference) is { } wanted
+            ? RepoDigests.Select(Images.ImageReference.Parse).FirstOrDefault(d => d is { Digest: not null } && d.FromImage == wanted.FromImage)?.Digest
+            : null;
+
     /// <summary>The first image `docker image inspect` printed; null when it printed none, or nothing readable.</summary>
     public static ImageInspect? Parse(string json)
     {
@@ -40,7 +52,12 @@ public sealed record ImageInspect(string Id, string Os, string Architecture, lon
         {
             if ((JsonNode.Parse(json) is JsonArray list ? list.FirstOrDefault() : null) is not JsonObject image) return null;
             return new ImageInspect(Str(image, "Id"), Str(image, "Os"), Str(image, "Architecture"),
-                image["Size"] is JsonValue size && size.TryGetValue<long>(out var bytes) ? bytes : 0, image["Config"] as JsonObject ?? []);
+                image["Size"] is JsonValue size && size.TryGetValue<long>(out var bytes) ? bytes : 0, image["Config"] as JsonObject ?? [])
+            {
+                RepoDigests = image["RepoDigests"] is JsonArray digests
+                    ? [.. digests.Select(d => d is JsonValue v && v.TryGetValue<string>(out var s) ? s : null).OfType<string>()]
+                    : [],
+            };
         }
         catch (JsonException)
         {
@@ -57,6 +74,7 @@ public sealed record ImageInspect(string Id, string Os, string Architecture, lon
 /// <code>
 /// FROM &lt;image&gt;
 /// COPY gitberth-agent run.json /.gitberth/
+/// COPY ["configs/12", "/etc/nginx/conf.d/site.conf"]     (each of the app's config files, with its mode)
 /// USER root
 /// WORKDIR /
 /// STOPSIGNAL SIGPWR
@@ -66,12 +84,22 @@ public sealed record ImageInspect(string Id, string Os, string Architecture, lon
 /// Proxmox makes a container's first process, user (lxc.init.uid), folder and stop signal (lxc.signal.halt) from the
 /// image's: the agent runs as root, from /, and a clean shutdown sends it SIGPWR, which it turns into the image's own stop
 /// signal for the app. The image's own command, folder, user, stop signal and health check (with the app's own settings
-/// over them, as docker run would put them) go in run.json, which the agent starts the app from.
+/// over them, as docker run would put them), and the app's release command, go in run.json, which the agent starts the app
+/// from. The app's config files are files of the image at their paths, owned by root, with their modes: a change to one
+/// takes effect at the next deploy.
 /// </summary>
 public static class ServerImages
 {
     /// <summary>The one platform a Proxmox server runs Gitberth's images on.</summary>
     public const string Platform = "linux/amd64";
+
+    /// <summary>
+    /// The image an app on a server's deploy shipped, by its registry's digest in the repository its tag names
+    /// (nginx@sha256:…), as a rollback to that deploy deploys it again: exactly that image, whatever its tag names now. Null
+    /// without a digest (a local image, or a deploy from before Gitberth kept it).
+    /// </summary>
+    public static string? Pinned(string? tag, string? digest) =>
+        digest is { Length: > 0 } && Images.ImageReference.Parse(tag) is { } reference ? $"{reference.Name}@{digest}" : null;
 
     /// <summary>Where the layered image is tagged on this host's engine while it's saved: gitberth-server/&lt;slug&gt;:&lt;deploy&gt;.</summary>
     public const string Repository = "gitberth-server";
@@ -79,9 +107,47 @@ public static class ServerImages
     /// <summary>What a deploy says when this Gitberth has no agent to add.</summary>
     public const string NoAgent = "This Gitberth has no agent for Proxmox servers: it comes in Gitberth's image.";
 
-    /// <summary>The layer's Dockerfile, over <paramref name="image"/>.</summary>
-    public static string Dockerfile(string image) =>
-        $"FROM {image}\nCOPY gitberth-agent run.json /.gitberth/\nUSER root\nWORKDIR /\nSTOPSIGNAL SIGPWR\nENTRYPOINT [\"/.gitberth/gitberth-agent\", \"run\"]\nCMD []\n";
+    /// <summary>
+    /// Why no app can run on a server from this Gitberth, said up front (New app's Runs on, Settings › Engines): its image
+    /// has no agent. Gitberth's published images carry it, amd64's and arm64's alike (both are built on an amd64 builder);
+    /// an image built on another machine leaves it out.
+    /// </summary>
+    public const string NoAgentUpFront = NoAgent + " This one was built on a machine that isn't Intel/AMD (amd64), which leaves it out, so apps can't run on a server from it. Run Gitberth's published image to deploy apps there.";
+
+    /// <summary><see cref="NoAgent"/> when this Gitberth has no agent for a server's containers; null when it has, and when there's no one to ask (tests).</summary>
+    public static string? MissingAgent(IAgentFiles? files) => files is not null && files.PathFor(Platform) is null ? NoAgent : null;
+
+    /// <summary>
+    /// The agent's own folder in a server's container: the agent, run.json, its logs and the mark that a deploy's release
+    /// command ran. No config file of the app's goes in it (<see cref="Workbench.ConfigFiles.ServerPathProblem"/>).
+    /// </summary>
+    public const string AgentFolder = "/.gitberth";
+
+    /// <summary>The layer's Dockerfile, over <paramref name="image"/>, with the app's config files (their files in the context, and their paths) when it has some.</summary>
+    public static string Dockerfile(string image, IReadOnlyList<(string File, string Path)>? configs = null)
+    {
+        var copies = string.Concat((configs ?? []).Select(c => $"COPY [{Word(c.File)}, {Word(c.Path)}]\n"));
+        return $"FROM {image}\nCOPY gitberth-agent run.json /.gitberth/\n{copies}USER root\nWORKDIR /\nSTOPSIGNAL SIGPWR\nENTRYPOINT [\"/.gitberth/gitberth-agent\", \"run\"]\nCMD []\n";
+    }
+
+    /// <summary>
+    /// A word of a COPY's JSON form. A builder takes each word of it as a shell word once JSON's quoting is read (BuildKit's
+    /// and Podman's alike: quotes are taken away, a backslash escapes, a $ is a variable of the build), so each ', ", \ and $
+    /// gets a backslash first, and the file lands at exactly its path. Then JSON's quoting.
+    /// </summary>
+    internal static string Word(string text)
+    {
+        var escaped = new System.Text.StringBuilder(text.Length + 8);
+        foreach (var c in text)
+        {
+            if (c is '\\' or '\'' or '"' or '$') escaped.Append('\\');
+            escaped.Append(c);
+        }
+        return JsonSerializer.Serialize(escaped.ToString());
+    }
+
+    /// <summary>Where the app's config files are in the layer's build context: configs/&lt;id&gt;.</summary>
+    public const string ConfigsFolder = "configs";
 
     /// <summary>Why an image can't run on a server, in one sentence; null when it can (linux/amd64, with a command).</summary>
     public static string? Problem(string image, ImageInspect facts)
@@ -95,9 +161,12 @@ public static class ServerImages
     /// run.json: how the agent starts the app, in Docker's image Config shape (Entrypoint, Cmd, WorkingDir, User, StopSignal,
     /// Healthcheck), from the image's Config with the app's own settings over it, as docker run would put them: its own
     /// entrypoint drops the image's command; a Railpack image's command of several words goes as one, through its bash -c;
-    /// a health check of its own keeps what it doesn't set from the image's, and "none" turns the image's off.
+    /// a health check of its own keeps what it doesn't set from the image's, and "none" turns the image's off. The app's
+    /// release command, when it has one (Release: its command and time limit), which the agent runs before the app when a
+    /// deploy's container is started with --release: it's in every layer the app ships, so a restart's deploy, which doesn't
+    /// run it, ships no other template.
     /// </summary>
-    public static JsonObject RunSpec(JsonObject config, GitExtras? x, bool railpack)
+    public static JsonObject RunSpec(JsonObject config, GitExtras? x, bool railpack, (string Command, TimeSpan Limit)? release = null)
     {
         List<string>? entrypoint = x?.Entrypoint is { } own ? [.. own] : Strings(config["Entrypoint"]);
         List<string>? cmd = x?.Command is { } command ? railpack && x.Entrypoint is null && command.Count > 1 ? [ContainerSpec.ShellJoin(command)] : [.. command]
@@ -112,6 +181,8 @@ public static class ServerImages
             ["StopSignal"] = x?.StopSignal ?? Str(config["StopSignal"]),
             ["Healthcheck"] = Health(config["Healthcheck"] as JsonObject, x?.Health),
         };
+        if (release is { } r)
+            spec["Release"] = new JsonObject { ["Command"] = r.Command, ["TimeoutSeconds"] = (int)Math.Ceiling(r.Limit.TotalSeconds) };
         return spec;
     }
 

@@ -330,19 +330,19 @@ public sealed class LanAddressTests : IDisposable
 
     private DockerApi Api() => new("unix:///var/run/docker.sock", _lan);
 
-    private NetworkService Networks() => new(Api(), _db, _options);
+    private NetworkService Networks() => new(TestEngines.Home(api: Api()), _db, _options);
 
-    private HostHelpers Helpers() => new(_engine, _options, NullLogger<HostHelpers>.Instance) { InContainer = true, Image = "gitberth:local" };
+    private HostHelpers Helpers() => new(TestEngines.Home(recreate: _engine), _options, NullLogger<HostHelpers>.Instance) { InContainer = true, Image = "gitberth:local" };
 
     private LanAddresses Addresses(NetworkService? networks = null) =>
         new(new SettingsService(_db, new SecretProtector(new EphemeralDataProtectionProvider())),
-            new HostScanner(new DockerCli(_options), _options, NullLogger<HostScanner>.Instance)
+            new HostScanner(TestEngines.Home(cli: new DockerCli(_options)), _options, NullLogger<HostScanner>.Instance)
             {
                 InContainer = false,
                 OnLinux = true,
                 ReadFile = path => DockerFixtures.ProcFiles().GetValueOrDefault(path),
             },
-            Api(), _engine, Helpers(), networks ?? Networks(), _db, NullLogger<LanAddresses>.Instance);
+            TestEngines.Home(api: Api(), recreate: _engine), Helpers(), networks ?? Networks(), _db, NullLogger<LanAddresses>.Instance);
 
     private JsonObject Endpoint(string container, string network) =>
         (JsonObject)_engine.InspectContainerAsync(container, default).Result!["NetworkSettings"]!["Networks"]![network]!;
@@ -484,7 +484,7 @@ public sealed class LanAddressTests : IDisposable
         box.Addresses.Remove(LanAddresses.Network);
         _lan.Writes.Clear();
         var api = Api();
-        var keeper = new NetworkKeeper(networks, api, new ContainerEventWatcher(api, new StatsStore(_options), NullLogger<ContainerEventWatcher>.Instance),
+        var keeper = new NetworkKeeper(networks, TestEngines.Home(api: api), new ContainerEventWatcher(TestEngines.Home(api: api), new StatsStore(_options), NullLogger<ContainerEventWatcher>.Instance),
             new ContainerLocks(), _db, NullLogger<NetworkKeeper>.Instance);
         Assert.Equal(["sample-index joined gitberth-lan again."], (await keeper.KeepAsync("sample-index", default)).Select(r => r.Done));
         Assert.Equal(("/v1.56/networks/gitberth-lan/connect", """{"Container":"sample-index","EndpointConfig":{"GwPriority":-1,"IPAMConfig":{"IPv4Address":"10.1.1.230"}}}"""),
@@ -493,7 +493,7 @@ public sealed class LanAddressTests : IDisposable
         // Recreated by Gitberth to publish a port: PortChanger's clone carries the endpoint with its address, and the new
         // container takes it once the old one has stopped, so its devices find it where they did.
         var host = new FakeHost(_engine) { ByName = false };
-        var changer = new PortChanger(_engine, new MemoryJournal(), new ContainerLocks(), host, host, host, host, host, _options, NullLogger<PortChanger>.Instance, _clock);
+        var changer = new PortChanger(TestEngines.Home(recreate: _engine), new MemoryJournal(), new ContainerLocks(), host, host, host, host, host, _options, NullLogger<PortChanger>.Instance, _clock);
         var plan = await changer.PlanAsync("sample-index", [new PortRule(80, "tcp", PortAccess.Lan, 9201)]);
         Assert.Contains("gitberth-lan (names sample-index, IP 10.1.1.230)", plan.Keeps);
         var result = await changer.ApplyAsync(plan);
@@ -540,8 +540,8 @@ public sealed class LanAddressTests : IDisposable
         var journal = new MemoryJournal();
         var locks = new ContainerLocks();
         var host = new FakeHost(_engine) { ByName = false };
-        var changer = new PortChanger(_engine, journal, locks, host, host, host, host, host, _options, NullLogger<PortChanger>.Instance, _clock);
-        var networks = new NetworkService(Api(), _db, _options, locks, changer: new Lazy<PortChanger>(() => changer));
+        var changer = new PortChanger(TestEngines.Home(recreate: _engine), journal, locks, host, host, host, host, host, _options, NullLogger<PortChanger>.Instance, _clock);
+        var networks = new NetworkService(TestEngines.Home(api: Api()), _db, _options, locks, changer: new Lazy<PortChanger>(() => changer));
         var lan = Addresses(networks);
         Assert.True((await lan.TurnOnAsync("10.1.1.224/28")).Passed);
         Assert.True((await lan.GiveAsync("sample-index", "10.1.1.230")).Ok);

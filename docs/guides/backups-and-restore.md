@@ -16,14 +16,11 @@ To save one on a schedule, to a folder, a network share or an S3 bucket, see [Au
 | Database servers | Postgres, MySQL and MariaDB are dumped with their own tools, which take a consistent copy while they keep serving. Their own data volumes aren't copied: the dump is. |
 | Other containers | cloudflared, a container started by hand, an app's Redis: everything `docker inspect` says about them (image, command, environment, ports, volumes, networks, restart policy). |
 | Images only this host has | Saved whole, so their apps can come back. An image from a registry is pulled again instead. |
+| Apps on a Proxmox server | Their volumes' files, their own Postgres's dump and their own Redis's files, read on the server through Gitberth's agent ([more](#apps-on-a-proxmox-server)). |
 
-Never saved: Gitberth's own container and its helpers, `gitberth-buildkit` (Railpack's build cache), and previews, which Gitberth makes again from their pull requests and branches.
+Never saved: Gitberth's own container and its helpers, `gitberth-buildkit` (Railpack's build cache), buildx's builder on Podman (`buildx_buildkit_default` and its volume: the build cache, which the next build makes again), and previews, which Gitberth makes again from their pull requests and branches.
 
-Save and restore don't reach a [Proxmox server](proxmox-servers.md) yet: the data in the volumes of an app Gitberth
-deployed there isn't in the file, nor are the server's own containers. A backup still lists such an app, since its
-settings are in Gitberth's data. Picked to come back as it was or as a copy, it returns as an app of this host, not on
-its server, and without the data in its volumes: don't pick it for that. **Replace it**, for one that's still on its
-server here, leaves it there: its saved settings replace its own, and its data there stays as it is.
+The server's own containers on a [Proxmox server](proxmox-servers.md), the ones Gitberth didn't make, aren't saved.
 
 Saving changes nothing on the host: it's a backup as much as a move.
 
@@ -48,7 +45,7 @@ Keep the file somewhere other than this host, with its passphrase somewhere else
 
 Off, the containers keep running: databases are dumped while they serve, and a container is paused only while its own volume is copied. That gives each part a consistent copy of its own, but two apps that write to each other's data may be saved a few seconds apart.
 
-On, Gitberth writes down which containers run, stops them all (itself aside), saves, and starts exactly those again. Everything is saved at one moment, at the cost of downtime for the whole save. If Gitberth restarts in the middle, it starts the containers on its list again when it comes back.
+On, Gitberth writes down which containers run, stops them all (itself aside), saves, and starts exactly those again. Everything is saved at one moment, at the cost of downtime for the whole save. If Gitberth restarts in the middle, it starts the containers on its list again when it comes back. Apps on a Proxmox server are stopped too, each held for its files ([below](#apps-on-a-proxmox-server)).
 
 ## Restore a backup
 
@@ -83,6 +80,59 @@ A container that isn't an app (cloudflared, one started by hand) comes back from
 
 The [shared variables](environment-variables.md#shared-variables) an app used come back with it, and never overwrite one that's here. One with the same name and scope here keeps its own value, and the app uses that one. One that isn't here comes back for the restored app alone, even if it was for every app. The restore's log names each.
 
+### Apps on a Proxmox server
+
+An app Gitberth deployed to a [Proxmox server](proxmox-servers.md) is listed as **… · on pve-test, its data read there**,
+and saved with its data, read on the server through Gitberth's agent in its containers:
+
+- **Its volumes**: each one's files, as the agent reads them. The app is paused for the moment its copy takes, then goes
+  on, as this host's apps are.
+- **Its own Postgres**: dumped with `pg_dumpall` while it serves, as this host's are. **Its own Redis**: its files.
+
+With **Stop everything while saving**, it's stopped on its server too, cleanly, with this host's containers. A stopped
+container's files can't be read on a server, so it's started again *held*: Gitberth's agent in it answers and reads its
+files, and its app doesn't run. Its databases keep running, with nothing of it writing to them. At the end of the save
+it's stopped, let go of its hold, and started as it was. One that's busy then (a deploy or a move of it) isn't stopped:
+it's paused for each copy and its database dumped while it runs, and the save says so in a line under its progress.
+
+A server that isn't in **Settings › Engines**, doesn't answer, or an app that's stopped there, is said in a line under the
+save's progress, such as **pve-test didn't answer, so shop's data there isn't in this backup, only its settings**; the
+rest of the backup is saved.
+
+Picked to restore, it comes back **on its server**, and the restore's list says where under each one:
+
+| Choice | On its server |
+|---|---|
+| **Comes back as it was** | Its settings come back, then its deploy there makes its containers again, its Postgres and Redis too, and puts the saved data back into them before anything of it starts: the files into its volumes, the dump into its Postgres. It keeps its network card address, so the LAN gives it its address again. |
+| **Replace it** | Its containers on the server and its databases' are stopped and set aside first (`gb-shop--aside` there), with their data, then it comes back as above. Once the restored app has passed its deploy's checks, what was set aside goes; if any step of the restore fails, what it made there goes and what was set aside comes back as it was, started again when it ran. One saved stopped isn't deployed, so nothing of it is found to work: what it had there comes back, stopped. If Gitberth stops in the middle, the app's next deploy, start or keep-running check finishes it: what was set aside goes when the app has a container that works, and comes back otherwise; deleting the app takes it too. The app here must be on the same server. |
+| **Restore as a copy named …** | A new app on the same server, beside the original: its own name, card, address and containers, the saved data in them. Its Postgres's database and role are its own (`shop2`): the saved ones its dump makes take the copy's names once it's loaded. |
+
+Its new containers wait for their data: Gitberth's agent in each starts nothing of the app's (its release command
+neither) until the data is back, since a server can't write into a stopped container's volume and an app started on an
+empty one could set it up as new. A restore that stops in the middle leaves them stopped, never running on half the data.
+
+Where a server app can come back:
+
+- **On its server**, when that server is in **Settings › Engines** here, as above.
+- **On this host**, when its server isn't in **Settings › Engines** here (the restore's list says so under it), or when
+  you tick **Bring it onto this host instead** under its pick (not for **Replace it**, which brings an app back where it
+  runs). Its settings come back on this host, then its saved data goes into volumes and databases of its own here before
+  it starts: its volumes' files into its volumes here, its database taken out of its Postgres's dump (in a throwaway
+  Postgres server) and loaded into a database of its own on this host's Postgres server for new databases (**Settings ›
+  Databases**), its Redis's files into a Redis container of its own; then a Git app is deployed and an image app's
+  container is made from its settings. It's reached on a port of this host. An app with a Postgres needs a Postgres
+  server here that Gitberth can use: with none, the pick is refused in a sentence that says how to make one. One saved
+  stopped comes back with its settings alone.
+
+A backup made before Gitberth saved an app's data on a server brings it back with its settings alone, empty.
+
+**Restore everything** brings it back with its data too. Its data comes back after the restart, when its deploy there
+runs, and the passphrase isn't kept: before the restart, the file's key is sealed with the saved Gitberth's own keys (the
+ones its secrets are encrypted with, which it runs on after the restart) into `/data/restore/server-key`, never in clear,
+and goes with the uploaded file when the restore ends. An app whose containers are still on its server keeps its data
+there as it is, as a volume that's here already is kept on this host; one whose deploy there a restart cut short is
+made again, what that deploy made going first, and its data put back anew.
+
 ### Restore everything
 
 On a Gitberth with no apps yet, **Restore everything…** brings back all of it, Gitberth's own settings, tokens, keys and history too, then Gitberth restarts on them.
@@ -91,6 +141,7 @@ On a Gitberth with no apps yet, **Restore everything…** brings back all of it,
 
 - Install Gitberth on the new machine (see [Install](../getting-started/install.md)) and sign in with its own password. Its dashboard says **Moving from another machine? Restore a backup.**
 - If the backup brings back cloudflared and the old machine still runs it, stop it there once the new one is up: two machines on the same tunnel share its visitors.
+- If the backup has apps on a [Proxmox server](proxmox-servers.md), stop Gitberth on the old machine for good before you restore, and don't run the two at once: the restored Gitberth has the old one's install ID, so both would manage the same containers on the server, each starting, deploying and cleaning up what the other does. To keep both machines running, use **Bring back one app** on the new one instead, with **Restore as a copy named …**: a fresh Gitberth has an install ID of its own, so its copies are containers of its own on the server.
 
 #### Steps
 

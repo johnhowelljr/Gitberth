@@ -13,9 +13,9 @@ namespace Gitberth.Railpack;
 /// secret isn't given at all, since Railpack would write it into the plan (<see cref="RailpackSettings"/>). Gitberth sets
 /// neither CI nor MISE_YES for it: either turns on mise's "yes", which installs a plugin that mise's paranoid mode would
 /// refuse, should a Railpack ever pass its environment on to mise (0.43.0 gives mise one of its own). Outside a container
-/// (a developer's machine) the CLI runs as it is.
+/// (a developer's machine) the CLI runs as it is. Its throwaway container runs on this host's engine (<paramref name="home"/>).
 /// </summary>
-public sealed partial class RailpackPlanner(IDockerCli docker, SelfContainer self, GitberthOptions options, ILogger<RailpackPlanner> logger) : IRailpackPlanner
+public sealed partial class RailpackPlanner(Engines.HomeEngine home, SelfContainer self, GitberthOptions options, ILogger<RailpackPlanner> logger) : IRailpackPlanner
 {
     /// <summary>
     /// Values left out of prepare and the build: every Railpack build step gets every value as a variable, and these would
@@ -140,13 +140,13 @@ public sealed partial class RailpackPlanner(IDockerCli docker, SelfContainer sel
             ProxyNames().Where(p => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(p))));
         try
         {
-            var r = await docker.RunAsync(args, new ProcessOptions { CleanEnvironment = true, Environment = environment, OnLine = Line, MaxCapture = 1024 * 1024 }, ct);
+            var r = await home.Cli.RunContainerAsync(args, new ProcessOptions { CleanEnvironment = true, Environment = environment, OnLine = Line, MaxCapture = 1024 * 1024 }, ct);
             return new Attempt(r.ExitCode, r.StdOut, r.StdErr, Tidy(lines));
         }
         catch (OperationCanceledException)
         {
             // Killing the docker CLI leaves the container running: it goes too.
-            await docker.RemoveAsync(name, CancellationToken.None);
+            await home.Cli.RemoveAsync(name, CancellationToken.None);
             throw;
         }
     }

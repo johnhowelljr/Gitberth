@@ -8,10 +8,13 @@ namespace Gitberth.Health;
 /// the last hours of it in memory and on disk (StatsStore) for the Health page's charts. After a restart of Gitberth it
 /// reads the saved events back, then asks the engine for the ones since, which it remembers for a while. Each start it
 /// hears of is passed on (<see cref="Started"/>): Gitberth joins a recreated container to its kept networks again, and
-/// checks a recreated stopped container's first start.
+/// checks a recreated stopped container's first start. It follows this host's engine: another engine's events are followed
+/// by Engines.EngineFollower.
 /// </summary>
-public sealed class ContainerEventWatcher(IDockerApi docker, StatsStore store, ILogger<ContainerEventWatcher> logger) : BackgroundService
+public sealed class ContainerEventWatcher(Engines.HomeEngine home, StatsStore store, ILogger<ContainerEventWatcher> logger) : BackgroundService
 {
+    private readonly IDockerApi _docker = home.Api;
+
     /// <summary>An hour more than the charts show, to know how each container stood when they start.</summary>
     public static readonly TimeSpan Kept = ContainerStatsCollector.Kept + TimeSpan.FromHours(1);
 
@@ -56,7 +59,7 @@ public sealed class ContainerEventWatcher(IDockerApi docker, StatsStore store, I
             var since = _events.Count > 0 ? _events[^1].Time : DateTime.UtcNow - Kept;
             try
             {
-                await foreach (var e in docker.StreamEventsAsync(since, stoppingToken))
+                await foreach (var e in _docker.StreamEventsAsync(since, stoppingToken))
                 {
                     if (failing) logger.LogInformation("Following Docker's events again");
                     failing = false;

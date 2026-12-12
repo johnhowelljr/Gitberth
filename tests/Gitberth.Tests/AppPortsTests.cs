@@ -56,8 +56,8 @@ public sealed class AppPortsTests : IDisposable
         _settings = new SettingsService(_db, _protector);
         // Saving ports runs nothing: they're live once a deploy recreates the container.
         var cli = new DockerCli(_options) { Runner = (args, _, _) => throw new InvalidOperationException($"docker {string.Join(' ', args)} was run.") };
-        _domains = new DomainService(_db, _settings, new CloudflareApi(new NoHttp()), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
-        _apps = new AppService(_db, _protector, cli, _settings, new HealthSettings(_settings), _domains, _options, new RestartSchedules(_settings), new WatchState());
+        _domains = new DomainService(_db, _settings, new CloudflareApi(new NoHttp()), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
+        _apps = new AppService(_db, _protector, TestEngines.Of(cli: cli), _settings, new HealthSettings(_settings), _domains, _options, new RestartSchedules(_settings), new WatchState());
     }
 
     public void Dispose() => _connection.Dispose();
@@ -189,8 +189,8 @@ public sealed class AppPortsTests : IDisposable
             }),
         };
         // Every scan is out of date at once.
-        var scanner = new HostScanner(cli, _options, NullLogger<HostScanner>.Instance) { InContainer = true, KeptFor = TimeSpan.Zero };
-        var apps = new AppService(_db, _protector, cli, _settings, new HealthSettings(_settings), _domains, _options, new RestartSchedules(_settings), new WatchState(),
+        var scanner = new HostScanner(TestEngines.Home(cli: cli), _options, NullLogger<HostScanner>.Instance) { InContainer = true, KeptFor = TimeSpan.Zero };
+        var apps = new AppService(_db, _protector, TestEngines.Of(cli: cli), _settings, new HealthSettings(_settings), _domains, _options, new RestartSchedules(_settings), new WatchState(),
             hostScanner: scanner);
         var app = (await _apps.GetAsync(_appId))!;
         var off = new VercelView([], [], Off: true);

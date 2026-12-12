@@ -391,6 +391,24 @@ public sealed class AgentApiTests : IDisposable
     }
 
     [Fact]
+    public async Task Says_a_health_check_that_doesnt_run_yet_is_starting_never_that_there_is_none()
+    {
+        // run.json has a health check, and the app hasn't started (the deploy's release command runs first): no monitor yet.
+        using var server = new AgentServer(new IPEndPoint(IPAddress.Loopback, 0), new AgentApi(new AgentKey(Key), _logs, _execs, Launcher, () => _health,
+            new ContainerArchive(Path.Combine(_dir, "agent")), checks: true));
+        server.Start();
+        using var api = DockerApi.ForAgent("127.0.0.1", Key, server.Port);
+
+        var state = JsonNode.Parse(await api.SendAsync(HttpMethod.Get, "gitberth/health"))!;
+        Assert.Equal(("starting", 0, 0), ((string?)state["Status"], (int?)state["FailingStreak"], state["Log"]!.AsArray().Count));
+
+        // Once the app has started, its monitor says how it goes.
+        _health = new HealthMonitor(new HealthConfig { Test = ["CMD", "x"] }, _ => throw new InvalidOperationException(), DateTime.UtcNow);
+        _health.Record(new ProbeResult(DateTime.UtcNow, DateTime.UtcNow, 0, "fine"));
+        Assert.Equal("healthy", (string?)JsonNode.Parse(await api.SendAsync(HttpMethod.Get, "gitberth/health"))!["Status"]);
+    }
+
+    [Fact]
     public async Task Answers_a_request_it_cant_read_with_dockers_400_and_reads_chunked_bodies()
     {
         Assert.Equal(400, (await RawAsync("NOT HTTP\r\n\r\n")).Status);

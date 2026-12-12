@@ -89,9 +89,9 @@ public sealed class EngineBuildsTests
     public async Task What_builds_can_do_is_the_home_engines_once_it_has_said_what_it_is()
     {
         // Asked before anything else read the engine's version: it waits for the answer rather than take Docker's.
-        Assert.Equal(Podman, await EngineBuilds.CanAsync(TestEngines.Podman(), CancellationToken.None));
-        Assert.Equal(Docker, await EngineBuilds.CanAsync(TestEngines.Docker(), CancellationToken.None));
-        // Without the engines (a pipeline of the tests'), Docker's.
-        Assert.Equal(Docker, await EngineBuilds.CanAsync(null, CancellationToken.None));
+        Assert.Equal(Podman, await TestEngines.Podman().Home.ReadCanAsync(CancellationToken.None));
+        Assert.Equal(Docker, await TestEngines.Docker().Home.ReadCanAsync(CancellationToken.None));
+        // An engine that can't say (a test's own, which finds nothing): Docker's.
+        Assert.Equal(Docker, await TestEngines.Home().ReadCanAsync(CancellationToken.None));
     }
 }

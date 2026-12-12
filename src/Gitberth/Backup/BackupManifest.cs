@@ -60,6 +60,12 @@ public sealed class BackupManifest
     /// <summary>Gitberth's own data, by part name (data/gitberth.db, data/keys…).</summary>
     public List<string> DataParts { get; set; } = [];
 
+    /// <summary>
+    /// The apps on servers the backup holds, each with its data there (or why it isn't in the file); null when it holds none,
+    /// so a backup of this host's apps alone is written as it always was.
+    /// </summary>
+    public List<SavedServerApp>? AppsOnServers { get; set; }
+
     /// <summary>The restore's steps, in order.</summary>
     public List<PlannedStep> Plan { get; set; } = [];
 
@@ -152,6 +158,37 @@ public sealed class SavedNetwork
     public string Name { get; set; } = "";
     public JsonObject Inspect { get; set; } = [];
 }
+
+/// <summary>
+/// An app on a server (Settings › Engines), its data read there through its containers' agents: its volumes' files, its own
+/// Postgres's dump and its own Redis's files. Its settings are in Gitberth's data, as every app's.
+/// </summary>
+public sealed class SavedServerApp
+{
+    /// <summary>Its ID in the saved Gitberth.</summary>
+    public int AppId { get; set; }
+
+    /// <summary>Its server's ID in Settings › Engines.</summary>
+    public string Engine { get; set; } = "";
+
+    /// <summary>Its server's name then.</summary>
+    public string Server { get; set; } = "";
+
+    /// <summary>Why its data isn't in the file, in a sentence (its server didn't answer, it was stopped); null when it is.</summary>
+    public string? Problem { get; set; }
+
+    /// <summary>Each of its volumes: the path it's mounted at, and its files' part.</summary>
+    public List<SavedServerFiles> Volumes { get; set; } = [];
+
+    /// <summary>Its own Postgres: its dump's part and how it was made (no secret in it); null when it has none.</summary>
+    public SavedServerFiles? Postgres { get; set; }
+
+    /// <summary>Its own Redis: its data folder's files and their part; null when it has none.</summary>
+    public SavedServerFiles? Redis { get; set; }
+}
+
+/// <summary>Files at a path in a server's container (or a dump, made by <paramref name="Command"/>), and their part in the file.</summary>
+public sealed record SavedServerFiles(string Path, string Part, string? Command = null);
 
 /// <summary>One step of the restore, as the plan names it.</summary>
 public sealed record PlannedStep(string Id, string Title, int Phase);

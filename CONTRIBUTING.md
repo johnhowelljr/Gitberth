@@ -32,10 +32,13 @@ Questions about licensing go to business@objectstate.com.
 ### Engines and their contract tests
 
 Gitberth reaches every engine through one Docker-shaped middle layer (`src/Gitberth/Engines`): this host's Docker or
-Podman, and Proxmox VE servers. `ArchitectureTests` keeps the engines' own clients inside `Docker/` and `Engines/`. The
-engine contract (`tests/Gitberth.Tests/Engines/Contract`) is one set of tests every engine must pass, against a real one:
-containers made, started, stopped, renamed and inspected, their environment, ports and addresses, volumes, commands,
-files, logs, stats and events, and errors such as a name that's taken. A plain `dotnet test` skips them all: each class
+Podman, and Proxmox VE servers. `ArchitectureTests` keeps the engines' own clients inside `Docker/` and `Engines/`, and
+every engine choice explicit: dependency injection hands out the engines (`IEngines`, and `HomeEngine` for what only
+ever runs on this host), never one of an engine's faces on its own, and nothing outside those folders runs a docker
+command line itself (it asks a face by name: `IDockerCli.LogsAsync`, `RunContainerAsync`…). The engine contract
+(`tests/Gitberth.Tests/Engines/Contract`) is one set of tests every engine must pass, against a real one: containers
+made, started, stopped, renamed and inspected, their environment, ports and addresses, volumes, commands, files, logs,
+stats and events, and errors such as a name that's taken. A plain `dotnet test` skips them all: each class
 runs only when its engine is named, and each test is skipped on an engine that can't do what it needs (the engine's
 `Can`).
 

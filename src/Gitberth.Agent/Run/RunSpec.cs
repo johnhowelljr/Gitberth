@@ -17,10 +17,15 @@ namespace Gitberth.Agent;
 ///     "Test": ["CMD-SHELL", "curl -f http://localhost/ || exit 1"],   // or ["CMD", …]; ["NONE"]: none
 ///     "Interval": 30000000000, "Timeout": 30000000000,                // nanoseconds; 0: Docker's defaults
 ///     "StartPeriod": 0, "StartInterval": 0, "Retries": 3
+///   },
+///   "Release": {                                      // null or missing: none (Gitberth's own, not Docker's)
+///     "Command": "npm run migrate",                   // through /bin/sh -c, as the app's user, in its folder
+///     "TimeoutSeconds": 600                           // 0 or missing: 10 minutes
 ///   }
 /// }
 /// </code>
-/// Anything else in it is ignored. The environment isn't in it: it's the container's own, which the agent passes on.
+/// Anything else in it is ignored. The environment isn't in it: it's the container's own, which the agent passes on. The
+/// release command runs only when the agent is started with --release (a deploy's), before the app.
 /// </summary>
 internal sealed class RunSpec
 {
@@ -32,6 +37,10 @@ internal sealed class RunSpec
     public string? User { get; set; }
     public string? StopSignal { get; set; }
     public HealthConfig? Healthcheck { get; set; }
+    public ReleaseSpec? Release { get; set; }
+
+    /// <summary>The release command, when run.json has one.</summary>
+    public string? ReleaseCommand() => Release?.Command is { Length: > 0 } command && !string.IsNullOrWhiteSpace(command) ? command : null;
 
     /// <summary>The app's command line: the entrypoint followed by the command (its arguments), as Docker joins them.</summary>
     public IReadOnlyList<string> Command() => [.. Entrypoint ?? [], .. Cmd ?? []];
@@ -101,6 +110,19 @@ internal sealed class HealthConfig
         Test is { Count: > 1 } t ? t[0] == "CMD-SHELL" ? ["/bin/sh", "-c", string.Join(' ', t.Skip(1))] : t.Skip(1).ToList() : [];
 
     private static TimeSpan Nanos(long nanos, TimeSpan fallback) => nanos > 0 ? TimeSpan.FromTicks(nanos / 100) : fallback;
+}
+
+/// <summary>
+/// A deploy's release command (Gitberth's, like npm run migrate): run once for the deploy that made the container, before
+/// the app starts, through /bin/sh -c, with its time limit.
+/// </summary>
+internal sealed class ReleaseSpec
+{
+    public string? Command { get; set; }
+    public int TimeoutSeconds { get; set; }
+
+    /// <summary>Its time limit: its own, or 10 minutes.</summary>
+    public TimeSpan Timeout => TimeSpan.FromSeconds(TimeoutSeconds > 0 ? TimeoutSeconds : 600);
 }
 
 /// <summary>run.json can't be used: why, in a sentence.</summary>

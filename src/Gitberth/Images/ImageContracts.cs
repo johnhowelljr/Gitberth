@@ -235,6 +235,15 @@ public sealed record UpdateStatus(ImageOrigin Origin, string? Tracked, bool Avai
 {
     /// <summary>The image Roll back goes to, as its button names it: "postgres:18 (3a42…)"; null when there's none.</summary>
     public string? Previous { get; init; }
+
+    /// <summary>
+    /// An app on a server: the earlier deploy whose image Roll back deploys again (its deploys' rollback, through the same
+    /// swap); null for an app on this host, whose Roll back recreates its container on the image it ran before.
+    /// </summary>
+    public int? RollBackTo { get; init; }
+
+    /// <summary>An app on a server whose image is pulled: Update is a deploy there, which pulls its tag again and ships it.</summary>
+    public bool OnServer { get; init; }
 }
 
 /// <param name="Plan">The engine's plan for the update or rollback, ready for the dialog; null with Blocked.</param>

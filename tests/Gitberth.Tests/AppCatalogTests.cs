@@ -256,6 +256,84 @@ public sealed class AppCatalogTests : IDisposable
         Assert.Equal("traefik/whoami:latest", (await _rig.Catalog.GetAsync("whoami", "192.168.50.10"))!.Summary.Image);
     }
 
+    // This host's engine as Podman: it answers GET /version as Podman does, and the rest as the rig does.
+    private void OnPodman() => _rig.Engine.Answers = r => r.RequestUri!.AbsolutePath == "/version" ? EngineAnswers.Json(TestEngines.PodmanVersion) : null;
+
+    [Fact]
+    public async Task On_docker_the_apps_list_with_badges_looks_no_git_apps_tag_up()
+    {
+        // Docker's list says a tag that moved on itself (the container's image as an ID): the list, the dashboard and an app's
+        // page look up no tag the badges don't, a Git app's among them.
+        var looked = new List<string>();
+        using var kitDb = new ImageKit.Db();
+        var engine = new ImageKit.Engine { OnInspect = n => { lock (looked) looked.Add(n); } };
+        _rig.Updates = new UpdateService(new ImageKit.UpdateSteps(kitDb),
+            new ImageService(engine, new RegistryService(_rig.Db, _rig.Protector, engine), _rig.Options, new ImageKit.NoHttp(), NullLogger<ImageService>.Instance, _rig.Db),
+            _rig.Db, NullLogger<UpdateService>.Instance);
+
+        await _rig.Catalog.ListAsync("10.1.1.80");
+        await _rig.Catalog.GetAsync("gb-kanban", "10.1.1.80");
+
+        lock (looked) Assert.DoesNotContain(looked, n => n.StartsWith("gitberth/", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task On_podman_the_apps_list_with_badges_looks_each_git_apps_tag_up()
+    {
+        // Podman's list keeps the name a container was made from: the image ID its tag names now is what tells.
+        OnPodman();
+        var looked = new List<string>();
+        using var kitDb = new ImageKit.Db();
+        var engine = new ImageKit.Engine { OnInspect = n => { lock (looked) looked.Add(n); } };
+        _rig.Updates = new UpdateService(new ImageKit.UpdateSteps(kitDb),
+            new ImageService(engine, new RegistryService(_rig.Db, _rig.Protector, engine), _rig.Options, new ImageKit.NoHttp(), NullLogger<ImageService>.Instance, _rig.Db),
+            _rig.Db, NullLogger<UpdateService>.Instance);
+
+        await _rig.Catalog.ListAsync("10.1.1.80");
+
+        lock (looked)
+        {
+            Assert.Contains("gitberth/kanban:425df8a", looked);
+            Assert.Contains("gitberth/orb:1d2948c", looked);
+        }
+    }
+
+    [Fact]
+    public async Task On_podman_a_tag_that_moved_on_is_told_from_the_image_ids_and_its_name_shows_as_docker_writes_it()
+    {
+        // Podman keeps the name in its list once the tag names another image (Docker says the ID): the IDs tell.
+        OnPodman();
+        _rig.Engine.AddLike("sample-index", "whoami", configImage: "docker.io/traefik/whoami:latest", listedImage: "docker.io/traefik/whoami:latest");
+        _rig.Engine.AddLike("sample-index", "whoami-2", configImage: "docker.io/traefik/whoami:v1.11", listedImage: "docker.io/traefik/whoami:v1.11");
+        var running = ContainerPorts.Str(_rig.Engine.Inspect("whoami"), "Image");
+        using var kitDb = new ImageKit.Db();
+        var engine = new ImageKit.Engine();
+        engine.Add(ImageKit.Image("sha256:" + new string('8', 64), ["docker.io/traefik/whoami:latest"]));
+        engine.Add(ImageKit.Image(running, ["docker.io/traefik/whoami:v1.11"]));
+        _rig.Updates = new UpdateService(new ImageKit.UpdateSteps(kitDb),
+            new ImageService(engine, new RegistryService(_rig.Db, _rig.Protector, engine), _rig.Options, new ImageKit.NoHttp(), NullLogger<ImageService>.Instance, _rig.Db),
+            _rig.Db, NullLogger<UpdateService>.Instance);
+
+        var list = await ListAsync();
+
+        Assert.Equal(("traefik/whoami:latest", true), (Of(list, "whoami").Image, Of(list, "whoami").TagMoved));
+        Assert.Equal(("traefik/whoami:v1.11", false), (Of(list, "whoami-2").Image, Of(list, "whoami-2").TagMoved));
+        Assert.True((await _rig.Catalog.GetAsync("whoami", "192.168.50.10"))!.Summary.TagMoved);
+        // The menu's list looks no image up: it shows neither badges nor the tag's moves.
+        Assert.False(Of(await _rig.Catalog.ListAsync("10.1.1.80", badges: false), "whoami").TagMoved);
+    }
+
+    [Fact]
+    public async Task Buildxs_builder_on_podman_is_never_an_app()
+    {
+        // buildx makes it on an engine without BuildKit of its own, with no label of Gitberth's: its name says it's Gitberth's.
+        _rig.Engine.AddLike("sample-index", "buildx_buildkit_default", configImage: "moby/buildkit:buildx-stable-1");
+
+        Assert.DoesNotContain((await ListAsync()).Apps, a => a.Key == "buildx_buildkit_default");
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => _rig.Catalog.AdoptAsync("buildx_buildkit_default"));
+        Assert.Contains("buildx's builder", refused.Message);
+    }
+
     [Fact]
     public async Task A_rolled_back_app_shows_the_tag_it_follows_not_the_digest_it_runs()
     {

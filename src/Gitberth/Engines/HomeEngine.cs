@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Gitberth.Backup;
 using Gitberth.Docker;
 using Gitberth.Network;
 
@@ -8,9 +9,11 @@ namespace Gitberth.Engines;
 /// <summary>
 /// The engine Gitberth itself runs and builds on: the Docker its socket reaches, or Podman, which answers there as Docker
 /// does, through the clients Gitberth has always used. Which of the two it is comes from GET /version's answer, the one
-/// DockerApi asks for its API version: read when first asked, and kept once read.
+/// DockerApi asks for its API version: read when first asked, and kept once read. What works only on this host (builds,
+/// Gitberth's own container, its helpers, the edge, Compose, save and restore) takes this engine by name.
 /// </summary>
-public sealed class HomeEngine(IDockerApi api, IDockerCli cli, IContainerEngine recreate) : IEngine
+/// <param name="backup">Save and restore's calls on it; its API's when not given (a stand-in in tests).</param>
+public sealed class HomeEngine(IDockerApi api, IDockerCli cli, IContainerEngine recreate, IBackupEngine? backup = null) : IEngine
 {
     /// <summary>The home engine's ID.</summary>
     public const string HomeId = "home";
@@ -21,11 +24,13 @@ public sealed class HomeEngine(IDockerApi api, IDockerCli cli, IContainerEngine 
     // What Docker can do: everything but snapshots and an address of each container's own on the LAN.
     private const EngineCan DockerCan = EngineCan.PublishHostPorts | EngineCan.NetworkNames | EngineCan.Compose | EngineCan.BuildKit
         | EngineCan.Builds | EngineCan.LiveUpdate | EngineCan.ExecAndFiles | EngineCan.Logs | EngineCan.EventStream | EngineCan.HealthChecks
-        | EngineCan.SharedVolumes | EngineCan.HostHelpers | EngineCan.OwnBuildKit | EngineCan.EmbeddedDns | EngineCan.Creates;
+        | EngineCan.SharedVolumes | EngineCan.HostHelpers | EngineCan.OwnBuildKit | EngineCan.EmbeddedDns | EngineCan.Creates
+        | EngineCan.ListsMovedTags;
 
     // What Podman can do: what Docker can, but it has no BuildKit of its own (it answers buildx's /grpc with 404), so buildx
-    // builds in a BuildKit container of its own there; and its networks' names are answered at their gateways (aardvark-dns).
-    private const EngineCan PodmanCan = DockerCan & ~(EngineCan.OwnBuildKit | EngineCan.EmbeddedDns);
+    // builds in a BuildKit container of its own there; its networks' names are answered at their gateways (aardvark-dns);
+    // and its list keeps the name a container was made from after the tag moves on to another image.
+    private const EngineCan PodmanCan = DockerCan & ~(EngineCan.OwnBuildKit | EngineCan.EmbeddedDns | EngineCan.ListsMovedTags);
 
     private readonly Lock _gate = new();
 
@@ -53,6 +58,10 @@ public sealed class HomeEngine(IDockerApi api, IDockerCli cli, IContainerEngine 
     public IDockerCli Cli => cli;
 
     public IContainerEngine Recreate => recreate;
+
+    /// <summary>What save and restore ask of it: Docker's API, through its archive, volume and image calls.</summary>
+    public IBackupEngine Backup => backup ?? api as IBackupEngine
+        ?? throw new InvalidOperationException("This host's engine has no calls for save and restore.");
 
     public ContainerSnapshot Containers => api.Containers;
 

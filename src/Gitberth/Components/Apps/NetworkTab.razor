@@ -7,7 +7,7 @@
 @inject NetworkService Networks
 @inject HostScanner Scanner
 @inject HostPortMap HostPorts
-@inject IContainerEngine Engine
+@inject Gitberth.Engines.HomeEngine Home
 @inject GitberthOptions Options
 @inject IDialogService Dialogs
 @inject ISnackbar Snackbar
@@ -265,7 +265,7 @@ else
     {
         try
         {
-            return (await Engine.InspectImageAsync(imageId, CancellationToken.None))?["Config"]?["ExposedPorts"] is System.Text.Json.Nodes.JsonObject ports
+            return (await Home.Recreate.InspectImageAsync(imageId, CancellationToken.None))?["Config"]?["ExposedPorts"] is System.Text.Json.Nodes.JsonObject ports
                 ? ports.Select(p => ContainerPorts.ParseKey(p.Key)).OfType<(int Port, string Protocol)>().Select(p => ContainerPorts.Key(p.Port, p.Protocol)).ToList()
                 : [];
         }

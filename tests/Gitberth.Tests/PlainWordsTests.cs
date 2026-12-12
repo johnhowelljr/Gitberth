@@ -24,7 +24,7 @@ public sealed class PlainWordsTests
     public async Task An_inline_compose_apps_refusals_are_said_in_plain_words_to_the_page_and_to_an_agent()
     {
         using var rig = new AppsRig();
-        var compose = new ComposeApps(rig.Db, rig.Apps, rig.Actions, rig.Protector, rig.Cli, rig.Health, rig.Stats, rig.Options, NullLogger<ComposeApps>.Instance);
+        var compose = new ComposeApps(rig.Db, rig.Apps, rig.Actions, rig.Protector, rig.Home, rig.Health, rig.Stats, rig.Options, NullLogger<ComposeApps>.Instance);
         async Task<string> RefusedAsync(InlineComposeApp request) =>
             (await Assert.ThrowsAsync<ArgumentException>(() => compose.CreateInlineAsync(request, deploy: false))).Message;
 

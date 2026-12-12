@@ -165,7 +165,6 @@ public sealed class AgentFilesTests : IDisposable
         { "write", AppFiles.WriteScript, ["sub", "a", Marker], "deep\n" + Marker },
         { "write", AppFiles.WriteScript, ["", "sub", Marker], "x" + Marker },
         { "write", AppFiles.WriteScript, ["missing", "x", Marker], "x" + Marker },
-        { "write", AppFiles.WriteScript, ["", "link-in", Marker], "through\n" + Marker },
         { "write", AppFiles.WriteScript, ["", "link-out", Marker], "x" + Marker },
         { "write", AppFiles.WriteScript, ["link-out", "x", Marker], "x" + Marker },
         { "folder", AppFiles.FolderScript, ["", "made"], null }, { "folder", AppFiles.FolderScript, ["sub", "made"], null },
@@ -327,6 +326,48 @@ public sealed class AgentFilesTests : IDisposable
             _stop = true;
             _thread.Join();
         }
+    }
+
+    // ---- M6a3: an upload's owner and mode, read without following a link, never set-ID ----
+
+    [Fact]
+    public void An_upload_over_a_link_takes_the_folders_owner_and_its_own_mode_never_what_the_link_points_to()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var vol = Tree("vol");
+        // A setuid file the app made in its volume, and a link to it put in place of the file the admin replaces (the
+        // helper's chown/chmod --reference followed it, and gave the upload its setuid bit).
+        var suid = Path.Combine(vol, "suid");
+        File.WriteAllText(suid, "x");
+        File.SetUnixFileMode(suid, (UnixFileMode)0x9ED); // 04755
+        File.CreateSymbolicLink(Path.Combine(vol, "app.sh"), "suid");
+
+        var agent = Agent("write", vol, "rw", ["", "app.sh", Marker], "replaced\n" + Marker);
+
+        Assert.Equal(0, agent.Exit);
+        var st = FileStat.LinkOf(Path.Combine(vol, "app.sh"))!.Value;
+        Assert.True(st.IsRegularFile);
+        Assert.Equal(0u, st.Permissions & 0xE00);
+        Assert.Equal(FileStat.Of(vol)!.Value.Uid, st.Uid);
+        Assert.Equal("replaced\n", File.ReadAllText(Path.Combine(vol, "app.sh")));
+        // What the link pointed to is as it was.
+        Assert.Equal(0x9EDu, FileStat.Of(suid)!.Value.Permissions);
+    }
+
+    [Fact]
+    public void An_upload_over_a_setuid_file_keeps_its_owner_and_permissions_but_never_its_set_id_or_sticky_bits()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var vol = Tree("vol");
+        var tool = Path.Combine(vol, "tool");
+        File.WriteAllText(tool, "old");
+        File.SetUnixFileMode(tool, (UnixFileMode)0xFE8); // 07750
+
+        var agent = Agent("write", vol, "rw", ["", "tool", Marker], "new" + Marker);
+
+        Assert.Equal(0, agent.Exit);
+        Assert.Equal(0x1E8u, FileStat.LinkOf(tool)!.Value.Permissions); // 0750
+        Assert.Equal("new", File.ReadAllText(tool));
     }
 
     [Fact]

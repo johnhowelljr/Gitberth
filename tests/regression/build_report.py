@@ -615,7 +615,7 @@ class Sources:
             return self.cache[path]
         text = read(os.path.join(self.snap, path))
         if text is None and self.tree:
-            text = read(os.path.join(self.tree, "src", "Gitberth", path))
+            text = read(source_file(self.tree, path))
             if text is not None:
                 dest = os.path.join(self.snap, path)
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -623,6 +623,13 @@ class Sources:
                     f.write(text)
         self.cache[path] = None if text is None else text.split("\n")
         return self.cache[path]
+
+
+def source_file(tree, path):
+    """A measured file's source in the tree: the agent's (Gitberth.Agent/…) under src/Gitberth.Agent, the rest under src/Gitberth."""
+    if path.startswith("Gitberth.Agent/"):
+        return os.path.join(tree, "src", path)
+    return os.path.join(tree, "src", "Gitberth", path)
 
 
 def known_matches(entries, lines, uncovered):
@@ -2352,9 +2359,9 @@ def known_entry(argv):
     i = path.find("src/Gitberth/")
     if i >= 0:
         path = path[i + len("src/Gitberth/"):]
-    text = read(os.path.join(tree, "src", "Gitberth", path))
+    text = read(source_file(tree, path))
     if text is None:
-        print(f"no such file: src/Gitberth/{path} under {tree}", file=sys.stderr)
+        print(f"no such file: {source_file('', path).lstrip('/')} under {tree}", file=sys.stderr)
         return 2
     lines = text.split("\n")
     n = int(line)

@@ -297,8 +297,8 @@ public sealed partial class DatabaseServiceTests : IDisposable
         }
         var docker = new DockerCli(_options) { Runner = _host.RunAsync };
         var settings = new SettingsService(_db, _protector);
-        _servers = new DatabaseServers(docker, settings, _options, NullLogger<DatabaseServers>.Instance, audit: _audit);
-        _service = new DatabaseService(_db, docker, _protector, _servers, _options, NullLogger<DatabaseService>.Instance, audit: _audit);
+        _servers = new DatabaseServers(TestEngines.Home(cli: docker), settings, _options, NullLogger<DatabaseServers>.Instance, audit: _audit);
+        _service = new DatabaseService(_db, TestEngines.Home(cli: docker), _protector, _servers, _options, NullLogger<DatabaseService>.Instance, audit: _audit);
     }
 
     public void Dispose()
@@ -351,7 +351,7 @@ public sealed partial class DatabaseServiceTests : IDisposable
     public async Task A_server_still_starting_is_checked_again_within_seconds_and_a_good_check_is_kept()
     {
         var now = new DateTime(2026, 11, 23, 12, 0, 0, DateTimeKind.Utc);
-        var servers = new DatabaseServers(new DockerCli(_options) { Runner = _host.RunAsync }, new SettingsService(_db, _protector), _options,
+        var servers = new DatabaseServers(TestEngines.Home(cli: new DockerCli(_options) { Runner = _host.RunAsync }), new SettingsService(_db, _protector), _options,
             NullLogger<DatabaseServers>.Instance) { Now = () => now };
         _host.Starting = true;
         Assert.False(Assert.Single(await servers.ListAsync()).Usable);

@@ -153,3 +153,62 @@ public class RestartTests
         Assert.True(RestartScheduler.IsDue(now.AddHours(-9), every, now.AddHours(-6), now));
     }
 }
+
+/// <summary>
+/// A scheduled restart of an app of this host's while its saved settings wait (a docker restart as it is, under the app's
+/// lock) against a person's Stop that lands meanwhile: the app is read again under the lock, and the Stop wins.
+/// </summary>
+public sealed class ScheduledRestartAndStopTests : IDisposable
+{
+    private readonly AppsRig _rig = new();
+
+    public void Dispose() => _rig.Dispose();
+
+    [Fact]
+    public async Task A_restart_as_it_is_while_saved_settings_wait_leaves_an_app_a_person_stopped_meanwhile()
+    {
+        await using (var db = await _rig.Db.CreateDbContextAsync())
+            await db.Apps.Where(a => a.Id == _rig.OrbId).ExecuteUpdateAsync(s => s.SetProperty(a => a.ConfigChangePending, true));
+        await _rig.Restarts.SetAsync("gb-orb", RestartInterval.FromMinutes(30));
+        var scheduler = new RestartScheduler(_rig.Db, _rig.Home, _rig.Restarts, _rig.Actions, _rig.AppLocks, Microsoft.Extensions.Logging.Abstractions.NullLogger<RestartScheduler>.Instance);
+        // The person's Stop lands once the tick has read the apps (orb meant to run) and found its container due, before the
+        // restart takes the app's lock: meant to be stopped first (then its shutdown, under the lock).
+        var landed = false;
+        _rig.Engine.BeforeCommand = async line =>
+        {
+            if (landed || !line.EndsWith("{{.State.StartedAt}} gb-orb", StringComparison.Ordinal)) return;
+            landed = true;
+            await using var db = await _rig.Db.CreateDbContextAsync();
+            await db.Apps.Where(a => a.Id == _rig.OrbId).ExecuteUpdateAsync(s => s.SetProperty(a => a.DesiredState, DesiredState.Stopped));
+        };
+
+        var done = await scheduler.TickAsync(DateTime.UtcNow);
+        // The Stop's shutdown follows.
+        Assert.True((await _rig.Cli.StopAsync("gb-orb")).Ok);
+
+        Assert.True(landed);
+        Assert.Empty(done);
+        Assert.DoesNotContain(_rig.Engine.Writes, w => w.StartsWith("docker restart", StringComparison.Ordinal));
+        Assert.False((await _rig.Cli.InspectStateAsync("gb-orb"))?.Running);
+        Assert.Null(scheduler.LastRestart("gb-orb"));
+    }
+
+    [Fact]
+    public async Task A_restart_as_it_is_waits_while_something_else_has_the_app()
+    {
+        await using (var db = await _rig.Db.CreateDbContextAsync())
+            await db.Apps.Where(a => a.Id == _rig.OrbId).ExecuteUpdateAsync(s => s.SetProperty(a => a.ConfigChangePending, true));
+        await _rig.Restarts.SetAsync("gb-orb", RestartInterval.FromMinutes(30));
+        var scheduler = new RestartScheduler(_rig.Db, _rig.Home, _rig.Restarts, _rig.Actions, _rig.AppLocks, Microsoft.Extensions.Logging.Abstractions.NullLogger<RestartScheduler>.Instance);
+
+        // A deploy's swap, or a person's Stop, has the app: the tick doesn't wait for it (nor hold up the others), and tries
+        // again at its next look.
+        using (await _rig.AppLocks.AcquireAsync(_rig.OrbId))
+            Assert.Empty(await scheduler.TickAsync(DateTime.UtcNow).WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.DoesNotContain(_rig.Engine.Writes, w => w.StartsWith("docker restart", StringComparison.Ordinal));
+        Assert.Null(scheduler.LastRestart("gb-orb"));
+
+        Assert.Equal(["gb-orb"], await scheduler.TickAsync(DateTime.UtcNow));
+        Assert.Contains("docker restart -t 20 gb-orb", _rig.Engine.Writes);
+    }
+}

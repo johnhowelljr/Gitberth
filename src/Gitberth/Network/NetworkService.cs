@@ -129,9 +129,12 @@ public sealed record NetworkChange(string? Error, string? Done = null, string? W
 /// The port changes: a container one of them hasn't settled is neither joined nor taken off a network meanwhile. It
 /// depends on ContainerService, which depends on this service, so it comes when it's first needed.
 /// </param>
-public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options,
+/// <param name="home">This host's engine, whose networks these are: an app on a server is on its server's bridge, and joins none of them.</param>
+public sealed partial class NetworkService(Engines.HomeEngine home, IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options,
     ContainerLocks? containerLocks = null, AppLocks? appLocks = null, Lazy<PortChanger>? changer = null, Audit.AuditLog? audit = null)
 {
+    private readonly IDockerApi _api = home.Api;
+
     public const string ComposeProjectLabel = "com.docker.compose.project";
 
     private readonly ConcurrentDictionary<string, NetworkPortConfig> _configs = new(StringComparer.Ordinal);
@@ -164,8 +167,8 @@ public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<Git
             throw new InvalidOperationException("A network's name has letters, digits, -, _ and ., and starts with a letter or digit.");
         if (name is "bridge" or "host" or "none" || name == LanNetwork)
             throw new InvalidOperationException($"{name} is one of Docker's or Gitberth's own networks.");
-        if (await api.InspectNetworkAsync(name, ct) is not null) return;
-        await api.CreateNetworkAsync(new JsonObject
+        if (await _api.InspectNetworkAsync(name, ct) is not null) return;
+        await _api.CreateNetworkAsync(new JsonObject
         {
             ["Name"] = name,
             ["Driver"] = "bridge",
@@ -182,12 +185,12 @@ public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<Git
     /// </summary>
     public async Task<NetworkSnapshot> SnapshotAsync(CancellationToken ct = default)
     {
-        var listed = (await api.Containers.ListWithNetworksAsync(ContainerSnapshot.Followed, ct)).Where(c => !HostScanHelper.IsHelper(c.Labels)).ToList();
+        var listed = (await _api.Containers.ListWithNetworksAsync(ContainerSnapshot.Followed, ct)).Where(c => !HostScanHelper.IsHelper(c.Labels, c.Name)).ToList();
         var unknown = listed.Where(c => !_configs.ContainsKey(c.Id)).ToList();
         await Parallel.ForEachAsync(unknown, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (c, token) =>
         {
             // One that's gone in between has nothing to read; it drops out of the next list.
-            if (await api.InspectContainerAsync(c.Id, token) is not { } inspect) return;
+            if (await _api.InspectContainerAsync(c.Id, token) is not { } inspect) return;
             _configImages[c.Id] = ContainerPorts.Str(inspect["Config"], "Image");
             _configs[c.Id] = NetworkPortConfig.From(inspect);
         });
@@ -204,10 +207,10 @@ public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<Git
     }
 
     /// <summary>A container's inspect as Docker gives it, untouched; null when there's no such container. Throws when Docker can't be read.</summary>
-    public Task<JsonObject?> InspectAsync(string container, CancellationToken ct = default) => api.InspectContainerAsync(container, ct);
+    public Task<JsonObject?> InspectAsync(string container, CancellationToken ct = default) => _api.InspectContainerAsync(container, ct);
 
     /// <summary>An image's inspect by ID or reference; null when there's no such image. Throws when Docker can't be read.</summary>
-    public Task<JsonObject?> InspectImageAsync(string image, CancellationToken ct = default) => api.InspectImageAsync(image, ct);
+    public Task<JsonObject?> InspectImageAsync(string image, CancellationToken ct = default) => _api.InspectImageAsync(image, ct);
 
     /// <summary>Every network with its members. Their names aren't read here (see <see cref="MembersAsync"/>).</summary>
     public async Task<NetworkOverview> ListAsync(CancellationToken ct = default)
@@ -215,8 +218,8 @@ public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<Git
         try
         {
             // The lan-check's network is a helper's too, there for a few seconds.
-            var networks = (await api.ListNetworksAsync(ct)).Where(n => !HostScanHelper.IsHelper(n.Labels)).ToList();
-            var containers = (await api.ListContainersAsync(ct)).Where(c => !HostScanHelper.IsHelper(c.Labels)).ToList();
+            var networks = (await _api.ListNetworksAsync(ct)).Where(n => !HostScanHelper.IsHelper(n.Labels)).ToList();
+            var containers = (await _api.ListContainersAsync(ct)).Where(c => !HostScanHelper.IsHelper(c.Labels, c.Name)).ToList();
             List<NavApp> apps;
             // Apps are known by their gb-<slug> containers' label; an Existing app's container is listed by its own name.
             await using (var db = await dbFactory.CreateDbContextAsync(ct))
@@ -245,7 +248,7 @@ public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<Git
         try
         {
             foreach (var member in view.Members)
-                named.Add(await api.InspectContainerAsync(member.Container, ct) is { } inspect ? member with { Names = NamesOn(inspect, network) } : member);
+                named.Add(await _api.InspectContainerAsync(member.Container, ct) is { } inspect ? member with { Names = NamesOn(inspect, network) } : member);
         }
         catch (Exception ex) when (ex is DockerApiException or HttpRequestException or TimeoutException or System.Text.Json.JsonException)
         {
@@ -280,7 +283,7 @@ public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<Git
         if (t.Inspect is null && t.App is null) return new ContainerNetworks([], [], $"There's no container called {t.Name}.");
         if (await ModeNoteAsync(t, ct) is { } mode) return new ContainerNetworks([], [], mode);
         var kept = await KeptAsync(t, ct);
-        var networks = (await api.ListNetworksAsync(ct)).Where(n => !HostScanHelper.IsHelper(n.Labels)).ToList();
+        var networks = (await _api.ListNetworksAsync(ct)).Where(n => !HostScanHelper.IsHelper(n.Labels)).ToList();
         var selfProject = (await ContainersAsync(ct)).FirstOrDefault(c => IsSelf(c, Self) || IsGitberth(c.Labels))?.Labels.GetValueOrDefault(ComposeProjectLabel);
         var endpoints = t.Inspect?["NetworkSettings"]?["Networks"] as JsonObject;
         // What Gitberth calls it comes first: postgres, db; kanban, gb-kanban.
@@ -592,7 +595,7 @@ public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<Git
             if (await LanRefusalAsync(t, ct) is { } refusal) return new NetworkChange(refusal);
             // As for a join or leave: a port change that isn't settled carries the address over, or puts the original back without it.
             if (await UnsettledAsync(t, ct) is { } busy) return new NetworkChange(busy);
-            if (await api.InspectNetworkAsync(LanNetwork, ct) is null) return new NetworkChange(LanAddresses.OffText);
+            if (await _api.InspectNetworkAsync(LanNetwork, ct) is null) return new NetworkChange(LanAddresses.OffText);
             using var held = await HoldAsync(t);
             if (held is null) return new NetworkChange(Busy(t));
             var kept = (await KeptAsync(t, ct)).FirstOrDefault(k => k.Network == LanNetwork);
@@ -676,7 +679,7 @@ public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<Git
 
     private async Task<Target> TargetAsync(string container, CancellationToken ct)
     {
-        var inspect = await api.InspectContainerAsync(container, ct);
+        var inspect = await _api.InspectContainerAsync(container, ct);
         var name = inspect is null ? container : ContainerPorts.Str(inspect, "Name").TrimStart('/');
         AppDefinition? app = null;
         if (name.StartsWith("gb-", StringComparison.Ordinal))
@@ -699,7 +702,7 @@ public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<Git
         if (Untouchable(t) is { } untouchable) return Refused(untouchable);
         if (await ModeRefusalAsync(t, joining: true, ct) is { } mode) return Refused(mode);
         if (alias is not null && !AliasName().IsMatch(alias)) return Refused("A name has letters, digits, -, _ and ., and starts with a letter or digit.");
-        if (await api.InspectNetworkAsync(network, ct) is not { } info) return Refused($"There's no network called {network}.");
+        if (await _api.InspectNetworkAsync(network, ct) is not { } info) return Refused($"There's no network called {network}.");
         network = info.Name;
         if (IsSystem(info)) return Refused($"{network} is Docker's own network: Gitberth doesn't join containers to it.");
         if (network == LanNetwork) return Refused($"{network} is for own LAN addresses: give {t.Title} one in its LAN address card.");
@@ -722,7 +725,7 @@ public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<Git
     {
         if (t.Inspect is null && t.App is null) return new LeavePlan($"There's no container called {t.Name}.", false, null);
         if (await UnsettledAsync(t, ct) is { } busy) return new LeavePlan(busy, false, null);
-        var networks = await api.ListNetworksAsync(ct);
+        var networks = await _api.ListNetworksAsync(ct);
         if (await LeaveRefusalAsync(t, network, await KeptAsync(t, ct), networks, ct) is { } refusal) return new LeavePlan(refusal, false, null);
         // Only kept there: it just stops being kept.
         return t.Networks.Contains(network) ? new LeavePlan(null, t.Networks.Count == 1, PortsMoveTo(t, network, networks)) : new LeavePlan(null, false, null);
@@ -820,7 +823,7 @@ public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<Git
     private async Task<string> NetworkOwnerAsync(string mode, CancellationToken ct)
     {
         var other = mode["container:".Length..];
-        return await api.InspectContainerAsync(other, ct) is { } owner ? ContainerPorts.Str(owner, "Name").TrimStart('/') : other.Length > 12 ? other[..12] : other;
+        return await _api.InspectContainerAsync(other, ct) is { } owner ? ContainerPorts.Str(owner, "Name").TrimStart('/') : other.Length > 12 ? other[..12] : other;
     }
 
     // What the card says about one of the container's networks.
@@ -869,7 +872,7 @@ public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<Git
         changer is null || t.App is { Deployed: true } ? null : await changer.Value.BusyWithAsync(t.Name, ct);
 
     // Docker 28 (API 1.48) brought gateway priorities; joins on an older one go ahead without.
-    private async Task<bool> GatewayPriorityAsync(CancellationToken ct) => await api.ApiVersionAsync(ct) >= DockerCli.GwPriorityApi;
+    private async Task<bool> GatewayPriorityAsync(CancellationToken ct) => await _api.ApiVersionAsync(ct) >= DockerCli.GwPriorityApi;
 
     /// <summary>The networks Gitberth keeps the container on: an app's saved ones, or any other container's kept ones.</summary>
     private async Task<List<(string Network, string? Alias, string? IPv4Address)>> KeptAsync(Target t, CancellationToken ct)
@@ -919,12 +922,12 @@ public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<Git
         if (aliases.Count > 0) endpoint["Aliases"] = new JsonArray(aliases.Select(a => (JsonNode?)a).ToArray());
         if (ipv4 is not null) endpoint["IPAMConfig"] = new JsonObject { ["IPv4Address"] = ipv4 };
         // A late answer is checked on: joined all the same once the container is on the network.
-        return api.ConnectNetworkAsync(network, container, endpoint, ct);
+        return _api.ConnectNetworkAsync(network, container, endpoint, ct);
     }
 
     // Not forced: Docker says why it can't rather than tearing the endpoint down regardless. A late answer is checked on.
     private Task DisconnectAsync(string container, string network, CancellationToken ct) =>
-        api.DisconnectNetworkAsync(network, container, ct);
+        _api.DisconnectNetworkAsync(network, container, ct);
 
     // Joins the container to the network again with what its endpoint there had before: its aliases, fixed address and
     // gateway priority.
@@ -954,7 +957,7 @@ public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<Git
     private static bool Unwritten(Exception ex) => ex is DbException or DbUpdateException;
 
     private async Task<List<NetworkContainer>> ContainersAsync(CancellationToken ct) =>
-        (await api.ListContainersAsync(ct)).Where(c => !HostScanHelper.IsHelper(c.Labels)).ToList();
+        (await _api.ListContainersAsync(ct)).Where(c => !HostScanHelper.IsHelper(c.Labels, c.Name)).ToList();
 
     // Every name the network's DNS answers for, from each member's inspect (Docker's list leaves aliases out).
     private async Task<HashSet<string>> NamesOnAsync(IEnumerable<NetworkContainer> containers, string network, string? except, CancellationToken ct)
@@ -963,14 +966,14 @@ public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<Git
         foreach (var member in containers.Where(c => c.Name != except && c.Networks.Any(e => e.Network == network)))
         {
             names.Add(member.Name);
-            if (await api.InspectContainerAsync(member.Id, ct) is { } inspect) names.UnionWith(NamesOn(inspect, network));
+            if (await _api.InspectContainerAsync(member.Id, ct) is { } inspect) names.UnionWith(NamesOn(inspect, network));
         }
         return names;
     }
 
     // Whether the container is on the network, as its inspect shows it now.
     private async Task<bool> OnNetworkAsync(string container, string network, CancellationToken ct) =>
-        (await api.InspectContainerAsync(container, ct))?["NetworkSettings"]?["Networks"]?[network] is not null;
+        (await _api.InspectContainerAsync(container, ct))?["NetworkSettings"]?["Networks"]?[network] is not null;
 
     /// <summary>
     /// Who loses the container's names on the network when it leaves (5.7): the other running containers there whose
@@ -991,7 +994,7 @@ public sealed partial class NetworkService(IDockerApi api, IDbContextFactory<Git
             var users = new List<string>();
             foreach (var member in (await ContainersAsync(ct)).Where(c => c.Name != t.Name && c.Running && c.Networks.Any(e => e.Network == network)))
             {
-                if (await api.InspectContainerAsync(member.Id, ct) is not { } inspect) continue;
+                if (await _api.InspectContainerAsync(member.Id, ct) is not { } inspect) continue;
                 // Each setting's value (KEY=value).
                 List<string> values = inspect["Config"]?["Env"] is JsonArray env
                     ? env.Select(e => e is JsonValue v && v.TryGetValue<string>(out var s) ? s : null).OfType<string>()

@@ -39,11 +39,15 @@ namespace Gitberth.Apps;
 /// <param name="updates">The update badges (UpdateService, which depends on this class): when it fails, there are no badges, never an error.</param>
 /// <param name="databases">An app's databases, let go of when it's forgotten (DatabaseService depends on this class); none in older tests.</param>
 /// <param name="engines">The engines, whose other ones' containers the screens list; none in older tests (this host's alone).</param>
+/// <param name="serverHealth">
+/// The health of Gitberth's apps on servers, as the look at them last had it from their agents: their state says it, as Docker's
+/// says this host's apps'. Nothing is asked of an agent for a list or a page; none in older tests.
+/// </param>
 public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkService network, AddressBook book, AppService apps,
     ContainerStatsCollector stats, ContainerTitles titles, HealthSettings health, RestartSchedules restarts, IChangeJournal journal,
     DomainService domains, SecretProtector protector, GitberthOptions options, ActivityLog activity,
     Lazy<UpdateService> updates, ILogger<AppCatalog> logger, Notifications.NotificationSettings? notify = null, Audit.AuditLog? audit = null,
-    Lazy<Databases.DatabaseService>? databases = null, Engines.IEngines? engines = null)
+    Lazy<Databases.DatabaseService>? databases = null, Engines.IEngines? engines = null, Keeper.ServerHealth? serverHealth = null)
 {
     private static readonly JsonSerializerOptions SnapshotJson = new() { Converters = { new JsonStringEnumConverter() } };
 
@@ -411,7 +415,8 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
             if (name != current.Name) app.Name = name;
             if (options.HealthCheckPath != current.HealthCheckPath) app.HealthCheckPath = string.IsNullOrWhiteSpace(options.HealthCheckPath) ? null : options.HealthCheckPath.Trim();
             if (options.Pinned != current.Pinned) app.Pinned = options.Pinned;
-            // A Git app's updates are its deploys.
+            // A Git app's updates are its deploys; an image app on a server follows its tag, and its update is a deploy there.
+            if (app.Deployed && GitAppSettings.PullsOnServer(app) && options.Updates != current.Updates) app.UpdatePolicy = options.Updates;
             if (!app.Deployed)
             {
                 if (options.Updates != current.Updates) app.UpdatePolicy = options.Updates;
@@ -706,10 +711,13 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
         Dictionary<int, IReadOnlyCollection<string>> released;
         HashSet<string> members;
         string? install = null;
+        // What each image app on a server runs: the image its last deploy that worked shipped there (its update badge).
+        Dictionary<int, UpdateService.Shipped> shipped = [];
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
         {
             rows = await db.Apps.AsNoTracking().Include(a => a.Ports).Include(a => a.Domains).AsSplitQuery().ToListAsync(ct);
             if (rows.Any(r => r.OnServer)) install = await InstallIdAsync(db, ct);
+            if (withBadges && rows.Where(GitAppSettings.PullsOnServer).Select(r => r.Id).ToList() is { Count: > 0 } pulled) shipped = await UpdateService.ShippedAsync(db, pulled, ct);
             // The Redis containers apps keep: folded into their app, like a deploy's temporaries.
             members = (await db.ManagedDatabases.AsNoTracking().Where(d => d.Kind == DatabaseKind.Redis).Select(d => d.Server).ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
             checks = await db.ImageChecks.AsNoTracking().ToDictionaryAsync(c => c.Reference, StringComparer.Ordinal, ct);
@@ -785,17 +793,25 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
         // What decides each origin and update badge: the reference it follows (the tag it runs, else its row's), and the image it runs.
         var tracked = picked.ToDictionary(p => p.Key, p => TrackedOf(p.Value.Row, p.Value.Container is { } c ? snapshot.ConfigImageOf(c) : null), StringComparer.Ordinal);
         var badges = withBadges
-            ? await BadgesAsync(picked.Select(p => new UpdateSubject(p.Key, tracked[p.Key], p.Value.Container?.ImageId, p.Value.Row is { Deployed: true },
+            ? await BadgesAsync(picked.Select(p => p.Value.Row is { } r && GitAppSettings.PullsOnServer(r) ? UpdateService.ServerSubject(r, shipped.GetValueOrDefault(r.Id)) : new UpdateSubject(p.Key, tracked[p.Key], p.Value.Container?.ImageId, p.Value.Row is { Deployed: true },
                 p.Value.Row?.UpdatePolicy ?? UpdatePolicy.Notify)).ToList(), ct)
             : new Dictionary<string, UpdateBadge>();
         var readings = stats.Current.Containers.GroupBy(h => h.Name, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        // The image each tag a container was made from names now: one that names another image than the container runs
+        // has moved on. Docker's list says so itself (the container's image as an ID: EngineCan.ListsMovedTags), so nothing
+        // is looked up there; Podman's doesn't, so the IDs decide. Looked up with the badges (kept as theirs are), never for
+        // the menu's list, which shows neither.
+        var tagIds = withBadges && !await ListsMovedTagsAsync(ct)
+            ? await TagImageIdsAsync(picked.Values.Where(p => p.Container is not null && p.Row is not { OnServer: true })
+                .Select(p => snapshot.ConfigImageOf(p.Container!)).Where(IsTag).Distinct(StringComparer.Ordinal).ToList(), ct)
+            : new Dictionary<string, string?>();
 
         var entries = new List<Entry>();
         foreach (var (key, (c, row, picks, change)) in picked)
         {
             if (row is { OnServer: true })
             {
-                entries.Add(ServerEntry(row, servers[row.Id], deploying.GetValueOrDefault(row.Id), change));
+                entries.Add(ServerEntry(row, servers[row.Id], deploying.GetValueOrDefault(row.Id), change, badges.GetValueOrDefault(key)));
                 continue;
             }
             var role = picks;
@@ -817,13 +833,16 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
             var reading = readings.GetValueOrDefault(key);
             // The reference it was created with: Docker's list says the image's ID instead once the tag names another image.
             var image = c is null ? null : snapshot.ConfigImageOf(c);
+            var moved = c is not null && (image != c.Image && ImageReference.IsImageId(c.Image) && IsTag(image)
+                || IsTag(image) && c.ImageId is { Length: > 0 } running && tagIds.GetValueOrDefault(image!) is { } now && now != running);
             // Rolled back: the container is made from the older image's digest or ID, but the app still follows its tag, which
             // names a newer image now. It's shown by that tag, as the tag having moved on, not by a 70-character digest.
             var rolledBack = image is not null && !IsTag(image) && row is { Deployed: false } && IsTag(tracked[key]);
             if (rolledBack) image = tracked[key];
             entries.Add(new Entry(new AppSummary(
                 key, row?.Id, row?.Name ?? titles.For(key) ?? key, key, row?.Source ?? AppSource.Existing, role, origin,
-                image ?? row?.ImageRef ?? row?.CurrentImage ?? "",
+                // Shown as Docker writes it: redis:8, not Podman's docker.io/library/redis:8.
+                ImageReference.FamiliarOf(image ?? row?.ImageRef ?? row?.CurrentImage ?? ""),
                 row is { FromRepo: true } ? $"{row.RepoFullName} · {row.Branch}{(row.CurrentCommit is { Length: >= 7 } sha ? " · " + sha[..7] : "")}" : null,
                 state, text, c?.Id, addresses?.Chips ?? [], reading?.MemoryBytes, reading is { Recent.Count: > 0 } r ? r.Recent[^1].Cpu : null,
                 badges.GetValueOrDefault(key), row?.Pinned ?? false, role is ContainerRole.Self or ContainerRole.Tunnel, null)
@@ -832,7 +851,7 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
                 GitLab = row is { FromRepo: true, FromGitLab: true },
                 RepoOwner = row is { FromRepo: true } ? row.Owner : null,
                 Database = role == ContainerRole.Database,
-                TagMoved = c is not null && (rolledBack || image != c.Image && ImageReference.IsImageId(c.Image) && IsTag(image)),
+                TagMoved = c is not null && (rolledBack || moved),
             }, addresses));
         }
         return (entries.OrderBy(e => e.Summary.Pinned ? 0 : 1).ThenBy(e => e.Summary.Title, StringComparer.OrdinalIgnoreCase).ThenBy(e => e.Summary.Key, StringComparer.Ordinal).ToList(),
@@ -846,10 +865,19 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
     /// (with Gitberth's agent in it: its logs, terminal and files). A server that can't be read now and has no container of
     /// the app's in what it listed lately leaves its state unknown, never "missing".
     /// </summary>
-    private Entry ServerEntry(AppDefinition row, ServerSeen seen, Deployment? deploy, ContainerChange? change)
+    private Entry ServerEntry(AppDefinition row, ServerSeen seen, Deployment? deploy, ContainerChange? change, UpdateBadge? badge = null)
     {
         var c = seen.Container;
         var (state, text) = c is null && seen.Problem is not null && deploy is null ? (AppState.Unknown, "Unknown") : StateOf(c, row, deploy, change, dockerDown: false);
+        // Its health check, as its agent last told the look at the apps on servers (ServerHealth): read there, never here.
+        if (state == AppState.Running && c is not null && serverHealth?.Of(row.Id) is { Known: true, Status: { } health } seenHealth && seenHealth.ContainerId == c.Id)
+            (state, text) = health switch
+            {
+                "healthy" => (AppState.Healthy, "Healthy"),
+                "unhealthy" => (AppState.Unhealthy, "Unhealthy"),
+                "starting" => (AppState.Starting, "Starting"),
+                _ => (state, text),
+            };
         // Its ports as its settings have them (the web port first, and opened), at its own address there.
         var addresses = c is null ? null : AddressBook.ForServerAppContainer(row, c);
         var reading = c is null || seen.Engine is null ? null : stats.Current.Find(Engines.EngineKeys.Of(seen.Engine.Id, c.Name));
@@ -858,17 +886,44 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
             : new AppEngine(row.EngineId!, row.EngineId!, Engines.EngineKind.ProxmoxLxc, Engines.EngineCan.None);
         // An image app's is pulled for each deploy: its registry's, or this host's for a local image.
         var origin = !GitAppSettings.PullsOnServer(row) ? ImageOrigin.Built : row.Source == AppSource.Local ? ImageOrigin.Local : ImageOrigin.Registry;
+        // Rolled back to an earlier deploy's image, it runs that image by its digest: shown by the tag it follows, as here.
+        var shown = c?.Image is { Length: > 0 } image ? image : row.CurrentImage ?? row.ImageRef ?? "";
+        if (ImageReference.Parse(shown) is { Digest: not null } && GitAppSettings.PullsOnServer(row) && row.ImageRef is { Length: > 0 } tag) shown = tag;
         return new Entry(new AppSummary(
             row.ContainerName, row.Id, row.Name, row.ContainerName, row.Source, ContainerRole.App, origin,
-            c?.Image is { Length: > 0 } image ? image : row.CurrentImage ?? row.ImageRef ?? "",
+            ImageReference.FamiliarOf(shown),
             row is { FromRepo: true } ? $"{row.RepoFullName} · {row.Branch}{(row.CurrentCommit is { Length: >= 7 } sha ? " · " + sha[..7] : "")}" : null,
             state, text, c?.Id, addresses?.Chips ?? [], reading?.MemoryBytes, reading is { Recent.Count: > 0 } r ? r.Recent[^1].Cpu : null,
-            null, row.Pinned, false, null)
+            badge, row.Pinned, false, null)
         {
             GitLab = row is { FromRepo: true, FromGitLab: true },
             RepoOwner = row is { FromRepo: true } ? row.Owner : null,
             Engine = engine,
         }, addresses, seen);
+    }
+
+    // Whether this host's container list says itself that a container's tag has moved on (Docker's does); taken so where
+    // there are no engines (older tests).
+    private async Task<bool> ListsMovedTagsAsync(CancellationToken ct) =>
+        engines is null || (await engines.Home.ReadCanAsync(ct)).HasFlag(Engines.EngineCan.ListsMovedTags);
+
+    // The image ID each tag names now (UpdateService keeps them as it keeps the badges'); a tag that can't be read is left out.
+    private async Task<IReadOnlyDictionary<string, string?>> TagImageIdsAsync(IReadOnlyList<string> tags, CancellationToken ct)
+    {
+        var ids = new ConcurrentDictionary<string, string?>(StringComparer.Ordinal);
+        if (tags.Count == 0) return ids;
+        await Parallel.ForEachAsync(tags, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (tag, token) =>
+        {
+            try
+            {
+                ids[tag] = await updates.Value.TagImageIdAsync(tag, token);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
+            {
+                logger.LogDebug(ex, "The image {Tag} names couldn't be read", tag);
+            }
+        });
+        return ids;
     }
 
     // The update badges, by key; none when they can't be had.
@@ -980,7 +1035,7 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
     // Why a container never gets a row of its own: a helper, or a deploy's or a change's temporary one, which are their app's.
     private async Task<string?> WhyNotAnAppAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct)
     {
-        if (HostScanHelper.IsHelper(labels)) return $"{name} is {HostScanHelper.What(labels)}";
+        if (HostScanHelper.IsHelper(labels, name)) return $"{name} is {HostScanHelper.What(labels, name)}";
         if (labels.ContainsKey(ContainerSpecFactory.BridgeLabel)) return $"{name} is a deploy's temporary container, which Gitberth removes itself.";
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         // An app's own Redis while the app keeps it; one no app keeps any more is a container like any other.

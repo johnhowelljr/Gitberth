@@ -77,10 +77,16 @@ public sealed class FilesHold : IAsyncDisposable
 /// root, through its engine, with the scripts' own outputs and exit codes, so what's read and said here is the same.
 /// </para>
 /// </summary>
-/// <param name="engines">The engines, whose own containers' files their agents give (<see cref="FileMount.EngineId"/>); none in tests of this host's alone.</param>
-public sealed class AppFiles(IDockerApi api, SelfContainer self, GitberthOptions options, ILogger<AppFiles> logger, Audit.AuditLog? audit = null,
-    TimeProvider? clock = null, Engines.IEngines? engines = null) : IHostedService, IAsyncDisposable
+/// <param name="engines">
+/// The engines: this host's containers' files come through helpers on the home engine, another engine's from its agents
+/// (<see cref="FileMount.EngineId"/>).
+/// </param>
+public sealed class AppFiles(Engines.IEngines engines, SelfContainer self, GitberthOptions options, ILogger<AppFiles> logger, Audit.AuditLog? audit = null,
+    TimeProvider? clock = null) : IHostedService, IAsyncDisposable
 {
+    // The helpers run on this host's engine, beside the containers whose volumes they share.
+    private readonly IDockerApi _api = engines.Home.Api;
+
     public const string HelperKind = "files";
     public const long MaxEdit = 1024 * 1024;
     public const int MaxEntries = 5000;
@@ -501,7 +507,7 @@ public sealed class AppFiles(IDockerApi api, SelfContainer self, GitberthOptions
     {
         problem = null;
         if (mount.EngineId is not { } id) return null;
-        if (engines?.Get(id) is not { } engine || engine.Id == Engines.HomeEngine.HomeId)
+        if (engines.Get(id) is not { } engine || engine.Id == Engines.HomeEngine.HomeId)
         {
             problem = $"Gitberth couldn't open {mount.Target}: the server its app runs on isn't in Settings › Engines any more.";
             return null;
@@ -555,7 +561,7 @@ public sealed class AppFiles(IDockerApi api, SelfContainer self, GitberthOptions
             var gone = false;
             try
             {
-                var result = await api.ExecAsync(helper.Name, ["/bin/sh", "-c", script, "sh", .. args], null, input, output, ct);
+                var result = await _api.ExecAsync(helper.Name, ["/bin/sh", "-c", script, "sh", .. args], null, input, output, ct);
                 return (result.ExitCode, result.StdErr);
             }
             catch (DockerApiException ex) when (ex.Status is 404 or 409 && !again && (input?.Count ?? 0) == 0 && (output?.Count ?? 0) == 0)
@@ -625,11 +631,11 @@ public sealed class AppFiles(IDockerApi api, SelfContainer self, GitberthOptions
         ct.ThrowIfCancellationRequested();
         await SweepOnceAsync(ct);
         var image = await self.OwnImageAsync(ct) ?? throw new InvalidOperationException("Gitberth isn't running in a container here, so it can't open an app's files");
-        _imageVolumes ??= (await api.InspectImageAsync(image, ct))?["Config"]?["Volumes"] is JsonObject declared ? declared.Select(v => v.Key).ToList() : [];
-        await api.CreateContainerAsync(helper.Name, HelperBody(image, helper.Key.Mount, _imageVolumes), ct);
+        _imageVolumes ??= (await _api.InspectImageAsync(image, ct))?["Config"]?["Volumes"] is JsonObject declared ? declared.Select(v => v.Key).ToList() : [];
+        await _api.CreateContainerAsync(helper.Name, HelperBody(image, helper.Key.Mount, _imageVolumes), ct);
         try
         {
-            await api.StartContainerAsync(helper.Name, ct);
+            await _api.StartContainerAsync(helper.Name, ct);
         }
         catch
         {
@@ -764,7 +770,7 @@ public sealed class AppFiles(IDockerApi api, SelfContainer self, GitberthOptions
         try
         {
             if (_swept) return;
-            foreach (var c in await api.ListAllAsync(ct))
+            foreach (var c in await _api.ListAllAsync(ct))
                 if (c.Labels.TryGetValue(HostScanHelper.Label, out var kind) && kind == HelperKind && !Made(c.Name)) await RemoveQuietlyAsync(c.Name);
             lock (_gate)
             {
@@ -786,7 +792,7 @@ public sealed class AppFiles(IDockerApi api, SelfContainer self, GitberthOptions
     {
         try
         {
-            await api.RemoveContainerAsync(name, force: true, CancellationToken.None);
+            await _api.RemoveContainerAsync(name, force: true, CancellationToken.None);
         }
         catch (Exception ex) when (ex is DockerApiException or HttpRequestException or IOException or TimeoutException or InvalidOperationException)
         {

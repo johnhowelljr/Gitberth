@@ -14,7 +14,9 @@ namespace Gitberth.Apps;
 /// Loads, plans and applies any app's settings, by the dispatch of section 2.2: Gitberth's own data at once (adopting
 /// the container first when that needs a row); a Git app's settings saved, its limits applied live and the rest by a
 /// deploy without a build; any other app's through the change engine (a docker update, or a recreate with its checks and
-/// rollback); a container Compose manages as the YAML for its file; and an app without a container in its snapshot.
+/// rollback); a container Compose manages as the YAML for its file; and an app without a container in its snapshot. The
+/// change engine and the host's facts are this host's: an app on a server is planned as its deploy carries it, and
+/// another engine's container has no settings here.
 /// </summary>
 public sealed class AppSettingsService
 {
@@ -27,11 +29,11 @@ public sealed class AppSettingsService
     private readonly Audit.AuditLog? _audit;
 
     public AppSettingsService(AppCatalog catalog, AppService apps, Lazy<AppActions> actions, PortChanger changer, ContainerUpdater updater,
-        IContainerEngine engine, AppLocks appLocks, DomainService domains, HealthSettings health, RestartSchedules restarts, SecretProtector protector,
+        Engines.HomeEngine home, AppLocks appLocks, DomainService domains, HealthSettings health, RestartSchedules restarts, SecretProtector protector,
         IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, ActivityLog activity, ILogger<AppSettingsService> logger,
         Notifications.NotificationSettings? notify = null, Audit.AuditLog? audit = null, ServerApps? servers = null)
-        : this(new AppSettingsHost(catalog, apps, actions, appLocks, domains, health, restarts, protector, dbFactory, options, activity, notify, servers), changer, updater, engine,
-            options, logger, audit)
+        : this(new AppSettingsHost(catalog, apps, actions, appLocks, domains, health, restarts, protector, dbFactory, options, activity, notify, servers), changer, updater,
+            home.Recreate, options, logger, audit)
     {
     }
 

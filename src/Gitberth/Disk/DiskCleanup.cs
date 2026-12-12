@@ -42,8 +42,16 @@ internal sealed record DiskLook(DiskTier? Tier, DiskResult? Ran, DiskNotice Told
 /// <param name="imageService">Reads Docker's disk; none in tests, which give <see cref="ReadDisk"/>.</param>
 /// <param name="actions">Says which apps are being deleted, whose images the keep-set step leaves alone; none in older tests.</param>
 /// <param name="buildKit">gitberth-buildkit, whose own cache (Railpack's builds) is cleaned up too; none in older tests.</param>
+/// <param name="buildx">buildx's builder, whose cache (builds on an engine without BuildKit of its own) is cleaned up too; none in older tests.</param>
+/// <param name="home">
+/// This host's engine, whose disk, images and build cache these are.
+/// </param>
+/// <param name="serverTemplates">
+/// The daily run's (and Clean up now's) part on each server in Settings › Engines: this install's templates there that no
+/// app of it keeps (a deleted app's, a deploy's whose own tidy-up failed); none in older tests.
+/// </param>
 public sealed class DiskCleanup(
-    IDockerApi api,
+    Engines.HomeEngine home,
     ImageService? imageService,
     DeployPipeline pipeline,
     IDbContextFactory<GitberthDb> dbFactory,
@@ -56,10 +64,11 @@ public sealed class DiskCleanup(
     AuditLog? audit = null,
     ContainerStatsCollector? stats = null,
     TimeProvider? time = null,
-    IImageEngine? engine = null,
     AppActions? actions = null,
     Railpack.RailpackBuildKit? buildKit = null,
-    Backup.RestoreGate? restoreGate = null) : BackgroundService
+    Backup.RestoreGate? restoreGate = null,
+    BuildxBuilderCache? buildx = null,
+    ServerTemplates? serverTemplates = null) : BackgroundService
 {
     /// <summary>Its item on the attention board, and the source that keeps it.</summary>
     public const string ItemKey = "disk";
@@ -69,7 +78,11 @@ public sealed class DiskCleanup(
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly DateTime _startedAt = (time ?? TimeProvider.System).GetUtcNow().UtcDateTime;
-    private readonly IImageEngine _images = engine ?? api;
+    private readonly IDockerApi _api = home.Api;
+    private readonly IImageEngine? _imagesGiven;
+
+    /// <summary>Where images are listed and removed: this host's engine's API, or a stand-in in tests.</summary>
+    internal IImageEngine Images { get => _imagesGiven ?? _api; init => _imagesGiven = value; }
     // One run at a time, one look at a time, and one save of disk.state at a time.
     private readonly SemaphoreSlim _run = new(1, 1);
     private readonly SemaphoreSlim _look = new(1, 1);
@@ -247,7 +260,7 @@ public sealed class DiskCleanup(
         IReadOnlyList<DeletedAppImages> deleted = [];
         try
         {
-            imagesSize = await api.ImagesSizeAsync(ct);
+            imagesSize = await _api.ImagesSizeAsync(ct);
             deleted = await DeletedAppsAsync(ct);
         }
         catch (Exception ex) when (Failed(ex, ct))
@@ -266,7 +279,7 @@ public sealed class DiskCleanup(
     /// </summary>
     public async Task<IReadOnlyList<DeletedAppImages>> DeletedAppsAsync(CancellationToken ct = default)
     {
-        var list = await _images.ListImagesAsync(ct);
+        var list = await Images.ListImagesAsync(ct);
         var (apps, kept) = await NamedAsync(list, ct);
         var slugs = apps.Select(a => a.Slug).ToHashSet(StringComparer.Ordinal);
         var leftovers = DiskLeftovers.Read(await settings.GetAsync(SettingKeys.DiskLeftovers, ct));
@@ -343,20 +356,29 @@ public sealed class DiskCleanup(
 
     // ---- A run ----
 
-    /// <summary>A run under the build gate: its result, or why it didn't run (a build or Clear build cache holds the gate, or a run is on).</summary>
+    /// <summary>
+    /// A run under the build gate: its result, or why it didn't run (a build or Clear build cache holds the gate, or a run is
+    /// on). The servers' part (step 6) comes once the gate is let go: it frees nothing here, and a slow server never holds
+    /// this host's builds.
+    /// </summary>
     private async Task<(DiskResult? Result, string? Busy)> RunAsync(DiskTier tier, string by, DateTime now, CancellationToken ct)
     {
         if (!await _run.WaitAsync(0, ct)) return (null, DiskText.AlreadyRunning);
         try
         {
-            using var hold = pipeline.TryHoldBuilds("the disk cleanup to finish", DiskText.Holding);
-            if (hold is null)
+            int keepDays;
+            DiskResult result;
+            using (var hold = pipeline.TryHoldBuilds("the disk cleanup to finish", DiskText.Holding))
             {
-                logger.LogDebug("The disk cleanup ({Tier}) waits: {Holder}", tier, pipeline.Holder ?? "a build is running");
-                return (null, DiskText.HeldOff(pipeline.Holder));
+                if (hold is null)
+                {
+                    logger.LogDebug("The disk cleanup ({Tier}) waits: {Holder}", tier, pipeline.Holder ?? "a build is running");
+                    return (null, DiskText.HeldOff(pipeline.Holder));
+                }
+                keepDays = await diskSettings.KeepDaysAsync(ct);
+                result = await RunCoreAsync(tier, by, keepDays, now, ct);
             }
-            var keepDays = await diskSettings.KeepDaysAsync(ct);
-            var result = await RunCoreAsync(tier, by, keepDays, now, ct);
+            if (tier == DiskTier.Routine && serverTemplates is not null) result = result with { ServerTemplates = await ServerTemplatesAsync(ct) };
             lock (_stateGate)
             {
                 var state = _state ??= new DiskState();
@@ -384,7 +406,10 @@ public sealed class DiskCleanup(
         if (r.CacheBefore is { } before && r.CacheAfter is { } after) yield return new("Build cache", DiskText.Size(before), DiskText.Size(after));
         if (r.RailpackBefore is { } railpack && (r.RailpackAfter ?? 0) != railpack)
             yield return new("Railpack's build cache", DiskText.Size(railpack), DiskText.Size(r.RailpackAfter ?? 0));
+        if (r.BuildxBefore is { } builder && r.BuildxAfter is { } builderAfter && builderAfter != builder)
+            yield return new("buildx's builder's cache", DiskText.Size(builder), DiskText.Size(builderAfter));
         if (r.Images.Count > 0) yield return new("Images removed", null, DiskText.ImagesLine(r.Images));
+        if (r.ServerTemplates is { Count: > 0 } templates) yield return new("Templates removed on servers", null, DiskText.ImagesLine(templates));
         yield return new("Free", DiskText.Size(r.FreeBefore), DiskText.Size(r.FreeAfter));
     }
 
@@ -405,18 +430,18 @@ public sealed class DiskCleanup(
         long? cacheBefore = null, cacheAfter = null;
         try
         {
-            var byType = await api.ApiVersionAsync(ct) >= DockerApi.DiskUsageByType;
-            if (byType) cacheBefore = (await api.BuildCacheAsync(ct)).Bytes;
-            cacheFreed += await api.PruneUnusedBuildCacheAsync(DiskRules.Until(tier, keepDays), ct);
+            var byType = await _api.ApiVersionAsync(ct) >= DockerApi.DiskUsageByType;
+            if (byType) cacheBefore = (await _api.BuildCacheAsync(ct)).Bytes;
+            cacheFreed += await _api.PruneUnusedBuildCacheAsync(DiskRules.Until(tier, keepDays), ct);
             if (byType)
             {
-                var size = (await api.BuildCacheAsync(ct)).Bytes;
+                var size = (await _api.BuildCacheAsync(ct)).Bytes;
                 var cap = DiskRules.CacheCap(before.TotalBytes);
                 foreach (var step in DiskRules.CapSteps(tier, keepDays))
                 {
                     if (size <= cap) break;
-                    cacheFreed += await api.PruneUnusedBuildCacheAsync(step, ct);
-                    size = (await api.BuildCacheAsync(ct)).Bytes;
+                    cacheFreed += await _api.PruneUnusedBuildCacheAsync(step, ct);
+                    size = (await _api.BuildCacheAsync(ct)).Bytes;
                 }
                 cacheAfter = size;
             }
@@ -456,12 +481,29 @@ public sealed class DiskCleanup(
             }
         }
 
+        // 2c: buildx's builder's cache, where image builds run on an engine without BuildKit of its own, by the same age
+        // while it runs.
+        BuildxCacheChange? builder = null;
+        if (buildx is not null)
+        {
+            try
+            {
+                builder = await buildx.CleanAsync(DiskRules.Until(tier, keepDays), ct);
+                cacheFreed += builder?.Freed ?? 0;
+            }
+            catch (Exception ex) when (Failed(ex, ct))
+            {
+                Warn(ex, "clear buildx's builder's build cache");
+                problem ??= ex.Message;
+            }
+        }
+
         // 3, 4 and 5: the images no app needs. One image Docker fails to remove is said once, and the rest go on.
         var removed = new List<string>();
         void Unremoved(Exception ex) => Warn(ex, "remove an image");
         try
         {
-            var list = await _images.ListImagesAsync(ct);
+            var list = await Images.ListImagesAsync(ct);
             var (apps, kept) = await NamedAsync(list, ct);
             foreach (var id in Untagged(list, kept))
                 if (await RemoveAsync(id, Unremoved, ct) == Removal.Removed) removed.Add(ShortId(id));
@@ -474,9 +516,30 @@ public sealed class DiskCleanup(
             problem ??= ex.Message;
         }
 
+        // 6, the servers' templates, comes after the build gate is let go (RunAsync).
         var after = Disk();
         return new DiskResult(now, tier, by, Math.Max(cacheFreed, after.FreeBytes - before.FreeBytes), cacheFreed, cacheBefore, cacheAfter, removed,
-            before.FreeBytes, after.FreeBytes, after.TotalBytes, problem, railpack?.Before, railpack is null ? null : railpack.After ?? 0);
+            before.FreeBytes, after.FreeBytes, after.TotalBytes, problem, railpack?.Before, railpack is null ? null : railpack.After ?? 0,
+            builder?.Before, builder?.After);
+    }
+
+    // 6: on each server in Settings › Engines, this install's templates no app of it keeps (the daily run and Clean up now
+    // only: they take nothing of this host's disk, so this host's builds aren't held off for them). A server that can't be
+    // read now is said in the log and left for the next day's run, never a reason to run again soon: it frees nothing here.
+    private async Task<IReadOnlyList<string>?> ServerTemplatesAsync(CancellationToken ct)
+    {
+        try
+        {
+            var (gone, failed) = await serverTemplates!.CleanAsync(ct);
+            if (failed is not null) logger.LogInformation("The disk clean-up left some servers' templates for its next run: {Why}", failed);
+            return gone;
+        }
+        catch (Exception ex) when (Failed(ex, ct))
+        {
+            // Gitberth's database, say: the next day's run tries again.
+            logger.LogWarning(ex, "The disk clean-up couldn't tidy the servers' templates");
+            return null;
+        }
     }
 
     // Whether an app still builds with Railpack: its Build says so, or Railpack built it last (a project Gitberth doesn't know).
@@ -621,7 +684,7 @@ public sealed class DiskCleanup(
     {
         try
         {
-            await _images.RemoveImageAsync(idOrTag, ct);
+            await Images.RemoveImageAsync(idOrTag, ct);
             return Removal.Removed;
         }
         catch (DockerApiException ex) when (ex.NotFound)

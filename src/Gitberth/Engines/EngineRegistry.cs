@@ -28,7 +28,7 @@ public sealed class EngineRegistry(HomeEngine home, IDbContextFactory<GitberthDb
     /// <summary>How each server's engine reaches its containers' agents: the tests' own; none (null) for the agents themselves.</summary>
     internal Func<EngineDefinition, Func<string, string, Docker.DockerApi>?> Agents { get; init; } = _ => null;
 
-    public IEngine Home => home;
+    public HomeEngine Home => home;
 
     public IReadOnlyList<IEngine> All => Volatile.Read(ref _all);
 

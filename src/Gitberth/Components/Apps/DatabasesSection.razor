@@ -37,9 +37,9 @@
                                 <span class="gb-tag gb-tag--accent" data-tip="app.settings.databases.postgres">@d.KindText</span>
                             }
                             <strong>@d.Name</strong>
-                            <span class="gb-t3">@(d.Kind == DatabaseKind.Redis ? "its own container" : $"on {d.Server}")@(d.SizeBytes is long size ? $" · {AppFacts.Bytes(size)}" : "")</span>
+                            <span class="gb-t3">@(Server is { } on ? $"its own container on {on}" : d.Kind == DatabaseKind.Redis ? "its own container" : $"on {d.Server}")@(d.SizeBytes is long size ? $" · {AppFacts.Bytes(size)}" : "")</span>
                             <span class="gb-db-actions">
-                                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ContentCopy" OnClick="() => CopyAsync(d)" Disabled="busy"
+                                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ContentCopy" OnClick="() => CopyAsync(d)" Disabled="@(busy || d.Host.Length == 0)"
                                      Label="@($"Copy {d.Variable}'s connection string")" Tip="app.settings.databases.copy">Copy connection string</Btn>
                                 <button type="button" class="gb-iconbtn" data-tip-text="Remove" aria-label="@($"Remove the database {d.Name}")" disabled="@busy" @onclick="() => RemoveAsync(d)">
                                     <SvgIcon Icon="@Icons.Material.Outlined.Delete" />
@@ -50,7 +50,14 @@
                             <dt><Tip Key="app.settings.databases.variable">Variable</Tip></dt>
                             <dd><code>@d.Variable</code> <span class="gb-t3">set by Gitberth@(replaces.GetValueOrDefault(d.Variable) is { Any: true } r ? ". " + r.Text(d.Variable) : "")</span></dd>
                             <dt><Tip Key="app.settings.databases.reached">Reached at</Tip></dt>
-                            <dd><span class="gb-mono">@d.Host:@(d.Kind == DatabaseKind.Redis ? DatabaseService.RedisPort : 5432)</span>@(d.Role is { } role ? $" as {role}" : "")</dd>
+                            @if (d.Host.Length == 0)
+                            {
+                                <dd>Its address on the LAN, once its container is made</dd>
+                            }
+                            else
+                            {
+                                <dd><span class="gb-mono">@d.Host:@(d.Kind == DatabaseKind.Redis ? DatabaseService.RedisPort : 5432)</span>@(d.Role is { } role ? $" as {role}" : "")</dd>
+                            }
                             <dt><Tip Key="app.settings.databases.made">Made</Tip></dt>
                             <dd data-tip-text="@Format.Local(d.CreatedAt)">@(d.Created ? $"By Gitberth {Format.Ago(d.CreatedAt)}" : $"Taken over {Format.Ago(d.CreatedAt)}: Gitberth never deletes its data")</dd>
                         </dl>
@@ -67,7 +74,14 @@
             <Field Label="Add" Tip="app.settings.databases.kind">
                 <Seg T="DatabaseKind" Options="KindOptions" Value="kind" ValueChanged="SetKindAsync" Label="Kind of database" />
             </Field>
-            @if (kind == DatabaseKind.Postgres)
+            @if (Server is { } onServer)
+            {
+                <Field Label="Container" Tip="app.settings.databases.container"
+                       Help="@($"{(kind == DatabaseKind.Redis ? "Redis 8" : "Postgres 18")} in a container of its own on {onServer}, at its own address on the LAN, with a password and its data on a volume of its own.")">
+                    <input class="gb-input gb-input--mono" value="@Gitberth.Engines.ServerNames.Member(View.Row!.Slug, DatabaseService.MemberOf(kind))" readonly aria-label="@($"{(kind == DatabaseKind.Redis ? "Redis" : "Postgres")} container")" />
+                </Field>
+            }
+            else if (kind == DatabaseKind.Postgres)
             {
                 <Field Label="Server" For="db-server" Tip="app.settings.databases.server" Help="@ServerHelp">
                     <select id="db-server" class="gb-input" value="@server" @onchange="e => server = e.Value?.ToString()" disabled="@(usable.Count == 0)">
@@ -94,10 +108,10 @@
             </Field>
             <div class="gb-row">
                 <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Add" OnClick="AddAsync" Busy="busy"
-                     Disabled="@(variable.Trim().Length == 0 || kind == DatabaseKind.Postgres && usable.Count == 0)" Tip="app.settings.databases.add">Add database</Btn>
+                     Disabled="@(variable.Trim().Length == 0 || Server is null && kind == DatabaseKind.Postgres && usable.Count == 0)" Tip="app.settings.databases.add">Add database</Btn>
             </div>
         </div>
-        @if (kind == DatabaseKind.Postgres && usable.Count == 0)
+        @if (Server is null && kind == DatabaseKind.Postgres && usable.Count == 0)
         {
             <Banner Tone="info" Title="No Postgres server for it yet">
                 Gitberth puts each app's database on a Postgres server of this host. <a href="settings#databases">Settings › Databases</a> sets one up in a click, or lists the ones Gitberth found and why it can't use them.
@@ -111,6 +125,8 @@
     [Parameter, EditorRequired] public AppView View { get; set; } = default!;
     /// <summary>Raised after a change, so the page reads the app again (a container that had no row has one now).</summary>
     [Parameter] public EventCallback Saved { get; set; }
+    /// <summary>The server an app on a server runs on, by its name: its databases are containers of their own there. Null for an app on this host.</summary>
+    [Parameter] public string? Server { get; set; }
 
     private IReadOnlyList<DatabaseView>? rows;
     private IReadOnlyList<PostgresServer> usable = [];
@@ -134,7 +150,9 @@
 
     private string? VariableHelp => typedReplaces is { Any: true } r ? r.Text(variable.Trim()) + " Gitberth's value wins." : "Where the app reads its connection string.";
 
-    private string HowItApplies => IsGit
+    private string HowItApplies => Server is { } on
+        ? $"Each one is a container of its own on {on}, made by {View.Summary.Title}'s next deploy before anything else, at its own address on the LAN (reserve it in your router, as for the app's own). Gitberth sets the variable on every deploy, masked in the log. Adding or removing one makes the app take it with a deploy without a build; its data goes only when it's removed or the app is deleted."
+        : IsGit
         ? "Gitberth sets the variable on every deploy, over the Environment tab's and GitHub's, masked in the log and passed to the build as a secret. Adding or removing one makes the app take it with a deploy without a build."
         : $"Gitberth puts the variable in {View.Summary.Title}'s container: adding or removing one recreates it, as an edit on its Environment tab does.";
 
@@ -143,7 +161,8 @@
         if (loadedFor == View.Summary.AppId && rows is not null) return;
         loadedFor = View.Summary.AppId;
         await LoadAsync();
-        await LoadServersAsync();
+        // This host's Postgres servers are for this host's apps: an app on a server has its own there.
+        if (Server is null) await LoadServersAsync();
         await CheckVariableAsync();
     }
 
@@ -257,6 +276,7 @@
         {
             { x => x.Database, d },
             { x => x.AppTitle, View.Summary.Title },
+            { x => x.Server, Server },
         }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
         if (await dialog.Result is not { Canceled: false, Data: bool deleteData }) return;
         busy = true;

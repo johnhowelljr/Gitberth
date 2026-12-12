@@ -14,7 +14,7 @@ public sealed partial class DeployPipeline
     private ReleaseCommands? _ownCommands;
 
     private ReleaseCommands Commands => commands ?? (_ownCommands ??= new ReleaseCommands(dbFactory,
-        new OneOffRunner(docker, options, Microsoft.Extensions.Logging.Abstractions.NullLogger<OneOffRunner>.Instance),
+        new OneOffRunner(engines.Home, options, Microsoft.Extensions.Logging.Abstractions.NullLogger<OneOffRunner>.Instance),
         Microsoft.Extensions.Logging.Abstractions.NullLogger<ReleaseCommands>.Instance));
 
     /// <summary>The release command of a Git or uploaded app's new version (one container), in a one-off container of <paramref name="image"/>.</summary>
@@ -46,7 +46,7 @@ public sealed partial class DeployPipeline
     {
         if (!released || ReleaseCommands.ServiceOf(app) is not { } service) return false;
         foreach (var dependency in ReleaseCommands.DependenciesOf(plan.Model, service))
-            if (plan.Members.GetValueOrDefault(dependency) is not { } member || await docker.InspectStateAsync(member) is not { Running: true }) return false;
+            if (plan.Members.GetValueOrDefault(dependency) is not { } member || await _docker.InspectStateAsync(member) is not { Running: true }) return false;
         return true;
     }
 }

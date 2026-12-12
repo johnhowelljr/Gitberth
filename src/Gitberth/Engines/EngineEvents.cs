@@ -20,4 +20,24 @@ public static class EngineEvents
             _ => action,
         }
         : action;
+
+    /// <summary>
+    /// A network's event in Docker's shape, which Gitberth reads them in: the network's ID as the actor, its name as the
+    /// "name" attribute, a join's or a leave's container as the "container" attribute, and a removal as destroy. Podman's say
+    /// the network by its name only (a "network" attribute, with "name" left empty), call a removal "remove", and give a
+    /// join's or a leave's container as the actor (its name as "name"): its name stands for the network's ID there. Docker's
+    /// events (no "network" attribute) come back as they are.
+    /// </summary>
+    public static (string Action, string Id, Dictionary<string, string> Attributes) DockerNetworkEvent(string action, string id, Dictionary<string, string> attributes)
+    {
+        if (!attributes.TryGetValue("network", out var network) || network.Length == 0) return (action, id, attributes);
+        var shaped = new Dictionary<string, string>(attributes, StringComparer.Ordinal) { ["name"] = network };
+        shaped.Remove("network");
+        if (action is "connect" or "disconnect")
+        {
+            shaped["container"] = id;
+            id = network;
+        }
+        return (action == "remove" ? "destroy" : action, id, shaped);
+    }
 }

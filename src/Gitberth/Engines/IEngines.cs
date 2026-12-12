@@ -8,8 +8,11 @@ namespace Gitberth.Engines;
 /// </summary>
 public interface IEngines
 {
-    /// <summary>The engine Gitberth itself runs and builds on.</summary>
-    IEngine Home { get; }
+    /// <summary>
+    /// The engine Gitberth itself runs and builds on: Docker or Podman, through Gitberth's own clients. What only ever works
+    /// on this host (builds, Gitberth's own container and helpers, the edge, Compose, save and restore) takes this one.
+    /// </summary>
+    HomeEngine Home { get; }
 
     /// <summary>Every engine, the home engine first.</summary>
     IReadOnlyList<IEngine> All { get; }

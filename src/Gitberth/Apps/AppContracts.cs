@@ -462,6 +462,19 @@ public sealed record RecentDeploy(string Key, string App, ActivityItem Item, boo
 
 /// <summary>What the update badge of one app is worked out from.</summary>
 /// <param name="Tracked">The reference updates follow: App.ImageRef, else Config.Image when it's a tag; null: pinned.</param>
-/// <param name="RunningImageId">The image the container runs, by ID; null when there's no container.</param>
+/// <param name="RunningImageId">
+/// The image the container runs, by ID; null when there's no container. For an app on a server, the image its last deploy
+/// that worked shipped there, by its ID on this host (Deployment.ImageId).
+/// </param>
 /// <param name="Policy">Its update policy: When I ask (Off) gets no badge. Tell me for a container without a row.</param>
-public sealed record UpdateSubject(string Key, string? Tracked, string? RunningImageId, bool Git, UpdatePolicy Policy = UpdatePolicy.Notify);
+public sealed record UpdateSubject(string Key, string? Tracked, string? RunningImageId, bool Git, UpdatePolicy Policy = UpdatePolicy.Notify)
+{
+    /// <summary>
+    /// An app on a server whose image is pulled (GitAppSettings.PullsOnServer): what it runs is there, so what its last deploy
+    /// that worked shipped stands for it, and a newer image is deployed (its deploy pulls the tag again) rather than recreated.
+    /// </summary>
+    public bool OnServer { get; init; }
+
+    /// <summary>An app on a server: the registry's digest of the image its last deploy that worked shipped (Deployment.ImageDigest); empty when it wasn't kept.</summary>
+    public IReadOnlyList<string> ServerDigests { get; init; } = [];
+}

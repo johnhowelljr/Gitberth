@@ -16,11 +16,14 @@ namespace Gitberth.Network;
 /// that's done. At startup, after the port changes a restart cut short are settled, every container Gitberth keeps
 /// networks for is looked at; every ten minutes after, each one that started since it was last looked at, in case that
 /// start went by unheard. A network taken off one by hand stays off until its next start, as its Networks card says.
-/// What was kept for a container that's gone at two looks in a row is forgotten.
+/// What was kept for a container that's gone at two looks in a row is forgotten. Its networks are this host's
+/// (<paramref name="home"/>): a container on a server joins none.
 /// </summary>
-public sealed class NetworkKeeper(NetworkService network, IDockerApi api, ContainerEventWatcher events, ContainerLocks locks,
+public sealed class NetworkKeeper(NetworkService network, Engines.HomeEngine home, ContainerEventWatcher events, ContainerLocks locks,
     IDbContextFactory<GitberthDb> dbFactory, ILogger<NetworkKeeper> logger, Backup.RestoreGate? restoreGate = null) : BackgroundService
 {
+    private readonly IDockerApi _api = home.Api;
+
     public static readonly TimeSpan Every = TimeSpan.FromMinutes(10);
 
     // One look per container at a time: the starts of a restart loop don't pile up.
@@ -148,7 +151,7 @@ public sealed class NetworkKeeper(NetworkService network, IDockerApi api, Contai
                 // gb-<slug> apps, from any source; an Existing app's networks are kept by its container's name (above).
                 apps = await db.Apps.AsNoTracking().Where(a => a.Container == null && a.Networks.Any()).Select(a => a.Slug).ToListAsync(ct);
             }
-            var present = (await api.ListContainersAsync(ct)).Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
+            var present = (await _api.ListContainersAsync(ct)).Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
 
             foreach (var name in kept.Concat(apps.Select(AppDefinition.ContainerNameFor)).Distinct(StringComparer.Ordinal).Where(present.Contains))
             {
@@ -193,7 +196,7 @@ public sealed class NetworkKeeper(NetworkService network, IDockerApi api, Contai
 
     // When the container last started, as Docker says; null when it never has, or isn't there.
     private async Task<DateTimeOffset?> StartedAtAsync(string container, CancellationToken ct) =>
-        await api.InspectContainerAsync(container, ct) is { } inspect
+        await _api.InspectContainerAsync(container, ct) is { } inspect
         && DateTimeOffset.TryParse(ContainerPorts.Str(inspect["State"], "StartedAt"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at)
         && at.Year > 1
             ? at

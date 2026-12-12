@@ -30,14 +30,14 @@ public sealed class RestoreRunnerTests : IDisposable
     private (RestoreRunner Runner, RestoreService Restore) Runner()
     {
         var gate = new RestoreGate();
-        var restore = new RestoreService(_engine, _rig.Db, _rig.Options, gate, NullLogger<RestoreService>.Instance);
+        var restore = new RestoreService(TestEngines.Home(backup: _engine), _rig.Db, _rig.Options, gate, NullLogger<RestoreService>.Instance);
         // The domains' own gate is closed, so their sync answers at once without Cloudflare.
         var held = new RestoreGate();
         held.Close();
-        var domains = new DomainService(_rig.Db, _rig.Settings, new CloudflareApi(new FakeHttp()), new TunnelLocator(_rig.Cli), _rig.Cli, NullLogger<DomainService>.Instance,
+        var domains = new DomainService(_rig.Db, _rig.Settings, new CloudflareApi(new FakeHttp()), new TunnelLocator(_rig.Home), _rig.Home, NullLogger<DomainService>.Instance,
             restoreGate: held);
-        var backup = new BackupService(_engine, _rig.Db, _rig.Options, NullLogger<BackupService>.Instance);
-        var runner = new RestoreRunner(restore, backup, gate, _rig.Actions, domains, _rig.Db, _engine, _log, _rig.Catalog, _audit) { Poll = TimeSpan.FromMilliseconds(20) };
+        var backup = new BackupService(TestEngines.Home(backup: _engine), _rig.Db, _rig.Options, NullLogger<BackupService>.Instance);
+        var runner = new RestoreRunner(restore, backup, gate, _rig.Actions, domains, _rig.Db, TestEngines.Home(backup: _engine), _log, _rig.Catalog, _audit) { Poll = TimeSpan.FromMilliseconds(20) };
         return (runner, restore);
     }
 

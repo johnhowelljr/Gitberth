@@ -1,3 +1,4 @@
+using AngleSharp.Dom;
 using Bunit;
 using Gitberth.Apps;
 using Gitberth.Components.NewApp;
@@ -6,6 +7,7 @@ using Gitberth.Deploy;
 using Gitberth.Network;
 using Gitberth.Sources;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using AppPageView = Gitberth.Components.Pages.AppPage;
 using AppsPage = Gitberth.Components.Pages.Apps;
 
@@ -70,7 +72,7 @@ public sealed class ServerAppScreensTests
         await using var _ = page;
 
         var cut = AppPage(page, "gb-shop");
-        cut.WaitForAssertion(() => Assert.Equal(["Overview", "Environment", "Network", "Settings", "Logs", "Terminal", "Files", "Activity"], Tabs(cut)), Wait);
+        cut.WaitForAssertion(() => Assert.Equal(["Overview", "Environment", "Network", "Previews", "Settings", "Logs", "Terminal", "Files", "Activity"], Tabs(cut)), Wait);
         Assert.Contains("Runs on Rack", PageRig.Text(cut.Find(".gb-hero-meta")));
         // Open goes to its own address there; the hero says it as its LAN address, never "Not published" on this host.
         cut.WaitForAssertion(() => Assert.Equal($"http://{Ip}:8080", cut.Find(".gb-hero-actions a[data-tip='app.open']").GetAttribute("href")), Wait);
@@ -116,18 +118,27 @@ public sealed class ServerAppScreensTests
         var cut = AppPage(page, "gb-shop", "settings");
         cut.WaitForAssertion(() => Assert.NotNull(cut.Find("#sec-volumes")), Wait);
         string Ids() => string.Join(' ', cut.FindAll("section[id^='sec-'], div[id^='sec-']").Select(s => s.Id));
-        foreach (var kept in new[] { "sec-general", "sec-source", "sec-command", "sec-volumes", "sec-restart", "sec-resources", "sec-health", "sec-labels", "sec-advanced", "sec-remove" })
+        // A release command and config files reach a server too (M6a1).
+        // Its databases too (M6b): containers of their own on its server.
+        // Its previews too (M6c): each a container of its own on its server.
+        foreach (var kept in new[] { "sec-general", "sec-source", "sec-previews", "sec-release", "sec-configs", "sec-databases", "sec-command", "sec-volumes", "sec-restart", "sec-resources", "sec-health", "sec-labels", "sec-advanced", "sec-remove" })
             Assert.Contains(kept, Ids());
-        foreach (var gone in new[] { "sec-previews", "sec-logging", "sec-release", "sec-configs", "sec-databases" })
+        foreach (var gone in new[] { "sec-logging" })
             Assert.DoesNotContain(gone, Ids());
         // What's left out, said once at the top of the tab.
-        Assert.Contains("Previews, release and scheduled commands, config files, databases from Settings › Databases, and save and restore don't reach an app on a server yet.",
-            PageRig.Text(cut.Find(".gb-ro-note")));
-        // Restart: no policy to pick, and no scheduled restart; said where they'd be.
+        Assert.Contains("A change here is saved, then made live by a deploy, which replaces its container on Rack.", PageRig.Text(cut.Find(".gb-ro-note")));
+        // Save and restore reach it too (M6d1): nothing says they don't.
+        Assert.DoesNotContain("Save and restore", PageRig.Text(cut.Find(".gb-ro-note")));
+        Assert.Contains("Each one is a container of its own on Rack", PageRig.Text(cut.Find("#sec-databases")));
+        Assert.DoesNotContain("No Postgres server", PageRig.Text(cut.Find("#sec-databases")));
+        // Each in its own words on a server: the release runs in the new container, the files go into its image.
+        Assert.Contains("in its new container on Rack, after the running one has stopped and its volumes have moved there, before its app starts", PageRig.Text(cut.Find("#sec-release")));
+        Assert.Contains("puts into the image its deploys ship to Rack", PageRig.Text(cut.Find("#sec-configs")));
+        // Restart: no policy to pick; a scheduled restart restarts its container there.
         var restart = cut.Find("#sec-restart");
         Assert.Null(restart.QuerySelector("[aria-label='Restart policy']"));
-        Assert.Contains("Scheduled restarts don't reach an app on a server yet.", PageRig.Text(restart));
-        Assert.DoesNotContain("Scheduled restart", PageRig.Text(restart).Replace("Scheduled restarts don't", ""));
+        Assert.Contains("It starts when Rack does", PageRig.Text(restart));
+        Assert.Contains("Gitberth restarts its container on Rack as Restart does (a clean shutdown, then a start), so it's down for a few seconds.", PageRig.Text(restart));
         // Resources: memory and CPUs only, applied by its next deploy (said where they're changed).
         var resources = PageRig.Text(cut.Find("#sec-resources"));
         Assert.Contains("Memory limit", resources);
@@ -168,7 +179,7 @@ public sealed class ServerAppScreensTests
     }
 
     [Fact]
-    public async Task Its_settings_say_health_alerts_and_unhealthy_restarts_dont_reach_it_and_offer_neither()
+    public async Task Its_settings_offer_health_alerts_and_unhealthy_restarts_and_say_how_they_work_on_its_server()
     {
         var (page, _) = await WithServerAppAsync();
         await using var _ = page;
@@ -176,11 +187,71 @@ public sealed class ServerAppScreensTests
         var cut = AppPage(page, "gb-shop", "settings");
         cut.WaitForAssertion(() => Assert.NotNull(cut.Find("#sec-alerts")), Wait);
         var alerts = PageRig.Text(cut.Find("#sec-alerts"));
-        Assert.Contains("Health alerts and unhealthy restarts don't reach an app on a server yet.", alerts);
-        Assert.DoesNotContain("Restart it when it turns unhealthy", alerts);
-        Assert.DoesNotContain("restarted when it turns unhealthy", alerts);
-        Assert.Empty(cut.FindAll("#sec-alerts button[role=switch], #sec-alerts .gb-seg-btn"));
-        Assert.DoesNotContain("Save alerts and restarts", alerts);
+        // M6a2: the same choices as this host's apps, kept by its key, and how they work there.
+        Assert.Contains("On Rack its CPU and memory are read from the server, against its own CPUs and memory or the server's; its health check runs in Gitberth's agent there, and a restart is a clean shutdown and a start of its container.", alerts);
+        Assert.Contains("Restart it when it turns unhealthy", alerts);
+        Assert.NotEmpty(cut.FindAll("#sec-alerts button[role=switch]"));
+        Assert.Contains("Save alerts and restarts", alerts);
+        Assert.DoesNotContain("don't reach", alerts);
+    }
+
+    [Fact]
+    public async Task The_agents_update_and_roll_back_an_image_app_on_a_server_with_deploys_there()
+    {
+        var (page, id) = await WithServerAppAsync(a => (a.Source, a.ImageRef, a.CurrentImage, a.Owner, a.Repo, a.UpdatePolicy) =
+            (AppSource.Registry, "nginx:1.29", "nginx:1.29", "", "", UpdatePolicy.Auto));
+        await using var _ = page;
+        string a = "sha256:" + new string('a', 64), b = "sha256:" + new string('b', 64);
+        var earlier = new Deployment { AppId = id, Trigger = DeployTrigger.Manual, Status = DeployStatus.Succeeded, ImageTag = "nginx:1.29", ImageId = "sha256:" + new string('1', 64), ImageDigest = a };
+        await page.Rig.AddAsync(earlier);
+        await page.Rig.AddAsync(new Deployment { AppId = id, Trigger = DeployTrigger.Manual, Status = DeployStatus.Succeeded, ImageTag = "nginx:1.29", ImageId = "sha256:" + new string('2', 64), ImageDigest = b });
+        // The earlier image is still on this host, by its digest.
+        page.Rig.Engine.Images["nginx@" + a] = new System.Text.Json.Nodes.JsonObject { ["Id"] = "sha256:" + new string('1', 64), ["RepoDigests"] = new System.Text.Json.Nodes.JsonArray("nginx@" + a) };
+
+        // Its update: a deploy there, as its page's Update.
+        var updated = await page.OkAsync("apply_update", new { app = "gb-shop" });
+        var deployed = (int)updated["deployment_id"]!;
+        await using (var db = page.Rig.Db.CreateDbContext())
+            Assert.Equal((DeployTrigger.Manual, DeployStatus.Queued), await db.Deployments.Where(d => d.Id == deployed).Select(d => ValueTuple.Create(d.Trigger, d.Status)).SingleAsync());
+        await using (var db = page.Rig.Db.CreateDbContext())
+            await db.Deployments.Where(d => d.Id == deployed).ExecuteDeleteAsync();
+
+        // Its roll back: the deploy before's image again, by its digest; only that one; its automatic updates paused.
+        Assert.Equal((409, $"Shop goes back to deploy #{earlier.Id}, the last earlier one that shipped another image (nginx:1.29 (aaaa…)): leave deployment_id out, or pass {earlier.Id}."),
+            await page.RefusedAsync("rollback_app", new { app = "gb-shop", confirm = "Shop", deployment_id = 999 }));
+        var rolled = (int)(await page.OkAsync("rollback_app", new { app = "gb-shop", confirm = "Shop" }))["deployment_id"]!;
+        await using (var db = page.Rig.Db.CreateDbContext())
+        {
+            Assert.Equal((DeployTrigger.Rollback, "nginx@" + a), await db.Deployments.Where(d => d.Id == rolled).Select(d => ValueTuple.Create(d.Trigger, d.ImageTag)).SingleAsync());
+            Assert.Equal(UpdatePolicy.Notify, (await db.Apps.SingleAsync(x => x.Id == id)).UpdatePolicy);
+        }
+    }
+
+    [Fact]
+    public async Task An_image_app_on_a_server_follows_its_tag_its_update_is_a_deploy_and_its_settings_say_so()
+    {
+        // M6a2: what its last deploy shipped there, and a newer image of its tag in its registry.
+        var (page, id) = await WithServerAppAsync(a => (a.Source, a.ImageRef, a.CurrentImage, a.Owner, a.Repo) = (AppSource.Registry, "nginx:1.29", "nginx:1.29", "", ""));
+        await using var _ = page;
+        await page.Rig.AddAsync(new Deployment { AppId = id, Trigger = DeployTrigger.Manual, Status = DeployStatus.Succeeded, ImageTag = "nginx:1.29",
+            ImageId = "sha256:" + new string('1', 64), ImageDigest = "sha256:" + new string('a', 64) });
+        await page.Rig.AddAsync(new ImageCheck { Reference = "docker.io/library/nginx:1.29", RemoteDigest = "sha256:" + new string('b', 64), CheckedAt = DateTime.UtcNow });
+
+        var cut = AppPage(page, "gb-shop");
+        // Update in its hero, which deploys it; the Updates card with what runs there.
+        cut.WaitForAssertion(() => Assert.NotNull(PageRig.Button(cut.Find(".gb-hero-actions"), "Update")), Wait);
+        Assert.Throws<InvalidOperationException>(() => PageRig.Button(cut.Find(".gb-hero-actions"), "Deploy"));
+        var card = PageRig.Text(cut.FindAll(".gb-card").Single(c => PageRig.Text(c).StartsWith("Updates", StringComparison.Ordinal)));
+        Assert.Contains("Update available", card);
+        Assert.Contains("Running is what its last deploy shipped to Rack. Update deploys it again there, with its tag pulled again on this host.", card);
+
+        // Its settings: the same choices as here, said for a server.
+        var settings = AppPage(page, "gb-shop", "settings");
+        settings.WaitForAssertion(() => Assert.NotEmpty(settings.FindAll("#sec-source .gb-choices[aria-label='Updates'] [role=radio]")), Wait);
+        var source = PageRig.Text(settings.Find("#sec-source"));
+        Assert.Contains("Deploys it again when the tag moves, in the hours set in Settings.", source);
+        Assert.Contains("On Rack an update is a deploy: Gitberth pulls its tag again here and ships it", source);
+        Assert.DoesNotContain("doesn't check its image", source);
     }
 
     [Fact]
@@ -194,6 +265,27 @@ public sealed class ServerAppScreensTests
         cut.WaitForAssertion(() => Assert.True(cut.Find(".gb-runson-choice[data-server='pve-1']").HasAttribute("disabled")), Wait);
         Assert.Contains("Rack runs Proxmox VE 8.4.1, and Gitberth's apps need Proxmox VE 9.1 or later.", PageRig.Text(cut.Find(".gb-runson")));
         Assert.Equal("true", cut.Find(".gb-runson-choice[data-server='here']").GetAttribute("aria-checked"));
+    }
+
+    [Fact]
+    public async Task A_gitberth_without_the_agent_says_so_up_front_in_runs_on_and_settings_and_offers_no_server()
+    {
+        await using var page = new PageRig();
+        page.Services.AddSingleton<IAgentFiles>(new NoAgentFiles());
+        await page.Rig.AddServerAsync();
+
+        var cut = page.Show<RunsOnField>();
+        cut.WaitForAssertion(() => Assert.True(cut.Find(".gb-runson-choice[data-server='pve-1']").HasAttribute("disabled")), Wait);
+        Assert.Contains(ServerImages.NoAgentUpFront, PageRig.Text(cut.Find(".gb-runson")));
+        Assert.False(cut.Find(".gb-runson-choice[data-server='here']").HasAttribute("disabled"));
+
+        var engines = page.Show<Gitberth.Components.Shared.EnginesSection>();
+        engines.WaitForAssertion(() => Assert.Equal(ServerImages.NoAgentUpFront, PageRig.Text(engines.Find("[data-engines-no-agent]"))), Wait);
+    }
+
+    private sealed class NoAgentFiles : IAgentFiles
+    {
+        public string? PathFor(string platform) => null;
     }
 
     [Fact]
@@ -217,20 +309,17 @@ public sealed class ServerAppScreensTests
     [Fact]
     public async Task A_deploy_its_server_would_refuse_is_said_on_its_page_and_on_deploy_and_a_docker_apps_page_has_neither()
     {
-        var (page, _) = await WithServerAppAsync(shop => shop.ReleaseCommand = "./migrate");
+        var (page, _) = await WithServerAppAsync(shop => shop.Networks.Add(new AppNetwork { Network = "media" }));
         await using var _ = page;
 
         var cut = AppPage(page, "gb-shop");
         cut.WaitForAssertion(() => Assert.Contains("Its next deploy to Rack would be refused", cut.Markup), Wait);
-        var said = "Shop has a release command, which Rack can't run yet: take it out of its Settings.";
+        var said = "Shop has networks of its own, which Rack can't run yet: take it off them in its Network settings.";
         Assert.Contains(said, PageRig.Text(cut.FindAll(".gb-banner").Single(b => PageRig.Text(b).Contains("would be refused", StringComparison.Ordinal))));
         var deploy = cut.Find(".gb-hero-actions button[data-tip='app.deploy-refused']");
         Assert.Equal(said, deploy.GetAttribute("data-tip-detail"));
-        // Its fix is where it says: its Settings show the release command while it has one (to take it out), and an app on a
-        // server without one, none (as above).
-        var settings = AppPage(page, "gb-shop", "settings");
-        settings.WaitForAssertion(() => Assert.NotNull(settings.Find("#sec-release")), Wait);
-        Assert.Contains("sec-release", string.Join(' ', settings.FindAll("nav.gb-toc a").Select(a => a.GetAttribute("href"))));
+        // Its Previews tab is there: its previews run on Rack too (M6c).
+        Assert.Contains("Previews", Tabs(cut));
 
         var orb = AppPage(page, "gb-orb");
         orb.WaitForAssertion(() => Assert.NotEmpty(orb.FindAll(".gb-hero-actions button[data-tip='app.deploy']")), Wait);
@@ -333,10 +422,11 @@ public sealed class ServerAppScreensTests
     {
         await using var page = new PageRig();
         IRenderedComponent<RunsOnField> Render(string why) => page.Show<RunsOnField>(p => p.Add(x => x.Unavailable, why));
-        Assert.Empty(Render(TemplateSource.TemplatesOnServer).FindAll(".gb-runson"));
+        var manyServices = Gitberth.Templates.TemplateOnServer.OnThisHostOnly(Gitberth.Templates.TemplateCatalog.Bundled.Find("ghost")!)!;
+        Assert.Empty(Render(manyServices).FindAll(".gb-runson"));
 
         await page.Rig.AddServerAsync();
-        foreach (var why in new[] { TemplateSource.TemplatesOnServer, Gitberth.Services.AppService.ComposeOnServer })
+        foreach (var why in new[] { manyServices, Gitberth.Services.AppService.ComposeOnServer })
         {
             var cut = Render(why);
             Assert.True(cut.Find(".gb-runson-choice[data-server='pve-1']").HasAttribute("disabled"));
@@ -386,5 +476,42 @@ public sealed class ServerAppScreensTests
         var network = AppPage(page, "gb-orb", "network");
         network.WaitForAssertion(() => Assert.NotEmpty(network.FindAll("#gb-lanaddr")), Wait);
         Assert.Empty(network.FindAll(".gb-ptbl--server"));
+    }
+
+    [Fact]
+    public async Task Its_ports_are_edited_on_its_network_tab_said_wrong_before_theyre_saved_and_saved_for_its_next_deploy()
+    {
+        var (page, id) = await WithServerAppAsync();
+        await using var _ = page;
+        var cut = AppPage(page, "gb-shop", "network");
+        cut.WaitForAssertion(() => Assert.Contains($"{Ip}:8080", PageRig.Text(cut.Find("#gb-server-reach"))), Wait);
+        IElement Field(string label) => cut.Find($"[aria-label='{label}']");
+
+        // A port added, made UDP, then the web one, then removed; then discarded.
+        await page.PressAsync(() => PageRig.Button(cut, "Add port"));
+        cut.WaitForAssertion(() => Assert.Equal(2, cut.FindAll(".gb-ptbl--server [aria-label^='Container port, row']").Count), Wait);
+        await page.ChangeToAsync(() => Field("Container port, row 2"), "9090");
+        await page.ChangeToAsync(() => cut.FindAll(".gb-ptbl--server select")[1], "udp");
+        await page.ChangeToAsync(() => cut.FindAll(".gb-ptbl--server select")[1], "tcp");
+        await page.PressAsync(() => cut.FindAll(".gb-ptbl--server button.gb-webmark")[1]);
+        cut.WaitForAssertion(() => Assert.Contains("unsaved", PageRig.Text(cut.Find(".gb-applybar"))), Wait);
+        await page.PressAsync(() => cut.FindAll(".gb-ptbl--server button.gb-iconbtn")[1]);
+        await page.PressAsync(() => PageRig.Button(cut.Find(".gb-applybar"), "Discard"));
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll(".gb-applybar")), Wait);
+
+        // The same port twice is said before anything is saved.
+        await page.PressAsync(() => PageRig.Button(cut, "Add port"));
+        await page.ChangeToAsync(() => Field("Container port, row 2"), "8080");
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll(".gb-ptbl--server .gb-pproblem")), Wait);
+
+        // Another port, saved for its next deploy: nothing restarts now.
+        await page.ChangeToAsync(() => Field("Container port, row 2"), "9090");
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll(".gb-ptbl--server .gb-pproblem")), Wait);
+        await page.PressAsync(() => PageRig.Button(cut.Find(".gb-applybar"), "Save for next deploy"));
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll(".gb-applybar")), Wait);
+        await using var db = page.Rig.Db.CreateDbContext();
+        var ports = await db.Apps.AsNoTracking().Include(a => a.Ports).Where(a => a.Id == id).SelectMany(a => a.Ports).ToListAsync();
+        Assert.Equal([8080, 9090], ports.Select(p => p.ContainerPort).Order());
+        Assert.All(ports, p => Assert.Equal(PortAccess.Internal, p.Access));
     }
 }

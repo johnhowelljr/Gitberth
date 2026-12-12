@@ -18,4 +18,19 @@ public interface IAgentKeys
     /// agent refused the key kept).
     /// </summary>
     Task<string?> KeyAsync(string engineId, IReadOnlyDictionary<string, string> labels, bool fresh = false, CancellationToken ct = default);
+
+    /// <summary>
+    /// While the result isn't disposed, the app's containers on the engine <paramref name="engineId"/> get its key though its
+    /// row still says it runs here: a move to a server reaches its new containers' agents before the app is switched there.
+    /// </summary>
+    IDisposable Moving(int appId, string engineId) => NoMove.Instance;
+
+    private sealed class NoMove : IDisposable
+    {
+        public static readonly NoMove Instance = new();
+
+        public void Dispose()
+        {
+        }
+    }
 }

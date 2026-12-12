@@ -14,13 +14,24 @@ namespace Gitberth.Agent;
 /// <item>GET containers/{any}/logs: the app's output in Docker's frames (tail, since, until, timestamps, follow until the app
 /// ends or the client goes).</item>
 /// <item>POST containers/{any}/exec, POST exec/{id}/start (the hijack), POST exec/{id}/resize, GET exec/{id}/json.</item>
-/// <item>GET, HEAD and PUT containers/{any}/archive: a tar out of the container, or into it.</item>
-/// <item>GET gitberth/health: the image's health check as Docker's State.Health; 404 when the image has none.</item>
+/// <item>GET, HEAD and PUT containers/{any}/archive: a tar out of the container, or into it. GET with pause=1 (Gitberth's own)
+/// pauses the app for exactly that copy (<paramref name="pauseApp"/>), as Docker pauses a container for a save.</item>
+/// <item>GET gitberth/health: the image's health check as Docker's State.Health; starting while it isn't running yet (the
+/// deploy's release command runs, or the app hasn't started), as Docker says of a container that has one; 404 only when
+/// the image has none.</item>
+/// <item>GET gitberth/release?from=N: the deploy's release command in this start of the container, and what it printed from
+/// byte N on (Gitberth's own, not Docker's); state none when it runs none.</item>
+/// <item>POST gitberth/start: a restore's held container (run --hold) has its data back, and its app may start (Gitberth's
+/// own); 404 where nothing is held to let go of.</item>
 /// </list>
 /// Anything else is 404 in Docker's shape: what Docker would answer about a container (inspect, list, stats, start, stop,
 /// events) is the engine's to answer, from Proxmox.
 /// </summary>
-internal sealed partial class AgentApi(AgentKey? key, LogStore logs, ExecTable execs, IExecLauncher launcher, Func<HealthMonitor?> health, ContainerArchive archive)
+/// <param name="checks">Whether run.json has a health check: until its monitor runs (<paramref name="health"/> says none yet), it's starting.</param>
+/// <param name="pauseApp">Stops (true) or continues (false) the app's processes; none: a copy never pauses anything.</param>
+/// <param name="letStart">Lets a held app start (its data is back); none: nothing is held here.</param>
+internal sealed partial class AgentApi(AgentKey? key, LogStore logs, ExecTable execs, IExecLauncher launcher, Func<HealthMonitor?> health, ContainerArchive archive,
+    Func<ReleaseRun?>? release = null, bool checks = false, Func<bool, bool>? pauseApp = null, Action? letStart = null)
 {
     /// <summary>How long a connection may wait for its next request.</summary>
     public static readonly TimeSpan Idle = TimeSpan.FromMinutes(2);
@@ -127,12 +138,35 @@ internal sealed partial class AgentApi(AgentKey? key, LogStore logs, ExecTable e
                 case ("PUT", ["containers", _, "archive"]):
                     return PutArchive(connection, request);
                 case ("GET", ["gitberth", "health"]):
-                    if (health() is not { } monitor)
+                    if (health() is { } monitor)
                     {
-                        HttpResponse.Error(connection, 404, "The image has no health check.", keepAlive);
+                        HttpResponse.Json(connection, 200, monitor.Answer(), AgentJson.Default.HealthAnswer, keepAlive);
                         return true;
                     }
-                    HttpResponse.Json(connection, 200, monitor.Answer(), AgentJson.Default.HealthAnswer, keepAlive);
+                    // Its check runs once the app has started: until then (its release command runs first) it's starting, never
+                    // "none", which Gitberth would take for an image without one.
+                    if (checks)
+                    {
+                        HttpResponse.Json(connection, 200, new HealthAnswer(HealthMonitor.Starting, 0, []), AgentJson.Default.HealthAnswer, keepAlive);
+                        return true;
+                    }
+                    HttpResponse.Error(connection, 404, "The image has no health check.", keepAlive);
+                    return true;
+                case ("POST", ["gitberth", "start"]):
+                    if (!request.Body.Drain(MaxJson)) return false;
+                    if (letStart is null)
+                    {
+                        HttpResponse.Error(connection, 404, "Nothing is held here: the app starts by itself.", keepAlive);
+                        return true;
+                    }
+                    letStart();
+                    HttpResponse.Send(connection, 200, "", [], keepAlive);
+                    return true;
+                case ("GET", ["gitberth", "release"]):
+                    var from = long.TryParse(request.Query.GetValueOrDefault("from"), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
+                        out var f) ? f : 0;
+                    HttpResponse.Json(connection, 200, release?.Invoke()?.Answer(from) ?? new ReleaseAnswer("none", null, null, null, 0, 0, [], false),
+                        AgentJson.Default.ReleaseAnswer, keepAlive);
                     return true;
                 default:
                     HttpResponse.Error(connection, 404, parts is ["containers" or "images" or "networks" or "volumes" or "exec" or "info" or "events" or "system" or "build", ..]
@@ -185,7 +219,8 @@ internal sealed partial class AgentApi(AgentKey? key, LogStore logs, ExecTable e
             HttpResponse.Error(connection, 400, problem!, request.KeepAlive);
             return true;
         }
-        using var snapshot = logs.Snapshot(query.Follow);
+        // As Docker does: a follow whose until has passed gives what's kept and ends.
+        using var snapshot = logs.Snapshot(query.Follow && !query.Over(LogRecord.Nanos(DateTime.UtcNow)));
         var following = snapshot.Follow is not null;
         if (following) Following(+1);
         try
@@ -206,9 +241,10 @@ internal sealed partial class AgentApi(AgentKey? key, LogStore logs, ExecTable e
         }
     }
 
-    // The records as they come, until the app ends (the store closes: true). False when the follow is cut off: its client
-    // went, which is looked for while the app is quiet (Docker's server notices a client's end too), or it fell too far
-    // behind (it reads again from its last line).
+    // The records as they come, until the app ends (the store closes: true), or until the query's until has passed (a line
+    // after it, or the clock: true, as Docker ends such a follow). False when the follow is cut off: its client went, which
+    // is looked for while the app is quiet (Docker's server notices a client's end too), or it fell too far behind (it
+    // reads again from its last line).
     private static bool Follow(HttpConnection connection, LogQuery query, ChannelReader<LogRecord> follow, Stream to)
     {
         var next = follow.WaitToReadAsync().AsTask();
@@ -216,6 +252,7 @@ internal sealed partial class AgentApi(AgentKey? key, LogStore logs, ExecTable e
         {
             if (!Settled(next, FollowWatch))
             {
+                if (query.Over(LogRecord.Nanos(DateTime.UtcNow))) return true;
                 if (ClientGone(connection.Socket)) return false;
                 continue;
             }
@@ -228,7 +265,14 @@ internal sealed partial class AgentApi(AgentKey? key, LogStore logs, ExecTable e
                 return false;
             }
             while (follow.TryRead(out var record))
+            {
+                if (query.Over(record.Time))
+                {
+                    to.Flush();
+                    return true;
+                }
                 if (query.Wants(record)) query.WriteFrame(to, record);
+            }
             to.Flush();
             next = follow.WaitToReadAsync().AsTask();
         }
@@ -421,7 +465,16 @@ internal sealed partial class AgentApi(AgentKey? key, LogStore logs, ExecTable e
             return true;
         }
         var body = HttpResponse.Stream(connection, 200, "application/x-tar", stat);
-        using (var buffered = new BufferedStream(body, 64 * 1024)) archive.Write(buffered, resolved);
+        // A save's copy: the app is paused for exactly it, and goes on whatever happens (a client gone midway included).
+        var paused = request.Query.GetValueOrDefault("pause") is "1" or "true" && pauseApp?.Invoke(true) == true;
+        try
+        {
+            using (var buffered = new BufferedStream(body, 64 * 1024)) archive.Write(buffered, resolved);
+        }
+        finally
+        {
+            if (paused) pauseApp!(false);
+        }
         body.Complete();
         return true;
     }

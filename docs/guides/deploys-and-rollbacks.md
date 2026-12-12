@@ -238,6 +238,10 @@ a release command that fails leaves them as they were. On the app's first deploy
 they're started first. An app that runs an image runs it before an
 [update](updates.md), a rollback or a new image or tag replaces its container.
 
+An app on a [Proxmox server](proxmox-servers.md#release-command) runs it in its new container there instead, once the
+old container has stopped and the volumes have moved, before its app starts: its two containers can't run at once there,
+so the app is down while the command runs. One that fails puts the old container back.
+
 ### Set a release command
 
 1. Open the app's **Settings** tab and go to **Release command**.

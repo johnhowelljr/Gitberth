@@ -1,5 +1,4 @@
 @implements IAsyncDisposable
-@inject IDockerCli Docker
 @inject Gitberth.Engines.IEngines Engines
 
 <LogView Lines="lines" Title="@ContainerName" EmptyText="No output from the container yet.">
@@ -49,16 +48,16 @@
         status = "Live";
         cts = new CancellationTokenSource();
         var token = cts.Token;
-        var args = new[] { "logs", "-f", "--timestamps", "--tail", tail.ToString(CultureInfo.InvariantCulture), Target ?? ContainerName };
+        var query = new LogsQuery(Tail: tail, Timestamps: true, Follow: true);
         // This host's docker logs, or the other engine's own (a Proxmox server's container, whose agent gives it).
-        var cli = EngineId is { } id ? Engines.Get(id)?.Cli : Docker;
+        var cli = EngineId is { } id ? Engines.Get(id)?.Cli : Engines.Home.Cli;
         pump = Task.Run(async () =>
         {
             string final;
             try
             {
                 var r = cli is null ? new ProcessResult(1, "", "Its server isn't in Settings › Engines any more.")
-                    : await cli.RunAsync(args, new ProcessOptions { OnLine = OnLine, MaxCapture = 8 * 1024 }, token);
+                    : await cli.LogsAsync(Target ?? ContainerName, query, new ProcessOptions { OnLine = OnLine, MaxCapture = 8 * 1024 }, token);
                 final = r.Ok ? "The container stopped" : r.ErrorText;
             }
             catch (OperationCanceledException)

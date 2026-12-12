@@ -345,7 +345,7 @@ else
                     <AppLogo Image="@c.Image" Name="@(on is null ? c.Name : title)" Self="@(on is null && c.Name == "gitberth")" Dim="@(!c.IsUp)" />
                     <div class="gb-arow-text">
                         <a class="gb-arow-title" id="@TitleId(c)" href="@Href(c)">@title</a>
-                        <span class="gb-arow-sub" data-tip-text="@c.Image">@(on is not null || title == c.Name ? c.Image : $"{c.Name} · {c.Image}")</span>
+                        <span class="gb-arow-sub" data-tip-text="@ImageReference.FamiliarOf(c.Image)">@(on is not null || title == c.Name ? ImageReference.FamiliarOf(c.Image) : $"{c.Name} · {ImageReference.FamiliarOf(c.Image)}")</span>
                     </div>
                 </div>
                 <div class="gb-c-st" style="display:flex;flex-direction:column;gap:3px;align-items:flex-start">
@@ -528,7 +528,7 @@ else
             <AppLogo Image="@c.Image" Name="@c.Name" Size="26" Dim="true" />
             <div class="gb-arow-text">
                 <a class="gb-arow-title" id="@TitleId(c)" href="@Href(c)" style="font-size:13.5px">@title</a>
-                <span class="gb-arow-sub">@c.Image</span>
+                <span class="gb-arow-sub">@ImageReference.FamiliarOf(c.Image)</span>
             </div>
         </div>;
     }

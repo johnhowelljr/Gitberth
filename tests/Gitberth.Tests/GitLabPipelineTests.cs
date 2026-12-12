@@ -111,8 +111,8 @@ public sealed class GitLabPipelineTests : IDisposable
                 """[{"key":"SITE_NAME","value":"Orb","environment_scope":"*"},{"key":"SITE_NAME","value":"Orb preview","environment_scope":"preview/*"},{"key":"PAYMENTS_KEY","value":"pk-live-1234567890","environment_scope":"production","masked":true}]"""),
             _ => null,
         };
-        var domains = new DomainService(_db, _settings, new CloudflareApi(http), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
-        _pipeline = new DeployPipeline(_db, new GitClient(_options, _settings) { Runner = _git.RunAsync }, cli, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(),
+        var domains = new DomainService(_db, _settings, new CloudflareApi(http), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
+        _pipeline = new DeployPipeline(_db, new GitClient(_options, _settings) { Runner = _git.RunAsync }, TestEngines.Of(cli: cli), new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(),
             protector, _options, http, new RepoVariables(new GitHubApi(http), _settings, gitLab: gitLab), domains, new WatchState(), new Lifetime(),
             NullLogger<DeployPipeline>.Instance, gitLab: gitLab);
     }

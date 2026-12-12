@@ -671,6 +671,12 @@ namespace Gitberth.Data.Migrations
                     b.Property<string>("HookName")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("ImageDigest")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ImageId")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("ImageTag")
                         .HasColumnType("TEXT");
 

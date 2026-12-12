@@ -350,11 +350,11 @@ public class HealthAlertsTests
         // limit reads as none.
         docker ??= new DockerApi(options);
         var store = new StatsStore(options);
-        var stats = new ContainerStatsCollector(docker, new HealthSettings(rig.Settings), store,
-            new ContainerEventWatcher(docker, store, NullLogger<ContainerEventWatcher>.Instance), NullLogger<ContainerStatsCollector>.Instance);
+        var stats = new ContainerStatsCollector(TestEngines.Of(api: docker), new HealthSettings(rig.Settings), store,
+            new ContainerEventWatcher(TestEngines.Home(api: docker), store, NullLogger<ContainerEventWatcher>.Instance), NullLogger<ContainerStatsCollector>.Instance);
         var rules = new HealthRules(rig.Settings, rig.Audit);
         rules.LoadAsync().GetAwaiter().GetResult();
-        return (new ResourceAlerts(stats, rules, docker, rig.Notifier, new ActivityLog(rig.Host.Db, store), rig.Board, new ContainerTitles(rig.Settings), rig.Settings,
+        return (new ResourceAlerts(stats, rules, TestEngines.Home(api: docker), rig.Notifier, new ActivityLog(rig.Host.Db, store), rig.Board, new ContainerTitles(rig.Settings), rig.Settings,
             rig.Host.Db, NullLogger<ResourceAlerts>.Instance, time), rig.Board, rules);
     }
 }

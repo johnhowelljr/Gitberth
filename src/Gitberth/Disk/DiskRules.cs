@@ -26,12 +26,19 @@ public sealed record DiskRun(DateTime At, long Freed, long FreeAfter, string By,
 /// <param name="Problem">What Docker (or Gitberth's database) said when a part of the run failed; null when none did.</param>
 /// <param name="RailpackBefore">gitberth-buildkit's cache (Railpack's builds) before the run, by its volume's size; null when it wasn't touched.</param>
 /// <param name="RailpackAfter">The same after the run: 0 when it went with its container.</param>
+/// <param name="BuildxBefore">buildx's builder's cache (builds on an engine without BuildKit of its own) before the run, by its volume's size; null when it wasn't touched.</param>
+/// <param name="BuildxAfter">The same after the run.</param>
+/// <param name="ServerTemplates">
+/// The templates of this install it removed on servers ("Rack: gitberth-shop-….tar"), no app of it keeping them; null when it
+/// looked at none (a run for a low disk, or none from before servers were tidied).
+/// </param>
 public sealed record DiskResult(DateTime At, DiskTier Tier, string By, long Freed, long CacheFreed, long? CacheBefore, long? CacheAfter,
-    IReadOnlyList<string> Images, long FreeBefore, long FreeAfter, long Total, string? Problem = null, long? RailpackBefore = null, long? RailpackAfter = null)
+    IReadOnlyList<string> Images, long FreeBefore, long FreeAfter, long Total, string? Problem = null, long? RailpackBefore = null, long? RailpackAfter = null,
+    long? BuildxBefore = null, long? BuildxAfter = null, IReadOnlyList<string>? ServerTemplates = null)
 {
-    /// <summary>It removed something: build cache, or an image.</summary>
+    /// <summary>It removed something: build cache, an image, or a template on a server.</summary>
     [JsonIgnore]
-    public bool Removed => CacheFreed > 0 || Images.Count > 0;
+    public bool Removed => CacheFreed > 0 || Images.Count > 0 || ServerTemplates is { Count: > 0 };
 }
 
 /// <summary>The disk cleanup's own record, kept in disk.state so a restart neither runs it again early nor tells the same disk twice.</summary>

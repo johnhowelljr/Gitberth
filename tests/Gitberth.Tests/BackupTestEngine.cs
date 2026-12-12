@@ -66,13 +66,13 @@ internal sealed class BackupHost : IDisposable
     public Lifetime App { get; } = new();
     public BackupPaths Paths => new(Options);
 
-    public BackupService Backup() => new(Engine, Db, Options, NullLogger<BackupService>.Instance) { Iterations = 1000, ChunkSize = 4096 };
+    public BackupService Backup() => new(TestEngines.Home(backup: Engine), Db, Options, NullLogger<BackupService>.Instance) { Iterations = 1000, ChunkSize = 4096 };
 
     /// <param name="values">A copy's database URLs, as Gitberth's databases would give them.</param>
     /// <param name="chooseSlug">New app's naming, as Gitberth's apps would answer.</param>
     public RestoreService Restore(Func<int, CancellationToken, Task<IReadOnlyList<Databases.ProvidedVariable>>>? values = null,
         Func<string, CancellationToken, Task<Services.NetworkName>>? chooseSlug = null) =>
-        new(Engine, Db, Options, Gate, NullLogger<RestoreService>.Instance, App, Protector)
+        new(TestEngines.Home(backup: Engine), Db, Options, Gate, NullLogger<RestoreService>.Instance, App, Protector)
         {
             ExitDelay = TimeSpan.Zero, DatabaseReady = TimeSpan.FromSeconds(5), CopyValues = values, ChooseSlug = chooseSlug,
         };

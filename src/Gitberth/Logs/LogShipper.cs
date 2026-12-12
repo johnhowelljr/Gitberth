@@ -28,8 +28,9 @@ public sealed class DrainException(string message, bool retry) : Exception(messa
 /// second, tried again with a growing wait (1 s to a minute) while it fails. After <see cref="NotifyAfter"/> of failing a
 /// notification goes out, and another once it works again.
 /// </summary>
+/// <param name="home">This host's engine, whose name syslog's lines carry; none in tests, which take the machine's.</param>
 public sealed class LogShipper(LogSettings settings, IHttpClientFactory http, ILogger<LogShipper> logger, Notifier? notifier = null,
-    IDockerApi? docker = null) : BackgroundService
+    Engines.HomeEngine? home = null) : BackgroundService
 {
     public const string ClientName = "logdrain";
     public const int MaxQueue = 20_000, BatchSize = 500;
@@ -42,7 +43,7 @@ public sealed class LogShipper(LogSettings settings, IHttpClientFactory http, IL
     private readonly IHttpClientFactory _http = http;
     private readonly ILogger<LogShipper> _logger = logger;
     private readonly Notifier? _notifier = notifier;
-    private readonly IDockerApi? _docker = docker;
+    private readonly IDockerApi? _docker = home?.Api;
     private readonly ConcurrentDictionary<string, DrainWorker> _workers = new(StringComparer.Ordinal);
     // The workers' lifetime: Gitberth's, ended when it stops. They may start before ExecuteAsync runs (the first line).
     private readonly CancellationTokenSource _life = new();

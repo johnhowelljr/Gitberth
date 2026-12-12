@@ -145,10 +145,13 @@ builder.Services.AddSingleton<GitClient>();
 // Every call to Docker counted, by what was called and who called (Settings › System; the log at Debug, every 10 minutes).
 builder.Services.AddSingleton<DockerCalls>();
 builder.Services.AddHostedService<DockerCallLog>();
-builder.Services.AddSingleton<DockerCli>();
-builder.Services.AddSingleton<IDockerCli>(sp => sp.GetRequiredService<DockerCli>());
-// Gitberth's own container, as its helpers need it: its image, and where its data folder is on the Docker host.
-builder.Services.AddSingleton<SelfContainer>();
+// This host's engine's own clients: the docker CLI, and Docker's API (below). Only the engines take them: everything else
+// asks IEngines, or HomeEngine, for the engine it works on, and no face of an engine is handed out on its own. The CLI marks
+// the API's list of containers stale once a command of its changes them.
+builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<DockerCli>(sp, sp.GetRequiredService<DockerApi>().Containers));
+// Gitberth's own container, as its helpers need it: its image, and where its data folder is on the Docker host. It's on this
+// host's engine.
+builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<SelfContainer>(sp, sp.GetRequiredService<Gitberth.Engines.HomeEngine>().Cli));
 // ---- Compose apps (1.3): a repo's Compose file, or a pasted one, deployed as one app with all its services.
 builder.Services.AddSingleton<Gitberth.Compose.ComposeRunner>();
 builder.Services.AddSingleton<Gitberth.Compose.ComposeApps>();
@@ -201,18 +204,15 @@ builder.Services.AddSingleton<GitHubWebhookEndpoint>();
 builder.Services.AddSingleton<GitLabWebhookEndpoint>();
 builder.Services.AddSingleton<WebhookKeeper>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<WebhookKeeper>());
-builder.Services.AddSingleton<DeployPipeline>();
+// A deploy looks for its leftovers in the background loops' list of this host's containers, handed to it by name.
+builder.Services.AddSingleton(WithHomeList<DeployPipeline>);
+builder.Services.AddSingleton<BuildxBuilderCache>();
 builder.Services.AddSingleton<BuildCache>();
 builder.Services.AddSingleton<DeployQueue>();
 builder.Services.AddSingleton<AppService>();
 builder.Services.AddSingleton<AppActions>();
 builder.Services.AddSingleton<WatchState>();
 builder.Services.AddSingleton<DockerApi>();
-builder.Services.AddSingleton<IDockerApi>(sp => sp.GetRequiredService<DockerApi>());
-// Every container's list, shared by the background loops and kept while Docker's events are followed (the event watcher's
-// stream): the down watcher and the keep-running check take it as it is; Health's stats, the logs and unhealthy restarts
-// through DockerApi.
-builder.Services.AddSingleton(sp => sp.GetRequiredService<DockerApi>().Containers);
 builder.Services.AddSingleton<HealthSettings>();
 builder.Services.AddSingleton<ContainerTitles>();
 builder.Services.AddSingleton<StatsStore>();
@@ -229,15 +229,15 @@ builder.Services.AddSingleton<IChangeJournal, DbChangeJournal>();
 // themselves depend on it, so it gets them when it first needs them.
 builder.Services.AddSingleton(sp => new Lazy<HostPortMap>(sp.GetRequiredService<HostPortMap>));
 builder.Services.AddSingleton(sp => new Lazy<AppActions>(sp.GetRequiredService<AppActions>));
-// Changing a standalone container's ports: the recreate engine, and what it asks of Docker and of the host.
-builder.Services.AddSingleton<IContainerEngine, DockerEngine>();
-// The engines apps run on, each reached through the same Docker-shaped faces (IDockerApi, IDockerCli): the home engine,
-// the Docker (or Podman) Gitberth itself runs on, over the clients above; and the Proxmox servers added in Settings ›
-// Engines (the Engines table, read at start and after each change there).
-builder.Services.AddSingleton<Gitberth.Engines.HomeEngine>();
+// The engines apps run on, each reached through the same Docker-shaped faces (IDockerApi, IDockerCli, and the recreate
+// engine's IContainerEngine): the home engine, the Docker (or Podman) Gitberth itself runs on, over the clients above;
+// and the Proxmox servers added in Settings › Engines (the Engines table, read at start and after each change there).
+// What acts on an app takes IEngines and asks it for the app's engine (For); what only ever works on this host takes the
+// home engine. Its list of containers is shared by the background loops and kept while Docker's events are followed.
+builder.Services.AddSingleton(sp => new Gitberth.Engines.HomeEngine(sp.GetRequiredService<DockerApi>(), sp.GetRequiredService<DockerCli>(),
+    new DockerEngine(sp.GetRequiredService<DockerApi>())));
 builder.Services.AddSingleton<Gitberth.Engines.EngineRegistry>();
 builder.Services.AddSingleton<Gitberth.Engines.IEngines>(sp => sp.GetRequiredService<Gitberth.Engines.EngineRegistry>());
-builder.Services.AddSingleton<Gitberth.Engines.IEngine>(sp => sp.GetRequiredService<Gitberth.Engines.IEngines>().Home);
 builder.Services.AddSingleton<Gitberth.Engines.EngineSettings>();
 // Another engine's containers: started, stopped and restarted only on their owner's click (Apps.EngineContainerActions), and their
 // events followed the way the home engine's are, so their lists are kept between changes.
@@ -246,6 +246,9 @@ builder.Services.AddSingleton<Gitberth.Engines.EngineFollower>();
 // Gitberth's own apps on servers: their deploys (with the agent Gitberth's image carries), the keep-running check's starts,
 // their removal and where they're reached, only ever through the containers Gitberth made for them there.
 builder.Services.AddSingleton<ServerApps>();
+// Moving an app from this host onto a server, its data included (Settings › General's Move to a server, move_app).
+builder.Services.AddSingleton<ServerMove>();
+builder.Services.AddSingleton(sp => new Lazy<ServerMove>(sp.GetRequiredService<ServerMove>));
 builder.Services.AddSingleton<IAgentFiles, AgentFiles>();
 // The keys of Gitberth's agents in those containers, which each server's engine reaches their logs, terminal, files and
 // health with (from the database, never logged).
@@ -271,7 +274,6 @@ builder.Services.AddSingleton<AppSettingsService>();
 // Save and restore (Settings › Save and restore): one compressed, encrypted file with everything this host runs, restored
 // onto a fresh install in two phases around a restart. While a restore runs, the background jobs hold off (RestoreGate).
 builder.Services.AddSingleton(_ => new Gitberth.Backup.RestoreGate(options));
-builder.Services.AddSingleton<Gitberth.Backup.IBackupEngine>(sp => sp.GetRequiredService<DockerApi>());
 builder.Services.AddSingleton<Gitberth.Backup.BackupService>();
 builder.Services.AddSingleton<Gitberth.Backup.IBackupService>(sp => sp.GetRequiredService<Gitberth.Backup.BackupService>());
 builder.Services.AddSingleton<Gitberth.Backup.RestoreService>();
@@ -299,8 +301,7 @@ builder.Services.AddSingleton<UploadApps>();
 // Release commands run before a new version takes over (the pipeline's, the change engine's); scheduled commands run on
 // their schedules. Both adopt a container Gitberth keeps nothing about yet, through the catalog, when first set.
 builder.Services.AddSingleton(sp => new Lazy<AppCatalog>(sp.GetRequiredService<AppCatalog>));
-builder.Services.AddSingleton(sp => new Gitberth.Deploy.OneOffRunner(sp.GetRequiredService<DockerCli>(), options,
-    sp.GetRequiredService<ILogger<Gitberth.Deploy.OneOffRunner>>(), sp.GetRequiredService<DockerApi>()));
+builder.Services.AddSingleton<Gitberth.Deploy.OneOffRunner>();
 builder.Services.AddSingleton<Gitberth.Deploy.ReleaseCommands>();
 builder.Services.AddSingleton(sp => new Lazy<Gitberth.Deploy.ReleaseCommands>(sp.GetRequiredService<Gitberth.Deploy.ReleaseCommands>));
 builder.Services.AddSingleton<Gitberth.Deploy.CommandJobs>();
@@ -367,7 +368,7 @@ builder.Services.AddSingleton<Gitberth.Templates.TemplateBuiltIns>();
 // ---- Uptime checks, the status page and the down page (1.3) ----
 // Which apps' domains show the down page (DownWatcher decides, a deploy's swap too), read by every domain sync.
 builder.Services.AddSingleton<DownStates>();
-builder.Services.AddSingleton<DownWatcher>();
+builder.Services.AddSingleton(WithHomeList<DownWatcher>);
 // Each app checked from outside, the way a visitor reaches it; the history in /data/uptime.db.
 builder.Services.AddSingleton<Gitberth.Uptime.UptimeCertificates>();
 builder.Services.AddHttpClient(Gitberth.Uptime.UptimeChecker.ClientName, c => c.Timeout = Gitberth.Uptime.UptimeChecker.Timeout)
@@ -421,6 +422,11 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<Gitberth.Health.Re
 builder.Services.AddAppKeeper();
 builder.Services.AddDiskCare();
 builder.Services.AddCredentialWatch();
+
+// What takes the background loops' list of this host's containers (HomeEngine.Containers) as an optional parameter: it's
+// given that list by name, since no list of an engine's is handed out on its own.
+static T WithHomeList<T>(IServiceProvider sp) where T : notnull =>
+    ActivatorUtilities.CreateInstance<T>(sp, sp.GetRequiredService<Gitberth.Engines.HomeEngine>().Containers);
 
 var app = builder.Build();
 if (restored is not null) app.Logger.LogWarning("Restore: {Restored}", restored);

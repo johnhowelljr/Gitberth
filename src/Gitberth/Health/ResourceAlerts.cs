@@ -17,12 +17,18 @@ namespace Gitberth.Health;
 /// the host's memory), is told once (HighCpu, HighMemory), written in its Activity and kept on the attention board; once
 /// every reading of its window is back under the line, that's told too (ResourcesOk) and the item goes. Looked at after
 /// each of the sampler's readings, from the last hour it holds. What's alerting is kept across restarts of Gitberth, so
-/// a restart doesn't tell it again.
+/// a restart doesn't tell it again. It looks at this host's containers (<see cref="HealthSnapshot.Containers"/>, on
+/// <paramref name="home"/>), and at Gitberth's own apps on servers (<paramref name="serverHealth"/> says which container each runs
+/// in), from that server's readings (<see cref="HealthSnapshot.Engines"/>), against their own CPUs and memory, else the
+/// server's: under their apps' keys (gb-&lt;slug&gt;), with the same rules, Activity, notifications and attention board. A
+/// server's other containers (the owner's own) are never watched. While a server can't be read (the look at its apps'
+/// health couldn't read it, or its readings couldn't be), its apps' alerts stay as they are: neither ended quietly, nor
+/// told again once it's back, so a server that comes and goes doesn't repeat its notices.
 /// </summary>
 public sealed class ResourceAlerts(
     ContainerStatsCollector stats,
     HealthRules rules,
-    IDockerApi docker,
+    Engines.HomeEngine home,
     Notifier notifier,
     ActivityLog activity,
     AttentionBoard board,
@@ -30,7 +36,9 @@ public sealed class ResourceAlerts(
     SettingsService settings,
     IDbContextFactory<GitberthDb> dbFactory,
     ILogger<ResourceAlerts> logger,
-    TimeProvider? time = null) : BackgroundService
+    TimeProvider? time = null,
+    Keeper.ServerHealth? serverHealth = null,
+    Engines.IEngines? engines = null) : BackgroundService
 {
     /// <summary>Its items on the attention board.</summary>
     public const string Source = "resources";
@@ -52,6 +60,7 @@ public sealed class ResourceAlerts(
     private static readonly TimeSpan LimitKeptFollowed = TimeSpan.FromHours(1);
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly IDockerApi _docker = home.Api;
     private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
     // CPU limits by container ID: read by the looking loop, dropped by Docker's events (ContainerSnapshot.Stale).
     private readonly ConcurrentDictionary<string, (double? Cores, DateTime At, bool Failed)> _limits = new(StringComparer.Ordinal);
@@ -67,7 +76,7 @@ public sealed class ResourceAlerts(
     {
         stats.Updated += Wake;
         rules.Changed += Wake;
-        docker.Containers.Stale += Drop;
+        _docker.Containers.Stale += Drop;
         return base.StartAsync(cancellationToken);
     }
 
@@ -75,7 +84,7 @@ public sealed class ResourceAlerts(
     {
         stats.Updated -= Wake;
         rules.Changed -= Wake;
-        docker.Containers.Stale -= Drop;
+        _docker.Containers.Stale -= Drop;
         return base.StopAsync(cancellationToken);
     }
 
@@ -120,8 +129,16 @@ public sealed class ResourceAlerts(
         if (snapshot.SampledAt is not { } now) return;
         var changed = false;
         var up = snapshot.Containers.Where(c => c.IsUp && c.Gathered).ToDictionary(c => c.Name, StringComparer.Ordinal);
-        // Stopped, gone or switched off: what it had goes quietly.
-        foreach (var name in _alerting.Keys.Where(n => !up.ContainsKey(n) || !rules.For(n).On).ToList())
+        // Gitberth's apps on servers whose container runs, under their apps' keys, from their server's readings; and those
+        // whose server can't be read now, which are neither up nor gone.
+        var (onServers, unknown) = OnServers(snapshot);
+        foreach (var (key, s) in onServers) up.TryAdd(key, s.Health);
+        // Stopped, gone or switched off: what it had goes quietly. An app on a server isn't known to be gone before the first
+        // look at the servers' apps (a restart of Gitberth), nor while its server can't be read: what it had stays meanwhile,
+        // so it isn't told again.
+        var serversUnread = serverHealth is { LookedAt: null };
+        foreach (var name in _alerting.Keys.Where(n => !up.ContainsKey(n) && !unknown.Contains(n) && !(serversUnread && snapshot.Containers.All(c => c.Name != n))
+                     || !rules.For(n).On).ToList())
         {
             _alerting.Remove(name);
             changed = true;
@@ -133,12 +150,15 @@ public sealed class ResourceAlerts(
         {
             var r = rules.For(c.Name);
             if (!r.On) continue;
-            var cores = await CoresAsync(c, snapshot.Host, ct);
+            // An app on a server: its own CPUs, else its server's (whose CPUs and memory are its host's here).
+            var server = onServers.GetValueOrDefault(c.Name);
+            var host = server is null ? snapshot.Host : await ServerHostAsync(server.App.EngineId, ct);
+            var cores = server is null ? await CoresAsync(c, snapshot.Host, ct) : server.App.CpuLimit is > 0 and var own ? own : host?.Cpus ?? 0;
             foreach (var kind in new[] { ResourceKind.Cpu, ResourceKind.Memory })
             {
                 var (percent, minutes) = kind == ResourceKind.Cpu ? (r.CpuPercent, r.CpuMinutes) : (r.MemoryPercent, r.MemoryMinutes);
                 var window = MinuteLength * minutes;
-                var capacity = kind == ResourceKind.Cpu ? cores * 100 : (double?)(c.MemoryLimit ?? snapshot.Host?.MemoryBytes);
+                var capacity = kind == ResourceKind.Cpu ? cores * 100 : (double?)(c.MemoryLimit ?? host?.MemoryBytes);
                 var shares = Shares(c.Recent, kind == ResourceKind.Cpu ? p => p.Cpu : p => p.Memory, capacity, now, window);
                 var on = _alerting.TryGetValue(c.Name, out var kinds) && kinds.Contains(kind);
                 switch (Step(on, shares, percent))
@@ -147,13 +167,13 @@ public sealed class ResourceAlerts(
                         _alerting.TryAdd(c.Name, []);
                         _alerting[c.Name].Add(kind);
                         changed = true;
-                        await TellAsync(c, kind, true, shares!.Value.Average, percent, minutes, cores, snapshot.Host, ct);
+                        await TellAsync(c, kind, true, shares!.Value.Average, percent, minutes, cores, host, ct, server?.App);
                         break;
                     case AlertStep.Ends:
                         _alerting[c.Name].Remove(kind);
                         if (_alerting[c.Name].Count == 0) _alerting.Remove(c.Name);
                         changed = true;
-                        await TellAsync(c, kind, false, shares!.Value.Average, percent, minutes, cores, snapshot.Host, ct);
+                        await TellAsync(c, kind, false, shares!.Value.Average, percent, minutes, cores, host, ct, server?.App);
                         break;
                 }
             }
@@ -203,6 +223,59 @@ public sealed class ResourceAlerts(
         _ => AlertStep.None,
     };
 
+    /// <summary>One of Gitberth's apps on a server, up, as its server's readings have it under its app's key, and as the look at the servers' apps found it.</summary>
+    private sealed record OnServer(ContainerHealth Health, Keeper.ServerAppHealth App);
+
+    // Gitberth's apps on servers whose container runs (as the look at their health last found it), each with that container's
+    // readings from its server's part of the snapshot, named by its app's key (gb-<slug>): the rules, the Activity and the
+    // board know an app by it. A server's own containers aren't among them. Unknown: the apps whose server can't be read now,
+    // by the look at their health or for its readings (none this time, or not of their container yet): what they had of
+    // alerts stays as it is, and nothing starts or ends on readings from before.
+    private (Dictionary<string, OnServer> Up, HashSet<string> Unknown) OnServers(HealthSnapshot snapshot)
+    {
+        var found = new Dictionary<string, OnServer>(StringComparer.Ordinal);
+        var unknown = new HashSet<string>(StringComparer.Ordinal);
+        if (serverHealth is null) return (found, unknown);
+        unknown.UnionWith(serverHealth.UnreadApps);
+        foreach (var app in serverHealth.All)
+        {
+            var readings = snapshot.Engines.FirstOrDefault(e => e.EngineId == app.EngineId);
+            if (readings is not { Error: null } || readings.Containers.FirstOrDefault(c => c.Id == app.ContainerId) is not { } reading)
+            {
+                unknown.Add(app.Key);
+                continue;
+            }
+            if (reading.IsUp && reading.Gathered) found.TryAdd(app.Key, new OnServer(reading with { Name = app.Key }, app));
+        }
+        return (found, unknown);
+    }
+
+    /// <summary>How long a server's CPUs and memory may take to read.</summary>
+    internal TimeSpan ServerWait { get; set; } = TimeSpan.FromSeconds(5);
+
+    // Each server's own CPUs and memory (its node's), read through its engine once an hour (10 minutes after a read that failed).
+    private readonly ConcurrentDictionary<string, (DockerHostInfo? Host, DateTime At)> _serverHosts = new(StringComparer.Ordinal);
+
+    private async Task<DockerHostInfo?> ServerHostAsync(string engineId, CancellationToken ct)
+    {
+        var now = _time.GetUtcNow().UtcDateTime;
+        if (_serverHosts.TryGetValue(engineId, out var kept) && now - kept.At < (kept.Host is null ? LimitKept : LimitKeptFollowed)) return kept.Host;
+        DockerHostInfo? host = null;
+        // A server that's slow or down never holds up this host's alerts for long: its CPUs and memory are read again later.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(ServerWait);
+        try
+        {
+            if (engines?.Get(engineId) is { } engine) host = await engine.Api.GetHostInfoAsync(limit.Token);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            logger.LogDebug(ex, "Couldn't read the CPUs and memory of the server {Engine}", engineId);
+        }
+        _serverHosts[engineId] = (host, now);
+        return host;
+    }
+
     // A container's CPU limit is kept by its ID: a recreated container is a new one.
     private static string LimitKey(ContainerHealth c) => c.Id ?? c.Name;
 
@@ -215,14 +288,14 @@ public sealed class ResourceAlerts(
         var key = LimitKey(c);
         var now = _time.GetUtcNow().UtcDateTime;
         if (!_limits.TryGetValue(key, out var known)
-            || now - known.At > (known.Failed || !docker.Containers.Following ? LimitKept : LimitKeptFollowed))
+            || now - known.At > (known.Failed || !_docker.Containers.Following ? LimitKept : LimitKeptFollowed))
         {
             var drops = Interlocked.Read(ref _drops);
             double? cores = null;
             var failed = false;
             try
             {
-                cores = CoresOf((await docker.InspectContainerAsync(key, ct))?["HostConfig"]);
+                cores = CoresOf((await _docker.InspectContainerAsync(key, ct))?["HostConfig"]);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -248,10 +321,11 @@ public sealed class ResourceAlerts(
         return null;
     }
 
-    private async Task TellAsync(ContainerHealth c, ResourceKind kind, bool starts, double share, int percent, int minutes, double cores, DockerHostInfo? host, CancellationToken ct)
+    private async Task TellAsync(ContainerHealth c, ResourceKind kind, bool starts, double share, int percent, int minutes, double cores, DockerHostInfo? host, CancellationToken ct,
+        Keeper.ServerAppHealth? server = null)
     {
         var (name, appId) = await AppOfAsync(c.Name, ct);
-        var (title, text) = Words(name, kind, starts, share, percent, minutes, Of(kind, c, cores, host));
+        var (title, text) = Words(name, kind, starts, share, percent, minutes, Of(kind, c, cores, host, server is null ? "the host's" : $"{server.EngineName}'s"));
         try
         {
             await activity.AddAsync(c.Name, appId, ActivityKind.Event, text, starts ? ActivityTone.Warning : ActivityTone.Good, ct);
@@ -266,12 +340,13 @@ public sealed class ResourceAlerts(
         logger.LogInformation("{Title}", title);
     }
 
-    // What the share is of: "of its 0.5-CPU limit", "of the host's 4 CPUs", "of its 512 MB limit", "of the host's memory".
-    private static string Of(ResourceKind kind, ContainerHealth c, double cores, DockerHostInfo? host)
+    // What the share is of: "of its 0.5-CPU limit", "of the host's 4 CPUs", "of its 512 MB limit", "of the host's memory"; an app on a
+    // server's, of that server's ("of Rack's 20 CPUs").
+    internal static string Of(ResourceKind kind, ContainerHealth c, double cores, DockerHostInfo? host, string where = "the host's")
     {
         if (kind == ResourceKind.Cpu)
-            return host is not null && Math.Abs(cores - host.Cpus) < 0.001 ? $"of the host's {Count(host.Cpus, "CPU")}" : $"of its {cores.ToString("0.##", CultureInfo.InvariantCulture)}-CPU limit";
-        return c.MemoryLimit is ulong limit && host is not null && limit < host.MemoryBytes ? $"of its {Format.Memory(limit)} limit" : "of the host's memory";
+            return host is not null && Math.Abs(cores - host.Cpus) < 0.001 ? $"of {where} {Count(host.Cpus, "CPU")}" : $"of its {cores.ToString("0.##", CultureInfo.InvariantCulture)}-CPU limit";
+        return c.MemoryLimit is ulong limit && host is not null && limit < host.MemoryBytes ? $"of its {Format.Memory(limit)} limit" : $"of {where} memory";
     }
 
     private static string Count(int n, string what) => $"{n.ToString(CultureInfo.InvariantCulture)} {what}{(n == 1 ? "" : "s")}";
@@ -319,12 +394,16 @@ public sealed class ResourceAlerts(
                 $"Above its alert's line ({(kinds.Contains(ResourceKind.Cpu) ? $"CPU {r.CpuPercent}% for {r.CpuMinutes} min" : "")}" +
                 $"{(kinds.Count == 2 ? ", " : "")}{(kinds.Contains(ResourceKind.Memory) ? $"memory {r.MemoryPercent}% for {r.MemoryMinutes} min" : "")}). " +
                 "It goes once every reading of its window is back under.", href, Tip: "dashboard.resources-high", Actions:
-                [new AttentionAction($"Open {app}", href), new AttentionAction("Health", $"health#hc-title-{Uri.EscapeDataString(name)}")],
+                [new AttentionAction($"Open {app}", href), new AttentionAction("Health", $"health#hc-title-{Uri.EscapeDataString(ReadingsKey(name))}")],
                 // Dismissed, it stays hidden while the same alerts last.
                 Dismiss: string.Join(',', kinds.Order())));
         }
         return items;
     }
+
+    // Where the Health page has an app's charts: this host's by its name, an app on a server's under its server's (pve-1~gb-shop).
+    private string ReadingsKey(string name) =>
+        serverHealth?.All.FirstOrDefault(a => a.Key == name) is { } app ? Engines.EngineKeys.Of(app.EngineId, app.ContainerName) : name;
 
     internal static Dictionary<string, HashSet<ResourceKind>> ParseState(string? json)
     {

@@ -23,8 +23,8 @@ public sealed partial class DatabaseServiceTests
         {
             Runner = (args, options, ct) => before?.Invoke(args) is { } answer ? Task.FromResult(answer) : _host.RunAsync(args, options, ct),
         };
-        var servers = new DatabaseServers(docker, new SettingsService(_db, _protector), _options, NullLogger<DatabaseServers>.Instance, audit: _audit);
-        return new DatabaseService(_db, docker, _protector, servers, _options, NullLogger<DatabaseService>.Instance,
+        var servers = new DatabaseServers(TestEngines.Home(cli: docker), new SettingsService(_db, _protector), _options, NullLogger<DatabaseServers>.Instance, audit: _audit);
+        return new DatabaseService(_db, TestEngines.Home(cli: docker), _protector, servers, _options, NullLogger<DatabaseService>.Instance,
             actions: actions, settings: settings, repoVariables: repoVariables, audit: _audit);
     }
 
@@ -178,7 +178,7 @@ public sealed partial class DatabaseServiceTests
                 return Task.FromResult(answers.Dequeue()());
             },
         };
-        var servers = new DatabaseServers(docker, new SettingsService(_db, _protector), _options, NullLogger<DatabaseServers>.Instance)
+        var servers = new DatabaseServers(TestEngines.Home(cli: docker), new SettingsService(_db, _protector), _options, NullLogger<DatabaseServers>.Instance)
         {
             ReadyPoll = TimeSpan.FromMilliseconds(1),
         };
@@ -191,7 +191,7 @@ public sealed partial class DatabaseServiceTests
         // One that never takes connections is waited for a bounded while only.
         answers = new Queue<Func<ProcessResult>>(Enumerable.Repeat(() => new ProcessResult(2, "", "no response"), 5));
         asked.Clear();
-        var impatient = new DatabaseServers(docker, new SettingsService(_db, _protector), _options, NullLogger<DatabaseServers>.Instance)
+        var impatient = new DatabaseServers(TestEngines.Home(cli: docker), new SettingsService(_db, _protector), _options, NullLogger<DatabaseServers>.Instance)
         {
             ReadyWait = TimeSpan.Zero,
         };
@@ -202,7 +202,7 @@ public sealed partial class DatabaseServiceTests
     [Fact]
     public async Task A_server_that_cant_be_set_up_says_why_and_a_verifier_that_isnt_base64_is_none()
     {
-        var servers = new DatabaseServers(new DockerCli(_options) { Runner = _host.RunAsync }, new SettingsService(_db, _protector), _options,
+        var servers = new DatabaseServers(TestEngines.Home(cli: new DockerCli(_options) { Runner = _host.RunAsync }), new SettingsService(_db, _protector), _options,
             NullLogger<DatabaseServers>.Instance, images: new Lazy<Images.ImageService>(() => throw new InvalidOperationException("Docker isn't answering.")),
             creator: new Lazy<Sources.AppCreator>(() => throw new InvalidOperationException("No creates here.")), audit: _audit);
 

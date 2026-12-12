@@ -52,6 +52,8 @@ public sealed class TestTimings
                 keeper.FirstPassAfter = v;
                 // builder A: the look for unhealthy apps keeps the same pace.
                 if (sp.GetService<UnhealthyRestarts>() is { } unhealthy) unhealthy.PassEvery = v;
+                // So does the look at the health of the apps on servers.
+                if (sp.GetService<ServerHealth>() is { } servers) servers.PassEvery = v;
             }),
         // builder A: an alert's minutes (CPU above 90% for 10 minutes lasts 10 of these); the hour of unhealthy restarts stays.
         ["alertMinute"] = new("how long a minute of a health alert's window lasts",

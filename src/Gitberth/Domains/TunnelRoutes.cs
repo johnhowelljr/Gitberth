@@ -47,19 +47,22 @@ public sealed record IngressPlan(JsonArray Ingress, bool Changed, List<DomainNot
 /// Finds the cloudflared containers on this host and the tunnels they run. A tunnel started with a token knows its
 /// account and tunnel IDs from that token, so nothing has to be typed in. Looking never changes anything.
 /// </summary>
-public sealed partial class TunnelLocator(IDockerCli docker)
+/// <param name="home">This host's engine: cloudflared runs beside Gitberth.</param>
+public sealed partial class TunnelLocator(Engines.HomeEngine home)
 {
+    private readonly IDockerCli _docker = home.Cli;
+
     public async Task<TunnelScan> FindAllAsync(CancellationToken ct = default)
     {
-        var (containers, _) = await docker.ListContainersAsync(managedOnly: false, ct);
+        var (containers, _) = await _docker.ListContainersAsync(managedOnly: false, ct);
         var tunnels = new List<TunnelInfo>();
         var unreadable = new List<string>();
         foreach (var c in containers.Where(c => c.State == "running"
                      && (c.Image.Contains("cloudflared", StringComparison.OrdinalIgnoreCase) || c.Command.EndsWith("cloudflared", StringComparison.Ordinal))))
         {
-            var r = await docker.RunAsync(["container", "inspect", c.Name], null, ct);
-            if (!r.Ok || Parse(r.StdOut, docker.Network) is not { } found) continue;
-            var token = found.Token ?? (found.TokenFile is { } file ? await docker.ReadContainerFileAsync(found.Name, file, ct) : null);
+            var r = await _docker.ContainerInspectAsync([c.Name], ct: ct);
+            if (!r.Ok || Parse(r.StdOut, _docker.Network) is not { } found) continue;
+            var token = found.Token ?? (found.TokenFile is { } file ? await _docker.ReadContainerFileAsync(found.Name, file, ct) : null);
             if (token is not null && DecodeToken(token) is var (accountId, tunnelId))
                 tunnels.Add(new TunnelInfo(found.Name, accountId, tunnelId, found.HostNetwork, found.OnAppNetwork));
             else

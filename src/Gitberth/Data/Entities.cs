@@ -564,6 +564,20 @@ public class Deployment
     /// <summary>A Compose app's deploy: each service's image (a JSON object, service → image), so Roll back runs them again.</summary>
     public string? Images { get; set; }
 
+    // ---- Engines: what a deploy to a server shipped ----
+    /// <summary>
+    /// An app on a server's deploy: the ID (sha256:…) on this host of the image it shipped there, before Gitberth's agent was
+    /// added; null for any other deploy, and for one from before Gitberth kept it. A rollback to this deploy ships exactly it.
+    /// </summary>
+    public string? ImageId { get; set; }
+
+    /// <summary>
+    /// An app on a server's deploy: the registry's digest (sha256:…) of the image it shipped, in the repository its tag names,
+    /// read on this host from that image right after its pull; null when the image has none (a local image) or for any other
+    /// deploy. The update checks compare the registry's newest digest of the app's tag with this one's.
+    /// </summary>
+    public string? ImageDigest { get; set; }
+
     public bool IsActive => Status is DeployStatus.Queued or DeployStatus.Cloning or DeployStatus.Building or DeployStatus.Starting;
     public string ShortSha => CommitSha is { Length: >= 7 } ? CommitSha[..7] : CommitSha ?? "";
 }

@@ -144,12 +144,54 @@ public sealed partial class DockerApi : IDockerApi, IDisposable
     public static readonly TimeSpan AgentConnectWait = TimeSpan.FromSeconds(5);
 
     /// <summary>
+    /// A quiet connection to an agent is probed after <see cref="AgentKeepAliveIdle"/> seconds, then every
+    /// <see cref="AgentKeepAliveInterval"/>, and given up after <see cref="AgentKeepAliveProbes"/> unanswered (as the agent's
+    /// own side does): a server that went without a word (its power, its network) is noticed in about a minute, not at the
+    /// end of a command's time limit.
+    /// </summary>
+    public const int AgentKeepAliveIdle = 30, AgentKeepAliveInterval = 10, AgentKeepAliveProbes = 3;
+
+    /// <summary>
     /// The Docker API of one container Gitberth's agent runs (src/Gitberth.Agent): tcp://<paramref name="address"/>:7781,
     /// every call with the container's <paramref name="key"/>. The agent answers its logs, exec, terminal, files and
     /// archive; the rest is its engine's. Straight to the address, never through a proxy; a connection the address doesn't
-    /// take within <see cref="AgentConnectWait"/> is given up on.
+    /// take within <see cref="AgentConnectWait"/> is given up on, and each one it makes has TCP keepalive
+    /// (<see cref="AgentKeepAliveIdle"/>), the ones written by hand (exec's start) too. This host's engine's never do.
     /// </summary>
     public static DockerApi ForAgent(string address, string key, DockerCalls? calls = null) => ForAgent(address, key, AgentPort, calls);
+
+    /// <summary>TCP keepalive on a connection to an agent (<see cref="AgentKeepAliveIdle"/>); the system's own timing where those can't be set.</summary>
+    internal static void KeepAlive(Socket socket)
+    {
+        socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+        try
+        {
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, AgentKeepAliveIdle);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, AgentKeepAliveInterval);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, AgentKeepAliveProbes);
+        }
+        catch (Exception ex) when (ex is SocketException or PlatformNotSupportedException)
+        {
+        }
+    }
+
+    // The agent client's connections: as SocketsHttpHandler makes them (one socket for either family, the name looked up
+    // by the connect), with keepalive. Its ConnectTimeout still bounds the connect.
+    private static async ValueTask<Stream> ConnectAgentAsync(SocketsHttpConnectionContext context, CancellationToken ct)
+    {
+        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        try
+        {
+            KeepAlive(socket);
+            await socket.ConnectAsync(context.DnsEndPoint, ct);
+            return new NetworkStream(socket, ownsSocket: true);
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
 
     /// <summary>As <see cref="ForAgent(string, string, DockerCalls?)"/>, on another port (the tests' own agents).</summary>
     internal static DockerApi ForAgent(string address, string key, int port, DockerCalls? calls = null)
@@ -159,8 +201,8 @@ public sealed partial class DockerApi : IDockerApi, IDisposable
         // It goes in a header line written by hand: printable ASCII only (the message never says what it was).
         if (key.Any(c => c is <= ' ' or > '~')) throw new ArgumentException("The agent's key has characters a header can't carry.", nameof(key));
         var host = System.Net.IPAddress.TryParse(address, out var ip) && ip.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{address}]" : address;
-        return new DockerApi($"tcp://{host}:{port.ToString(CultureInfo.InvariantCulture)}", new SocketsHttpHandler { UseProxy = false, ConnectTimeout = AgentConnectWait },
-            calls, key);
+        return new DockerApi($"tcp://{host}:{port.ToString(CultureInfo.InvariantCulture)}",
+            new SocketsHttpHandler { UseProxy = false, ConnectTimeout = AgentConnectWait, ConnectCallback = ConnectAgentAsync }, calls, key);
     }
 
     /// <summary>The engine's address, in DOCKER_HOST form.</summary>

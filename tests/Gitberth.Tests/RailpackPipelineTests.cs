@@ -299,10 +299,12 @@ public sealed partial class RailpackPipelineTests : IDisposable
         var settings = new SettingsService(_db, _protector);
         var cli = new DockerCli(_options) { Runner = _docker.RunAsync };
         var http = new ImageKit.NoHttp();
-        var domains = new DomainService(_db, settings, new CloudflareApi(http), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
-        return new DeployPipeline(_db, new GitClient(_options, settings) { Runner = new FakeGit(this).RunAsync }, cli, new Detection.ProjectAnalyzer(), new AppLocks(),
+        var domains = new DomainService(_db, settings, new CloudflareApi(http), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
+        // This host's engine over the stand-ins' CLI, answering GET /version as the given engines' does.
+        return new DeployPipeline(_db, new GitClient(_options, settings) { Runner = new FakeGit(this).RunAsync }, TestEngines.Of(api: engines?.Home.Api, cli: cli),
+            new Detection.ProjectAnalyzer(), new AppLocks(),
             _hub, _protector, _options, http, new RepoVariables(new GitHubApi(http), settings), domains, new WatchState(), new Lifetime(),
-            NullLogger<DeployPipeline>.Instance, audit: _audit, railpack: _planner, engines: engines)
+            NullLogger<DeployPipeline>.Instance, audit: _audit, railpack: _planner)
         {
             StableFor = TimeSpan.Zero,
             ListenWait = TimeSpan.Zero,
@@ -477,7 +479,7 @@ public sealed partial class RailpackPipelineTests : IDisposable
         var app = await AppAsync();
         _planner.Answer = r => Planned("plan-node-subsets.json", "info-node-subsets.json", r.Env.Select(e => e.Key));
 
-        var (dep, _, _) = await DeployAsync(app, pipeline: Pipeline(Engines.TestEngines.Podman()));
+        var (dep, _, _) = await DeployAsync(app, pipeline: Pipeline(TestEngines.Podman()));
 
         Assert.Equal(DeployStatus.Succeeded, dep.Status);
         // Railpack's own build is the same as on Docker: gitberth-buildkit's, loaded.

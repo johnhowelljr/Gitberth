@@ -48,7 +48,8 @@ public sealed partial class AppActions
     internal async Task<BringBackResult> BringBackAsync(BringBackRequest request, CancellationToken ct = default)
     {
         var app = await RowAsync(request.AppId, ct);
-        if (app is null || app.DesiredState != DesiredState.Running || IsDeleting(app.Id)) return BringBackResult.Waits;
+        // An app moving to a server is stopped here on purpose: the move starts it, there or here again.
+        if (app is null || app.DesiredState != DesiredState.Running || IsDeleting(app.Id) || servers?.MovingTo(app.Id) is not null) return BringBackResult.Waits;
         return request.Kind switch
         {
             BringBackKind.Start when app.OnServer => await StartOnServerAsync(app, ct),
@@ -74,7 +75,7 @@ public sealed partial class AppActions
         if (held is null) return BringBackResult.Waits;
         // Its owner may have stopped it a moment ago, before the lock was free: the row says.
         if (await NotWantedAsync(app.Id, ct)) return BringBackResult.Waits;
-        var r = await docker.StartAsync(app.ContainerName, ct);
+        var r = await _docker.StartAsync(app.ContainerName, ct);
         return r.Ok ? new BringBackResult(true, false, null) : new BringBackResult(false, false, Last(r.ErrorText));
     }
 
@@ -103,7 +104,7 @@ public sealed partial class AppActions
     private async Task<BringBackResult> StartContainerAsync(AppDefinition app, CancellationToken ct)
     {
         if (containers is null) return new BringBackResult(false, false, $"Gitberth can't start {app.Name} from here.");
-        var details = (await docker.InspectContainersAsync([app.ContainerName], ct)).FirstOrDefault();
+        var details = (await _docker.InspectContainersAsync([app.ContainerName], ct)).FirstOrDefault();
         // Gone since the check looked: its next look says so.
         if (details is null) return BringBackResult.Waits;
         if (await RefusedAsync(app.ContainerName, ContainerAction.Start, ct) is { } refused) return new BringBackResult(false, false, refused);
@@ -175,11 +176,11 @@ public sealed partial class AppActions
         using var held = await locks.TryAcquireAsync(app.Id);
         if (held is null) return BringBackResult.Waits;
         var previous = app.ContainerName + DeployPipeline.PreviousSuffix;
-        if (await docker.ContainerExistsAsync(app.ContainerName, ct) || !await docker.ContainerExistsAsync(previous, ct)) return null;
+        if (await _docker.ContainerExistsAsync(app.ContainerName, ct) || !await _docker.ContainerExistsAsync(previous, ct)) return null;
         if (await NotWantedAsync(app.Id, ct)) return BringBackResult.Waits;
-        var renamed = await docker.RenameAsync(previous, app.ContainerName, ct);
+        var renamed = await _docker.RenameAsync(previous, app.ContainerName, ct);
         if (!renamed.Ok) return new BringBackResult(false, false, Last(renamed.ErrorText), How: KeepHow.PutBack);
-        var started = await docker.StartAsync(app.ContainerName, ct);
+        var started = await _docker.StartAsync(app.ContainerName, ct);
         return new BringBackResult(started.Ok, false, started.Ok ? null : Last(started.ErrorText), How: KeepHow.PutBack);
     }
 

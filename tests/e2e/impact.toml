@@ -150,6 +150,23 @@ factor = 0.75
 # server's API. It needs the server's token on its stdin (run.sh test with E2E_STDIN=1), which no tier passes: everywhere
 # else it's skipped at once, so no rule names it. test_minutes measured on rig c against the test server (M4b2).
 "51" = { file = "test_51_server_app.py", minutes = 6, test_minutes = 5 }
+# Builds and images as Docker has them on any engine (Engines, M5b): a Git app FROM an image only the rig's engine has,
+# whose build reaches Gitberth's container by name; buildx's builder out of Apps and its cache in Settings › Disk (Podman);
+# a tag moved by hand. Estimates: one build, the rig's python image once per rig volume.
+"52" = { file = "test_52_engine_builds.py", minutes = 3, test_minutes = 2.5 }
+# Previews of an app on a Proxmox server (Engines, M6c): a branch's preview at its own address there, serving the branch's
+# code, Ready in the Previews tab, removed with its branch. Like 51, it needs the server's token on its stdin, which no tier
+# passes: everywhere else it's skipped at once, so no rule names it. test_minutes measured on rig c (71 s, M6c).
+"53" = { file = "test_53_server_previews.py", minutes = 3, test_minutes = 2 }
+# An app on a Proxmox server saved with its data (its volume's files, its own Postgres's dump), deleted, and restored
+# onto its server (Engines, M6d1). Like 51, it needs the server's token on its stdin, which no tier passes: everywhere else
+# it's skipped at once, so no rule names it.
+"54" = { file = "test_54_server_backup.py", minutes = 8, test_minutes = 7 }
+# An app from an image on this host, with a volume and a Postgres, moved onto a Proxmox server with its data (Engines, M6e1),
+# then back (M6e2): Settings › General › Move to a server, its file and row read back there; Move… back to this host, its
+# file and row read back here, then deleted. Like 51, it needs the server's token on its stdin, which no tier passes:
+# everywhere else it's skipped at once, so no rule names it.
+"55" = { file = "test_55_move_to_server.py", minutes = 6, test_minutes = 5 }
 
 [aliases]
 # The core smoke: sign in, and one app from GitHub deployed and answering. Always in an impact pass of a change outside
@@ -168,7 +185,7 @@ factor = 0.75
 # Every group, slow tests included, but the template smoke: ≈2 h 40-50 min serial.
 "@full" = ["00", "01", "02", "03", "04", "05", "06", "07", "09", "10", "11", "12+slow", "13", "14+slow", "15",
            "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "32", "33", "34",
-           "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50"]
+           "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "52"]
 "@release" = ["@full", "31"]  # and every template: + 35-60 min
 "@none" = []
 # Single tests the rules name.

@@ -17,7 +17,7 @@ namespace Gitberth.Tests.Engines;
 public sealed class EngineStatsTests
 {
     private static ContainerStatsCollector Collector(AppsRig rig, IEngines engines) =>
-        new(rig.Api, rig.Health, rig.Store, rig.Events, NullLogger<ContainerStatsCollector>.Instance, engines: engines);
+        new(engines, rig.Health, rig.Store, rig.Events, NullLogger<ContainerStatsCollector>.Instance);
 
     private static (ProxmoxStandIn Server, ProxmoxStandIn.Guest Shop, ProxmoxStandIn.Guest Db) Server()
     {
@@ -69,6 +69,28 @@ public sealed class EngineStatsTests
         Assert.Contains("pve-1~shop", (await rig.Store.LoadPointsAsync(DateTime.UtcNow.AddHours(-1))).Keys);
         // Nothing on the server changed: one list a round, and its readings from it.
         Assert.DoesNotContain(server.Calls, c => !c.StartsWith("GET ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Readings_under_a_name_never_run_on_into_another_container_that_takes_that_name()
+    {
+        using var rig = new AppsRig();
+        var clock = new HeldClock();
+        var (server, shop, db) = Server();
+        using var engine = server.Engine(clock);
+        var stats = Collector(rig, new EngineSet(rig.Home, engine));
+        await stats.SampleEnginesAsync(default);
+        await NextRoundAsync(stats, clock, shop, db);
+        Assert.Single(stats.Current.Find("pve-1~shop")!.Recent);
+
+        // Another container with its host name takes the name "shop" (the first one went): its readings start afresh.
+        server.Guests.Remove(101);
+        var other = server.App(104, "shop");
+        await NextRoundAsync(stats, clock, other, db);
+
+        Assert.Empty(stats.Current.Find("pve-1~shop")!.Recent);
+        await NextRoundAsync(stats, clock, other, db);
+        Assert.Single(stats.Current.Find("pve-1~shop")!.Recent);
     }
 
     [Fact]
@@ -163,7 +185,7 @@ public sealed class EngineStatsTests
         Assert.Empty(again.Current.Engines);
 
         // No engines at all (this host's alone): nothing to read.
-        var plain = new ContainerStatsCollector(rig.Api, rig.Health, rig.Store, rig.Events, NullLogger<ContainerStatsCollector>.Instance);
+        var plain = new ContainerStatsCollector(rig.Engines, rig.Health, rig.Store, rig.Events, NullLogger<ContainerStatsCollector>.Instance);
         await plain.SampleEnginesAsync(default);
         Assert.Empty(plain.Current.Engines);
     }
@@ -298,8 +320,7 @@ public sealed class EngineStatsTests
         var options = new GitberthOptions { DataDir = Path.Combine(rig.Options.DataDir, "broken") };
         Directory.CreateDirectory(Path.Combine(options.DataDir, "stats.db"));
         var engines = new EngineSet(rig.Home, engine);
-        var stats = new ContainerStatsCollector(rig.Api, rig.Health, new StatsStore(options), rig.Events, NullLogger<ContainerStatsCollector>.Instance,
-            engines: engines);
+        var stats = new ContainerStatsCollector(engines, rig.Health, new StatsStore(options), rig.Events, NullLogger<ContainerStatsCollector>.Instance);
 
         await stats.SampleEnginesAsync(default);
         await NextRoundAsync(stats, clock, shop, db);
@@ -315,7 +336,7 @@ public sealed class EngineStatsTests
     private sealed class Flaky(IEngines inner) : IEngines
     {
         private int _reads;
-        public IEngine Home => inner.Home;
+        public HomeEngine Home => inner.Home;
         public IReadOnlyList<IEngine> All => Interlocked.Increment(ref _reads) == 1 ? throw new InvalidOperationException("Not read yet.") : inner.All;
         public IEngine? Get(string id) => inner.Get(id);
         public IEngine For(Gitberth.Data.AppDefinition app) => inner.For(app);

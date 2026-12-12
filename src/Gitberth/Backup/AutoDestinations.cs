@@ -41,10 +41,12 @@ public sealed class DestinationException(string message, Exception? inner = null
 /// The destination automatic backups' settings name, opened for one run (or one test, or one listing): its helper is made
 /// when first needed and removed when it's disposed.
 /// </summary>
-/// <param name="engines">What the engine the transfer image is built on can do (Engines.EngineBuilds); Docker's without them (tests).</param>
-public sealed class AutoDestinations(IBackupEngine engine, IDockerCli docker, SecretProtector protector, IHttpClientFactory http, GitberthOptions options,
-    Engines.IEngines? engines = null)
+/// <param name="home">This host's engine, where the helpers run and the transfer image is built (what it can do says how).</param>
+public sealed class AutoDestinations(Engines.HomeEngine home, SecretProtector protector, IHttpClientFactory http, GitberthOptions options)
 {
+    private readonly IBackupEngine _engine = home.Backup;
+    private readonly IDockerCli _docker = home.Cli;
+
     /// <summary>The helpers' label value: removed at start if one was left behind.</summary>
     public const string HelperKind = "backup-dest";
 
@@ -62,7 +64,7 @@ public sealed class AutoDestinations(IBackupEngine engine, IDockerCli docker, Se
     internal static async Task EnsureTransferImageAsync(IBackupEngine engine, IDockerCli docker, Engines.EngineCan? builds, CancellationToken ct)
     {
         if (await engine.InspectImageAsync(TransferImage, ct) is not null) return;
-        var built = await docker.RunAsync(TransferBuildArgs(builds ?? Engines.HomeEngine.CanOf(Engines.EngineKind.Docker)),
+        var built = await docker.BuildAsync(TransferBuildArgs(builds ?? Engines.HomeEngine.CanOf(Engines.EngineKind.Docker)),
             new ProcessOptions { Stdin = TransferDockerfile }, ct);
         if (!built.Ok)
             throw new DestinationException($"Gitberth couldn't build its SMB and FTP helper from Alpine (it needs to reach Docker Hub and Alpine's packages): {Helper.FirstLine(built.ErrorText)}.");
@@ -95,16 +97,16 @@ public sealed class AutoDestinations(IBackupEngine engine, IDockerCli docker, Se
         {
             case AutoDestinationKind.Folder:
                 if (AutoBackupRules.FolderProblem(c.Folder) is { } bad) throw new DestinationException(bad);
-                return new FolderDestination(engine, await OwnImageAsync(ct), HostFolders.Clean(c.Folder!.Trim())!);
+                return new FolderDestination(_engine, await OwnImageAsync(ct), HostFolders.Clean(c.Folder!.Trim())!);
             case AutoDestinationKind.Smb:
                 if (AutoBackupRules.SmbProblem(c.SmbShare, c.SmbUser, c.SmbDomain) is { } wrong) throw new DestinationException(wrong);
                 var (service, folder) = AutoBackupRules.SmbTarget(c.SmbShare)!.Value;
-                return new SmbDestination(engine, docker, service, folder, c.SmbUser ?? "", Secret(c.SmbPassword), c.SmbDomain,
-                    await Engines.EngineBuilds.CanAsync(engines, ct));
+                return new SmbDestination(_engine, _docker, service, folder, c.SmbUser ?? "", Secret(c.SmbPassword), c.SmbDomain,
+                    await home.ReadCanAsync(ct));
             case AutoDestinationKind.Ftp:
                 if (AutoBackupRules.FtpProblem(c.FtpAddress, c.FtpUser) is { } off) throw new DestinationException(off);
-                return new FtpDestination(engine, docker, AutoBackupRules.Ftp(c.FtpAddress)!, c.FtpUser!.Trim(), Secret(c.FtpPassword),
-                    await Engines.EngineBuilds.CanAsync(engines, ct));
+                return new FtpDestination(_engine, _docker, AutoBackupRules.Ftp(c.FtpAddress)!, c.FtpUser!.Trim(), Secret(c.FtpPassword),
+                    await home.ReadCanAsync(ct));
             default:
                 if (AutoBackupRules.S3Problem(c) is { } problem) throw new DestinationException(problem);
                 return new S3Destination(http.CreateClient(S3Client.ClientName), S3Target.Of(c), c.S3AccessKey!.Trim(), Secret(c.S3Secret));
@@ -114,7 +116,7 @@ public sealed class AutoDestinations(IBackupEngine engine, IDockerCli docker, Se
     private string Secret(string? protectedValue) => protectedValue is { Length: > 0 } p ? protector.TryUnprotect(p) : "";
 
     private async Task<string> OwnImageAsync(CancellationToken ct) =>
-        options.OwnContainer is { } self && await engine.InspectContainerAsync(self, ct) is { } me && BackupInventory.Str(me, "Image") is { Length: > 0 } image
+        options.OwnContainer is { } self && await _engine.InspectContainerAsync(self, ct) is { } me && BackupInventory.Str(me, "Image") is { Length: > 0 } image
             ? image
             : throw new DestinationException("A folder on the host is written by a helper of Gitberth's own image, and Gitberth isn't running in a container here.");
 

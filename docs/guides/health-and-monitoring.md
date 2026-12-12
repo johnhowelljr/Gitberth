@@ -112,7 +112,10 @@ When an app's CPU or memory stays high, Gitberth tells you: a [notification](not
 | **CPU above** and **For** | The average CPU over that many minutes, as a share of the app's CPU limit, or of the host's CPUs when it has none. | 90% for 10 minutes |
 | **Memory above** and **For** | The average memory over that many minutes, as a share of the app's memory limit, or of the host's memory when it has none. | 90% for 5 minutes |
 
-Health alerts watch this host's containers only: a Proxmox server's, Gitberth's apps there included, get none yet.
+Gitberth's apps on a [Proxmox server](proxmox-servers.md) are watched too, from the server's readings: their CPU as a
+share of their own CPU limit, or of the server's CPUs when they have none, and their memory as a share of their own memory
+limit, or of the server's memory. The alert says which (**of Rack's 20 CPUs**, **of its 512 MiB limit**). The server's other
+containers, the ones Gitberth didn't deploy, are never watched.
 
 An alert starts when the average over its minutes is above the line, and ends once every reading of those minutes is back under it. An app's own line is on its **Settings** tab, under **Health alerts and restarts**: **Gitberth's defaults**, **Its own** (the same four numbers), or **Off**. The choice is kept by container name, so it works for every container, and it changes nothing in the container itself. What's high is remembered across Gitberth's restarts, so a restart doesn't tell it again.
 
@@ -166,6 +169,13 @@ To restart an app now and then whatever its health, give it a scheduled restart 
 With **Restart apps that turn unhealthy** on in **Settings › Keep apps running** (it is unless you turn it off), Gitberth looks at every running container every 30 seconds, and restarts one Docker says is unhealthy: at most 3 times in an hour. If it turns unhealthy again after that, Gitberth stops restarting it and tells you: a notification, a banner on the dashboard (**… stays unhealthy**) and an entry in its Activity. It leaves the app running as it is until its health check passes again or someone restarts it, then it starts counting afresh.
 
 It never restarts an app while a deploy, a change or a deletion has it, or while Gitberth holds it for a change, and never Gitberth itself or its helpers. Each restart goes to the app's Activity, the audit log (as Gitberth, through the keep-running check) and, with **Gitberth restarts an unhealthy app** on in **Settings › Notifications**, a notification. To leave one app out, turn off **Restart it when it turns unhealthy** on its **Settings** tab, under **Health alerts and restarts**. A restart keeps the container's files, so an app that turns unhealthy because of something it wrote stays unhealthy: that's when Gitberth stops trying.
+
+An app Gitberth deployed to a [Proxmox server](proxmox-servers.md) is restarted the same way, with the same limits and
+the same exclusions. Its health check runs in Gitberth's agent in its container there, and Gitberth asks the agent how it
+goes every 30 seconds, in one look for all its apps on servers (an agent that says the image has no health check is
+asked again 10 minutes later). Its restart goes through the server: a clean shutdown, then a start, as **Restart** does,
+so it's down for a few seconds. It waits while Gitberth holds the app (a deploy's swap, a person's **Stop**), and an app
+stopped meanwhile isn't started again.
 
 ## When an app stops by itself
 

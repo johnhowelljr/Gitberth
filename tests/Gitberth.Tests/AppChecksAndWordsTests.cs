@@ -114,7 +114,7 @@ public sealed class AppChecksAndWordsTests
     {
         using var rig = new AppsRig();
         using var audit = new AuditLog();
-        var scheduler = new RestartScheduler(rig.Db, rig.Cli, rig.Restarts, rig.Actions, rig.AppLocks, NullLogger<RestartScheduler>.Instance, rig.ContainerLocks,
+        var scheduler = new RestartScheduler(rig.Db, rig.Home, rig.Restarts, rig.Actions, rig.AppLocks, NullLogger<RestartScheduler>.Instance, rig.ContainerLocks,
             audit: audit);
         await rig.Restarts.SetAsync("cloudflare-tunnel", new RestartInterval(1, RestartUnit.Hours));
         await rig.Restarts.SetAsync("gb-orb", new RestartInterval(1, RestartUnit.Hours));
@@ -164,7 +164,7 @@ public sealed class AppChecksAndWordsTests
     {
         using var rig = new AppsRig();
         var log = new Lines<RestartScheduler>();
-        var scheduler = new RestartScheduler(rig.Db, rig.Cli, rig.Restarts, rig.Actions, rig.AppLocks, log, rig.ContainerLocks)
+        var scheduler = new RestartScheduler(rig.Db, rig.Home, rig.Restarts, rig.Actions, rig.AppLocks, log, rig.ContainerLocks)
         {
             FirstTickAfter = TimeSpan.Zero, TickEvery = TimeSpan.FromMilliseconds(20),
         };

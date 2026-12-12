@@ -5,8 +5,11 @@ the `crons` in a project's `vercel.json`, so an app's jobs keep running after it
 run a shell command of any app at set times, such as a nightly cleanup. **Scheduled restarts** restart any container
 every so often, for apps that leak memory or otherwise do better with a fresh start now and then.
 
-None of the three reaches an app on a [Proxmox server](proxmox-servers.md) yet: its page says so where they'd be set,
-and a scheduled command can't be added to it.
+All three reach an app on a [Proxmox server](proxmox-servers.md) too, with differences its page says: its jobs are
+called at its container's own address there, its commands always run in its running container (through Gitberth's
+agent), and a scheduled restart restarts its container there as **Restart** does, rather than through a deploy. See
+[Scheduled commands](proxmox-servers.md#scheduled-commands) and
+[Start, stop and keep it running](proxmox-servers.md#start-stop-and-keep-it-running) there.
 
 ## Scheduled jobs
 
@@ -110,6 +113,10 @@ on time.
 - **In a new container**: a one-off container of the app's image, with its variables, volumes and networks but no ports,
   removed when the command ends. The app's own container isn't touched, which suits a heavy job.
 
+An app on a Proxmox server has no choice: its commands run in its running container there, through Gitberth's agent,
+since a second container can't run beside it with its address and volumes. One that comes due while the app isn't
+running fails, and says so.
+
 Either way the image needs a shell (`/bin/sh`). A command still running at its time limit is stopped and counts as
 **Timed out**. In the running container, it's stopped with `timeout` when the image has it; when it doesn't, Gitberth
 stops waiting and says the command may still be running.
@@ -176,7 +183,13 @@ a restart by hand starts the count again. Gitberth checks every minute.
   every domain offline, and restarting a database drops its connections. Restarting Gitberth's own container interrupts a
   deploy that's running, which is then tried again.
 
+- **An app on a [Proxmox server](proxmox-servers.md)** has its container there restarted as **Restart** does: a clean
+  shutdown, then a start, so it's down for a few seconds. It isn't a deploy, which would replace its container.
+
 A stopped container isn't started, an app in the middle of a deploy waits, and so does a container Gitberth is changing.
+A restart that isn't a deploy (an app on a server's, or one with settings that aren't live yet) looks at the app again
+just before it restarts it: a **Stop** that came meanwhile wins, and an app that something else is changing waits for a
+later look.
 
 ## Related
 

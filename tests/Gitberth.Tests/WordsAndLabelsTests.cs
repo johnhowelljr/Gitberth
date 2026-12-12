@@ -163,7 +163,7 @@ public sealed class WordsAndLabelsTests : IDisposable
     [Fact]
     public async Task A_github_apps_limits_are_stored_as_its_settings_tab_keeps_them()
     {
-        var apps = new AppService(_rig.Db, _rig.Protector, _rig.Cli, _rig.Settings, _rig.Health, _rig.Domains, _rig.Options, _rig.Restarts, new WatchState());
+        var apps = new AppService(_rig.Db, _rig.Protector, _rig.Engines, _rig.Settings, _rig.Health, _rig.Domains, _rig.Options, _rig.Restarts, new WatchState());
         // New app's Resources fields: 1.5 GiB, half a CPU at low priority, 200 processes, 256 MiB of shared memory.
         var resources = ContainerSettingsDraft.From(new ContainerSettings());
         (resources.Memory, resources.MemoryUnit, resources.Cpus, resources.CpuShares, resources.PidsLimit, resources.ShmMiB) = (1.5, MemoryUnit.GiB, 0.5, 512, 200, 256);

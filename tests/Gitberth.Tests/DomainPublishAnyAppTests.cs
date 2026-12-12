@@ -46,17 +46,17 @@ public sealed class DomainPublishAnyAppTests : IDisposable
         var engine = new DockerEngine(_rig.Api);
         var host = new FakeHost(new FakeEngine(new FakeClock()));
         PortChanger? changer = null;
-        var updater = new ContainerUpdater(engine, _rig.ContainerLocks, new Lazy<PortChanger>(() => changer!), _rig.Activity, NullLogger<ContainerUpdater>.Instance);
-        changer = new PortChanger(engine, _rig.Journal, _rig.ContainerLocks, host, host, host, host, _rig.Containers, _rig.Options, NullLogger<PortChanger>.Instance,
+        var updater = new ContainerUpdater(TestEngines.Home(recreate: engine), _rig.ContainerLocks, new Lazy<PortChanger>(() => changer!), _rig.Activity, NullLogger<ContainerUpdater>.Instance);
+        changer = new PortChanger(TestEngines.Home(recreate: engine), _rig.Journal, _rig.ContainerLocks, host, host, host, host, _rig.Containers, _rig.Options, NullLogger<PortChanger>.Instance,
             updater: updater);
-        var service = new AppSettingsService(_rig.Catalog, _rig.Apps, new Lazy<AppActions>(() => _rig.Actions), changer, updater, engine, _rig.AppLocks, _rig.Domains,
+        var service = new AppSettingsService(_rig.Catalog, _rig.Apps, new Lazy<AppActions>(() => _rig.Actions), changer, updater, TestEngines.Home(recreate: engine), _rig.AppLocks, _rig.Domains,
             _rig.Health, _rig.Restarts, _rig.Protector, _rig.Db, _rig.Options, _rig.Activity, NullLogger<AppSettingsService>.Instance);
         // cloudflared as it runs on CT 101 (the host's network), with a token the locator can read.
         var tunnelCli = new DockerCli(_rig.Options) { Runner = TunnelAsync };
         var map = new Lazy<HostPortMap>(() => new HostPortMap(_rig.Network, _rig.Db, _domains!,
-            new HostScanner(_rig.Cli, _rig.Options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = false }, _rig.Settings, _rig.Events,
+            new HostScanner(_rig.Home, _rig.Options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = false }, _rig.Settings, _rig.Events,
             NullLogger<HostPortMap>.Instance));
-        _domains = new DomainService(_rig.Db, _rig.Settings, new CloudflareApi(new NoHttp()), new TunnelLocator(tunnelCli), tunnelCli, NullLogger<DomainService>.Instance,
+        _domains = new DomainService(_rig.Db, _rig.Settings, new CloudflareApi(new NoHttp()), new TunnelLocator(TestEngines.Home(cli: tunnelCli)), TestEngines.Home(cli: tunnelCli), NullLogger<DomainService>.Instance,
             map, appSettings: new Lazy<AppSettingsService>(() => service));
     }
 

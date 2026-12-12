@@ -284,6 +284,40 @@ public sealed class ProxmoxFacesTests : IDisposable
     }
 
     [Fact]
+    public async Task What_gitberth_asks_by_name_and_a_server_cant_do_yet_fails_saying_so()
+    {
+        // The docker commands Gitberth asks for by what they do (IDockerCli's own): a server's face answers each as it
+        // answers the docker command, naming the command and never its arguments.
+        IDockerCli cli = _engine.Cli;
+
+        foreach (var (result, command) in new[]
+                 {
+                     (await cli.ContainerInspectAsync(["shop"], "{{.Id}}"), "docker container"),
+                     (await cli.ExecLinesAsync("shop", ["sh", "-c", "PASSWORD=hunter2 true"]), "docker exec"),
+                     (await cli.RemoveWithVolumesAsync(["shop"]), "docker rm"),
+                     (await cli.ContainerIdsAsync(["label=gitberth.helper=ports"]), "docker ps"),
+                     (await cli.PortAsync("shop", "80/tcp"), "docker port"),
+                     (await cli.PullAsync("busybox", "linux/amd64"), "docker pull"),
+                     (await cli.TagAsync("busybox", "x"), "docker tag"),
+                     (await cli.ImageInspectAsync("busybox"), "docker image"),
+                     (await cli.SaveImageAsync("busybox", "/tmp/x.tar"), "docker save"),
+                     (await cli.NetworkInspectAsync("gitberth", "{{.Id}}"), "docker network"),
+                     (await cli.NetworkConnectAsync("gitberth", "shop", "web", lowPriority: true), "docker network"),
+                     (await cli.NetworkDisconnectAsync("gitberth", "shop"), "docker network"),
+                     (await cli.RunContainerAsync(["run", "-e", "PASSWORD=hunter2", "busybox"]), "docker run"),
+                     (await cli.BuildAsync(["buildx", "inspect", "gitberth-buildkit"]), "docker buildx"),
+                     (await cli.ComposeAsync(["compose", "-p", "shop", "up"]), "docker compose"),
+                 })
+        {
+            Assert.Equal($"{command} {NotYet}", result.StdErr);
+            Assert.DoesNotContain("hunter2", result.StdErr);
+        }
+        // Its logs are its agent's (none here, for a container Gitberth didn't make).
+        Assert.EndsWith(NotYet, (await cli.LogsAsync("shop", new LogsQuery(Tail: 5, Timestamps: true))).StdErr);
+        Assert.DoesNotContain(_server.Calls, c => c.StartsWith("POST", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task The_command_face_says_why_when_the_server_cant_be_read()
     {
         _server.Answer = (_, _) => ProxmoxStandIn.Fail(HttpStatusCode.ServiceUnavailable, "Service Unavailable");

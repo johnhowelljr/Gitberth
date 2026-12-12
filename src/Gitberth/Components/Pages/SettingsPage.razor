@@ -6,7 +6,7 @@
 @inject GitHubApi GitHub
 @inject DomainService Domains
 @inject AdminAuthService Auth
-@inject IDockerCli Docker
+@inject Gitberth.Engines.HomeEngine Home
 @inject DockerCalls Calls
 @inject GitClient Git
 @inject Gitberth.Railpack.IRailpackPlanner RailpackPlanner
@@ -794,7 +794,8 @@
         await LoadAsync();
         await LoadIntegrationAsync();
         await LoadRegistriesAsync();
-        dockerInfo = await Docker.GetInfoAsync();
+        // This host's Docker engine.
+        dockerInfo = await Home.Cli.GetInfoAsync();
         gitVersion = await Git.VersionAsync();
         // The last scan, as every page's LAN address uses it; an old one is read again in the background.
         scan = await Scanner.LatestAsync();

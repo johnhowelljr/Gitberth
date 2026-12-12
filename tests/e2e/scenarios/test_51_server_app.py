@@ -13,9 +13,21 @@ the server's lists; it's never printed, and the pages showing it have its ID blu
   writes a file into its volume, which the app then reads.
 - A domain routes to it through the Cloudflare stand-in and the fake cloudflared, at its own address: nothing of it is
   published on this host.
+- What it runs besides its app (M6a1): a release command and a config file set on its Settings tab, and a scheduled
+  command on its Overview, before its redeploy. The redeploy runs the release command in the new container before its
+  app starts (it writes into the app's volume, and its output is in the deploy's log), the config file is in the new
+  container, Run now runs the command in the running container there, and get_app_logs reads its logs since a time.
 - A redeploy keeps its address and the file.
+- Watching it there (M6a2): its image's health check (the test app with one of its own) shows as Healthy in Apps, from its
+  agent; the dashboard counts the server's containers as Apps does; and once its check fails, Gitberth restarts it
+  through the server (its Activity says so), and it shows Healthy again once its check passes.
 - Deleting it with its volumes leaves no container, disk or template of it on the server (read through the API, read
   only); then the server is removed from Settings › Engines.
+- A template with one service installed onto the server (M6b2): Vikunja, from its page in New app › Templates with Runs on
+  the server, while the Git app is made. Its Postgres is a container of its own beside it there (M6b1); once its container
+  has an address, the keep-running check deploys it again without a build, which gives it its APP_URL. It answers at its
+  own address, an account and a project written through its Postgres are read back after a redeploy (and another
+  written), and deleting it leaves nothing of it or its Postgres on the server.
 - Whatever fails, the app is stopped and its deploys are cancelled first, so nothing in the rig (its keep-running check,
   a deploy that ends later) makes it again on the server; then it goes, and the server is removed. The sweep (outside
   the rig) runs once the rig is down (run.sh down), when nothing in it can make the app again.
@@ -33,11 +45,13 @@ from urllib.parse import quote, urlsplit
 import pytest
 
 from e2e import given
-from e2e.net import get
+from e2e.net import call, get
 from e2e.wait import until
 from test_12_commit_statuses import add_domain
 from test_16_protect import domains_on
 from test_25_down_page import visit_until
+from test_29_mcp import make_token, tool
+from test_42_commands import add_command, set_release
 from test_43_workbench import row as file_row
 from test_46_uploads import choose_files, flat
 
@@ -50,6 +64,18 @@ VMIDS = range(9000, 9100)
 BLUR = "#eng-token-id { color: transparent !important; text-shadow: 0 0 10px rgba(230,233,240,.8) !important; }"
 # A deploy to the server builds the test app here, ships it and starts it there: a few minutes at most.
 DEPLOY = 420
+# The test app with a quick health check of its own (M6a2): /sick?on=1 makes it fail, ?on=0 pass again. Its volume as the
+# test app's own Dockerfile declares it.
+WITH_HEALTHCHECK = """FROM python:3.12-alpine
+WORKDIR /app
+COPY . .
+# gitberth:build-args
+RUN python3 /app/build_info.py > /app/build.json
+EXPOSE 8080
+VOLUME /data
+HEALTHCHECK --interval=2s --timeout=2s --retries=2 CMD test ! -f /tmp/sick
+CMD ["python3", "-u", "/app/server.py"]
+"""
 
 pytestmark = pytest.mark.skipif(not (ADDRESS and TOKEN_ID and SECRET), reason="no test server given on stdin (run.sh test with E2E_STDIN=1)")
 
@@ -167,6 +193,40 @@ def own_address(page, key, gitberth):
     return until(said, 90, "its own address on the LAN in its page's hero", interval=2, seen=lambda: flat(hero.inner_text()))
 
 
+def app_state(gitberth, page, key):
+    """Its state in the Apps list, as its row's pill says it (Healthy, Running…); None while it isn't listed."""
+    gitberth.open(page, "/apps")
+    row = page.locator(".gb-alist .gb-arow").filter(has=page.locator(f"a.gb-arow-title[href='apps/{key}']"))
+    try:
+        row.first.wait_for(timeout=15_000)
+    except Exception:  # noqa: BLE001 - polled
+        return None
+    return flat(row.first.locator(".gb-c-st").inner_text())
+
+
+def tile(gitberth, page, path):
+    """The Apps tile at the top of a page (the Apps list's strip, the dashboard's figures): "3 running of 12"."""
+    gitberth.open(page, path)
+    first = page.locator(".gb-hs").first
+    first.wait_for(timeout=30_000)
+    m = re.search(r"(\d+) running of (\d+)", flat(first.inner_text()))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def sick(url, on):
+    """The test app's health check made to fail (or pass again); False while it doesn't answer (restarting)."""
+    try:
+        return call("POST", f"{url}/sick?on={1 if on else 0}", b"", {}, timeout=5)[0] == 200
+    except OSError:
+        return False
+
+
+def restarted(gitberth, app_id):
+    """Whether its Activity says Gitberth restarted it on its server because its health check failed."""
+    rows = gitberth.db.query("SELECT Text FROM ActivityEntries WHERE AppId = ? AND Kind = 'Restarted'", app_id)
+    return any(r["Text"].startswith(f"Restarted by Gitberth on {SERVER}: its health check said it was unhealthy") for r in rows)
+
+
 def stop_app(gitberth, page, key, name):
     """Its page's Stop, answered: it's meant to stay stopped from then on, so nothing starts it again. Only while it runs
     (its page offers Start otherwise, and nothing runs to be stopped). Waits for its row to say so, not for the stop."""
@@ -191,20 +251,21 @@ def cancel_deploys(gitberth, page, app_id):
             gitberth.snackbar(page, "Cancelling the deploy|already finished")
 
 
-def clean_up(gitberth, page, name, key, server):
-    """The scenario's end, whatever happened. The app is stopped and its deploys cancelled first, so nothing in the rig
-    (its keep-running check, a deploy that ends later) makes it again on the server; then it's deleted with its volumes
-    (a deletion waits for a deploy still under way), and the server is removed. Each step is tried whatever the one before
-    did; one that fails is said, never its page's text."""
-    row = gitberth.db.app(name)
+def clean_up(gitberth, page, name, key, server, others=()):
+    """The scenario's end, whatever happened. Each app (the Git app, and the others: the template's) is stopped and its
+    deploys cancelled first, so nothing in the rig (its keep-running check, a deploy that ends later) makes it again on the
+    server; then it's deleted with its volumes (a deletion waits for a deploy still under way), and the server is removed.
+    Each step is tried whatever the one before did; one that fails is said, never its page's text."""
     steps = []
-    if row is not None:
-        steps += [
-            (f"stop {name}", lambda: stop_app(gitberth, page, key, name)),
-            (f"cancel the deploys of {name}", lambda: cancel_deploys(gitberth, page, row["Id"])),
-            (f"wait for the deploys of {name}", lambda: gitberth.wait_idle(row["Id"], timeout=120)),
-            (f"delete {name}", lambda: delete_app(gitberth, page, key)),
-        ]
+    for n, k in [(name, key), *others]:
+        row = gitberth.db.app(n)
+        if row is not None:
+            steps += [
+                (f"stop {n}", lambda n=n, k=k: stop_app(gitberth, page, k, n)),
+                (f"cancel the deploys of {n}", lambda row=row: cancel_deploys(gitberth, page, row["Id"])),
+                (f"wait for the deploys of {n}", lambda row=row: gitberth.wait_idle(row["Id"], timeout=120)),
+                (f"delete {n}", lambda k=k: delete_app(gitberth, page, k)),
+            ]
     if server is not None or gitberth.db.one("SELECT COUNT(*) AS n FROM Engines")["n"] > 0:
         steps.append(("remove the server from Settings › Engines", lambda: remove_server(gitberth, page)))
     for what, step in steps:
@@ -228,16 +289,46 @@ def delete_app(gitberth, page, key):
     return said
 
 
+def install_template(gitberth, page, template, name, server):
+    """New app › Templates, the template's page: its name, Runs on the server, Install (its first deploy starts)."""
+    gitberth.open(page, f"/apps/new?template={template}")
+    page.locator("#gb-tpl-appname").wait_for(timeout=60_000)
+    page.locator("#gb-tpl-appname").fill(name)
+    choice = page.locator(f".gb-runson-choice[data-server='{server}']")
+    choice.click()
+    until(lambda: choice.get_attribute("aria-checked") == "true", 10, "the server to be picked in Runs on")
+    body = page.locator(".gb-tpl-page")
+    until(lambda: f"as an app called {name}, its container at its own address" in flat(body.inner_text()), 30, "the template's page to plan it on the server",
+          seen=lambda: flat(body.inner_text())[-800:])
+    page.get_by_role("button", name=re.compile("^Install ")).click()
+    page.wait_for_url(re.compile(r"/apps/\d+/deployments/\d+$"), timeout=120_000)
+
+
+def vikunja(base, method, path, body=None, token=None):
+    """Vikunja's API at its own address: (status, its JSON or text)."""
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    status, _, text = call(method, f"{base}/api/v1{path}", body, headers, timeout=30)
+    try:
+        return status, json.loads(text)
+    except ValueError:
+        return status, text
+
+
 def test_an_app_on_a_proxmox_server_from_new_app_to_its_deletion(page, new_page, gitberth, github, cloudflare, uniq):
     page.context.add_init_script(f"document.addEventListener('DOMContentLoaded', () => {{ const s = document.createElement('style'); s.textContent = {json.dumps(BLUR)}; document.head.appendChild(s); }});")
     name = uniq("gbe2e")
     key = f"gb-{name}"
+    tasks = uniq("gbe2e")
+    tasks_key = f"gb-{tasks}"
     server = None
     try:
         server = add_server(gitberth, page)
 
+        # ---- A template with one service, Runs on the server (M6b2): its first deploys go on while the Git app is made.
+        install_template(gitberth, page, "vikunja", tasks, server)
+
         # ---- New app › Git repository, Runs on the server: built here, shipped there, started.
-        repo = github.create_repo(uniq("srv"))
+        repo = github.create_repo(uniq("srv"), files={"Dockerfile": WITH_HEALTHCHECK})
         gitberth.open(page, "/apps/new?url=" + quote(repo.url, safe=""))
         page.locator("#git-name").wait_for(timeout=180_000)
         page.locator("#git-name").fill(name)
@@ -258,6 +349,17 @@ def test_an_app_on_a_proxmox_server_from_new_app_to_its_deletion(page, new_page,
         url = f"http://{ip}:{port}"
         assert gitberth.wait_answers(url, "/", timeout=90)["app"] == "gbe2e-testapp"
         assert [v["Target"] for v in gitberth.db.volumes(app.id)] == ["/data"], gitberth.db.volumes(app.id)
+
+        # ---- Watching it there (M6a2): its health in Apps, from its agent; the dashboard counts what Apps does.
+        until(lambda: (app_state(gitberth, page, key) or "").startswith("Healthy"), 60, "its row in Apps to say Healthy", interval=2,
+              seen=lambda: app_state(gitberth, page, key))
+        def same_tiles():
+            listed, shown = tile(gitberth, page, "/apps"), tile(gitberth, page, "/")
+            return shown if shown is not None and shown == listed else None
+
+        until(same_tiles, 30, "the dashboard's Apps tile to count what Apps does", interval=2)
+        lead = flat(page.locator(".gb-lead").inner_text())
+        assert "and on Proxmox" in lead, lead
 
         # ---- Its logs show its output, from its agent there.
         gitberth.open(page, f"/apps/{key}/logs")
@@ -304,15 +406,60 @@ def test_an_app_on_a_proxmox_server_from_new_app_to_its_deletion(page, new_page,
             assert [p["HostPort"] for p in gitberth.db.ports(app.id)] == [None], gitberth.db.ports(app.id)
             assert "published as Host only" not in page.locator("section[aria-labelledby='gb-domains-title']").inner_text()
 
-            # ---- A redeploy keeps its address and the file in its volume.
+            # ---- What it runs besides its app (M6a1): a release command, a config file and a scheduled command, set before
+            # its redeploy.
+            set_release(gitberth, page, app, f"echo release-{name} > /data/released && echo wrote the release marker")
+            section = page.locator("#sec-configs")
+            section.get_by_role("button", name="Add config file").click()
+            section.locator("#cfg-path").fill("/etc/gbe2e/config.txt")
+            section.locator("#cfg-mode").fill("600")
+            section.locator("#cfg-content").fill(f"config for {name}\n")
+            section.locator("#gb-cfg-editor").get_by_role("button", name="Add config file").click()
+            said = flat(gitberth.snackbar(page, r"^Added /etc/gbe2e/config\.txt"))
+            assert "next deploy puts it in its container" in said, said
+            gitberth.open(page, f"/apps/{key}")
+            add_command(gitberth, page, "Report", "cat /data/released /etc/gbe2e/config.txt && ls -l /etc/gbe2e/config.txt")
+
+            # ---- A redeploy keeps its address and the file in its volume; its release command runs in the new container.
             deployment = gitberth.deploy(page, app)
             assert deployment > first["Id"]
             gitberth.wait_deploy(app.id, after=first["Id"], timeout=DEPLOY)
             remember_vmids(name)
+            log = gitberth.deploy_log(deployment)
+            assert "Running the release command in the new container, before its app starts" in log and "wrote the release marker" in log, log[-3000:]
+            assert "The release command finished (exit code 0)" in log, log[-3000:]
+            assert "Its config files, in the image as files of their own: /etc/gbe2e/config.txt (0600)." in log, log[-3000:]
+            assert f"config for {name}" not in log
             assert own_address(page, key, gitberth) == (ip, port)
             until(lambda: get(f"{url}/file?path=/data/hello.txt")[1] == f"hello from {name}\n", 60, "the file to be there after the redeploy",
                   seen=lambda: get(f"{url}/file?path=/data/hello.txt"))
+            assert get(f"{url}/file?path=/data/released")[1] == f"release-{name}\n", get(f"{url}/file?path=/data/released")
+            assert get(f"{url}/file?path=/etc/gbe2e/config.txt")[1] == f"config for {name}\n", get(f"{url}/file?path=/etc/gbe2e/config.txt")
             visit_until(cloudflare, f"https://{host}/", lambda r: r.get("status") == 200, "the domain to reach the redeployed app")
+
+            # ---- Run now runs the scheduled command in its running container there, through its agent.
+            gitberth.open(page, f"/apps/{key}")
+            job = page.locator(".gb-jobrow[data-job='Report']")
+            job.get_by_role("button", name="Run now").click()
+            output = page.locator("pre.gb-output[id^='job-output-']")
+            until(lambda: f"release-{name}" in output.inner_text() and f"config for {name}" in output.inner_text(), 60, "Run now's output on the card",
+                  seen=lambda: output.all_inner_texts())
+            assert "-rw-------" in output.inner_text(), output.inner_text()
+            until(lambda: "Succeeded" in flat(job.inner_text()), 30, "the card to say Report succeeded", seen=lambda: flat(job.inner_text()))
+
+            # ---- Its logs since a time, through the API, from its agent there.
+            token, _ = make_token(gitberth, page, uniq("srvlogs"), "Read")
+            failed, logs = tool(gitberth, token, "get_app_logs", {"app": key, "since": "10m"})
+            assert not failed and any("gbe2e test app listening" in line for line in logs["lines"]), logs
+
+            # ---- Its check failing: restarted through its server (M6a2), said in its Activity; Healthy again once it passes.
+            until(lambda: sick(url, True), 30, "the app to take /sick?on=1", interval=1)
+            until(lambda: restarted(gitberth, app.id), 90, "Gitberth to restart it on the server for its health check", interval=2,
+                  seen=lambda: app_state(gitberth, page, key))
+            until(lambda: get(f"{url}/")[0] == 200, 90, "the app to answer again after its restart", interval=2)
+            until(lambda: sick(url, False), 60, "the app to take /sick?on=0 (a second restart may be under way)", interval=1)
+            until(lambda: (app_state(gitberth, page, key) or "").startswith("Healthy"), 60, "its row in Apps to say Healthy again", interval=2,
+                  seen=lambda: app_state(gitberth, page, key))
 
             # ---- Deleted with its volumes: nothing of it is left on the server.
             said = delete_app(gitberth, page, key)
@@ -321,6 +468,52 @@ def test_an_app_on_a_proxmox_server_from_new_app_to_its_deletion(page, new_page,
         left = until(lambda: (lambda l: l if not any(l.values()) else None)(left_of(name)), 120, "nothing of the app left on the server",
                      interval=3, seen=lambda: left_of(name))
         assert left == {"containers": [], "disks": [], "templates": []}
+
+        # ---- The template's app there (M6b2): its first deploy made its Postgres beside it (M6b1), then the keep-running
+        # check deployed it again without a build once its container had an address, which its APP_URL says since.
+        tasks_id = gitberth.app(tasks).id
+        made = until(lambda: gitberth.db.one("SELECT * FROM Deployments WHERE AppId = ? AND Trigger = 'Created' AND Status IN ('Succeeded','Failed','Cancelled','RolledBack')",
+                                             tasks_id), DEPLOY, "the template's first deploy to end", interval=1)
+        remember_vmids(tasks)
+        assert made["Status"] == "Succeeded", f"{made['Error']}\n{gitberth.deploy_log(made['Id'], tail=40)}"
+        assert f"Making its Postgres on {SERVER}" in gitberth.deploy_log(made["Id"])
+        told = until(lambda: gitberth.db.one("SELECT * FROM Deployments WHERE AppId = ? AND Id > ? AND Trigger = 'ConfigChange' AND Status = 'Succeeded'",
+                                             tasks_id, made["Id"]), 180, "the keep-running check's deploy that gives it its address", interval=1,
+                     seen=lambda: [{k: x[k] for k in ("Id", "Trigger", "Status", "Error")} for x in gitberth.db.deployments(tasks_id)[:3]])
+        tip, tport = own_address(page, tasks_key, gitberth)
+        assert tport == 3456, (tip, tport)
+        assert f"APP_URL=http://{tip}:3456" in gitberth.deploy_log(told["Id"]), gitberth.deploy_log(told["Id"], tail=40)
+        base = f"http://{tip}:{tport}"
+        until(lambda: get(f"{base}/api/v1/info")[0] == 200, 90, "Vikunja to answer at its own address", interval=2, seen=lambda: get(f"{base}/api/v1/info"))
+
+        # ---- It writes through its Postgres there (an account, a project), reads it back after a redeploy, and writes again.
+        account = {"username": "gbe2e", "email": "gbe2e@example.test", "password": f"pw-{uniq('gbe2e')}"}
+        status, said = vikunja(base, "POST", "/register", account)
+        assert status == 200, (status, said)
+        status, said = vikunja(base, "POST", "/login", {"username": account["username"], "password": account["password"]})
+        assert status == 200 and said.get("token"), (status, said)
+        status, said = vikunja(base, "PUT", "/projects", {"title": f"before-{tasks}"}, token=said["token"])
+        assert status in (200, 201), (status, said)
+        redeploy = gitberth.deploy(page, gitberth.app(tasks))
+        assert redeploy > told["Id"]
+        gitberth.wait_deploy(tasks_id, after=told["Id"], timeout=DEPLOY)
+        remember_vmids(tasks)
+        assert own_address(page, tasks_key, gitberth) == (tip, tport)
+        login = until(lambda: (lambda r: r if r[0] == 200 else None)(vikunja(base, "POST", "/login", {"username": account["username"], "password": account["password"]})),
+                      90, "its account to sign in after the redeploy", interval=2)
+        token = login[1]["token"]
+        status, said = vikunja(base, "PUT", "/projects", {"title": f"after-{tasks}"}, token=token)
+        assert status in (200, 201), (status, said)
+        status, projects = vikunja(base, "GET", "/projects", token=token)
+        titles = [p.get("title") for p in projects] if status == 200 else projects
+        assert f"before-{tasks}" in titles and f"after-{tasks}" in titles, titles
+
+        # ---- Deleted with its volumes: nothing of it or its Postgres is left on the server.
+        delete_app(gitberth, page, tasks_key)
+        gitberth.wait_app(tasks, gone=True, timeout=60)
+        left = until(lambda: (lambda l: l if not any(l.values()) else None)(left_of(tasks)), 120, "nothing of the template's app left on the server",
+                     interval=3, seen=lambda: left_of(tasks))
+        assert left == {"containers": [], "disks": [], "templates": []}
     finally:
-        # Whatever happened: stopped and its deploys cancelled, then deleted with its volumes, and the server removed.
-        clean_up(gitberth, new_page(), name, key, server)
+        # Whatever happened: stopped and their deploys cancelled, then deleted with their volumes, and the server removed.
+        clean_up(gitberth, new_page(), name, key, server, others=[(tasks, tasks_key)])

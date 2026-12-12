@@ -237,6 +237,29 @@ public sealed class EngineSettings(IDbContextFactory<GitberthDb> dbFactory, Secr
     }
 
     /// <summary>
+    /// Why the server can't be removed now, in the sentence its Remove would be refused with: Gitberth's own apps run on it
+    /// (named, the first few, and how many more). Null when it can, and when it isn't there. Settings › Engines says it up
+    /// front, in place of a Remove that would be refused.
+    /// </summary>
+    public async Task<string?> WhyNotRemoveAsync(string id, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        if (await db.Engines.AsNoTracking().Where(e => e.Id == id).Select(e => e.Name).FirstOrDefaultAsync(ct) is not { } name) return null;
+        return AppsThere(name, await db.Apps.AsNoTracking().Where(a => a.EngineId == id).Select(a => a.Name).ToListAsync(ct));
+    }
+
+    // Gitberth's apps on a server, said as what keeps it: the first three by name, then how many more; null for none.
+    internal static string? AppsThere(string server, IReadOnlyList<string> apps)
+    {
+        if (apps.Count == 0) return null;
+        var names = apps.Order(StringComparer.OrdinalIgnoreCase).ToList();
+        var shown = names.Count <= 4 ? names : [.. names.Take(3), $"{(names.Count - 3).ToString(System.Globalization.CultureInfo.InvariantCulture)} more"];
+        var list = shown.Count == 1 ? shown[0] : string.Join(", ", shown.Take(shown.Count - 1)) + " and " + shown[^1];
+        var one = names.Count == 1;
+        return $"{list} {(one ? "runs" : "run")} on {server}: delete {(one ? "it" : "them")} first, or Gitberth couldn't reach {(one ? "it" : "them")} any more.";
+    }
+
+    /// <summary>
     /// Removes a server: its containers stay as they are on it, and leave Gitberth's lists. False when it was gone already.
     /// One that Gitberth's own apps run on isn't removed (an <see cref="InvalidOperationException"/> says which): they'd be
     /// out of its reach, containers and data and all.
@@ -250,13 +273,7 @@ public sealed class EngineSettings(IDbContextFactory<GitberthDb> dbFactory, Secr
             if (row is null) return false;
             // Gitberth's own apps there would be out of its reach: they go first, with their containers.
             var apps = await db.Apps.AsNoTracking().Where(a => a.EngineId == id).Select(a => a.Name).ToListAsync(ct);
-            if (apps.Count > 0)
-            {
-                var names = apps.Order(StringComparer.OrdinalIgnoreCase).ToList();
-                var list = names.Count == 1 ? names[0] : string.Join(", ", names.Take(names.Count - 1)) + " and " + names[^1];
-                throw new InvalidOperationException(
-                    $"{list} {(names.Count == 1 ? "runs" : "run")} on {row.Name}: delete {(names.Count == 1 ? "it" : "them")} first, or Gitberth couldn't reach {(names.Count == 1 ? "it" : "them")} any more.");
-            }
+            if (AppsThere(row.Name, apps) is { } keeps) throw new InvalidOperationException(keeps);
             db.Engines.Remove(row);
             await db.SaveChangesAsync(ct);
         }

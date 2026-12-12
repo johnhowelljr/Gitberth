@@ -9,8 +9,11 @@ namespace Gitberth.Network;
 /// <see cref="HostScanHelper"/>). Outside a container, in development, it reads /proc itself on Linux, and nothing on
 /// Windows. A failed read is kept for as long, so a broken engine isn't asked again on every page load.
 /// </summary>
-public sealed partial class HostScanner(IDockerCli docker, GitberthOptions options, ILogger<HostScanner> logger)
+/// <param name="home">This host's engine: its helper runs there, in Gitberth's own image.</param>
+public sealed partial class HostScanner(Engines.HomeEngine home, GitberthOptions options, ILogger<HostScanner> logger)
 {
+    private readonly IDockerCli _docker = home.Cli;
+
     public static readonly TimeSpan Kept = TimeSpan.FromSeconds(30);
 
     // Where a container's own mounts are listed: Docker and Podman mount its hostname, hosts and resolv.conf from its own folder.
@@ -147,7 +150,7 @@ public sealed partial class HostScanner(IDockerCli docker, GitberthOptions optio
             if (await OwnImageAsync(timer.Token) is not { } image) return HostScan.Failed("Gitberth couldn't find its own container's image", at);
             if (_sweep) await RemoveLeftoversAsync(timer.Token);
             at = DateTime.UtcNow;
-            var r = await docker.RunAsync(HostScanHelper.RunArgs(image, name), new ProcessOptions { MaxCapture = HostScanHelper.MaxOutput }, timer.Token);
+            var r = await _docker.RunContainerAsync(HostScanHelper.RunArgs(image, name), new ProcessOptions { MaxCapture = HostScanHelper.MaxOutput }, timer.Token);
             if (r.Ok) return HostScanHelper.ReadOutput(r.StdOut, at);
             // Docker removes a helper that fails to start; the next scan still looks, in case the engine finished one late.
             _sweep = true;
@@ -167,13 +170,13 @@ public sealed partial class HostScanner(IDockerCli docker, GitberthOptions optio
     // Helpers a scan that didn't finish left behind, or Gitberth stopping in the middle of one.
     private async Task RemoveLeftoversAsync(CancellationToken ct)
     {
-        var listed = await docker.RunAsync(HostScanHelper.LeftoverArgs, null, ct);
+        var listed = await _docker.ContainerIdsAsync(HostScanHelper.LeftoverFilters, ct);
         if (!listed.Ok) return;
         var ids = listed.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (ids.Length > 0)
         {
             logger.LogInformation("Removing {Count} helper container(s) left behind", ids.Length);
-            if (!(await docker.RunAsync(["rm", "-f", "-v", .. ids], null, ct)).Ok) return;
+            if (!(await _docker.RemoveWithVolumesAsync(ids, ct)).Ok) return;
         }
         _sweep = false;
     }
@@ -184,7 +187,7 @@ public sealed partial class HostScanner(IDockerCli docker, GitberthOptions optio
         using var timer = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
         {
-            await docker.RunAsync(["rm", "-f", "-v", name], null, timer.Token);
+            await _docker.RemoveWithVolumesAsync([name], timer.Token);
         }
         catch (OperationCanceledException)
         {
@@ -201,7 +204,7 @@ public sealed partial class HostScanner(IDockerCli docker, GitberthOptions optio
         if (_image is not null) return _image;
         foreach (var self in new[] { Environment.MachineName, MountedId() }.OfType<string>().Distinct())
         {
-            var r = await docker.RunAsync(["container", "inspect", "--format", "{{.Image}}", self], null, ct);
+            var r = await _docker.ContainerInspectAsync([self], "{{.Image}}", ct: ct);
             if (r.Ok && r.StdOut.Trim() is { Length: > 0 } image) return _image = image;
         }
         return null;

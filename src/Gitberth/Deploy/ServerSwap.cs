@@ -80,42 +80,50 @@ public sealed class ServerSwap(IEngineDeploys deploys, ServerAppRef app, Func<in
         var previous = Named(Previous);
         var old = Named(Old);
 
-        // 1. A new container that never took over.
+        // 1. A new container that never took over. (One that never worked isn't set to start when the server boots.)
         if (next is not null)
         {
             if ((current ?? previous) is not { } home)
             {
                 line($"A first deploy to {deploys.Name} was cut short: its container {Number(next)} keeps the app's name and its volumes.");
                 await deploys.StopAsync(app, next.Vmid, 0, ct);
-                await deploys.RenameAsync(app, next.Vmid, Current, startsAtBoot: true, ct);
+                await deploys.RenameAsync(app, next.Vmid, Current, startsAtBoot: await WorkedAsync(next, ct), ct);
                 current = (await deploys.ContainersAsync(app, ct)).FirstOrDefault(c => c.Vmid == next.Vmid);
             }
             else
             {
                 line($"A deploy was cut short before its new container {Number(next)} took over: {home.Name} gets the app's volumes back, and the new one goes.");
                 await GiveBackAsync(next, home, ct);
-                if (home.Name != Current) await deploys.RenameAsync(app, home.Vmid, Current, startsAtBoot: true, ct);
+                if (home.Name != Current) await deploys.RenameAsync(app, home.Vmid, Current, startsAtBoot: await WorkedAsync(home, ct), ct);
                 await deploys.DestroyAsync(app, next.Vmid, withVolumes: false, ct);
                 if (home.Name == Previous) previous = null;
                 current = (await deploys.ContainersAsync(app, ct)).FirstOrDefault(c => c.Vmid == home.Vmid);
             }
         }
         // 2. The names were swapped, but its deploy ended without finding the new container to work (or this swap just did).
+        // The one before gets the app back only when it worked: one whose own deploy didn't (an app's first container that
+        // failed its checks) is no way back, so it goes, and the new one keeps the app's name and volumes.
         else if (current is not null && previous is not null
             && (current.Vmid == failedVmid || current.Deployment is int made && !await stands(made, ct)))
         {
-            line(current.Deployment is int by
-                ? $"Deploy #{by.ToString(CultureInfo.InvariantCulture)} didn't finish, and its container {Number(current)} was never found to work: {Number(previous)} gets the app's name and volumes back."
-                : $"Its container {Number(current)} was never found to work: {Number(previous)} gets the app's name and volumes back.");
-            await GiveBackAsync(current, previous, ct);
-            await deploys.RenameAsync(app, current.Vmid, Next, startsAtBoot: false, ct);
-            await deploys.RenameAsync(app, previous.Vmid, Current, startsAtBoot: true, ct);
-            await deploys.DestroyAsync(app, current.Vmid, withVolumes: false, ct);
-            current = (await deploys.ContainersAsync(app, ct)).FirstOrDefault(c => c.Vmid == previous.Vmid);
+            if (await WorkedAsync(previous, ct))
+            {
+                line(current.Deployment is int by
+                    ? $"Deploy #{by.ToString(CultureInfo.InvariantCulture)} didn't finish, and its container {Number(current)} was never found to work: {Number(previous)} gets the app's name and volumes back."
+                    : $"Its container {Number(current)} was never found to work: {Number(previous)} gets the app's name and volumes back.");
+                await GiveBackAsync(current, previous, ct);
+                await deploys.RenameAsync(app, current.Vmid, Next, startsAtBoot: false, ct);
+                await deploys.RenameAsync(app, previous.Vmid, Current, startsAtBoot: true, ct);
+                await deploys.DestroyAsync(app, current.Vmid, withVolumes: false, ct);
+                current = (await deploys.ContainersAsync(app, ct)).FirstOrDefault(c => c.Vmid == previous.Vmid);
+            }
+            else
+                line($"Its container {Number(current)} was never found to work, and the one before ({Number(previous)}) never worked either, so there's nothing to go back to: "
+                    + $"{Number(current)} keeps the app's name and volumes, and {Number(previous)} goes.");
             previous = null;
         }
-        // 3. The one before the one before.
-        if (old is not null && previous is null)
+        // 3. The one before the one before (only one that worked is kept to go back to).
+        if (old is not null && previous is null && await WorkedAsync(old, ct))
         {
             await deploys.RenameAsync(app, old.Vmid, Previous, startsAtBoot: false, ct);
             previous = old with { Name = Previous };
@@ -132,6 +140,11 @@ public sealed class ServerSwap(IEngineDeploys deploys, ServerAppRef app, Func<in
         }
         return new ServerSettled(current, previous);
     }
+
+    // Whether a container of the app's was ever found to work: the deploy that made it stands (or isn't recorded any more,
+    // or it has none). One whose deploy ended any other way (an app's first container that failed its checks, kept stopped
+    // with its volumes) is never a way back: nothing starts it but a person or the next deploy.
+    private async Task<bool> WorkedAsync(ServerContainer c, CancellationToken ct) => c.Deployment is not int made || await stands(made, ct);
 
     /// <summary>
     /// Makes the new container and puts it in the old one's place, as the class's summary says. Settled first. Each step is
@@ -175,6 +188,9 @@ public sealed class ServerSwap(IEngineDeploys deploys, ServerAppRef app, Func<in
         }
         if (VolumesProblem(old, volumes) is { } problem) return Refused(problem);
         var added = volumes.Where(v => !old.Volumes.Any(o => SamePath(o.Path, v.Path))).ToList();
+        // An app's first container that failed its checks is no way back: if the new one fails too, it keeps the app's
+        // volumes, stopped (as a first deploy's does), and once it works, the old one goes.
+        var oldWorked = await WorkedAsync(old, CancellationToken.None);
 
         step($"Making the new container on {deploys.Name}");
         ServerContainer made;
@@ -224,14 +240,16 @@ public sealed class ServerSwap(IEngineDeploys deploys, ServerAppRef app, Func<in
                 running = true;
                 var downtime = (checkedOut.AnsweredAt ?? DateTime.UtcNow) - stopped.Value;
                 line($"The app was down for {Seconds(downtime)} s while its container was replaced.");
-                // It works: what's left to tidy (the one before the one before) never undoes that.
+                // It works: what's left to tidy (the one before the one before, and the one before when it never worked) never
+                // undoes that.
                 await TidyAsync(settled.Previous);
+                if (!oldWorked) await TidyAsync(old);
                 return new ServerSwapResult(true, false, null, downtime, made with { Name = Current, Running = true });
             }
-            step($"Putting the previous container ({Number(old)}) back");
+            step(oldWorked ? $"Putting the previous container ({Number(old)}) back" : $"Keeping the new container ({Number(made)}) stopped: the previous one never worked either");
             var back = await BackAsync(CancellationToken.None);
             running = back is { Running: true };
-            return new ServerSwapResult(false, back is not null, checkedOut.Failure, DateTime.UtcNow - stopped.Value, back);
+            return new ServerSwapResult(false, running, checkedOut.Failure, DateTime.UtcNow - stopped.Value, back);
         }
         catch (Exception ex)
         {
@@ -255,11 +273,19 @@ public sealed class ServerSwap(IEngineDeploys deploys, ServerAppRef app, Func<in
             if (undo && afterSwap is not null) await afterSwap(running);
         }
 
-        // Settles back to the one before (the new one, this deploy's, found not to work), and starts it.
+        // Settles back to the one before (the new one, this deploy's, found not to work), and starts it. When the one before
+        // never worked either, there's nothing to go back to: whichever has the app's name and volumes then stays stopped,
+        // and isn't started when the server boots.
         async Task<ServerContainer?> BackAsync(CancellationToken token)
         {
             var again = await SettleAsync(made.Vmid, token);
             if (again.Current is not { } current) return null;
+            if (current.Vmid == made.Vmid || !await WorkedAsync(current, token))
+            {
+                await KeepStoppedAsync(current);
+                await deploys.RenameAsync(app, current.Vmid, Current, startsAtBoot: false, token);
+                return current with { Running = false };
+            }
             if (!current.Running) await deploys.StartAsync(app, current.Vmid, token);
             return current with { Running = true };
         }

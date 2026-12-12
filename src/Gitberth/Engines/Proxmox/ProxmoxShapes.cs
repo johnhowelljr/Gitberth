@@ -91,8 +91,27 @@ internal static class ProxmoxShapes
             : $"{address}:{p.Port.ToString(CultureInfo.InvariantCulture)}->{p.Port.ToString(CultureInfo.InvariantCulture)}/{p.Protocol}"));
     }
 
-    /// <summary>docker ps's COMMAND: what an app container runs, or init for a system container.</summary>
-    public static string Command(ProxmoxContainer c) => c.Config.Entrypoint ?? "/sbin/init";
+    /// <summary>
+    /// docker ps's COMMAND: what an app container runs, or init for a system container. One of Gitberth's apps' runs its
+    /// agent, which starts the app's own command (run.json's, kept in its labels): that's the one said.
+    /// </summary>
+    public static string Command(ProxmoxContainer c) => OwnCommand(c) is { } own ? string.Join(' ', own) : c.Config.Entrypoint ?? "/sbin/init";
+
+    // The app's own command in one of Gitberth's apps' containers (ServerNames.CommandLabel); null for any other, and for one
+    // made before Gitberth kept it there (it says the agent's line).
+    private static List<string>? OwnCommand(ProxmoxContainer c)
+    {
+        if (!c.Notes.Labels.TryGetValue(ServerNames.CommandLabel, out var json) || json.Length == 0) return null;
+        try
+        {
+            return JsonNode.Parse(json) is JsonArray words && words.Select(w => w is JsonValue v && v.TryGetValue<string>(out var s) ? s : null).ToList() is { Count: > 0 } all
+                && all.All(w => w is not null) ? [.. all.OfType<string>()] : null;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>Its entry in GET containers/json, as Docker writes one.</summary>
     public static JsonObject ListEntry(ProxmoxContainer c, DateTime now)
@@ -138,12 +157,13 @@ internal static class ProxmoxShapes
         }
         var first = Networks(c).FirstOrDefault();
         var line = c.Config.Entrypoint;
+        var own = OwnCommand(c);
         return new JsonObject
         {
             ["Id"] = c.Id,
             ["Created"] = Time(c.Created),
-            ["Path"] = line ?? "/sbin/init",
-            ["Args"] = new JsonArray(),
+            ["Path"] = own?[0] ?? line ?? "/sbin/init",
+            ["Args"] = own is null ? new JsonArray() : new JsonArray([.. own.Skip(1).Select(w => (JsonNode?)w)]),
             ["State"] = new JsonObject
             {
                 ["Status"] = State(c),
@@ -178,8 +198,9 @@ internal static class ProxmoxShapes
                 ["Image"] = Image(c),
                 ["Labels"] = LabelsJson(c),
                 ["Env"] = new JsonArray([.. c.Config.Env.Select(e => (JsonNode?)e)]),
-                // Proxmox keeps an app container's entrypoint and command as one line.
-                ["Cmd"] = line is null ? null : new JsonArray(line),
+                // Proxmox keeps an app container's entrypoint and command as one line; one of Gitberth's apps' is its
+                // agent's, which starts the app's own command (said instead).
+                ["Cmd"] = own is not null ? new JsonArray([.. own.Select(w => (JsonNode?)w)]) : line is null ? null : new JsonArray(line),
                 ["Entrypoint"] = null,
                 ["WorkingDir"] = c.Config.WorkingDir ?? "",
                 ["ExposedPorts"] = exposed,

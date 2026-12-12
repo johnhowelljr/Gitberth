@@ -33,13 +33,13 @@ public sealed class TestTimingsTests : IDisposable
     {
         var engine = new FakeEngine(new FakeClock());
         var host = new FakeHost(engine);
-        var changer = new PortChanger(engine, new MemoryJournal(), _rig.ContainerLocks, host, host, host, host, host, _rig.Options, NullLogger<PortChanger>.Instance);
+        var changer = new PortChanger(TestEngines.Home(recreate: engine), new MemoryJournal(), _rig.ContainerLocks, host, host, host, host, host, _rig.Options, NullLogger<PortChanger>.Instance);
         var previews = new PreviewService(_rig.Db, _rig.Actions, _rig.Apps, _rig.Domains, new GitHubPulls(new ImageKit.NoHttp(), _rig.Settings),
-            new GitClient(_rig.Options, _rig.Settings), _rig.Cli, _rig.Activity, new WatchState(), NullLogger<PreviewService>.Instance, gate: _rig.PreviewGate);
-        var scheduler = new RestartScheduler(_rig.Db, _rig.Cli, _rig.Restarts, _rig.Actions, _rig.AppLocks, NullLogger<RestartScheduler>.Instance, _rig.ContainerLocks);
+            new GitClient(_rig.Options, _rig.Settings), _rig.Home, _rig.Activity, new WatchState(), NullLogger<PreviewService>.Instance, gate: _rig.PreviewGate);
+        var scheduler = new RestartScheduler(_rig.Db, _rig.Home, _rig.Restarts, _rig.Actions, _rig.AppLocks, NullLogger<RestartScheduler>.Instance, _rig.ContainerLocks);
         var notifier = new Notifier(new NotificationSettings(_rig.Settings), new NotificationSender(new ImageKit.NoHttp(), new SmtpMailer()), _rig.Settings,
             NullLogger<Notifier>.Instance);
-        var keeper = new AppKeeper(_rig.Db, new DockerEngine(_rig.Api), _rig.Actions, _rig.ContainerLocks, _rig.Events, notifier, _rig.Activity, _rig.Settings,
+        var keeper = new AppKeeper(_rig.Db, TestEngines.Home(recreate: new DockerEngine(_rig.Api)), _rig.Actions, _rig.ContainerLocks, _rig.Events, notifier, _rig.Activity, _rig.Settings,
             new KeeperSettings(_rig.Settings), new AttentionBoard(), _rig.Options, NullLogger<AppKeeper>.Instance);
         var services = new ServiceCollection();
         services.AddSingleton(_rig.Pipeline);
@@ -164,7 +164,7 @@ public sealed class TestTimingsTests : IDisposable
         _rig.Engine.AddLike("sample-bun-elysia", "gb-sched");
         await _rig.Restarts.SetAsync("gb-sched", new RestartInterval(5, RestartUnit.Minutes));
         using var audit = new AuditLog();
-        var scheduler = new RestartScheduler(_rig.Db, _rig.Cli, _rig.Restarts, _rig.Actions, _rig.AppLocks, NullLogger<RestartScheduler>.Instance,
+        var scheduler = new RestartScheduler(_rig.Db, _rig.Home, _rig.Restarts, _rig.Actions, _rig.AppLocks, NullLogger<RestartScheduler>.Instance,
             _rig.ContainerLocks, audit: audit);
         var start = new DateTime(2026, 11, 7, 1, 0, 0, DateTimeKind.Utc);
 

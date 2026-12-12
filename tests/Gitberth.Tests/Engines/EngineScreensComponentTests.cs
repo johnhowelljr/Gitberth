@@ -13,6 +13,7 @@ using AppPageView = Gitberth.Components.Pages.AppPage;
 using EngineOverview = Gitberth.Components.Apps.EngineOverview;
 using AppsPage = Gitberth.Components.Pages.Apps;
 using HealthPage = Gitberth.Components.Pages.Health;
+using Home = Gitberth.Components.Pages.Home;
 
 namespace Gitberth.Tests.Engines;
 
@@ -173,6 +174,49 @@ public sealed class EngineScreensComponentTests
 
         Assert.Empty(Changes(page));
         Assert.Contains("docker start sample-a", page.Rig.Engine.Writes);
+    }
+
+    // ---- The dashboard (M6a2): the server's containers count as apps, as the Apps list has them ----
+
+    private static IRenderedComponent<Home> Dashboard(PageRig page)
+    {
+        var cut = page.Show<Home>();
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll(".gb-pill2")), Wait);
+        ((Timer?)typeof(Home).GetField("timer", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(cut.Instance))
+            ?.Change(Timeout.Infinite, Timeout.Infinite);
+        return cut;
+    }
+
+    [Fact]
+    public async Task The_dashboard_counts_a_servers_containers_as_apps_as_the_apps_list_does()
+    {
+        await using var page = await WithServerAsync();
+
+        var cut = Dashboard(page);
+
+        var all = HostApps(page) + 3;
+        var running = page.Rig.Catalog.ListAsync("10.1.1.80").GetAwaiter().GetResult().Apps.Count(a => a.Running) + 2;
+        Assert.Contains($"{running} running of {all}", PageRig.Text(cut.Find(".gb-hs")));
+        Assert.Equal("Everything on this host and on Proxmox, at a glance. Every app is in Apps.", PageRig.Text(cut.Find(".gb-lead")));
+        Assert.Contains($"All {all} apps", PageRig.Text(cut.Find("a.gb-card-link[href='apps']")));
+        Assert.Empty(cut.FindAll(".gb-banner").Where(b => PageRig.Text(b).Contains("can't be read")));
+    }
+
+    [Fact]
+    public async Task The_dashboard_says_a_server_that_cant_be_read_once_and_its_memory_is_this_hosts_apps_alone()
+    {
+        await using var page = await WithServerAsync();
+        page.Rig.Proxmox.Answer = (_, call) => call.StartsWith("GET cluster/resources", StringComparison.Ordinal)
+            ? ProxmoxStandIn.Fail(HttpStatusCode.Unauthorized, "authentication failure")
+            : null;
+
+        var cut = Dashboard(page);
+
+        var banner = cut.FindAll(".gb-banner").Single(b => PageRig.Text(b).Contains("can't be read"));
+        Assert.StartsWith("Rack can't be read", PageRig.Text(banner));
+        Assert.Contains("Its containers count here again once it answers.", PageRig.Text(banner));
+        Assert.Equal("settings#engines", banner.QuerySelector("a")!.GetAttribute("href"));
+        Assert.Equal($"Everything on this host, at a glance. Every app is in Apps.", PageRig.Text(cut.Find(".gb-lead")));
     }
 
     [Fact]
@@ -780,6 +824,30 @@ public sealed class EngineScreensComponentTests
         again.WaitForAssertion(() => Assert.Contains(page.Said, s => s.Severity == Severity.Error && s.Text.Contains("no such table: Engines")), Wait);
         Assert.NotNull(again.Find("[data-engine='home']"));
         await PageSteps.FindAsync(page, "Engines");
+    }
+
+    [Fact]
+    public async Task A_server_gitberths_apps_run_on_says_so_up_front_and_offers_no_remove_that_would_be_refused()
+    {
+        await using var page = new PageRig();
+        await page.Rig.AddServerAsync();
+        await using (var db = page.Rig.Db.CreateDbContext())
+        {
+            db.Apps.Add(new Gitberth.Data.AppDefinition { Name = "Shop", Slug = "shop", EngineId = "pve-1" });
+            await db.SaveChangesAsync();
+        }
+
+        var cut = Engines(page);
+        cut.WaitForAssertion(() => Assert.Equal("Shop runs on Rack: delete it first, or Gitberth couldn't reach it any more.",
+            PageRig.Text(cut.Find("[data-engine-keeps='pve-1']"))), Wait);
+        Assert.DoesNotContain(cut.Find(".gb-regrow[data-engine='pve-1']").QuerySelectorAll("button"), b => b.TextContent.Contains("Remove", StringComparison.Ordinal));
+
+        // Once the app is gone, Remove is offered again (asked first, as before).
+        await using (var db = page.Rig.Db.CreateDbContext())
+            await db.Apps.Where(a => a.Slug == "shop").ExecuteDeleteAsync();
+        var again = Engines(page);
+        again.WaitForAssertion(() => Assert.NotNull(PageRig.Button(again.Find(".gb-regrow[data-engine='pve-1']"), "Remove")), Wait);
+        Assert.Empty(again.FindAll("[data-engine-keeps]"));
     }
 
     // A click that asks first (a MudBlazor message box): the question shows, it's answered, and the click finishes.

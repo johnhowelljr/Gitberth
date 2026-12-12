@@ -84,8 +84,10 @@ public static class StatsHelper
     public const string What =
         "a Gitberth helper: it reads every container's CPU, memory and network from the host for Health. Gitberth starts the next one every hour.";
 
-    // A container's cgroup is named by its full ID: <id> (Docker's cgroupfs driver, Docker inside Docker) or
-    // <prefix>-<id>.scope (systemd's driver: docker-<id>.scope, under system.slice or wherever an LXC or a cgroup parent puts it).
+    // A container's cgroup is named by its full ID: <id> (Docker's cgroupfs driver, Docker inside Docker), libpod-<id>
+    // (Podman's cgroupfs driver, under libpod_parent), or <prefix>-<id>.scope (systemd's driver: docker-<id>.scope or
+    // libpod-<id>.scope, under system.slice, machine.slice or wherever an LXC or a cgroup parent puts it). Podman's
+    // libpod-conmon-<id>.scope is its monitor's, not the container's.
     internal static readonly string Hex = string.Concat(Enumerable.Repeat("[0-9a-f]", 64));
 
     /// <summary>
@@ -100,7 +102,7 @@ public static class StatsHelper
         n=0
         while :; do
           t=$(date +%s%N)
-          find . -mindepth 1 -maxdepth 12 -type d \( -name "$4" -o -name "*-$4.scope" \) 2>/dev/null | awk -v t="$t" "$5"
+          find . -mindepth 1 -maxdepth 12 -type d \( -name "$4" -o -name "*-$4.scope" -o -name "libpod-$4" \) ! -name "*-conmon-*" 2>/dev/null | awk -v t="$t" "$5"
           n=$((n + 1))
           [ "$n" -lt "$1" ] || break
           w=$(( $3 - ($(date +%s%3N) - $2) % $3 ))
