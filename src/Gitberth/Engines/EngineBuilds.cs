@@ -7,7 +7,7 @@ namespace Gitberth.Engines;
 /// driver), a build's image is one of the engine's images as soon as it's built, and a build's arguments stay as they are.
 /// Where it isn't (Podman, which answers buildx's /grpc with 404), buildx falls back to a BuildKit container it makes on the
 /// engine (buildx_buildkit_default, its docker-container driver), and what it builds stays in that container's cache ("No
-/// output specified with docker-container driver") unless it's loaded into the engine: --load does that.
+/// output specified with docker-container driver") unless it's loaded into the engine: <see cref="LoadOutput"/> does that.
 /// </summary>
 public static class EngineBuilds
 {
@@ -17,18 +17,27 @@ public static class EngineBuilds
         ["DOCKER_BUILDKIT"] = "0",
     };
 
+    /// <summary>
+    /// How a build is loaded into an engine without BuildKit of its own: buildx's docker exporter (what --load is short for),
+    /// with Docker's media types. Podman keeps an image loaded with OCI's (the exporter's own choice) as an OCI image, and
+    /// leaves an OCI image's health check out: its containers don't run the image's HEALTHCHECK, and its APIs don't say it.
+    /// An image in Docker's keeps it, as on Docker.
+    /// </summary>
+    public const string LoadOutput = "--output=type=docker,oci-mediatypes=false";
+
     // BuildKit's own options, in the --name=value form Gitberth writes them, which the engine's own builder doesn't take
-    // ("docker build [OPTIONS]" is all it says); and --load.
-    private static readonly string[] BuildKitOptions = ["--progress=", "--provenance=", "--sbom="];
+    // ("docker build [OPTIONS]" is all it says), its output among them; and --load.
+    private static readonly string[] BuildKitOptions = ["--progress=", "--provenance=", "--sbom=", "--output="];
 
     /// <summary>
     /// docker build's arguments (build …) on an engine that can do <paramref name="can"/>: as they are where BuildKit is the
-    /// engine's own, with --load after build where it isn't.
+    /// engine's own, with <see cref="LoadOutput"/> after build where it isn't (unless they load it already).
     /// </summary>
     public static List<string> Landing(EngineCan can, IEnumerable<string> args)
     {
         var list = args.ToList();
-        if (!can.HasFlag(EngineCan.OwnBuildKit) && list is ["build", ..] && !list.Contains("--load")) list.Insert(1, "--load");
+        if (!can.HasFlag(EngineCan.OwnBuildKit) && list is ["build", ..] && !list.Contains("--load") && !list.Any(a => a.StartsWith("--output=", StringComparison.Ordinal)))
+            list.Insert(1, LoadOutput);
         return list;
     }
 

@@ -95,6 +95,8 @@ public sealed partial class DockerApi : IDockerApi, IDisposable
     private Version? _api;
     private string? _engine;
     private string? _versionAnswer;
+    // Whether the engine is Podman, from the same answer: its Docker API leaves an image's health check out.
+    private bool _podman;
 
     /// <param name="expected">Where every change it makes is registered first, so the audit log knows the events as Gitberth's own.</param>
     /// <param name="calls">Where each call it makes is counted (Settings › System's Docker calls); none for the updater's own.</param>
@@ -230,6 +232,7 @@ public sealed partial class DockerApi : IDockerApi, IDisposable
             var api = Negotiate(answer);
             _engine = EngineVersionOf(answer);
             _versionAnswer = answer;
+            _podman = Engines.HomeEngine.KindOf(answer) == Engines.EngineKind.Podman;
             return _api = api;
         }
         finally
@@ -304,9 +307,39 @@ public sealed partial class DockerApi : IDockerApi, IDisposable
     public Task<JsonObject?> InspectContainerAsync(string idOrName, CancellationToken ct = default) =>
         GetObjectAsync($"containers/{Uri.EscapeDataString(idOrName)}/json", ct);
 
-    /// <summary>An image as `docker image inspect` gives it, untouched; null when there's no such image.</summary>
-    public Task<JsonObject?> InspectImageAsync(string idOrName, CancellationToken ct = default) =>
-        GetObjectAsync($"images/{Uri.EscapeDataString(idOrName)}/json", ct);
+    /// <summary>
+    /// An image as `docker image inspect` gives it; null when there's no such image. Docker's answer is untouched; Podman's,
+    /// whose Docker API leaves the image's health check out, gets the one Podman's own API has in its Config (Podman's
+    /// Healthcheck, in Docker's shape).
+    /// </summary>
+    public async Task<JsonObject?> InspectImageAsync(string idOrName, CancellationToken ct = default)
+    {
+        if (await GetObjectAsync($"images/{Uri.EscapeDataString(idOrName)}/json", ct) is not { } image) return null;
+        if (_podman && (image["Config"] as JsonObject)?["Healthcheck"] is null && await PodmansHealthcheckAsync(image, idOrName, ct) is { } check)
+        {
+            if (image["Config"] is not JsonObject config) image["Config"] = config = [];
+            config["Healthcheck"] = check;
+        }
+        return image;
+    }
+
+    // The image's health check as Podman's own API gives it (GET libpod/images/{id}/json, its Healthcheck), asked by the ID
+    // its Docker API answered with: Podman finds a short name its own way, which may be another image's. Null when it has
+    // none, and when Podman refuses the ask: the image is as its Docker API gave it then.
+    private async Task<JsonObject?> PodmansHealthcheckAsync(JsonObject image, string idOrName, CancellationToken ct)
+    {
+        var id = image["Id"] is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? s : idOrName;
+        try
+        {
+            return (await GetObjectAsync($"libpod/images/{Uri.EscapeDataString(id)}/json", ct))?["Healthcheck"] is JsonObject check
+                ? (JsonObject)check.DeepClone()
+                : null;
+        }
+        catch (DockerApiException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>Every network on the host. Docker's list doesn't say which containers are on each: their own endpoints do.</summary>
     public async Task<List<NetworkInfo>> ListNetworksAsync(CancellationToken ct = default) =>

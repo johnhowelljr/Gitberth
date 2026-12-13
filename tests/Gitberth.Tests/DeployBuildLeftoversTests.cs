@@ -368,7 +368,8 @@ public sealed class DeployBuildLeftoversTests : IDisposable
     public async Task On_podman_a_build_loads_its_image_reaches_the_containers_through_buildxs_builder_and_never_asks_for_the_hosts_network(bool refused)
     {
         // Podman has no BuildKit of its own: buildx builds in a BuildKit container, whose image must be loaded into Podman,
-        // and whose host network isn't the host's (buildx's refuses it anyway). So: --load, and no second try without it.
+        // and whose host network isn't the host's (buildx's refuses it anyway). So: loaded, with Docker's media types (which
+        // keep its HEALTHCHECK on Podman), and no second try without it.
         // The builder joins Gitberth's network instead, where the network's own DNS answers the containers' names.
         _docker.RefuseJoin = refused;
         var app = await _db.AddAsync(new AppDefinition { Name = "api", Slug = "api", Owner = "acme", Repo = "api", Branch = "main", VercelVariables = false });
@@ -385,7 +386,7 @@ public sealed class DeployBuildLeftoversTests : IDisposable
 
         var log = await File.ReadAllTextAsync(DeployPaths.LogFile(_options, id));
         var build = Assert.Single(_docker.Builds);
-        Assert.Equal(["build", "--load", "--progress=plain", "-f"], build.Take(4));
+        Assert.Equal(["build", "--output=type=docker,oci-mediatypes=false", "--progress=plain", "-f"], build.Take(4));
         Assert.Equal($"gitberth/api:{Sha[..7]}", build[build.IndexOf("-t") + 1]);
         Assert.DoesNotContain("--network", build);
         Assert.DoesNotContain("--add-host", build);

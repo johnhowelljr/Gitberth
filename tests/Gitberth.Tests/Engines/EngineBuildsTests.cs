@@ -51,9 +51,11 @@ public sealed class EngineBuildsTests
     {
         var landed = EngineBuilds.Landing(Podman, AppBuild);
 
-        Assert.Equal(["build", "--load", .. AppBuild[1..]], landed);
-        // Once is enough.
+        // Loaded with Docker's media types: Podman keeps an image loaded with OCI's without its HEALTHCHECK.
+        Assert.Equal(["build", "--output=type=docker,oci-mediatypes=false", .. AppBuild[1..]], landed);
+        // Once is enough, and a build that loads its image already is left as it is.
         Assert.Equal(landed, EngineBuilds.Landing(Podman, landed));
+        Assert.Equal(["build", "--load", "-t", "x", "."], EngineBuilds.Landing(Podman, ["build", "--load", "-t", "x", "."]));
         // Only docker build: buildx build names its own builder and output (Railpack's), and anything else isn't a build.
         string[] railpack = ["buildx", "build", "--builder", "gitberth-buildkit", "--load", "-t", "gitberth/shop:1a2b3c4-railpack", "."];
         Assert.Equal(railpack, EngineBuilds.Landing(Podman, railpack));
@@ -74,6 +76,7 @@ public sealed class EngineBuildsTests
             "/data/work/dep-7/railpack/finish",
         ], EngineBuilds.OnEnginesBuilder(Podman, FinishBuild));
         Assert.Equal(["build", "-t", "x", "."], EngineBuilds.OnEnginesBuilder(Podman, ["build", "--load", "--progress=plain", "-t", "x", "."]));
+        Assert.Equal(["build", "-t", "x", "."], EngineBuilds.OnEnginesBuilder(Podman, EngineBuilds.Landing(Podman, ["build", "--progress=plain", "-t", "x", "."])));
         Assert.Equal("0", EngineBuilds.EnginesBuilderEnvironment["DOCKER_BUILDKIT"]);
         Assert.Single(EngineBuilds.EnginesBuilderEnvironment);
     }
@@ -82,7 +85,9 @@ public sealed class EngineBuildsTests
     public void The_transfer_helpers_image_lands_in_the_engine_too()
     {
         Assert.Equal(["build", "-t", AutoDestinations.TransferImage, "--label", "gitberth.helper=transfer", "-"], AutoDestinations.TransferBuildArgs(Docker));
-        Assert.Equal(["build", "--load", "-t", AutoDestinations.TransferImage, "--label", "gitberth.helper=transfer", "-"], AutoDestinations.TransferBuildArgs(Podman));
+        Assert.Equal([
+            "build", "--output=type=docker,oci-mediatypes=false", "-t", AutoDestinations.TransferImage, "--label", "gitberth.helper=transfer", "-",
+        ], AutoDestinations.TransferBuildArgs(Podman));
     }
 
     [Fact]

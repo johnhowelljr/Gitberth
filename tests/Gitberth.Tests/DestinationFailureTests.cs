@@ -185,7 +185,7 @@ public sealed class DestinationFailureTests
     [Fact]
     public async Task On_podman_the_transfer_helpers_build_loads_its_image_into_the_engine()
     {
-        // Podman has no BuildKit of its own: buildx builds in a BuildKit container of its own, and --load brings the image to Podman.
+        // Podman has no BuildKit of its own: buildx builds in a BuildKit container of its own, and its docker output brings the image to Podman.
         var builds = new List<IReadOnlyList<string>>();
         var docker = Docker(args =>
         {
@@ -199,7 +199,7 @@ public sealed class DestinationFailureTests
             await Assert.ThrowsAsync<DestinationException>(() => share.ListAsync(false, default));
 
         Assert.Equal(2, builds.Count);
-        Assert.All(builds, b => Assert.Equal(["build", "--load", "-t", AutoDestinations.TransferImage], b.Take(4)));
+        Assert.All(builds, b => Assert.Equal(["build", "--output=type=docker,oci-mediatypes=false", "-t", AutoDestinations.TransferImage], b.Take(4)));
     }
 
     [Fact]

@@ -114,14 +114,18 @@ Gitberth works there as it does on Docker, with these differences:
   and write what goes through a volume of a container that isn't running beside the volume. So Gitberth copies a volume's
   or a host folder's files with `tar` in a helper of its own image, started for the copy and removed after it, as root and
   with owners by number. The backup is the same as Docker's, and restores on either.
+- **An image's own health check** (`HEALTHCHECK`): Podman keeps it only for an image in Docker's format, so Gitberth
+  loads what it builds there in Docker's format, and reads the check from Podman's own API (its Docker API's details of
+  an image leave it out). An app Gitberth builds runs its image's check on this host and on a
+  [Proxmox server](../guides/proxmox-servers.md), as on Docker.
 
 What doesn't work the same yet:
 
 - A static site's own rewrite to another site (a `vercel.json` rewrite to another site's address, served by the site's
   own nginx rather than the edge) looks the other site up at `127.0.0.11`, which Podman doesn't answer.
-- An app deployed to a [Proxmox server](../guides/proxmox-servers.md) doesn't take its image's own health check
-  (`HEALTHCHECK`): Podman's Docker API leaves it out of an image's details. Give it one in its **Settings** instead, and
-  Gitberth's agent runs that one.
+- An image Podman keeps in the OCI format, as it keeps many pulled from a registry, has no health check there: Podman
+  doesn't run its `HEALTHCHECK` or say it, so the app doesn't run it on a server either. Give such an app a health check
+  in its **Settings**.
 - Rootless Podman isn't supported yet.
 
 ## Gitberth's agent

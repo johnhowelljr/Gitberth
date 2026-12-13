@@ -177,10 +177,33 @@ public sealed partial class ServerDeployTests : IAsyncLifetime
     {
         public List<(string Query, string? Auth)> Asked { get; } = [];
 
+        /// <summary>The engine's answer to GET /version: Docker's, or Podman's when a test makes this host Podman before it deploys.</summary>
+        public string Version { get; set; } = TestEngines.DockerVersion;
+
+        /// <summary>
+        /// The health checks Podman's own API has (GET libpod/images/{id}/json's Healthcheck), by image ID: its Docker API's
+        /// inspect, the docker CLI's (<see cref="HomeDocker"/>'s images), has none.
+        /// </summary>
+        public Dictionary<string, JsonObject> Checks { get; } = new(StringComparer.Ordinal);
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
-            if (path == "/version") return Task.FromResult(EngineAnswers.Json(TestEngines.DockerVersion));
+            if (path == "/version") return Task.FromResult(EngineAnswers.Json(Version));
+            // On Podman, an image as its Docker API and its own give it (on Docker, the docker CLI alone is asked).
+            if (Version == TestEngines.PodmanVersion && request.Method == HttpMethod.Get && Uri.UnescapeDataString(path) is var image
+                && image.EndsWith("/json", StringComparison.Ordinal)
+                && image.IndexOf("/images/", StringComparison.Ordinal) is var at and >= 0)
+            {
+                var name = image[(at + "/images/".Length)..^"/json".Length];
+                JsonObject? found;
+                lock (home) found = home.Images.TryGetValue(name, out var named) ? named : home.Images.Values.FirstOrDefault(i => (string?)i["Id"] == name);
+                if (found is null) return Task.FromResult(EngineAnswers.Error(HttpStatusCode.NotFound, $"No such image: {name}"));
+                var answer = (JsonObject)found.DeepClone();
+                if (image.Contains("/libpod/", StringComparison.Ordinal) && Checks.TryGetValue((string)found["Id"]!, out var check))
+                    answer["Healthcheck"] = check.DeepClone();
+                return Task.FromResult(EngineAnswers.Json(answer.ToJsonString()));
+            }
             if (request.Method == HttpMethod.Post && path.EndsWith("/images/create", StringComparison.Ordinal))
             {
                 var q = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query);
@@ -740,6 +763,21 @@ public sealed partial class ServerDeployTests : IAsyncLifetime
             return new DeployPipeline.ReleaseState(done ? code == 0 ? "succeeded" : "failed" : "running", done ? code : null, null, upTo,
                 output[(int)Math.Min(from, upTo)..upTo]);
         };
+    }
+
+    [Fact]
+    public async Task On_Podman_the_images_health_check_its_docker_api_leaves_out_is_read_from_its_own_and_goes_in_run_json()
+    {
+        // This host is Podman: the docker CLI's inspect of the image has no Healthcheck, and Podman's own API has the image's.
+        _pulls.Version = TestEngines.PodmanVersion;
+        const string check = """{"Test":["CMD-SHELL","test ! -f /tmp/sick"],"Interval":2000000000,"Timeout":3000000000,"Retries":2}""";
+        _pulls.Checks["sha256:" + new string('2', 64)] = JsonNode.Parse(check)!.AsObject();
+
+        var (dep, _) = await DeployAsync();
+
+        Assert.Equal(DeployStatus.Succeeded, dep.Status);
+        // The agent runs the image's own check on the server, as it would have taken it from Docker's inspect.
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(check), JsonNode.Parse(_home.Layer!.Value.RunJson)!["Healthcheck"]));
     }
 
     [Fact]
