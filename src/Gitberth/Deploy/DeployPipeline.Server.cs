@@ -687,10 +687,15 @@ public sealed partial class DeployPipeline
         }
     }
 
-    // An image as `docker image inspect` gives it; null when this host hasn't got it.
+    // An image as `docker image inspect` gives it; null when this host hasn't got it. On Podman, whose Docker API (the one the
+    // docker CLI asks) leaves the image's health check out, it's the one Gitberth's own API client reads, from Podman's own API.
     private async Task<ImageInspect?> InspectImageAsync(string image)
     {
         var r = await _docker.ImageInspectAsync(image, new ProcessOptions { MaxCapture = 4 * 1024 * 1024 }, CancellationToken.None);
-        return r.Ok ? ImageInspect.Parse(r.StdOut) : null;
+        if ((r.Ok ? ImageInspect.Parse(r.StdOut) : null) is not { } facts) return null;
+        if (facts.Config["Healthcheck"] is null && await engines.Home.ReadKindAsync() == Engines.EngineKind.Podman
+            && ((await engines.Home.Api.InspectImageAsync(facts.Id.Length > 0 ? facts.Id : image))?["Config"] as JsonObject)?["Healthcheck"] is JsonObject check)
+            facts.Config["Healthcheck"] = check.DeepClone();
+        return facts;
     }
 }
