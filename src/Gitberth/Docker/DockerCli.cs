@@ -66,7 +66,7 @@ public sealed record DockerInfo(string? ServerVersion, string? ClientVersion, st
 /// containers has run. None in tests.
 /// </param>
 public sealed partial class DockerCli(GitberthOptions options, Audit.ExpectedChanges? expected = null, DockerCalls? calls = null,
-    ContainerSnapshot? containers = null)
+    ContainerSnapshot? containers = null) : IDockerCli
 {
     private IReadOnlyList<string>? _logOptions;
 

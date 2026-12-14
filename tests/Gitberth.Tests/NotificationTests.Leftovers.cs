@@ -176,7 +176,7 @@ public sealed partial class NotificationTests
 
     private (ContainerAlerts Alerts, ContainerEventWatcher Watcher, LogLines<ContainerAlerts> Log) LoggedAlerts(TimeProvider clock)
     {
-        var watcher = new ContainerEventWatcher(new DockerApi("unix:///var/run/docker.sock", new HttpClientHandler()),
+        var watcher = new ContainerEventWatcher(TestEngines.Home(api: new DockerApi("unix:///var/run/docker.sock", new HttpClientHandler())),
             new StatsStore(new GitberthOptions { DataDir = Path.GetTempPath() }), NullLogger<ContainerEventWatcher>.Instance);
         var log = new LogLines<ContainerAlerts>();
         var alerts = new ContainerAlerts(watcher, _notifier, _db, new GitberthOptions { DataDir = Path.GetTempPath(), OwnContainer = "gitberth" }, log, clock)

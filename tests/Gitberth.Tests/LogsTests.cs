@@ -297,7 +297,7 @@ public sealed class LogsTests : IDisposable
         settings ??= new LogSettings(_settings);
         var shipper = new LogShipper(settings, new Factory(new Endpoint()), NullLogger<LogShipper>.Instance);
         var docker = new Docker.DockerApi("unix:///nowhere.sock", new Endpoint());
-        return (new LogCollector(docker, store, settings, shipper, NullLogger<LogCollector>.Instance), store, shipper);
+        return (new LogCollector(TestEngines.Of(api: docker), store, settings, shipper, NullLogger<LogCollector>.Instance), store, shipper);
     }
 
     [Fact]

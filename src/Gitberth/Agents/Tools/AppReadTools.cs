@@ -22,7 +22,7 @@ namespace Gitberth.Agents.Tools;
 /// deploys and their logs, its previews. Every tool here reads; none changes anything.
 /// </summary>
 [McpServerToolType]
-public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettingsService settings, AppService apps, DockerCli docker,
+public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettingsService settings, AppService apps, Engines.IEngines engines,
     ContainerStatsCollector stats, PreviewService previews, DatabaseService databases, DeployHooks hooks, CronScheduler crons,
     UpdateService updates, UptimeMonitor uptime, UptimeSettings uptimeSettings, ComposeApps compose, AppActions actions,
     SharedVariables.SharedVariableService? shared = null)
@@ -215,7 +215,7 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
     [McpServerTool(Name = "get_app_logs", Title = "Get an app's logs", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [ToolAccess(ApiAccess.Read)]
     [Description("The app's container logs (stdout and stderr, with timestamps), newest last, as its Logs tab shows them. " +
-        "Filter with grep, limit with tail and since. A Compose app's logs are its web service's unless you name another service. " +
+        "Filter with grep, limit with tail, since and until. A Compose app's logs are its web service's unless you name another service. " +
         "A line longer than 8 KB is cut, and at most about 1 MB comes back (the oldest lines go first): truncated says when.")]
     public async Task<object> GetAppLogs(
         [Description("The app: its key, name or number.")] string app,
@@ -224,6 +224,7 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
         [Description("Only lines that contain this text (case-insensitive), or match it as a regular expression when it starts and ends with / " +
             "(at most 200 characters; no backreferences or lookarounds).")] string? grep = null,
         [Description("A Compose app's service whose logs to read; leave out for its web service.")] string? service = null,
+        [Description("Only lines until then: a duration back from now like 10m, 2h or 1d, or a UTC time like 2026-11-15T11:00:00Z.")] string? until = null,
         CancellationToken ct = default)
     {
         var match = Matcher(grep);
@@ -236,13 +237,28 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
             container = members.FirstOrDefault(m => string.Equals(m.Service, service.Trim(), StringComparison.OrdinalIgnoreCase))?.Container
                 ?? throw ToolError.NotFound($"{view.Summary.Title} has no service called {service}: it has {string.Join(", ", members.Select(m => m.Service))}.");
         }
-        var args = new List<string> { "logs", "--timestamps", "--tail", Math.Clamp(tail, 1, 5000).ToString(CultureInfo.InvariantCulture) };
-        if (!string.IsNullOrWhiteSpace(since)) args.AddRange(["--since", Since(since)]);
-        args.Add(container);
+        // The app's own engine gives them: an app on a server's, through Gitberth's agent in its container there (by its ID).
+        // Its engine first: one whose server is gone from Settings › Engines is said so, whatever its container could do.
+        Engines.IEngine engine;
+        try
+        {
+            engine = view.Row is { } owner ? engines.For(owner) : engines.Home;
+        }
+        catch (Engines.EngineMissingException ex)
+        {
+            throw ToolError.Conflict(ex.Message);
+        }
+        // Another engine's container Gitberth didn't make (no row: the owner's own, on a server) has no agent to give them.
+        var on = view.Summary.Engine;
+        if (view.Row is null && on is not null && !on.Can.HasFlag(Engines.EngineCan.Logs))
+            throw ToolError.Conflict($"{view.Summary.Title}'s logs come with Gitberth's agent, which its container on {on.Name} doesn't have.");
+        var target = view.Summary.OnServer && container == view.Summary.Container ? view.Summary.ContainerId ?? container : container;
+        var query = new LogsQuery(Tail: Math.Clamp(tail, 1, 5000), Since: string.IsNullOrWhiteSpace(since) ? null : Since(since), Timestamps: true,
+            Until: string.IsNullOrWhiteSpace(until) ? null : Since(until, "until"));
         // Matched and bounded as they come: what's kept never grows past the limits, whatever the container writes.
         var kept = new LogLines();
         var seen = 0;
-        var r = await docker.RunAsync(args, new ProcessOptions
+        var r = await engine.Cli.LogsAsync(target, query, new ProcessOptions
         {
             OnLine = line =>
             {
@@ -252,7 +268,7 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
             MaxCapture = 64 * 1024,
         }, ct);
         ct.ThrowIfCancellationRequested();
-        if (!r.Ok && seen == 0) throw ToolError.Conflict($"Docker couldn't read {container}'s logs: {r.ErrorText}");
+        if (!r.Ok && seen == 0) throw ToolError.Conflict($"{(on is null ? "Docker" : on.Name)} couldn't read {container}'s logs: {r.ErrorText}");
         var shown = kept.Lines;
         return new { app = view.Summary.Title, container, lines = shown, count = shown.Count, truncated = kept.Truncated ? true : (bool?)null };
     }
@@ -485,7 +501,7 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
     }
 
     /// <summary>docker logs' --since: a duration (10m, 2h, 1d) or a time, checked first.</summary>
-    internal static string Since(string since)
+    internal static string Since(string since, string what = "since")
     {
         since = since.Trim();
         var m = SinceDuration().Match(since);
@@ -496,7 +512,7 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
         }
         if (DateTime.TryParse(since, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var at))
             return at.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-        throw new ToolError("since is a duration like 10m, 2h or 1d, or a UTC time like 2026-11-15T10:00:00Z.");
+        throw new ToolError($"{what} is a duration like 10m, 2h or 1d, or a UTC time like 2026-11-15T10:00:00Z.");
     }
 
     private static async Task<T?> Try<T>(Func<Task<T>> read) where T : class

@@ -162,7 +162,8 @@ public sealed class ContainerSettingsDraft
     private ContainerSettingsDraft(ContainerSettings s)
     {
         Loaded = s;
-        Image = s.Image;
+        // As Docker writes it (redis:8 for Podman's docker.io/library/redis:8); kept as it was unless it's changed.
+        Image = Gitberth.Images.ImageReference.FamiliarOf(s.Image);
         Entrypoint = loadedEntrypoint = s.Entrypoint is null ? "" : ShellLine.Join(s.Entrypoint);
         Command = loadedCommand = s.Command is null ? "" : ShellLine.Join(s.Command);
         WorkingDir = s.WorkingDir ?? "";
@@ -246,7 +247,7 @@ public sealed class ContainerSettingsDraft
         var s = Loaded;
         return s with
         {
-            Image = Image.Trim() == s.Image ? s.Image : Image.Trim(),
+            Image = Image.Trim() == s.Image || Gitberth.Images.ImageReference.Same(Image.Trim(), s.Image) ? s.Image : Image.Trim(),
             Entrypoint = Entrypoint == loadedEntrypoint ? s.Entrypoint : Entrypoint.Trim().Length == 0 ? null : ShellLine.Split(Entrypoint),
             // A command typed over its masked form gets its secrets back; one that still carries the mask is never asked for.
             Command = Command == loadedCommand ? s.Command : Command.Trim().Length == 0 ? null : CommandWords() is var words && HasMask(words) ? s.Command : words,
@@ -313,7 +314,8 @@ public sealed class ContainerSettingsDraft
         var b = ToSettings();
         var fields = new HashSet<SettingField>();
         void Check(SettingField field, bool same) { if (!same) fields.Add(field); }
-        Check(SettingField.Image, a.Image == b.Image);
+        // The same reference however it's written (Podman's docker.io/library/redis:8 for a typed redis:8) is no change.
+        Check(SettingField.Image, Gitberth.Images.ImageReference.Same(a.Image, b.Image));
         Check(SettingField.Entrypoint, Same(a.Entrypoint, b.Entrypoint));
         Check(SettingField.Command, Same(a.Command, b.Command));
         Check(SettingField.WorkingDir, a.WorkingDir == b.WorkingDir);
@@ -498,7 +500,7 @@ public sealed class ContainerSettingsDraft
 
     // ---- Undo, per field ----
 
-    public void UndoImage() => Image = Loaded.Image;
+    public void UndoImage() => Image = Gitberth.Images.ImageReference.FamiliarOf(Loaded.Image);
 
     public void UndoCommand() => (Entrypoint, Command) = (loadedEntrypoint, loadedCommand);
 

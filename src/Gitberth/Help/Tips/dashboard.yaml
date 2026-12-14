@@ -25,8 +25,8 @@ dashboard.not-updating:
 dashboard.kpi.apps:
   title: Apps running
   text: >-
-    How many apps run now, out of every container on this host, with a square for each: filled while it runs, hollow
-    when it's stopped, orange when it's in trouble. Click it for the Apps list.
+    How many apps run now, out of every app in the Apps list (a Proxmox server's containers too), with a square for each:
+    filled while it runs, hollow when it's stopped, orange when it's in trouble. Click it for the Apps list.
   more: guides/manage-apps#the-apps-list
 
 dashboard.kpi.attention:
@@ -83,8 +83,8 @@ dashboard.host.cpu:
 dashboard.host.memory:
   title: Memory the apps use
   text: >-
-    The memory every app's container uses now, added up. The bar is its share of the host's memory; what the host uses
-    for anything else isn't counted.
+    The memory this host's apps use now, added up: a Proxmox server's containers use that server's memory, so they
+    aren't counted. The bar is its share of the host's memory; what the host uses for anything else isn't counted.
   more: guides/health-and-monitoring#reading-the-charts
 
 dashboard.host.disk:

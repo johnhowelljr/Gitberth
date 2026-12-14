@@ -34,15 +34,15 @@ public sealed class CommandJobsLeftoversTests : IDisposable
         _rig.Dispose();
     }
 
-    // Commands as the app has them; a runner with or without the Engine API (a new container needs it).
+    // Commands as the app has them; a runner on the rig's engine, or on one that finds no container (a new container is made like the app's).
     private CommandJobs Jobs(bool engine = true)
     {
         var cli = new DockerCli(_rig.Options)
         {
             Runner = async (args, options, ct) => args[0] == "exec" ? await _exec(args, options) : await _rig.Engine.RunAsync(args, options, ct),
         };
-        var runner = new OneOffRunner(cli, _rig.Options, NullLogger<OneOffRunner>.Instance, engine ? _rig.Api : null);
-        return new CommandJobs(_rig.Db, runner, _rig.Api, _rig.Activity, _notifier, _log, new Lazy<AppCatalog>(() => _rig.Catalog), _audit);
+        var runner = new OneOffRunner(TestEngines.Home(api: engine ? _rig.Api : null, cli: cli), _rig.Options, NullLogger<OneOffRunner>.Instance);
+        return new CommandJobs(_rig.Db, runner, _rig.Home, _rig.Activity, _notifier, _log, new Lazy<AppCatalog>(() => _rig.Catalog), _audit);
     }
 
     private static JobInput Input(CommandPlace place = CommandPlace.Exec) => new("Nightly cleanup", "0 3 * * *", "npm run cleanup", place, null, 30);
@@ -63,7 +63,7 @@ public sealed class CommandJobsLeftoversTests : IDisposable
     }
 
     [Fact]
-    public async Task A_new_container_gitberth_cant_make_from_here_and_docker_not_saying_its_variables_fail_the_run_with_why()
+    public async Task A_new_container_like_one_the_engine_cant_find_and_docker_not_saying_its_variables_fail_the_run_with_why()
     {
         var jobs = Jobs(engine: false);
         var added = await jobs.AddAsync("gb-orb", Input(CommandPlace.NewContainer));
@@ -77,7 +77,7 @@ public sealed class CommandJobsLeftoversTests : IDisposable
 
         await using var db = await _rig.Db.CreateDbContextAsync();
         var run = await db.CommandRuns.AsNoTracking().SingleAsync();
-        Assert.Equal((CommandRunStatus.Failed, "Docker couldn't run it: Gitberth can't make a container from here."), (run.Status, run.Error));
+        Assert.Equal((CommandRunStatus.Failed, "gb-orb has no container now, so there's nothing to run it like."), (run.Status, run.Error));
     }
 
     [Fact]

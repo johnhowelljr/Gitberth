@@ -5,10 +5,14 @@
 *@
 <div class="gb-arow @(App.Running ? null : "gb-arow--stopped") @(Compact ? "gb-arow--compact" : null)" role="row">
     <div class="gb-arow-name" role="cell">
-        <AppLogo Image="@App.Image" Name="@App.Container" Kind="@Kind" Self="@(App.Role == ContainerRole.Self)" Dim="@(!App.Running)" />
+        <AppLogo Image="@App.Image" Name="@App.Name" Kind="@Kind" Self="@(App.Role == ContainerRole.Self)" Dim="@(!App.Running)" />
         <div class="gb-arow-text">
             <span class="gb-arow-titleline">
                 <a class="gb-arow-title" href="@App.Href">@App.Title</a>
+                @if (App.Engine is { } engine)
+                {
+                    <EngineMark Name="@engine.Name" />
+                }
                 @if (App.System)
                 {
                     <span class="gb-tag gb-tag--outline" data-tip="apps.row.system">System</span>
@@ -53,13 +57,13 @@
         }
     </div>
     <div class="gb-c-ports gb-arow-ports" role="cell">
-        @foreach (var port in App.Chips.Take(3))
+        @foreach (var port in Ports.Take(3))
         {
             <PortChip Chip="port" />
         }
-        @if (App.Chips.Count > 3)
+        @if (Ports.Count > 3)
         {
-            <span class="gb-pc gb-pc--more" data-tip-text="@string.Join(", ", App.Chips.Skip(3).Select(c => c.Label))">+@(App.Chips.Count - 3)</span>
+            <span class="gb-pc gb-pc--more" data-tip-text="@string.Join(", ", Ports.Skip(3).Select(c => c.Label))">+@(Ports.Count - 3)</span>
         }
     </div>
     <div class="gb-c-res" role="cell">
@@ -111,8 +115,14 @@
             {
                 <button type="button" class="gb-iconbtn" data-tip="apps.action.start" aria-label="@($"Start {App.Title}")" @onclick="() => OnAction.InvokeAsync(ContainerAction.Start)"><SvgIcon Icon="@Icons.Material.Outlined.PlayArrow" /></button>
             }
-            <a class="gb-iconbtn" href="@($"{App.Href}/logs")" data-tip-text="Logs" aria-label="@($"Logs of {App.Title}")"><SvgIcon Icon="@Icons.Material.Outlined.Article" /></a>
-            <a class="gb-iconbtn" href="@($"{App.Href}/settings")" data-tip-text="Settings" aria-label="@($"Settings of {App.Title}")"><SvgIcon Icon="@Icons.Material.Outlined.Tune" /></a>
+            @if (HasLogs)
+            {
+                <a class="gb-iconbtn" href="@($"{App.Href}/logs")" data-tip-text="Logs" aria-label="@($"Logs of {App.Title}")"><SvgIcon Icon="@Icons.Material.Outlined.Article" /></a>
+            }
+            @if (HasSettings)
+            {
+                <a class="gb-iconbtn" href="@($"{App.Href}/settings")" data-tip-text="Settings" aria-label="@($"Settings of {App.Title}")"><SvgIcon Icon="@Icons.Material.Outlined.Tune" /></a>
+            }
         </div>
     </div>
 </div>
@@ -132,6 +142,15 @@
     [Parameter] public bool Compact { get; set; }
 
     private AddressChip? Primary => AppFacts.Primary(App);
+
+    // Its ports: another engine's container's address alone (a chip of no port) is its address, not a port.
+    private IReadOnlyList<AddressChip> Ports => App.Engine is null ? App.Chips : App.Chips.Where(c => c.ContainerPort > 0).ToList();
+
+    // What its engine can show and change: every app of this host's has Logs and Settings; another engine's only what it can do.
+    private bool HasLogs => App.Engine is not { } e || e.Can.HasFlag(Gitberth.Engines.EngineCan.Logs);
+
+    // Settings are an app's own: another engine's container has them only once it's one of Gitberth's apps (it has a row).
+    private bool HasSettings => App.Engine is not { } e || e.Can.HasFlag(Gitberth.Engines.EngineCan.Creates) && App.AppId is not null;
 
     private string Sub => App.Repo ?? App.Image;
 
@@ -163,8 +182,14 @@
         {
             <MudMenuItem Icon="@Icons.Material.Outlined.PlayArrow" OnClick="() => OnAction.InvokeAsync(ContainerAction.Start)" data-tip="apps.action.start">Start</MudMenuItem>
         }
-        <MudMenuItem Icon="@Icons.Material.Outlined.Article" Href="@($"{App.Href}/logs")">Logs</MudMenuItem>
-        <MudMenuItem Icon="@Icons.Material.Outlined.Tune" Href="@($"{App.Href}/settings")">Settings</MudMenuItem>
-        <MudMenuItem Icon="@Icons.Material.Outlined.Lan" Href="@($"{App.Href}/network")">Network</MudMenuItem>
+        @if (HasLogs)
+        {
+            <MudMenuItem Icon="@Icons.Material.Outlined.Article" Href="@($"{App.Href}/logs")">Logs</MudMenuItem>
+        }
+        @if (HasSettings)
+        {
+            <MudMenuItem Icon="@Icons.Material.Outlined.Tune" Href="@($"{App.Href}/settings")">Settings</MudMenuItem>
+            <MudMenuItem Icon="@Icons.Material.Outlined.Lan" Href="@($"{App.Href}/network")">Network</MudMenuItem>
+        }
     </text>;
 }

@@ -361,6 +361,23 @@ public sealed class SharedBitsComponentTests
     }
 
     [Fact]
+    public async Task The_delete_dialog_of_an_app_on_a_server_deletes_it_only_with_its_volumes()
+    {
+        await using var page = new PageRig();
+        const string Sentence = "shop runs on Rack: deleting it destroys its containers there, and the data in its volumes goes with them for good.";
+        var delete = await ShowDialogAsync(page, new DialogParameters<DeleteAppDialog> { { x => x.AppName, "shop" }, { x => x.OnServer, Sentence } });
+
+        Assert.Contains(Sentence, PageRig.Text(page.Layer.Find(".mud-dialog")));
+        Assert.True(DialogButton(page, "Delete app").HasAttribute("disabled"));
+        // Its volumes ticked: it may go, with them.
+        await page.Layer.FindAll(".mud-dialog input[type=checkbox]")[1].ChangeAsync(new ChangeEventArgs { Value = true });
+        page.Layer.WaitForAssertion(() => Assert.False(DialogButton(page, "Delete app").HasAttribute("disabled")), Wait);
+        await DialogButton(page, "Delete app").PressAsync();
+        var choice = Assert.IsType<DeleteAppDialog.Choice>((await delete.Result.WaitAsync(Wait))!.Data);
+        Assert.True(choice.RemoveVolumes);
+    }
+
+    [Fact]
     public async Task The_delete_dialog_cancels_and_the_confirm_dialog_takes_Enter_once_the_name_is_typed()
     {
         await using var page = new PageRig();

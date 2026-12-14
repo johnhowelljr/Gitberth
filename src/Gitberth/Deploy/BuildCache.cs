@@ -14,19 +14,25 @@ public sealed record BuildCacheReport(BuildCacheUsage Usage, long Stale, int Kee
 /// <summary>
 /// Docker's build cache, for Settings › Disk: how big it is, and clearing it. Clearing is refused while a build runs,
 /// and a build that gets to its turn meanwhile waits for it, so no build ever loses its cache halfway through. Clearing it
-/// clears Railpack's too: gitberth-buildkit and its volume go, and the next Railpack build makes them again.
+/// clears Railpack's too: gitberth-buildkit and its volume go, and the next Railpack build makes them again; and on an engine
+/// without BuildKit of its own, buildx's builder's (<see cref="BuildxBuilderCache"/>), whose container and volume the next
+/// build makes again.
 /// </summary>
 /// <param name="buildKit">gitberth-buildkit, Railpack's own BuildKit; none in older tests.</param>
-public sealed class BuildCache(DockerApi api, DeployPipeline pipeline, ILogger<BuildCache> logger, Audit.AuditLog? audit = null,
-    Railpack.RailpackBuildKit? buildKit = null)
+/// <param name="home">This host's engine, which every build runs on.</param>
+/// <param name="buildx">buildx's builder, whose cache is the build cache on an engine without BuildKit of its own; none in older tests.</param>
+public sealed class BuildCache(Engines.HomeEngine home, DeployPipeline pipeline, ILogger<BuildCache> logger, Audit.AuditLog? audit = null,
+    Railpack.RailpackBuildKit? buildKit = null, BuildxBuilderCache? buildx = null)
 {
+    private readonly IDockerApi _api = home.Api;
+
     /// <summary>The cache's size as Docker adds it up.</summary>
-    public Task<BuildCacheUsage> UsageAsync(CancellationToken ct = default) => api.BuildCacheAsync(ct);
+    public Task<BuildCacheUsage> UsageAsync(CancellationToken ct = default) => _api.BuildCacheAsync(ct);
 
     /// <summary>The cache's size, and how much of it no build used for <paramref name="keepDays"/> days, from one read of its records.</summary>
     public async Task<BuildCacheReport> ReportAsync(int keepDays, DateTime now, CancellationToken ct = default)
     {
-        var records = await api.BuildCacheRecordsAsync(ct);
+        var records = await _api.BuildCacheRecordsAsync(ct);
         return new BuildCacheReport(DockerApi.Usage(records), StaleBytes(records, TimeSpan.FromDays(keepDays), now), keepDays);
     }
 
@@ -60,11 +66,22 @@ public sealed class BuildCache(DockerApi api, DeployPipeline pipeline, ILogger<B
                 : "A build is running, so the cache wasn't cleared. Clear it once the build is done.");
         try
         {
-            var freed = await api.PruneBuildCacheAsync(ct);
-            logger.LogInformation("Cleared Docker's build cache: {Bytes} bytes freed", freed);
+            long freed;
+            try
+            {
+                freed = await _api.PruneBuildCacheAsync(ct);
+                logger.LogInformation("Cleared Docker's build cache: {Bytes} bytes freed", freed);
+            }
+            catch (DockerApiException ex) when (ex.Status is 404 or 501)
+            {
+                // An engine with no build cache of its own (Podman: its builds keep theirs in buildx's builder, cleared below).
+                freed = 0;
+            }
             var railpack = buildKit is null ? null : await buildKit.ClearAsync(ct);
             if (railpack is not null) logger.LogInformation("Removed gitberth-buildkit and its cache: {Bytes} bytes freed", railpack.Freed);
-            var total = freed + (railpack?.Freed ?? 0);
+            var builder = buildx is null ? null : await buildx.ClearAsync(ct);
+            if (builder is not null) logger.LogInformation("Removed buildx's builder and its cache: {Bytes} bytes freed", builder.Freed);
+            var total = freed + (railpack?.Freed ?? 0) + (builder?.Freed ?? 0);
             return new BuildCacheCleared(true, ClearedText(total, railpack is not null), total);
         }
         catch (Exception ex) when (ex is DockerApiException or HttpRequestException or TimeoutException or IOException)

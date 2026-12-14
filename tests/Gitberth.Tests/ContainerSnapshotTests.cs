@@ -289,6 +289,8 @@ public sealed class ContainerSnapshotTests
     [InlineData("""{"Type":"container","Action":"health_status: unhealthy","Actor":{"ID":"a1"}}""", "a1", "health_status")]
     [InlineData("""{"Type":"container","Action":"exec_start: sh -c true","Actor":{"ID":"a1"}}""", "a1", "exec_start")]
     [InlineData("""{"status":"destroy","id":"a1"}""", "a1", "destroy")]
+    // Podman's removal, as its Docker-compatible stream says it: Docker's destroy.
+    [InlineData("""{"Type":"container","Action":"remove","Actor":{"ID":"a1","Attributes":{"image":"docker.io/library/redis:8","name":"cache"}},"status":"remove"}""", "a1", "destroy")]
     public void Each_line_of_the_event_stream_is_read_as_a_containers_change(string line, string id, string action) =>
         Assert.Equal<(string, string)?>((id, action), ContainerSnapshot.ChangeOf(line));
 
@@ -468,7 +470,7 @@ public sealed class ContainerSnapshotTests
         api.Containers.Time = clock;
         api.Containers.StartedFollowing();
         var settings = new LogSettings(rig.Settings);
-        var collector = new LogCollector(api, new LogStore(rig.Options), settings, new LogShipper(settings, rig.Http, NullLogger<LogShipper>.Instance),
+        var collector = new LogCollector(TestEngines.Of(api: api), new LogStore(rig.Options), settings, new LogShipper(settings, rig.Http, NullLogger<LogShipper>.Instance),
             NullLogger<LogCollector>.Instance);
         bool Followed(string id)
         {
@@ -512,7 +514,7 @@ public sealed class ContainerSnapshotTests
             return k.Rig.Api.ListAllAsync(ct);
         }) { Time = clock };
         shared.StartedFollowing();
-        var keeper = new AppKeeper(k.Rig.Db, k.Engine, k.Rig.Actions, k.Rig.ContainerLocks, k.Rig.Events, k.Notifier, k.Rig.Activity, k.Rig.Settings,
+        var keeper = new AppKeeper(k.Rig.Db, TestEngines.Home(recreate: k.Engine), k.Rig.Actions, k.Rig.ContainerLocks, k.Rig.Events, k.Notifier, k.Rig.Activity, k.Rig.Settings,
             k.Switch, k.Board, k.Rig.Options, NullLogger<AppKeeper>.Instance, k.Audit, expected: k.Expected, containers: shared);
         var at = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
 
@@ -544,7 +546,7 @@ public sealed class ContainerSnapshotTests
         var clock = new HeldClock();
         var shared = new ContainerSnapshot(k.Rig.Api.ListAllAsync) { Time = clock };
         shared.StartedFollowing();
-        var keeper = new AppKeeper(k.Rig.Db, k.Engine, k.Rig.Actions, k.Rig.ContainerLocks, k.Rig.Events, k.Notifier, k.Rig.Activity, k.Rig.Settings,
+        var keeper = new AppKeeper(k.Rig.Db, TestEngines.Home(recreate: k.Engine), k.Rig.Actions, k.Rig.ContainerLocks, k.Rig.Events, k.Notifier, k.Rig.Activity, k.Rig.Settings,
             k.Switch, k.Board, k.Rig.Options, NullLogger<AppKeeper>.Instance, k.Audit, expected: k.Expected, containers: shared);
         var at = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
         await keeper.PassAsync(at);
@@ -609,7 +611,7 @@ public sealed class ContainerSnapshotTests
         var shared = new ContainerSnapshot(docker.ListAsync) { Time = clock };
         shared.StartedFollowing();
         var states = new DownStates();
-        var watcher = new DownWatcher(states, rig.Domains, rig.Cli, rig.Events, rig.Db, NullLogger<DownWatcher>.Instance, containers: shared);
+        var watcher = new DownWatcher(states, rig.Domains, rig.Home, rig.Events, rig.Db, NullLogger<DownWatcher>.Instance, containers: shared);
 
         await watcher.EvaluateAsync(CancellationToken.None);
         clock.Advance(ContainerSnapshot.Followed);
@@ -633,7 +635,7 @@ public sealed class ContainerSnapshotTests
         await rig.Settings.SetAsync(SettingKeys.DomainsEnabled, "true");
         var docker = new Lister { Fails = new HttpRequestException("Cannot connect to the Docker daemon") };
         var states = new DownStates();
-        var watcher = new DownWatcher(states, rig.Domains, rig.Cli, rig.Events, rig.Db, NullLogger<DownWatcher>.Instance,
+        var watcher = new DownWatcher(states, rig.Domains, rig.Home, rig.Events, rig.Db, NullLogger<DownWatcher>.Instance,
             containers: new ContainerSnapshot(docker.ListAsync));
 
         await watcher.EvaluateAsync(CancellationToken.None);
@@ -657,7 +659,7 @@ public sealed class ContainerSnapshotTests
             },
         };
         var states = new DownStates();
-        var watcher = new DownWatcher(states, rig.Domains, cli, rig.Events, rig.Db, NullLogger<DownWatcher>.Instance);
+        var watcher = new DownWatcher(states, rig.Domains, TestEngines.Home(cli: cli), rig.Events, rig.Db, NullLogger<DownWatcher>.Instance);
 
         await watcher.EvaluateAsync(CancellationToken.None);
 

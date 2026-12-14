@@ -30,9 +30,11 @@ namespace Gitberth.Network;
 /// Every step has its undo, and the journal says how far a change got. A stopped container is recreated stopped, and its
 /// original is kept until the new one's first start passes the same checks (<see cref="ContainerStartedAsync"/>). The two
 /// containers of a change mount the same volumes, so nothing here starts one while Docker can't say the other is down.
+/// It changes this host's containers (<paramref name="home"/>'s recreate engine): an app on a server changes with its next
+/// deploy, and another engine's container is never changed.
 /// </summary>
 public sealed partial class PortChanger(
-    IContainerEngine engine,
+    Engines.HomeEngine home,
     IChangeJournal journal,
     ContainerLocks locks,
     IHostPortChecks hostPorts,
@@ -53,11 +55,12 @@ public sealed partial class PortChanger(
     private static readonly IReadOnlyDictionary<string, NavApp> NoApps = new Dictionary<string, NavApp>();
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly IContainerEngine _engine = home.Recreate;
     private readonly ConcurrentDictionary<string, PortChangeJob> _jobs = new(StringComparer.Ordinal);
     private ContainerUpdater? _ownUpdater;
 
     // Without one given (a caller from before live changes), live changes are made without an Activity entry.
-    private ContainerUpdater Updater => updater ?? (_ownUpdater ??= new ContainerUpdater(engine, locks, new Lazy<PortChanger>(() => this), null!,
+    private ContainerUpdater Updater => updater ?? (_ownUpdater ??= new ContainerUpdater(home, locks, new Lazy<PortChanger>(() => this), null!,
         NullLogger<ContainerUpdater>.Instance));
 
     /// <summary>How long a new container without a health check has to stay up.</summary>
@@ -219,7 +222,7 @@ public sealed partial class PortChanger(
     /// </summary>
     public async Task<string?> WhyNotChangeAsync(string container, CancellationToken ct = default)
     {
-        var inspect = await engine.InspectContainerAsync(container, ct);
+        var inspect = await _engine.InspectContainerAsync(container, ct);
         var name = inspect is null ? container : Str(inspect, "Name").TrimStart('/');
         return await RefusalAsync(name, inspect is null ? null : Str(inspect, "Id"), ct);
     }
@@ -241,20 +244,20 @@ public sealed partial class PortChanger(
 
     private async Task<Look> LookAsync(string container, bool holdingLock, ChangeScope scope, CancellationToken ct)
     {
-        var inspect = await engine.InspectContainerAsync(container, ct);
+        var inspect = await _engine.InspectContainerAsync(container, ct);
         var name = inspect is null ? container : Str(inspect, "Name").TrimStart('/');
-        var version = await engine.VersionAsync(ct);
-        var networks = await engine.ListNetworksAsync(ct);
+        var version = await _engine.VersionAsync(ct);
+        var networks = await _engine.ListNetworksAsync(ct);
         var lanAddress = await hostPorts.LanAddressAsync(ct);
         var lanHostIp = await hostPorts.LanHostIpAsync(ct);
         var others = inspect is null ? [] : await OthersAsync(Str(inspect, "Id"), ct);
         var tag = Str(inspect?["Config"], "Image");
         var imageId = Str(inspect, "Image");
-        var image = inspect is null ? null : await engine.InspectImageAsync(tag.Length > 0 ? tag : imageId, ct);
+        var image = inspect is null ? null : await _engine.InspectImageAsync(tag.Length > 0 ? tag : imageId, ct);
         // A tag that moved on: the image it runs has the digest that pins it. Without it, the ID does.
         var runs = image is not null && Str(image, "Id") == imageId ? image
             : inspect is null || imageId.Length == 0 ? null
-            : await OptionalAsync(() => engine.InspectImageAsync(imageId, ct), null, "the image it runs");
+            : await OptionalAsync(() => _engine.InspectImageAsync(imageId, ct), null, "the image it runs");
         var busy = await BusyAsync(name, inspect is null ? null : Str(inspect, "Id"), holdingLock, ct);
         var context = new RecreateContext(version, options.OwnContainer, others, networks, lanAddress, busy);
         var verdict = RecreateRules.Classify(name, inspect, context, scope);
@@ -264,7 +267,7 @@ public sealed partial class PortChanger(
     // Every other container, for who shares its namespaces or links to it. The list doesn't say, so each is inspected.
     private async Task<IReadOnlyList<JsonObject>> OthersAsync(string id, CancellationToken ct)
     {
-        var ids = (await engine.ListContainersAsync(ct)).OfType<JsonObject>()
+        var ids = (await _engine.ListContainersAsync(ct)).OfType<JsonObject>()
             .Where(c => Str(c, "Id") != id && !(c["Labels"] is JsonObject l && l.ContainsKey(RecreateRules.HelperLabel)))
             .Select(c => Str(c, "Id")).Where(i => i.Length > 0).ToList();
         using var gate = new SemaphoreSlim(8);
@@ -273,7 +276,7 @@ public sealed partial class PortChanger(
             await gate.WaitAsync(ct);
             try
             {
-                return await engine.InspectContainerAsync(other, ct);
+                return await _engine.InspectContainerAsync(other, ct);
             }
             finally
             {
@@ -362,7 +365,7 @@ public sealed partial class PortChanger(
         var target = SettingsDiff.Merge(live, request.Wanted, fields);
         var running = ContainerPorts.Running(inspect);
         var secrets = request.SecretKeys;
-        var host = await OptionalAsync(() => engine.HostAsync(ct), null, "the host's CPUs and memory");
+        var host = await OptionalAsync(() => _engine.HostAsync(ct), null, "the host's CPUs and memory");
         var problem = SettingsRules.Check(target, new SettingsContext(host?.Cpus ?? 0, host?.MemoryBytes ?? 0, CloneSpec.NetworkNames(look.Networks), GitApp: false))
             .Where(p => p.Field is not { } f || fields.Contains(f)).Select(p => p.Message).FirstOrDefault();
 
@@ -387,7 +390,7 @@ public sealed partial class PortChanger(
         JsonObject? newImage = null;
         if (fields.Contains(SettingField.Image) && problem is null)
         {
-            newImage = await engine.InspectImageAsync(target.Image, ct);
+            newImage = await _engine.InspectImageAsync(target.Image, ct);
             if (newImage is null) problem = $"{target.Image} isn't on this host yet.";
             else if (request.ExpectedImageId is { } expected && Str(newImage, "Id") != expected)
                 problem = $"{target.Image} moved again while it was pulled: check again.";
@@ -480,7 +483,7 @@ public sealed partial class PortChanger(
                 impact.Add($"{Join(routes)} {(routes.Count == 1 ? "reaches" : "reach")} host port {hostPort.ToString(CultureInfo.InvariantCulture)} through the tunnel and {(routes.Count == 1 ? "stops" : "stop")} working.");
         }
 
-        var lost = LostFiles(await OptionalAsync(() => engine.ChangesAsync(Str(inspect, "Id"), ct), [], "its changed files"), inspect);
+        var lost = LostFiles(await OptionalAsync(() => _engine.ChangesAsync(Str(inspect, "Id"), ct), [], "its changed files"), inspect);
         if (lost.Count > 0)
             impact.Add($"{lost.Count.ToString(CultureInfo.InvariantCulture)} {(lost.Count == 1 ? "file" : "files")} changed outside its volumes {(lost.Count == 1 ? "is" : "are")} lost: "
                 + (lost.Count <= 3 ? string.Join(", ", lost) : string.Join(", ", lost.Take(3)) + $" and {(lost.Count - 3).ToString(CultureInfo.InvariantCulture)} more") + ".");
@@ -538,7 +541,7 @@ public sealed partial class PortChanger(
         var verdict = RecreateRules.LiveVerdict(name, inspect, look.Context);
         var impact = new List<string>();
         if (fields.Contains(SettingField.Memory) && target.Resources.MemoryBytes is { } limit
-            && await OptionalAsync(() => engine.MemoryUsageAsync(Str(inspect, "Id"), ct), null, "the memory it uses") is { } used && (long)used > limit)
+            && await OptionalAsync(() => _engine.MemoryUsageAsync(Str(inspect, "Id"), ct), null, "the memory it uses") is { } used && (long)used > limit)
             impact.Add(MemoryLine((long)used, limit));
         if (ComposeService.Of(inspect) is not null) impact.Add(RecreateRules.ComposeLiveNote);
         if (fields.Contains(SettingField.RestartPolicy) && target.Restart.Name == "always" && !ContainerPorts.Running(inspect))
@@ -572,7 +575,7 @@ public sealed partial class PortChanger(
     {
         var lines = new List<string>();
         if (running && fields.Contains(SettingField.Memory) && target.Resources.MemoryBytes is { } limit
-            && await OptionalAsync(() => engine.MemoryUsageAsync(Str(inspect, "Id"), ct), null, "the memory it uses") is { } used && (long)used > limit)
+            && await OptionalAsync(() => _engine.MemoryUsageAsync(Str(inspect, "Id"), ct), null, "the memory it uses") is { } used && (long)used > limit)
             lines.Add(MemoryLine((long)used, limit));
         if (fields.Contains(SettingField.NetworkMode) && ContainerSettingsJson.IsOwnMode(target.NetworkMode) && !ContainerSettingsJson.IsOwnMode(live.NetworkMode))
         {

@@ -45,12 +45,18 @@ public static class DiskText
     /// <summary>"Today 04:12, by Gitberth: 2.1 GB freed (build cache 2.0 GB, 3 images). 41.2 GB free after." / "No cleanup yet."</summary>
     public static string Last(DiskResult? result, DateTime now) => result is null
         ? "No cleanup yet."
-        : $"{When(result.At, now)}, by {result.By}: {Did(result)}. {Size(result.FreeAfter)} free after.";
+        : $"{When(result.At, now)}, by {result.By}: {Did(result)}. {Size(result.FreeAfter)} free after.{OnServers(result)}";
+
+    // " On servers: removed 2 templates no app keeps (Rack: gitberth-shop-….tar, …)."; nothing when it removed none there.
+    private static string OnServers(DiskResult r) => r.ServerTemplates is { Count: > 0 } t
+        ? $" On servers: removed {Count(t.Count, "template")} no app keeps ({string.Join(", ", t.Take(3))}{(t.Count > 3 ? ", …" : "")})."
+        : "";
 
     // "2.1 GB freed (build cache 2.0 GB, 3 images)", "1 image removed" (the disk gained too little to say), "nothing to clean up",
     // or "Docker didn't clean up (…)" when a part of it failed and nothing went.
     private static string Did(DiskResult r) =>
-        !r.Removed ? r.Problem is { } problem ? $"Docker didn't clean up ({Clause(problem)})" : "nothing to clean up"
+        !r.Removed || (r.CacheFreed == 0 && r.Images.Count == 0)
+            ? r.Problem is { } problem ? $"Docker didn't clean up ({Clause(problem)})" : r.Removed ? "nothing to clean up on this host" : "nothing to clean up"
         : r.Freed > 0 ? $"{Size(r.Freed)} freed ({What(r)})" : $"{What(r)} removed";
 
     // "build cache 2.0 GB, 3 images".
@@ -72,8 +78,12 @@ public static class DiskText
     /// <summary>Clean up now's answer.</summary>
     public static string Cleaned(DiskResult result) =>
         !result.Removed ? result.Problem is { } problem ? $"Docker didn't clean up: {Clause(problem)}." : "Nothing to clean up."
-        : result.Freed > 0 ? $"Cleaned up: {Size(result.Freed)} freed."
-        : $"Cleaned up: {Count(result.Images.Count, "image")} removed.";
+        : result.Freed > 0 ? $"Cleaned up: {Size(result.Freed)} freed.{Templates(result)}"
+        : result.Images.Count > 0 ? $"Cleaned up: {Count(result.Images.Count, "image")} removed.{Templates(result)}"
+        : $"Cleaned up: {Count(result.ServerTemplates?.Count ?? 0, "template")} no app keeps removed on servers.";
+
+    // " And 2 templates no app keeps on servers.", for Clean up now's answer; nothing when none went there.
+    private static string Templates(DiskResult r) => r.ServerTemplates is { Count: > 0 } t ? $" And {Count(t.Count, "template")} no app keeps on servers." : "";
 
     public const string BuildRunning = "A build is running: clean up once it's done.";
     public const string AlreadyRunning = "A cleanup is running already.";
@@ -108,6 +118,7 @@ public static class DiskText
     {
         r.CacheFreed > 0 ? $"build cache no build used for {Days(keepDays)}" : null,
         r.Images.Count > 0 ? $"{Count(r.Images.Count, "image")} no app needs" : null,
+        r.ServerTemplates is { Count: > 0 } t ? $"{Count(t.Count, "template")} on servers no app keeps" : null,
     }.OfType<string>());
 
     /// <summary>The audit entry's line of the images it removed: their count, then up to 10 of them.</summary>

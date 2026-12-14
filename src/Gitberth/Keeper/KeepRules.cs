@@ -37,6 +37,8 @@ public enum KeepCause
     BuildFailed,
     /// <summary>Someone cancelled the deploy that was to bring it back: it's left as it is until someone starts, stops or deploys it.</summary>
     Cancelled,
+    /// <summary>Its container on a server isn't running, and the server doesn't say why (Proxmox keeps no exit code).</summary>
+    ServerDown,
 }
 
 /// <summary>Why an app's container isn't running, with what Docker said about it.</summary>
@@ -57,6 +59,7 @@ public sealed record KeepReason(KeepCause Cause, int? ExitCode = null, string? E
         KeepCause.BuildFailed when Error is { Length: > 0 } => $"its container and its image were gone, and building it again didn't work: {KeepText.Clause(Error)}",
         KeepCause.BuildFailed => "its container and its image were gone, and building it again didn't work",
         KeepCause.Cancelled => "the deploy that was to bring it back was cancelled",
+        KeepCause.ServerDown => "its container on its server wasn't running",
         _ => "its container was gone",
     };
 

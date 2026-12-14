@@ -32,9 +32,9 @@ public sealed partial class ZeroDowntimeTests
         await _settings.SetSecretAsync(RepoVariables.SavedKey("acme", "web"),
             JsonSerializer.Serialize(new[] { new RepoVariable("DATABASE_URL", "postgres://gh:ghpass@github-db:5432/gh"), new RepoVariable("FROM_GITHUB", "yes") }));
         var docker = new DockerCli(_options) { Runner = _docker.RunAsync };
-        var servers = new DatabaseServers(docker, _settings, _options, NullLogger<DatabaseServers>.Instance);
-        var databases = new DatabaseService(_db, docker, _protector, servers, _options, NullLogger<DatabaseService>.Instance);
-        var pipeline = new DeployPipeline(_db, Git(), docker, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector, _options,
+        var servers = new DatabaseServers(TestEngines.Home(cli: docker), _settings, _options, NullLogger<DatabaseServers>.Instance);
+        var databases = new DatabaseService(_db, TestEngines.Home(cli: docker), _protector, servers, _options, NullLogger<DatabaseService>.Instance);
+        var pipeline = new DeployPipeline(_db, Git(), TestEngines.Of(cli: docker), new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector, _options,
             new Factory(_cloudflare), new RepoVariables(new GitHubApi(new Factory(_cloudflare)), _settings), _domains, new WatchState(), new Lifetime(),
             NullLogger<DeployPipeline>.Instance, databases: databases)
         {

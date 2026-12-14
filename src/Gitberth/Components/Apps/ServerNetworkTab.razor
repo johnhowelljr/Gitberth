@@ -1,0 +1,176 @@
+@inject AppActions Actions
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+
+@*
+    The Network tab of an app on a server: how it's reached (its own address on the LAN, which its server gives it by DHCP
+    for its network card, so a redeploy keeps it), its ports (the ones its program listens on, the web one marked; a change
+    is saved, then made live by a deploy without a build), and its domains (routed to its own address). It has no Docker
+    networks there and nothing of it is published on this host, so those cards aren't here: one line says so.
+*@
+<div class="gb-stack">
+    <SectionCard Title="How it's reached" Icon="@Icons.Material.Outlined.Lan" Flush="true" Tip="app.network.server-reach" Sub="@ReachSub" Id="gb-server-reach">
+        <ChildContent>
+            @if (Own.Count == 0)
+            {
+                <div style="padding:14px 18px">
+                    <EmptyState Small="true" Title="@(App.Row?.CurrentImage is null ? "Not deployed yet" : "No address right now")">
+                        @(App.Row?.CurrentImage is null ? $"Its first deploy gives it a container on {Server}, and {Server} gives that container its own address on your LAN."
+                            : $"It gets its address when its container on {Server} starts.")
+                    </EmptyState>
+                </div>
+            }
+            @foreach (var a in Own)
+            {
+                <div class="gb-feed-row gb-addrrow">
+                    <AccessTag Kind="a.Kind" />
+                    <span class="gb-row" style="min-width:0;flex-wrap:wrap">
+                        <AddressValue Text="@AppFacts.Shown(a.Text)" Href="@a.Href" Copy="@a.Copy" ShowCopy="true" Live="a.Live" />
+                        @if (a.ContainerPort == App.AppAddresses?.WebPort && a.ContainerPort is not null)
+                        {
+                            <span class="gb-tag gb-tag--accent" data-tip="network.port.web">Web</span>
+                        }
+                    </span>
+                    <span class="gb-addrrow-note">@(a.Live ? "" : a.Note)</span>
+                </div>
+            }
+        </ChildContent>
+        <Foot>
+            <span class="gb-server-note" data-tip="app.network.server-only"><SvgIcon Icon="@Icons.Material.Outlined.Info" />It has no networks of its own on @Server, and nothing of it is published on this host: devices and domains reach it at this address.</span>
+        </Foot>
+    </SectionCard>
+
+    <SectionCard Title="Ports" Icon="@Icons.Material.Outlined.SettingsEthernet" Flush="true" Tip="app.network.server-ports" Sub="The ports its program listens on. Domains, Open and the health URL use the web one.">
+        <Actions>
+            <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Add" OnClick="AddPort" Disabled="busy" Tip="newapp.cfg.add-port">Add port</Btn>
+        </Actions>
+        <ChildContent>
+            @if (draft is null || draft.Rows.Count == 0)
+            {
+                <div style="padding:14px 18px">
+                    <EmptyState Small="true" Title="No ports">Nothing to open or route a domain to. That's normal for a worker; add the port its program listens on.</EmptyState>
+                </div>
+            }
+            else
+            {
+                <ServerPortsTable Draft="draft" Server="@Server" Address="@OwnIp" Running="@App.Summary.Running" Problems="problems" Disabled="busy" Marks="true"
+                                  LoadedWebPort="@PortRules.WebOf(App.Row?.Ports ?? [])?.ContainerPort" OnChanged="PortsChanged" />
+            }
+        </ChildContent>
+    </SectionCard>
+
+    @if (draft is { Dirty: true })
+    {
+        <ApplyBar Title="@($"{draft.Changes} unsaved {(draft.Changes == 1 ? "change" : "changes")}")" Busy="busy" ApplyText="Apply" Tip="app.apply.bar" ApplyTip="@TipKey(Tip: "app.network.server-apply")"
+                  Sub="@(problems.FirstOrDefault()?.Message ?? Consequence)" ApplyDisabled="@(problems.Count > 0)" OnDiscard="Discard" OnApply="() => SaveAsync(applyNow: true)">
+            <Extra>
+                @if (draft.NeedsRecreate && App.Summary.Running)
+                {
+                    <Btn Kind="BtnKind.Ghost" OnClick="() => SaveAsync(applyNow: false)" Disabled="busy" Tip="app.apply.save-later">Save for next deploy</Btn>
+                }
+            </Extra>
+        </ApplyBar>
+    }
+
+    @if (App.Row is { } row)
+    {
+        <DomainsCard AppId="row.Id" Key="@App.Summary.Key" AppName="@App.Summary.Title" Ports="row.Ports" Running="@App.Summary.Running"
+                     Deploying="@(App.Summary.State == AppState.Deploying)" FromRepo="row.FromRepo" OnServer="true" OnChanged="Changed" />
+    }
+</div>
+
+@code {
+    /// <summary>The app, as the App page read it last (every few seconds).</summary>
+    [Parameter, EditorRequired] public AppView App { get; set; } = default!;
+    /// <summary>Raised after anything here changed the app, so the page reads it again.</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private ContainerPortsDraft? draft;
+    private string? loaded;
+    private List<PortProblem> problems = [];
+    private bool busy;
+
+    private string Server => App.Summary.Engine?.Name ?? "its server";
+
+    // A tip's key, given by name (Tip: "…") so the tips' test finds it.
+    private static string TipKey(string Tip) => Tip;
+
+    // Its own addresses there, the web port's first (AddressBook.ForServerApp).
+    private IReadOnlyList<Address> Own => App.AppAddresses?.Addresses.Where(a => a.Kind == AddressKind.OwnLan).ToList() ?? [];
+
+    // Its own address alone (192.0.2.42), for the ports' addresses.
+    private string? OwnIp => Own.FirstOrDefault()?.Copy is { } copy ? HostOf(copy) : null;
+
+    private string ReachSub => Own.Count == 0 ? $"Its own address on your LAN, from {Server}." : $"Its own address on your LAN, from {Server}. Every deploy keeps it.";
+
+    private string Consequence => draft is null || !draft.NeedsRecreate ? "Saved at once: nothing restarts. Domains follow the web port."
+        : !App.Summary.Running ? "Saved. It applies with the next deploy."
+        : $"Applies with a deploy without a build: a few seconds offline while its container on {Server} is replaced.";
+
+    protected override void OnParametersSet()
+    {
+        // A new read of the app leaves a draft alone; the saved ports are read again once there's none.
+        if (draft is not null && draft.Dirty) return;
+        var key = AppSettingsModel.PortsKey(App.Row?.Ports ?? []);
+        if (draft is null || key != loaded) (draft, loaded) = (ContainerPortsDraft.FromSaved(App.Row?.Ports ?? []), key);
+    }
+
+    private void AddPort()
+    {
+        draft ??= ContainerPortsDraft.FromSaved([]);
+        draft.Rows.Add(draft.NewRow());
+    }
+
+    private void PortsChanged() => problems = draft?.ServerProblems() ?? [];
+
+    private void Discard() => (draft, problems) = (ContainerPortsDraft.FromSaved(App.Row?.Ports ?? []), []);
+
+    // Saved as a deployed app's ports are (AppActions.ApplyPortsAsync), each reached at its own address: nothing is published.
+    private async Task SaveAsync(bool applyNow)
+    {
+        if (draft is null || App.Row is not { } row) return;
+        problems = draft.ServerProblems();
+        if (problems.Count > 0) return;
+        busy = true;
+        try
+        {
+            var rows = draft.Rows.Where(r => r.ContainerPort is not null).Select(r => new PortRow
+            {
+                ContainerPort = r.ContainerPort, Protocol = PortRules.ProtocolOf(r.Protocol), Access = PortAccess.Internal, IsWeb = r.IsWeb && r.CanBeWeb,
+            }).ToList();
+            var saved = await Actions.ApplyPortsAsync(row.Id, rows, loaded, applyNow);
+            if (!saved.Ok)
+            {
+                problems = [.. saved.Problems];
+                Snackbar.Add(saved.Problems[0].Message, Severity.Warning);
+                return;
+            }
+            if (saved.DeploymentId is int deployment)
+            {
+                Nav.NavigateTo($"apps/{row.Id}/deployments/{deployment}");
+                return;
+            }
+            Snackbar.Add(saved.NeedsRestart ? applyNow && App.Summary.Running ? "Saved. A deploy applies it." : "Saved. It applies with the next deploy." : "Saved. Nothing restarted.",
+                Severity.Success);
+            (draft, problems) = (null, []);
+            await Changed.InvokeAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or DbUpdateException)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    // "192.0.2.42" from http://192.0.2.42:8080 or 192.0.2.42:5432.
+    internal static string HostOf(string address)
+    {
+        var at = address.IndexOf("://", StringComparison.Ordinal);
+        var rest = at < 0 ? address : address[(at + 3)..];
+        var colon = rest.LastIndexOf(':');
+        return colon > 0 && !rest.StartsWith('[') ? rest[..colon] : rest.TrimEnd('/');
+    }
+}

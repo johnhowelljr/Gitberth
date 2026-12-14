@@ -21,7 +21,7 @@ internal interface IUpdaterDocker
 }
 
 /// <summary>Docker's own answers, through the Engine API.</summary>
-internal sealed class DockerUpdater(DockerApi api) : IUpdaterDocker
+internal sealed class DockerUpdater(IDockerApi api) : IUpdaterDocker
 {
     public Task<JsonObject?> InspectContainerAsync(string idOrName, CancellationToken ct) => api.InspectContainerAsync(idOrName, ct);
     public Task<JsonObject?> InspectImageAsync(string idOrName, CancellationToken ct) => api.InspectImageAsync(idOrName, ct);

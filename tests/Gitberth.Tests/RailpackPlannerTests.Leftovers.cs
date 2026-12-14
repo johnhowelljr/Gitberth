@@ -112,7 +112,7 @@ public sealed partial class RailpackPlannerTests
         }
         var options = new GitberthOptions { DataDir = _data, RunningInContainer = false };
         var cli = new DockerCli(options);
-        RailpackPlanner With(string folder) => new(cli, new SelfContainer(cli, options, NullLogger<SelfContainer>.Instance), options, NullLogger<RailpackPlanner>.Instance)
+        RailpackPlanner With(string folder) => new(TestEngines.Home(cli: cli), new SelfContainer(cli, options, NullLogger<SelfContainer>.Instance), options, NullLogger<RailpackPlanner>.Instance)
         {
             RetryDelay = TimeSpan.Zero, InProcessRunner = Prepare, MisePath = mise, MiseLinks = folder,
         };

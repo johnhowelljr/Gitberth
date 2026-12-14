@@ -55,7 +55,8 @@ public sealed record SaveTicket(string Id, string FileName, DateTime ExpiresAt);
 /// <summary>Where a save stands, for the page's progress line.</summary>
 /// <param name="Current">The item being saved now ("volume gb-website-data"), null between items.</param>
 /// <param name="Problem">One sentence when it failed (never a secret); the download then ends early and the file is unusable.</param>
-public sealed record SaveProgress(string Phase, string? Current, long BytesWritten, int ItemsDone, int ItemsTotal, bool Done, string? Problem);
+public sealed record SaveProgress(string Phase, string? Current, long BytesWritten, int ItemsDone, int ItemsTotal, bool Done, string? Problem,
+    IReadOnlyList<string>? Notes = null);
 
 /// <summary>Something the owner should know before a restore runs.</summary>
 public enum RestoreWarningKind
@@ -139,13 +140,18 @@ public enum RestoreAction
 /// <summary>One app or container the owner picked to restore into this Gitberth, and how.</summary>
 /// <param name="ItemId">A top-level item of the backup's summary: "app:&lt;id&gt;" or "container:&lt;name&gt;".</param>
 /// <param name="NewName">For Copy, the copy's name ("website2"); null otherwise.</param>
-public sealed record RestorePick(string ItemId, RestoreAction Action, string? NewName = null);
+/// <param name="Here">
+/// An app saved on a server comes back on this host instead, its data in volumes and databases of its own here (as it does
+/// anyway when its server isn't in Settings › Engines here).
+/// </param>
+public sealed record RestorePick(string ItemId, RestoreAction Action, string? NewName = null, bool Here = false);
 
 /// <summary>How one top-level app or container of a backup stands against this Gitberth, before the owner picks.</summary>
 /// <param name="Here">An app or container with its name is here now: it can be replaced or copied, not restored as itself.</param>
 /// <param name="CopyName">A name free here for a copy ("website2").</param>
 /// <param name="Note">One sentence about it here ("Port 3000 is taken here: it gets a free one."), or null.</param>
-public sealed record RestoreTarget(string ItemId, bool Here, string CopyName, string? Note);
+/// <param name="Where">Where it comes back: "on this host", or "on pve-test" for an app on a server; null for a container.</param>
+public sealed record RestoreTarget(string ItemId, bool Here, string CopyName, string? Note, string? Where = null);
 
 /// <summary>Where one step of a restore stands.</summary>
 public enum RestoreStepState { Waiting, Running, Done, Skipped, Failed }

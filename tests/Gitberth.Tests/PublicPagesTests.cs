@@ -84,7 +84,7 @@ public sealed partial class PublicPagesTests : IAsyncLifetime
         _down = new DownStates();
         _down.Set(_appId, DownReason.Stopped);
         var cli = new DockerCli(options);
-        var domains = new DomainService(_db, _settings, new CloudflareApi(new NoHttp()), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance, down: _down);
+        var domains = new DomainService(_db, _settings, new CloudflareApi(new NoHttp()), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance, down: _down);
         var uptime = new UptimeSettings(_settings, _db, domains, _down, new AuditLog());
         _store = new UptimeStore(options);
         var notifier = new Notifier(new NotificationSettings(_settings), new NotificationSender(new NoHttp(), new SmtpMailer()), _settings, NullLogger<Notifier>.Instance);

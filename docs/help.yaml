@@ -22,6 +22,7 @@ sections:
   - title: Run your apps
     pages:
       - guides/manage-apps
+      - guides/proxmox-servers
       - guides/environment-variables
       - guides/deploys-and-rollbacks
       - guides/previews
@@ -71,6 +72,7 @@ sections:
   - title: Concepts
     pages:
       - concepts/architecture
+      - concepts/engines
       - concepts/how-deploys-work
       - concepts/security
 

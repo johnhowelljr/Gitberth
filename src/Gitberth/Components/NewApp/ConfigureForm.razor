@@ -1,4 +1,5 @@
 @inject ContainerStatsCollector Stats
+@inject IEngines Engines
 
 @*
     New app › Configure (new-app-configure.html): a new app's settings in the App page's sections, in create mode and
@@ -6,30 +7,46 @@
     typed), its network (its own Docker networks, the host's, or none; a network the source names that isn't on this host is
     shown with Create and Remove), storage, environment, command, restart and limits, its health check, and the Settings
     tab's own Labels, Logging and Advanced sections (Advanced folded). What still has no field is carried as the source gave
-    it and listed under "Everything else"; all of it can change later in Settings.
+    it and listed under "Everything else"; all of it can change later in Settings. With a server picked in Runs on (shown
+    when Settings › Engines has one that runs apps), what a server can't carry isn't offered: its ports are reached at its
+    own address on the LAN, its volumes are disks of its own there, and it has no networks, log driver or Docker extras.
 *@
 <div class="gb-stack">
     <section class="gb-card gb-sec" id="cfg-basics">
-        @Head(Icons.Material.Outlined.Tune, "Basics", Form.OnNetworks ? $"Name it; containers on {Shared} will use this name to reach it." : "Name it. Gitberth calls it by this name.", Tip: "newapp.cfg.basics")
+        @Head(Icons.Material.Outlined.Tune, "Basics", Server is not null ? "Name it, and pick where it runs." : Form.OnNetworks ? $"Name it; containers on {Shared} will use this name to reach it." : "Name it. Gitberth calls it by this name.", Tip: "newapp.cfg.basics")
         <div class="gb-sec-body">
             <div class="gb-fgrid">
                 <Field Label="Name" For="cfg-name" Tip="newapp.name" Error="@NameProblem">
                     <input id="cfg-name" class="gb-input" value="@Form.Name" @oninput="NameTyped" spellcheck="false" autocomplete="off" />
                 </Field>
-                <Field Label="Network name" Tip="newapp.cfg.network-name" Help="@(NameTaken is { } taken ? $"{taken.TrimEnd('.')}. Its container is gb-{Slug}." : $"Its container is gb-{Slug}.")">
-                    <span class="gb-input gb-input--mono gb-input--ro">@Slug</span>
-                </Field>
+                @if (Server is { } server)
+                {
+                    <Field Label="Container" Tip="newapp.cfg.server-container" Help="@(NameTaken is { } taken ? $"{taken.TrimEnd('.')}. On {server}." : $"Its container on {server}.")">
+                        <span class="gb-input gb-input--mono gb-input--ro">gb-@Slug</span>
+                    </Field>
+                }
+                else
+                {
+                    <Field Label="Network name" Tip="newapp.cfg.network-name" Help="@(NameTaken is { } taken ? $"{taken.TrimEnd('.')}. Its container is gb-{Slug}." : $"Its container is gb-{Slug}.")">
+                        <span class="gb-input gb-input--mono gb-input--ro">@Slug</span>
+                    </Field>
+                }
             </div>
-            @if (NameTaken is null && Slug.Length > 0)
+            @if (NameTaken is null && Slug.Length > 0 && Server is null)
             {
                 <span class="gb-hpline gb-hpline--ok" style="font-size:12.5px"><SvgIcon Icon="@Icons.Material.Outlined.Check" Size="xs" />Free on this host@(Form.OnNetworks ? $" and on {Shared}" : "")</span>
             }
+            <RunsOnField Value="@Form.EngineId" ValueChanged="SetServerAsync" Unavailable="@RunsOnUnavailable" />
             <div class="gb-netpick-row" style="align-items:center;flex-wrap:wrap">
                 <AppLogo Image="@Form.Image" Name="@Form.Name" Size="26" />
                 <span class="gb-mono" style="font-weight:600">@Form.Image</span>
                 <span class="gb-t3" style="font-size:12.5px;white-space:nowrap">@ImageWhere</span>
                 <span class="gb-grow"></span>
-                @if (Form.OnHost)
+                @if (Server is { } shipTo)
+                {
+                    <span class="gb-tag" data-tip="newapp.cfg.shipped"><SvgIcon Icon="@Icons.Material.Outlined.CloudUpload" />@NewAppText.ShippedTo(Form.Source, Form.OnHost, shipTo)</span>
+                }
+                else if (Form.OnHost)
                 {
                     <span class="gb-tag gb-tag--good" data-tip="newapp.on-host"><SvgIcon Icon="@Icons.Material.Outlined.Check" />Already on this host</span>
                 }
@@ -47,7 +64,22 @@
 
     <section class="gb-card gb-sec" id="cfg-ports">
         @Head(Icons.Material.Outlined.SettingsEthernet, "Ports", PortsSub, Tip: "newapp.cfg.ports")
-        @if (!Form.OnNetworks)
+        @if (Server is { } portsOn)
+        {
+            @* On a server: the ports its program listens on, reached at its own address there; nothing is published here. *@
+            @if (Form.Ports.Rows.Count > 0)
+            {
+                <ServerPortsTable Draft="Form.Ports" Server="@portsOn" Problems="PortProblems" OnChanged="ChangedAsync" />
+            }
+            <div class="gb-sec-body" style="padding-top:@(Form.Ports.Rows.Count > 0 ? "6px" : null)">
+                @if (Form.Ports.Rows.Count == 0)
+                {
+                    <p class="gb-help">No ports. That's normal for a worker; add the port its program listens on to open it or route a domain to it.</p>
+                }
+                <div><Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Add" OnClick="AddPortAsync" Tip="newapp.cfg.add-port">Add port</Btn></div>
+            </div>
+        }
+        else if (!Form.OnNetworks)
         {
             <div class="gb-sec-body">
                 @if (Form.Ports.Rows.Count > 0)
@@ -79,6 +111,8 @@
         }
     </section>
 
+    @if (Server is null)
+    {
     <section class="gb-card gb-sec" id="cfg-networks">
         @Head(Icons.Material.Outlined.Hub, "Network", Form.OnNetworks ? "Where other containers can find it by name." : "How it's connected.", Tip: "newapp.cfg.network")
         <div class="gb-sec-body">
@@ -136,9 +170,10 @@
             }
         </div>
     </section>
+    }
 
     <section class="gb-card gb-sec" id="cfg-storage">
-        @Head(Icons.Material.Outlined.Storage, "Storage", Form.Mounts.Any(m => m.FromImage) ? "The image keeps data in these folders. A named volume keeps it across updates." : "Volumes keep data across updates; a host folder shares files with the host.", Tip: "newapp.cfg.storage")
+        @Head(Icons.Material.Outlined.Storage, "Storage", StorageSub, Tip: "newapp.cfg.storage")
         <div class="gb-sec-body">
             @if (Form.Mounts.Count > 0)
             {
@@ -148,8 +183,15 @@
                         <div class="gb-cfg-row gb-cfg-row--mount" @key="m">
                             <select class="gb-input gb-input--sm gb-mk" aria-label="Kind" value="@m.Kind" @onchange="e => SetAsync(() => m.Kind = Enum.Parse<MountKind>(e.Value?.ToString() ?? nameof(MountKind.Volume)))">
                                 <option value="@MountKind.Volume">Volume</option>
-                                <option value="@MountKind.Bind">Host folder</option>
-                                <option value="@MountKind.Tmpfs">tmpfs</option>
+                                @* A server's container has volumes of its own only: a folder or tmpfs from the source can be made one. *@
+                                @if (Server is null || m.Kind == MountKind.Bind)
+                                {
+                                    <option value="@MountKind.Bind">Host folder</option>
+                                }
+                                @if (Server is null || m.Kind == MountKind.Tmpfs)
+                                {
+                                    <option value="@MountKind.Tmpfs">tmpfs</option>
+                                }
                             </select>
                             <input class="gb-input gb-input--sm gb-input--mono" aria-label="Volume or host folder" placeholder="@(m.Kind == MountKind.Bind ? "/srv/data" : m.Kind == MountKind.Tmpfs ? "in memory" : $"gb-{Slug}-data")"
                                    value="@m.Source" disabled="@(m.Kind == MountKind.Tmpfs)" @onchange="e => SetAsync(() => m.Source = e.Value?.ToString() ?? string.Empty)" />
@@ -166,7 +208,10 @@
             }
             <div class="gb-row gb-row--wrap">
                 <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Add" OnClick="@(() => SetAsync(() => Form.Mounts.Add(new NewMountRow { Source = $"gb-{Slug}-data" })))" Tip="newapp.cfg.add-volume">Add volume</Btn>
-                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Folder" OnClick="@(() => SetAsync(() => Form.Mounts.Add(new NewMountRow { Kind = MountKind.Bind })))" Tip="newapp.cfg.add-folder">Host folder</Btn>
+                @if (Server is null)
+                {
+                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Folder" OnClick="@(() => SetAsync(() => Form.Mounts.Add(new NewMountRow { Kind = MountKind.Bind })))" Tip="newapp.cfg.add-folder">Host folder</Btn>
+                }
             </div>
         </div>
     </section>
@@ -226,12 +271,19 @@
     </section>
 
     <section class="gb-card gb-sec" id="cfg-run">
-        @Head(Icons.Material.Outlined.RestartAlt, "Restart & resources", "What Docker does when it stops, and the limits that stop one app from starving the others.", Tip: "newapp.cfg.run")
+        @Head(Icons.Material.Outlined.RestartAlt, "Restart & resources", Server is { } runsOn ? $"How it comes back, and its share of {runsOn}." : "What Docker does when it stops, and the limits that stop one app from starving the others.", Tip: "newapp.cfg.run")
         <div class="gb-sec-body">
-            <Field Label="Restart" Tip="newapp.restart">
-                <Seg T="string" Options="RestartOptions" Value="Form.Restart" ValueChanged="v => SetAsync(() => Form.Restart = v)" Label="Restart policy" />
-            </Field>
-            <ResourceFields Draft="Form.More" Create="true" HostCpus="HostCpus" Changed="ChangedAsync" />
+            @if (Server is { } restartOn)
+            {
+                <p class="gb-server-note" data-tip="newapp.cfg.server-restart"><SvgIcon Icon="@Icons.Material.Outlined.RestartAlt" />It starts when @restartOn does, and Gitberth starts it again if it stops by itself. Stop it to keep it down.</p>
+            }
+            else
+            {
+                <Field Label="Restart" Tip="newapp.restart">
+                    <Seg T="string" Options="RestartOptions" Value="Form.Restart" ValueChanged="v => SetAsync(() => Form.Restart = v)" Label="Restart policy" />
+                </Field>
+            }
+            <ResourceFields Draft="Form.More" Create="true" HostCpus="HostCpus" Changed="ChangedAsync" Server="@Server" />
         </div>
     </section>
 
@@ -255,9 +307,13 @@
 
     <SettingsLabels Draft="Form.More" Create="true" Changed="ChangedAsync" Id="cfg-labels" />
 
-    <SettingsLogging Draft="Form.More" Create="true" Changed="ChangedAsync" Id="cfg-logging" />
+    @* On a server Gitberth's agent keeps its logs: there's no log driver to pick. *@
+    @if (Server is null)
+    {
+        <SettingsLogging Draft="Form.More" Create="true" Changed="ChangedAsync" Id="cfg-logging" />
+    }
 
-    <SettingsAdvanced Draft="Form.More" Create="true" Changed="ChangedAsync" Id="cfg-advanced" ShowNetworkMode="false" ImageStopSignal="@Form.Facts?.StopSignal" />
+    <SettingsAdvanced Draft="Form.More" Create="true" Changed="ChangedAsync" Id="cfg-advanced" ShowNetworkMode="false" ImageStopSignal="@Form.Facts?.StopSignal" Server="@Server" />
 
     @if (Form.Unfielded() is { Count: > 0 } rest)
     {
@@ -300,6 +356,25 @@
 
     private int HostCpus => Stats.Current.Host?.Cpus ?? Environment.ProcessorCount;
 
+    // The server picked in Runs on, by its name in Settings › Engines; null for this host (or one removed meanwhile).
+    private string? Server => Form.EngineId is { } id ? Engines.Get(id)?.Name ?? id : null;
+
+    // A Compose service pasted as a whole Compose file never comes here; one with a network mode of its own (the host's,
+    // another container's) can't go to a server, which gives it its own address: said under the choice.
+    private string? RunsOnUnavailable => Form.NetworkMode.Trim().Length > 0 && Form.EngineId is null
+        ? $"With the network mode {Form.NetworkMode} it runs on this host: a server gives each app its own address on the LAN." : null;
+
+    private string StorageSub => Server is { } on
+        ? $"Each volume is a disk of its own on {on}: it keeps its data across deploys."
+        : Form.Mounts.Any(m => m.FromImage) ? "The image keeps data in these folders. A named volume keeps it across updates." : "Volumes keep data across updates; a host folder shares files with the host.";
+
+    // Runs on: what a server can't carry is left out of what's offered (its networks go; its log driver is the agent's).
+    private async Task SetServerAsync(string? engineId)
+    {
+        Form.EngineId = engineId;
+        await OnChanged.InvokeAsync();
+    }
+
     private string? NameProblem => Form.Name.Trim().Length == 0 ? "Give it a name." : AppService.Slugify(Form.Name).Length == 0 ? "Use letters or digits in the name." : null;
 
     // Where the image comes from, said only as far as it's known: a local image is this host's; a registry's was picked from it.
@@ -315,6 +390,7 @@
     {
         get
         {
+            if (Server is { } on) return $"The ports its program listens on, reached at its own address on your LAN, which {on} gives it.";
             if (!Form.OnNetworks) return Form.NetworkMode == "host" ? "On the host's network it uses the host's own ports." : "With no network it has no ports.";
             if (Form.Ports.Rows.Count == 0) return "The ports its program listens on. New ones are on the LAN.";
             if (Form.Pasted) return "As the paste publishes them. New ones are on the LAN; change any of them.";

@@ -140,8 +140,8 @@ public sealed class DeployCommitPipelineTests : IDisposable
         var settings = new SettingsService(_db, protector);
         var cli = new DockerCli(_options) { Runner = _docker.RunAsync };
         var http = new NoHttp();
-        var domains = new DomainService(_db, settings, new CloudflareApi(http), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
-        _pipeline = new DeployPipeline(_db, new GitClient(_options, settings) { Runner = _git.RunAsync }, cli, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(),
+        var domains = new DomainService(_db, settings, new CloudflareApi(http), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
+        _pipeline = new DeployPipeline(_db, new GitClient(_options, settings) { Runner = _git.RunAsync }, TestEngines.Of(cli: cli), new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(),
             protector, _options, http, new RepoVariables(new GitHubApi(http), settings), domains, new WatchState(), new Lifetime(), NullLogger<DeployPipeline>.Instance);
     }
 

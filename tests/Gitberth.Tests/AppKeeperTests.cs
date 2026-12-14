@@ -354,7 +354,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
                 return Task.CompletedTask;
             },
         };
-        var actions = new AppActions(Rig.Db, queue, Rig.Cli, Rig.AppLocks, Rig.Options, new RepoVariables(new GitHubApi(new ImageKit.NoHttp()), Rig.Settings),
+        var actions = new AppActions(Rig.Db, queue, Rig.Home, Rig.AppLocks, Rig.Options, new RepoVariables(new GitHubApi(new ImageKit.NoHttp()), Rig.Settings),
             Rig.Domains, Rig.Restarts, Rig.Apps, NullLogger<AppActions>.Instance, Rig.Catalog);
         // A Compose app from a repo, whose current release's files are gone along with its containers.
         var shop = await Rig.AddAsync(new AppDefinition
@@ -410,7 +410,7 @@ public sealed class AppKeeperTests : IAsyncLifetime
 
         // Gitberth restarts 8 hours later: the events it keeps (7 hours) no longer say it was a stop, and its exit code alone
         // reads as a crash. What the check read then stands.
-        var again = _k.New(new ContainerEventWatcher(Rig.Api, Rig.Store, NullLogger<ContainerEventWatcher>.Instance));
+        var again = _k.New(new ContainerEventWatcher(Rig.Home, Rig.Store, NullLogger<ContainerEventWatcher>.Instance));
         await again.PassAsync(T.AddHours(8));
         await again.PassAsync(T.AddHours(8).AddSeconds(31));
 
@@ -900,7 +900,7 @@ internal sealed class KeeperRig : IDisposable
     public Task TellAsync() => Choices.SaveDestinationAsync(new Destination { Id = "d1", Kind = DestinationKind.Webhook, Name = "Ops", Url = "https://hooks.example.com/gitberth" });
 
     /// <summary>Another check on the same database and Docker: Gitberth after a restart, with the events its watcher kept (<paramref name="events"/>).</summary>
-    public AppKeeper New(ContainerEventWatcher? events = null) => new(Rig.Db, Engine, Rig.Actions, Rig.ContainerLocks, events ?? Rig.Events, Notifier, Rig.Activity,
+    public AppKeeper New(ContainerEventWatcher? events = null) => new(Rig.Db, TestEngines.Home(recreate: Engine), Rig.Actions, Rig.ContainerLocks, events ?? Rig.Events, Notifier, Rig.Activity,
         Rig.Settings, Switch, Board, Rig.Options, NullLogger<AppKeeper>.Instance, Audit, expected: Expected);
 
     public Task<KeepPass> PassAsync(DateTime at) => Keeper.PassAsync(at);

@@ -5,6 +5,9 @@
 @inject AppCreator Creator
 @inject ImageService Images
 @inject AppService Apps
+@inject AppActions Actions
+@inject AppCatalog Catalog
+@inject IEngines Engines
 @inject NetworkService Networks
 @inject NavigationManager Nav
 @inject ISnackbar Snackbar
@@ -112,12 +115,18 @@ else if (form is not null)
         </div>
         <div>
             <CreatePreview Form="form" Slug="@Slug" LanHost="@lanHost" Shared="@Networks.Shared" SharedMembers="SharedMembers" ShowRun="@(step == NewAppStep.Configure)"
-                           Live="@(step == NewAppStep.Configure)">
+                           Live="@(step == NewAppStep.Configure)" Server="@ServerName">
                 <Footer>
                     @if (step == NewAppStep.Configure)
                     {
                         <Btn Kind="BtnKind.Primary" Size="BtnSize.Lg" EndIcon="@Icons.Material.Outlined.ArrowForward" OnClick="ReviewAsync" Busy="planning" Class="gb-btn--block" Tip="newapp.review-create">Review and create</Btn>
                         <Btn Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ArrowBack" OnClick="BackToSource">Back to the source</Btn>
+                    }
+                    else if (ServerName is not null)
+                    {
+                        <Btn Kind="BtnKind.Primary" Size="BtnSize.Lg" Icon="@Icons.Material.Outlined.RocketLaunch" OnClick="CreateOnServerAsync" Busy="creatingOnServer"
+                             Disabled="@(plan is not { CanCreate: true })" Class="gb-btn--block" Tip="newapp.create-on-server">Create and deploy</Btn>
+                        <Btn Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ArrowBack" OnClick="() => step = NewAppStep.Configure" Disabled="creatingOnServer">Change settings</Btn>
                     }
                     else if (job is null)
                     {
@@ -307,7 +316,7 @@ else if (form is not null)
 
     private async Task FormChanged()
     {
-        if (form is not null && portProblems.Count > 0) portProblems = form.Ports.Problems();
+        if (form is not null && portProblems.Count > 0) portProblems = PortProblemsOf(form);
         typing?.Cancel();
         var mine = typing = new CancellationTokenSource();
         try
@@ -379,7 +388,7 @@ else if (form is not null)
     private async Task ReviewAsync()
     {
         if (form is null) return;
-        portProblems = form.Ports.Problems();
+        portProblems = PortProblemsOf(form);
         if (portProblems.Count > 0)
         {
             Snackbar.Add(portProblems.Count == 1 ? portProblems[0].Message : "Some ports need changing: see Ports.", Severity.Warning);
@@ -394,7 +403,43 @@ else if (form is not null)
     // ---- Create ----
 
     private RenderFragment Review() => @<div class="gb-stack">
-        @if (plan is { } p)
+        @if (plan is { } sp && ServerName is { } server)
+        {
+            @* On a server: its container there, its image pulled here and shipped, no docker run of this host's. *@
+            <section class="gb-card gb-sec">
+                <div class="gb-sec-head">
+                    <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.FactCheck" /></span>
+                    <div style="min-width:0"><div class="gb-h3">Review</div><p>@sp.Consequence</p></div>
+                </div>
+                <div class="gb-sec-body">
+                    <dl class="gb-read">
+                        <dt>Name</dt>
+                        <dd><span style="font-weight:600">@sp.Draft.Name</span></dd>
+                        <dt><Tip Key="newapp.review.runs-on">Runs on</Tip></dt>
+                        <dd><span>@server</span><span class="gb-t3">in a container of its own, at its own address on your LAN</span></dd>
+                        <dt><Tip Key="newapp.review.container">Container</Tip></dt>
+                        <dd><span class="gb-mono">@sp.Container</span>@if (sp.NameTaken is { } taken) { <span class="gb-tag gb-tag--warn">@taken</span> }</dd>
+                        <dt><Tip Key="newapp.review.image">Image</Tip></dt>
+                        <dd><span class="gb-mono">@sp.Draft.Settings.Image</span><span class="gb-tag">@(FromHere(sp) ? "On this host, shipped there" : "Pulled here, shipped there")</span></dd>
+                        <dt><Tip Key="newapp.review.disk">Disk</Tip></dt>
+                        @* This host's: the image is pulled (unless it's here already) and made into its server's template here. *@
+                        <dd>@($"{NewAppText.Size(sp.Disk.FreeBytes)} free of {NewAppText.Size(sp.Disk.TotalBytes)} on this host")@if (sp.Disk.TooLow && !FromHere(sp)) { <span class="gb-tag gb-tag--critical">Too little to pull</span> } else if (sp.Disk.Low) { <span class="gb-tag gb-tag--warn">Getting low</span> }</dd>
+                    </dl>
+                    @if (NewAppText.ReviewProblems(sp.Problems, []) is { Count: > 0 } problems)
+                    {
+                        <Banner Tone="serious" Title="@(problems.Count == 1 ? "One setting needs changing" : $"{problems.Count} settings need changing")">
+                            <ChildContent>@string.Join(" ", problems)</ChildContent>
+                            <Actions><Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Tune" OnClick="EditAsync">Change settings</Btn></Actions>
+                        </Banner>
+                    }
+                    @if (serverError is { } error)
+                    {
+                        <Banner Tone="critical" Title="It wasn't created">@error</Banner>
+                    }
+                </div>
+            </section>
+        }
+        else if (plan is { } p)
         {
             <section class="gb-card gb-sec">
                 <div class="gb-sec-head">
@@ -549,6 +594,37 @@ else if (form is not null)
         //
     }
 
+    // The server picked in Runs on, by its name; null for this host.
+    private string? ServerName => form?.EngineId is { } id ? Engines.Get(id)?.Name ?? id : null;
+
+    // Its deploys ship the image this host has (a local one), rather than pulling it here first.
+    private bool FromHere(CreatePlan sp) => NewAppText.ShippedFromHere(sp.Draft.Source, form?.OnHost == true);
+
+    private bool creatingOnServer;
+    private string? serverError;
+
+    // Create and deploy on a server: its row, with its settings, then its first deploy (pull here, ship, start there); its
+    // page follows the deploy. A refusal (the name taken meanwhile, the server gone) is said on the review.
+    private async Task CreateOnServerAsync()
+    {
+        if (plan is not { CanCreate: true } ready || creatingOnServer) return;
+        (creatingOnServer, serverError) = (true, null);
+        try
+        {
+            var appId = await Apps.CreateOnServerAsync(ready);
+            await Actions.DeployAsync(appId, DeployTrigger.Created);
+            Nav.NavigateTo($"apps/{Uri.EscapeDataString(await Catalog.KeyForIdAsync(appId) ?? ready.Container)}");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or DbUpdateException)
+        {
+            serverError = ex.Message;
+        }
+        finally
+        {
+            creatingOnServer = false;
+        }
+    }
+
     // [Try again] after a failed create: the same settings and the same name, planned again (the failed create left
     // nothing behind, so the name is free), then created, without leaving this step.
     private async Task TryAgainAsync()
@@ -577,6 +653,9 @@ else if (form is not null)
     }
 
     private bool retrying;
+
+    // The ports' problems as the form shows them: on a server only their numbers count (nothing is published here).
+    private static List<PortProblem> PortProblemsOf(NewAppForm f) => f.EngineId is null ? f.Ports.Problems() : f.Ports.ServerProblems();
 
     // [Edit the settings]: back to Configure with everything as it was, the failed create's card gone.
     private Task EditAsync()

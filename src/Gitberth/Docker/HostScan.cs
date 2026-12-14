@@ -70,11 +70,11 @@ public static class HostScanHelper
     /// </summary>
     public const int MaxOutput = 1024 * 1024;
 
-    /// <summary>`docker ps` for "ports" helpers left behind: created but never started, or stopped and not removed.</summary>
-    public static readonly IReadOnlyList<string> LeftoverArgs =
-    [
-        "ps", "-aq", "--filter", $"label={Label}=ports", "--filter", "status=created", "--filter", "status=exited", "--filter", "status=dead",
-    ];
+    /// <summary>The filters of "ports" helpers left behind: created but never started, or stopped and not removed.</summary>
+    public static readonly IReadOnlyList<string> LeftoverFilters = [$"label={Label}=ports", "status=created", "status=exited", "status=dead"];
+
+    /// <summary>`docker ps` for them (IDockerCli.ContainerIdsAsync with <see cref="LeftoverFilters"/>).</summary>
+    public static readonly IReadOnlyList<string> LeftoverArgs = ["ps", "-aq", .. LeftoverFilters.SelectMany(f => new[] { "--filter", f })];
 
     // Each file after a line naming it, so the output splits back into files; a file that's missing (no IPv6) only
     // leaves its name line. Of the TCP tables only listening sockets (state 0A) are printed: connections never hold a
@@ -112,6 +112,24 @@ public static class HostScanHelper
     public const int LanCheckBatch = 60;
 
     public static bool IsHelper(IReadOnlyDictionary<string, string> labels) => labels.ContainsKey(Label);
+
+    /// <summary>
+    /// Whether a container is Gitberth's own, by its labels (a helper) or its name: buildx's builder
+    /// (<see cref="Engines.EngineBuilds.BuildxBuilder"/>), which buildx makes without a label of Gitberth's, where Gitberth's
+    /// builds run on an engine without BuildKit of its own. The lists, counts, health charts and logs leave both out.
+    /// </summary>
+    public static bool IsHelper(IReadOnlyDictionary<string, string> labels, string? name) => IsHelper(labels) || IsBuildxBuilder(name);
+
+    /// <summary>Whether a container (by its name, with or without Docker's leading /) is buildx's builder.</summary>
+    public static bool IsBuildxBuilder(string? name) => name is not null && name.TrimStart('/') == Engines.EngineBuilds.BuildxBuilder;
+
+    /// <summary>What buildx's builder is, after "This is" or "&lt;name&gt; is".</summary>
+    public const string BuildxBuilderWhat =
+        "buildx's builder: Gitberth's image builds run in it on an engine without BuildKit of its own (Podman). It keeps their build cache, which Settings › Disk shows and clears.";
+
+    /// <summary>What a container of Gitberth's own is (<see cref="IsHelper(IReadOnlyDictionary{string, string}, string?)"/>), after "This is" or "&lt;name&gt; is".</summary>
+    public static string What(IReadOnlyDictionary<string, string> labels, string? name) =>
+        !IsHelper(labels) && IsBuildxBuilder(name) ? BuildxBuilderWhat : What(labels);
 
     /// <summary>
     /// What a helper is, after "This is" or "&lt;name&gt; is": gitberth-buildkit stays up while Railpack builds need it, a

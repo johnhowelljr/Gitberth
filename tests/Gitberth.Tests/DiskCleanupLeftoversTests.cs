@@ -40,8 +40,8 @@ public sealed class DiskCleanupLeftoversTests : IAsyncLifetime
 
     // The rig's cleanup, with the disk the test reads, a logger, a clock and gitberth-buildkit of the test's.
     private DiskCleanup With(Func<DiskSpace> disk, LogLines<DiskCleanup> log, TimeProvider? time = null, RailpackBuildKit? buildKit = null) =>
-        new(_d.Api, null, _d.Apps.Pipeline, _d.Apps.Db, _d.Apps.Settings, _d.Choices, _d.Apps.AppLocks, _d.Notifier, _d.Board, log, _d.Audit,
-            time: time ?? new ImageKit.Clock(T), engine: _d.Images, actions: _d.Apps.Actions, buildKit: buildKit) { ReadDisk = disk };
+        new(TestEngines.Home(api: _d.Api), null, _d.Apps.Pipeline, _d.Apps.Db, _d.Apps.Settings, _d.Choices, _d.Apps.AppLocks, _d.Notifier, _d.Board, log, _d.Audit,
+            time: time ?? new ImageKit.Clock(T), actions: _d.Apps.Actions, buildKit: buildKit) { Images = _d.Images, ReadDisk = disk };
 
     private async Task SqlAsync(string sql)
     {
@@ -90,6 +90,46 @@ public sealed class DiskCleanupLeftoversTests : IAsyncLifetime
         Assert.True(answer.Ok);
         Assert.Contains(log.All, l => l.StartsWith("Warning: The disk cleanup couldn't keep what it did for a restart", StringComparison.Ordinal));
         Assert.Null(await _d.Apps.Settings.GetAsync(SettingKeys.DiskState));
+    }
+
+    [Fact]
+    public async Task On_podman_whose_names_are_in_full_a_deleted_apps_images_are_known_and_a_live_apps_stay()
+    {
+        // Podman lists docker.io/gitberth/… for Docker's gitberth/…: a deleted app's images are listed as Docker writes them,
+        // and removed by those names; a live app's own stay its own.
+        _d.Images.Add(Id('a'), ["docker.io/gitberth/gone:1a2b3c4"], app: "gone");
+        _d.Images.Add(Id('b'), ["docker.io/gitberth/blog:2b3c4d5"], app: "blog");
+        await _d.Apps.AddAsync(new AppDefinition { Name = "blog", Slug = "blog", Owner = "you", Repo = "blog", CurrentImage = "gitberth/blog:2b3c4d5", CreatedAt = T.AddDays(-1) });
+
+        var listed = Assert.Single(await _d.Cleanup.DeletedAppsAsync());
+
+        Assert.Equal("gone", listed.Slug);
+        Assert.Equal(["gitberth/gone:1a2b3c4"], listed.Tags);
+    }
+
+    [Fact]
+    public void An_image_a_live_app_names_is_kept_by_its_id_however_the_engine_writes_its_tags()
+    {
+        // The app follows redis:8 and runs gitberth/shop:1a2b3c4; Podman's list has them as docker.io/library/redis:8 and
+        // docker.io/gitberth/shop:1a2b3c4. Docker's own form keeps them the same way.
+        var list = new System.Text.Json.Nodes.JsonArray(
+            new System.Text.Json.Nodes.JsonObject { ["Id"] = Id('r'), ["RepoTags"] = new System.Text.Json.Nodes.JsonArray("docker.io/library/redis:8") },
+            new System.Text.Json.Nodes.JsonObject { ["Id"] = Id('s'), ["RepoTags"] = new System.Text.Json.Nodes.JsonArray("docker.io/gitberth/shop:1a2b3c4") },
+            new System.Text.Json.Nodes.JsonObject { ["Id"] = Id('d'), ["RepoTags"] = new System.Text.Json.Nodes.JsonArray("postgres:18") },
+            new System.Text.Json.Nodes.JsonObject { ["Id"] = Id('o'), ["RepoTags"] = new System.Text.Json.Nodes.JsonArray("docker.io/library/nginx:1.29") });
+        AppDefinition[] apps =
+        [
+            new() { Name = "cache", Slug = "cache", ImageRef = "redis:8" },
+            new() { Name = "shop", Slug = "shop", CurrentImage = "gitberth/shop:1a2b3c4" },
+            new() { Name = "db", Slug = "db", ImageRef = "docker.io/library/postgres:18" },
+        ];
+
+        var kept = DiskCleanup.KeptIds(list, apps, []);
+
+        Assert.Contains(Id('r'), kept);
+        Assert.Contains(Id('s'), kept);
+        Assert.Contains(Id('d'), kept);
+        Assert.DoesNotContain(Id('o'), kept);
     }
 
     [Fact]
@@ -177,7 +217,7 @@ public sealed class DiskCleanupLeftoversTests : IAsyncLifetime
                 ? new ProcessResult(0, $"true {RailpackRelease.BuildKitImage} 0a1b2c3d4e5f\n", "")
                 : new ProcessResult(0, "", ""))),
         };
-        return new RailpackBuildKit(docker, _d.Apps.Options, NullLogger<RailpackBuildKit>.Instance, new DockerApi("unix:///var/run/docker.sock", new VolumeSizes(sizes)));
+        return new RailpackBuildKit(TestEngines.Home(api: new DockerApi("unix:///var/run/docker.sock", new VolumeSizes(sizes)), cli: docker), _d.Apps.Options, NullLogger<RailpackBuildKit>.Instance);
     }
 
     private sealed class VolumeSizes(Queue<long> sizes) : HttpMessageHandler

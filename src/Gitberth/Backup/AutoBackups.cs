@@ -27,7 +27,7 @@ public sealed record DestinationTest(bool Ok, IReadOnlyList<string> Steps, strin
 /// until one works; so is a schedule with no good backup for twice its interval.
 /// </summary>
 public sealed class AutoBackups(BackupService backup, RestoreService restore, RestoreGate gate, SettingsService settings, SecretProtector protector,
-    AutoDestinations destinations, IBackupEngine engine, Notifier notifier, AttentionBoard board, ILogger<AutoBackups> logger,
+    AutoDestinations destinations, Engines.HomeEngine home, Notifier notifier, AttentionBoard board, ILogger<AutoBackups> logger,
     AuditLog? audit = null, TimeProvider? time = null) : BackgroundService
 {
     /// <summary>The settings, and the runs' record.</summary>
@@ -330,7 +330,7 @@ public sealed class AutoBackups(BackupService backup, RestoreService restore, Re
         {
             if (config.Key is not { } pair) throw new DestinationException("No passphrase is set for automatic backups, so there's no key to encrypt them with.");
             if (AutoBackupRules.DestinationProblem(config, HasSecret(config)) is { } bad) throw new DestinationException(bad);
-            var host = AutoBackupRules.HostWord(BackupInventory.Str(await engine.InfoAsync(ct), "Name"));
+            var host = AutoBackupRules.HostWord(BackupInventory.Str(await home.Backup.InfoAsync(ct), "Name"));
             file = AutoBackupRules.FileName(host, started);
             await using var destination = await destinations.OpenAsync(config, ct);
             where = destination.Where;

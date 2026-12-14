@@ -161,7 +161,7 @@ public sealed partial class RailpackBuildKitTests : IDisposable
         var options = new GitberthOptions { DataDir = _logs };
         var api = df is null ? null : new DockerApi("unix:///var/run/docker.sock", df);
         var time = new ManualTime();
-        return (new RailpackBuildKit(new DockerCli(options) { Runner = kit.RunAsync }, options, NullLogger<RailpackBuildKit>.Instance, api)
+        return (new RailpackBuildKit(TestEngines.Home(api: api, cli: new DockerCli(options) { Runner = kit.RunAsync }), options, NullLogger<RailpackBuildKit>.Instance)
         {
             DiskTotal = () => disk, Time = time, ReadyPause = TimeSpan.Zero, ReadyWait = readyWait ?? TimeSpan.FromSeconds(60),
         }, kit, time);
@@ -200,6 +200,29 @@ public sealed partial class RailpackBuildKitTests : IDisposable
         Assert.Equal(["buildx", "create", "--name", "gitberth-buildkit", "--driver", "remote", "docker-container://gitberth-buildkit"], kit.Calls.Single(c => c is ["buildx", "create", ..]));
         Assert.Contains("==> Downloading BuildKit (moby/buildkit v0.34.0) for Railpack builds, once", await File.ReadAllTextAsync(path));
         Assert.Equal("moby/buildkit:v0.34.0@sha256:b059f8d7226d0b326bc871af489a5dddf65e36af4d20d14251b072974d9ee87c", Image);
+    }
+
+    [Fact]
+    public async Task On_podman_its_run_steps_keep_the_containers_own_dns()
+    {
+        // Podman answers its networks' names at their gateways (aardvark-dns); 127.0.0.11 answers nothing there, so the RUN
+        // steps keep the container's resolv.conf. Its settings' stamp differs from Docker's with it.
+        var kit = new Kit();
+        var options = new GitberthOptions { DataDir = _logs };
+        var buildKit = new RailpackBuildKit(TestEngines.Home(api: TestEngines.Podman().Home.Api, cli: new DockerCli(options) { Runner = kit.RunAsync }), options,
+            NullLogger<RailpackBuildKit>.Instance) { DiskTotal = () => 100_000_000_000, ReadyPause = TimeSpan.Zero };
+        var (log, _) = Log();
+
+        await buildKit.EnsureAsync(log, CancellationToken.None);
+        log.Dispose();
+
+        const string podman = "exec buildkitd --oci-worker-net=host --oci-worker-gc --oci-worker-gc-keepstorage=2048,0,5000";
+        Assert.Equal(podman, RailpackBuildKit.Script(5000, embeddedDns: false));
+        Assert.Equal(Script, RailpackBuildKit.Script(5000));
+        var run = kit.Calls.Single(c => c[0] == "run");
+        Assert.Equal(["-c", podman], run.TakeLast(2));
+        Assert.Contains($"gitberth.buildkit-args={RailpackBuildKit.Stamp(podman)}", run);
+        Assert.NotEqual(RailpackBuildKit.Stamp(Script), RailpackBuildKit.Stamp(podman));
     }
 
     [Fact]

@@ -3,6 +3,9 @@
 Templates are popular self-hosted apps, ready to run: pick one in **New app › Templates**, and Gitberth sets it up with
 its database, secrets and domain, then deploys it, like the one-click apps of other platforms. Afterwards it's an app like
 any other: a [Compose app](compose-apps.md) whose settings, variables, services, domains and uptime you change on its page.
+A template with one service can also be installed on a [Proxmox server](proxmox-servers.md) (see
+[On a server](#on-a-server)); Ghost and WordPress, which run their own database as a second service, install on this
+host only.
 
 ## What's in the gallery
 
@@ -185,6 +188,26 @@ Two apps store their address at their first start, so a later domain needs a ste
 you install it from as the site's, and Nextcloud answers only at the addresses it was installed for (add another with its
 `occ config:system:set trusted_domains` command). listmonk keeps its root URL in its own settings, which you set once.
 Their first steps say so.
+
+## On a server
+
+When a [Proxmox server](proxmox-servers.md) is in **Settings › Engines**, a template's page has **Runs on**. Every template
+with one service (all but Ghost and WordPress) can go there; for one with more, the page says so in one sentence and offers
+no server, since a server runs one container per app.
+
+On a server the template becomes an image app, not a Compose app: its service's image, command, user, variables, volumes
+and health check, its web port at the container's own address on your LAN (no host port here), and a memory limit of
+twice what it needs at least (512 MB at the least), which its **Settings** change. Its Postgres or Redis is a container of
+its own beside it there, as **Settings › Databases** makes one for any app on a server. Its inputs, secrets, domain and
+Cloudflare Access protection are as above.
+
+Its file's values made of others (Miniflux's `DATABASE_URL: ${DATABASE_URL}?sslmode=disable`, `BASE_URL: ${APP_URL}`) are
+kept on its **Environment** tab as they're written, and each deploy fills them in, as Compose does here: from its own
+variables, its database's (in parts too) and where it's reached. So are its command's words. Without a domain it's
+reached at its container's own address, which a new container gets only once it runs: its first deploy says `localhost`
+in `APP_URL`, and once its container has an address the keep-running check deploys it again without a build to tell it
+(again whenever DHCP gives it another one). What its service asks that a server can't run is said on the page before
+**Install**, never after a build.
 
 ## After it's installed
 

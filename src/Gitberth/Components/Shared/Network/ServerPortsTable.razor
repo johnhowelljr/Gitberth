@@ -1,0 +1,125 @@
+@*
+    The Ports table of an app on a server: each port its program listens on, its protocol and the web marker, reached at
+    its container's own address on the LAN. Nothing is published on this host, so there's no access or host port to set;
+    rows keep whatever they had of those, and the app's save makes them its own address's. New app's Git and image forms
+    and the app's Network tab use it. On a phone every row stacks into labelled fields.
+*@
+<div class="gb-ptbl gb-ptbl--server" role="table" aria-label="Ports">
+    @if (Draft.Rows.Count > 0)
+    {
+        <div class="gb-prow gb-prow--server gb-prow--head" role="row">
+            <span role="columnheader"><Tip Key="network.port.web">Web</Tip></span>
+            <span role="columnheader"><Tip Key="network.port.container-port">Container port</Tip></span>
+            <span role="columnheader"><Tip Key="network.port.protocol">Protocol</Tip></span>
+            <span role="columnheader"><Tip Key="network.port.own-address">Address</Tip></span>
+            <span role="columnheader"><span class="gb-sr">Remove</span></span>
+        </div>
+    }
+    @for (var i = 0; i < Draft.Rows.Count; i++)
+    {
+        var row = Draft.Rows[i];
+        var at = i;
+        var what = row.ContainerPort is int p ? $"{p}/{PortRules.ProtocolOf(row.Protocol)}" : $"row {at + 1}";
+        var state = !Marks ? null : !Draft.WasLoaded(row) ? "gb-prow--new" : !Draft.Unchanged(row) || row.IsWeb != LoadedWeb(row) ? "gb-prow--changed" : null;
+        <div class="gb-prow gb-prow--server @state" role="row" @key="row">
+            <div class="p-web" role="cell">
+                <span class="gb-lbl" data-tip="network.port.web">Web</span>
+                @if (row.CanBeWeb || row.IsWeb)
+                {
+                    <button type="button" class="gb-webmark @(row.IsWeb ? "gb-webmark--on" : null)" role="switch" aria-checked="@(row.IsWeb ? "true" : "false")"
+                            aria-label="@($"Web port: {what}")" data-tip="network.port.web" disabled="@Disabled" @onclick="() => ToggleWebAsync(row)">
+                        <SvgIcon Icon="@Icons.Material.Outlined.Language" />
+                    </button>
+                }
+            </div>
+            <div class="p-port" role="cell">
+                <span class="gb-lbl" data-tip="network.port.container-port">Container port</span>
+                <div class="gb-pport-in">
+                    <input type="number" inputmode="numeric" min="1" max="65535" class="gb-input gb-input--sm gb-input--mono @(Has(at, PortField.ContainerPort) ? "gb-input--error" : null)"
+                           value="@row.ContainerPort" placeholder="8080" disabled="@Disabled" aria-label="@($"Container port, row {at + 1}")" @onchange="e => SetPortAsync(row, e)" />
+                    @if (row.IsWeb)
+                    {
+                        <span class="gb-tag gb-tag--accent" style="align-self:center" data-tip="network.port.web">Web</span>
+                    }
+                </div>
+                @foreach (var problem in Problems.Where(x => x.Row == at && x.Field is PortField.ContainerPort or PortField.Protocol or PortField.Web))
+                {
+                    <div class="gb-pproblem" role="alert">@problem.Message</div>
+                }
+            </div>
+            <div class="p-proto" role="cell">
+                <span class="gb-lbl" data-tip="network.port.protocol">Protocol</span>
+                <select class="gb-input gb-input--sm" value="@PortRules.ProtocolOf(row.Protocol)" disabled="@Disabled" aria-label="@($"Protocol for {what}")"
+                        @onchange="@(e => SetProtocolAsync(row, e.Value?.ToString() ?? "tcp"))">
+                    <option value="tcp">TCP</option>
+                    <option value="udp">UDP</option>
+                </select>
+            </div>
+            <div class="p-addr" role="cell">
+                <span class="gb-lbl" data-tip="network.port.own-address">Address</span>
+                @if (row.ContainerPort is int port && Address is { Length: > 0 } own)
+                {
+                    var web = row.IsWeb || AddressBook.IsWeb(port, PortRules.ProtocolOf(row.Protocol), database: false, appWebPort: false) && PortRules.ProtocolOf(row.Protocol) == "tcp";
+                    var text = web ? $"http://{own}:{port}" : $"{own}:{port}";
+                    <AddressValue Text="@AppFacts.Shown(text)" Href="@(web ? text : null)" Copy="@text" Live="Running" ShowCopy="true" />
+                }
+                else
+                {
+                    <span class="gb-t3 gb-pown" data-tip="network.port.own-address">At its own address on @Server</span>
+                }
+            </div>
+            <div class="p-more" role="cell">
+                <button type="button" class="gb-iconbtn" aria-label="@($"Remove {what}")" data-tip-text="Remove" disabled="@Disabled" @onclick="() => RemoveAsync(row)">
+                    <SvgIcon Icon="@Icons.Material.Outlined.Close" />
+                </button>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public ContainerPortsDraft Draft { get; set; } = default!;
+    /// <summary>The server's name, as Settings › Engines gives it.</summary>
+    [Parameter, EditorRequired] public string Server { get; set; } = "";
+    /// <summary>The container's own address on the LAN, once it has one; null before its first deploy or while it's down.</summary>
+    [Parameter] public string? Address { get; set; }
+    /// <summary>It runs now: its addresses answer.</summary>
+    [Parameter] public bool Running { get; set; } = true;
+    [Parameter] public IReadOnlyList<PortProblem> Problems { get; set; } = [];
+    [Parameter] public bool Disabled { get; set; }
+    /// <summary>Changed and added rows are marked (the Network tab's draft); New app's aren't.</summary>
+    [Parameter] public bool Marks { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+    /// <summary>The web port as it was loaded, for the row's changed mark.</summary>
+    [Parameter] public int? LoadedWebPort { get; set; }
+
+    private bool LoadedWeb(ContainerPortRow row) => Draft.WasLoaded(row) && row.ContainerPort == LoadedWebPort && PortRules.ProtocolOf(row.Protocol) == "tcp";
+
+    private bool Has(int row, PortField field) => Problems.Any(p => p.Row == row && p.Field == field);
+
+    private Task SetPortAsync(ContainerPortRow row, ChangeEventArgs e)
+    {
+        row.ContainerPort = int.TryParse(e.Value?.ToString(), out var port) ? port : null;
+        if (!row.CanBeWeb && row.IsWeb) row.IsWeb = false;
+        return OnChanged.InvokeAsync();
+    }
+
+    private Task SetProtocolAsync(ContainerPortRow row, string protocol)
+    {
+        row.Protocol = protocol;
+        if (!row.CanBeWeb && row.IsWeb) row.IsWeb = false;
+        return OnChanged.InvokeAsync();
+    }
+
+    private Task ToggleWebAsync(ContainerPortRow row)
+    {
+        Draft.SetWeb(row.IsWeb ? null : row);
+        return OnChanged.InvokeAsync();
+    }
+
+    private Task RemoveAsync(ContainerPortRow row)
+    {
+        Draft.Rows.Remove(row);
+        return OnChanged.InvokeAsync();
+    }
+}

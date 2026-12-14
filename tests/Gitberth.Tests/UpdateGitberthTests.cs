@@ -448,7 +448,7 @@ public class UpdateGitberthTests
     private static UpdateGitberth Service(AutoRig rig, Func<CancellationToken, Task<GitberthRelease?>> latest, string version = "1.9.0")
     {
         var options = new GitberthOptions { DataDir = rig.Host.Options.DataDir, RunningInContainer = false, DockerHost = "tcp://127.0.0.1:9" };
-        return new UpdateGitberth(rig.Settings, new ImageKit.NoHttp(), new DockerApi(options), options, rig.Notifier, rig.Host.Db, rig.Backup, rig.Auto, rig.Host.Gate,
+        return new UpdateGitberth(rig.Settings, new ImageKit.NoHttp(), TestEngines.Home(api: new DockerApi(options)), options, rig.Notifier, rig.Host.Db, rig.Backup, rig.Auto, rig.Host.Gate,
             rig.Restore, NullLogger<UpdateGitberth>.Instance, rig.Audit, rig.Clock)
         {
             Latest = latest, Version = version,

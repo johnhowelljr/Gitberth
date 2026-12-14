@@ -92,6 +92,13 @@ public static class SettingKeys
     /// </summary>
     public const string BuildSecretsKey = "build.secretsKey";
 
+    // ---- Engines ----
+    /// <summary>
+    /// This Gitberth's install ID, a GUID made on first use (Deploy.InstallIds) and never changed: the containers it makes on
+    /// a server carry it, so it only ever changes its own there.
+    /// </summary>
+    public const string InstallId = "install.id";
+
     // ---- Disk (1.4) ----
     /// <summary>"false" when Gitberth doesn't clean up Docker's disk by itself; on when unset.</summary>
     public const string DiskCleanup = "disk.cleanup";

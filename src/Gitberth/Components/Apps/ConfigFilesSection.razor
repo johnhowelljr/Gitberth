@@ -104,6 +104,8 @@
     [Parameter, EditorRequired] public AppView View { get; set; } = default!;
     /// <summary>The page's draft of the container's settings: an image app's mounts change through it.</summary>
     [Parameter] public ContainerSettingsDraft? Draft { get; set; }
+    /// <summary>The server an app on a server runs on, by its name (its files go into the image each deploy ships there); null for an app on this host.</summary>
+    [Parameter] public string? Server { get; set; }
     /// <summary>Raised after the draft changed (a mount added or taken out), for the apply bar.</summary>
     [Parameter] public EventCallback Changed { get; set; }
     /// <summary>Raised after a save made a row for a container that had none, so the page reads the app again.</summary>
@@ -150,9 +152,14 @@
         }
     }
 
-    private string Description => Deployed
+    private string Description => Server is { } on
+        ? $"Files Gitberth keeps for the app and puts into the image its deploys ship to {on}, each at its path with its mode (owned by root). Every change, a file's contents too, takes effect at its next deploy. A secret one is in that image on {on} too, as its variables are."
+        : Deployed
         ? "Files Gitberth keeps for the app and mounts read-only into its container. A change to a file's contents shows at once; a new or removed file at its next deploy."
         : "Files Gitberth keeps for the app and mounts read-only into its container. A change to a file's contents shows at once; a new or removed file through Review and apply, like any mount.";
+
+    // The app's container on its server was made by its last deploy that worked: a file changed since is in its next one.
+    private DateTime? LastDeployed => View.Git?.Deployments.Where(d => d.Status == DeployStatus.Succeeded).Select(d => (DateTime?)(d.StartedAt ?? d.QueuedAt)).Max();
 
     private static string ContentHelp(Editing e) => e.Id is not null && e.WasSecret
         ? "Up to 256 KiB of text. It's secret, so its contents aren't shown: what you write here replaces them."
@@ -166,6 +173,8 @@
     // (Each status's tip is named Tip: so the tips' test finds its key.)
     private (string Tone, string Label, string Tip) StatusOf(ConfigFileView f)
     {
+        if (Server is not null)
+            return LastDeployed is { } deployed && f.UpdatedAt <= deployed ? ("success", "In its container", Tip: "configs.status.image") : ("info", "At the next deploy", Tip: "configs.status.deploy");
         if (f.HostPath is { } host && Mounted.Contains((host, f.Path))) return ("success", "Mounted", Tip: "configs.status.mounted");
         if (Deployed) return ("info", "At the next deploy", Tip: "configs.status.deploy");
         return ("warning", "Review and apply", Tip: "configs.status.apply");

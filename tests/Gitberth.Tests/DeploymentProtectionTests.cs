@@ -496,7 +496,7 @@ public sealed class DeploymentProtectionTests : IDisposable
         }
         _settings = new SettingsService(_db, new SecretProtector(new EphemeralDataProtectionProvider()));
         _docker = new DockerCli(new GitberthOptions { DataDir = _dir, DockerPath = WriteFakeDocker(_dir) });
-        _domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(_docker), _docker, NullLogger<DomainService>.Instance);
+        _domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(TestEngines.Home(cli: _docker)), TestEngines.Home(cli: _docker), NullLogger<DomainService>.Instance);
         _settings.SetSecretAsync(SettingKeys.CloudflareToken, "token").GetAwaiter().GetResult();
         _settings.SetAsync(SettingKeys.DomainsEnabled, "true").GetAwaiter().GetResult();
     }
@@ -1134,7 +1134,7 @@ public sealed class DeploymentProtectionTests : IDisposable
         Assert.Equal(calls, _cloudflare.Calls.Count);
 
         // After a restart it's tried once, asking for the team domain afresh, and the note doesn't say it's still there.
-        var restarted = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(_docker), _docker, NullLogger<DomainService>.Instance);
+        var restarted = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(TestEngines.Home(cli: _docker)), TestEngines.Home(cli: _docker), NullLogger<DomainService>.Instance);
         var note = Assert.Single((await restarted.RetryRemovalsAsync())!.Notes, n => n.Problem && n.Hostname == Hostname);
         Assert.StartsWith("app.example.com may still ask visitors to sign in: Gitberth couldn't remove its Cloudflare Access application or see whether it's gone. "
             + "Cloudflare didn't let Gitberth's token read the account's Cloudflare Access settings.", note.Text);
@@ -1189,7 +1189,7 @@ public sealed class DeploymentProtectionTests : IDisposable
         // say), so it has no Access applications at all.
         _cloudflare.Fail = null;
         _cloudflare.TeamDomain = null;
-        var restarted = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(_docker), _docker, NullLogger<DomainService>.Instance);
+        var restarted = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(TestEngines.Home(cli: _docker)), TestEngines.Home(cli: _docker), NullLogger<DomainService>.Instance);
         var calls = _cloudflare.Calls.Count;
 
         var report = await restarted.RetryRemovalsAsync();
@@ -1415,7 +1415,7 @@ public sealed class DeploymentProtectionTests : IDisposable
 
         // Gitberth restarts before the next try: the first try after it starts still serves the domain, open.
         _cloudflare.TunnelDown = false;
-        var restarted = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(_docker), _docker, NullLogger<DomainService>.Instance);
+        var restarted = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(TestEngines.Home(cli: _docker)), TestEngines.Home(cli: _docker), NullLogger<DomainService>.Instance);
         Assert.NotNull(await restarted.RetryRemovalsAsync());
         Assert.Equal("http://localhost:3001", RuleFor(Hostname)["service"]!.GetValue<string>());
         Assert.Null(RuleFor(Hostname)["originRequest"]);
@@ -1431,7 +1431,7 @@ public sealed class DeploymentProtectionTests : IDisposable
         // Protection was turned off just before Gitberth stopped, and the tunnel never took it.
         Protect(on: false);
         _cloudflare.Apps.Clear();
-        var restarted = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(_docker), _docker, NullLogger<DomainService>.Instance);
+        var restarted = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(TestEngines.Home(cli: _docker)), TestEngines.Home(cli: _docker), NullLogger<DomainService>.Instance);
 
         Assert.NotNull(await restarted.RetryRemovalsAsync());
 
@@ -1503,7 +1503,7 @@ public sealed class DeploymentProtectionTests : IDisposable
         Protect();
         var states = new DownStates();
         states.MarkReady();
-        var domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(_docker), _docker, NullLogger<DomainService>.Instance, down: states);
+        var domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(TestEngines.Home(cli: _docker)), TestEngines.Home(cli: _docker), NullLogger<DomainService>.Instance, down: states);
         // The token loses its Access permission: the protected domain is held back on its down page.
         _cloudflare.Fail = r => r.RequestUri!.AbsolutePath.Contains("/access/", StringComparison.Ordinal) ? HttpStatusCode.Forbidden : (HttpStatusCode?)null;
         await domains.SyncAsync();

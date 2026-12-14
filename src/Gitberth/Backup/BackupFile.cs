@@ -359,5 +359,8 @@ public sealed class BackupKey : IDisposable
         ? new(header, SealedKeys.FileKey(header, passphrase))
         : new(header, BackupFormat.DeriveKey(passphrase, header.Salt, header.Iterations));
 
+    /// <summary>A file's key as a whole restore's first phase sealed it for its second (<see cref="Bytes"/>), under the file's header.</summary>
+    internal static BackupKey FromBytes(BackupHeader header, byte[] key) => new(header, key);
+
     public void Dispose() => CryptographicOperations.ZeroMemory(_key);
 }

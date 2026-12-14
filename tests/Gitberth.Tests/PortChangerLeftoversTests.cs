@@ -128,8 +128,8 @@ public sealed class PortChangerLeftoversTests
     private PortChanger Changer()
     {
         PortChanger? changer = null;
-        var updater = new ContainerUpdater(_shaky, _locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
-        changer = new PortChanger(_shaky, _journal, _locks, _host, _host, _host, _host, _host, new GitberthOptions { DataDir = Path.GetTempPath() },
+        var updater = new ContainerUpdater(TestEngines.Home(recreate: _shaky), _locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
+        changer = new PortChanger(TestEngines.Home(recreate: _shaky), _journal, _locks, _host, _host, _host, _host, _host, new GitberthOptions { DataDir = Path.GetTempPath() },
             _log, _clock, updater, _probe);
         return changer;
     }
@@ -476,8 +476,8 @@ public sealed class PortChangerLeftoversTests
     private PortChanger Restarted()
     {
         PortChanger? changer = null;
-        var updater = new ContainerUpdater(_shaky, new ContainerLocks(), new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
-        return changer = new PortChanger(_shaky, _journal, new ContainerLocks(), _host, _host, _host, _host, _host, new GitberthOptions { DataDir = Path.GetTempPath() },
+        var updater = new ContainerUpdater(TestEngines.Home(recreate: _shaky), new ContainerLocks(), new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
+        return changer = new PortChanger(TestEngines.Home(recreate: _shaky), _journal, new ContainerLocks(), _host, _host, _host, _host, _host, new GitberthOptions { DataDir = Path.GetTempPath() },
             _log, _clock, updater, _probe);
     }
 
@@ -678,7 +678,7 @@ public sealed class PortChangerLeftoversTests
         var changer = Changer();
         await changer.ApplyAsync(await changer.PlanAsync("postgres", [new PortRule(5432, "tcp", PortAccess.Lan, 5432)]));
         using var api = new DockerApi("unix:///var/run/docker.sock", new NoEngine());
-        var events = new ContainerEventWatcher(api, new StatsStore(new GitberthOptions { DataDir = Path.GetTempPath() }), NullLogger<ContainerEventWatcher>.Instance);
+        var events = new ContainerEventWatcher(TestEngines.Home(api: api), new StatsStore(new GitberthOptions { DataDir = Path.GetTempPath() }), NullLogger<ContainerEventWatcher>.Instance);
         var log = new Lines<PortChangeWatcher>();
         var watcher = new PortChangeWatcher(changer, events, log);
         await watcher.StartAsync(default);
@@ -708,7 +708,7 @@ public sealed class PortChangerLeftoversTests
     public async Task The_watchers_timed_look_that_fails_is_logged_and_it_goes_on_until_gitberth_stops()
     {
         using var api = new DockerApi("unix:///var/run/docker.sock", new NoEngine());
-        var events = new ContainerEventWatcher(api, new StatsStore(new GitberthOptions { DataDir = Path.GetTempPath() }), NullLogger<ContainerEventWatcher>.Instance);
+        var events = new ContainerEventWatcher(TestEngines.Home(api: api), new StatsStore(new GitberthOptions { DataDir = Path.GetTempPath() }), NullLogger<ContainerEventWatcher>.Instance);
         var log = new Lines<PortChangeWatcher>();
         var watcher = new PortChangeWatcher(Changer(), events, log) { LookEvery = TimeSpan.FromMilliseconds(20) };
         _journal.ReadFails = new InvalidOperationException("no such table: ContainerChanges");

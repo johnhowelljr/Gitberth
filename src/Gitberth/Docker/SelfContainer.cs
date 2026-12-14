@@ -7,7 +7,7 @@ namespace Gitberth.Docker;
 /// image, so nothing is pulled) and where its data folder is on the Docker host (a helper's bind mounts are the host's
 /// paths). Both are read once.
 /// </summary>
-public sealed class SelfContainer(DockerCli docker, GitberthOptions options, ILogger<SelfContainer> logger)
+public sealed class SelfContainer(IDockerCli docker, GitberthOptions options, ILogger<SelfContainer> logger)
 {
     private string? _dataHostDir;
     private string? _ownImage;

@@ -68,6 +68,9 @@ public sealed record AppAddresses(int AppId, IReadOnlyList<Address> Addresses, i
 {
     public static AppAddresses None(int appId) => new(appId, [], null, false);
 
+    /// <summary>It runs on a server, at its own address on the LAN: nothing of it is published on this host.</summary>
+    public bool OnServer { get; init; }
+
     public IEnumerable<Address> Domains => Addresses.Where(a => a.Kind == AddressKind.Domain);
 
     public IEnumerable<Address> Lan => Addresses.Where(a => a.Kind == AddressKind.Lan);
@@ -95,7 +98,9 @@ public sealed record AddressList(IReadOnlyDictionary<string, ContainerAddresses>
 /// live yet". A binding on every address (empty, 0.0.0.0 or ::) is reached at the LAN address of this host; one on the
 /// loopback is the host's only and never a link; any other address is shown as it is, bracketed when it's IPv6.
 /// </summary>
-public sealed class AddressBook(NetworkService network, AppService apps, DomainService domains, IDbContextFactory<GitberthDb> dbFactory)
+/// <param name="servers">Gitberth's apps on servers, reached at their own addresses there; none in tests of this host's apps.</param>
+public sealed class AddressBook(NetworkService network, AppService apps, DomainService domains, IDbContextFactory<GitberthDb> dbFactory,
+    Deploy.ServerApps? servers = null)
 {
     /// <summary>
     /// Ports that never speak HTTP, so their chips copy rather than open (SSH, mail, DNS, databases, brokers, Erlang's port
@@ -132,16 +137,18 @@ public sealed class AddressBook(NetworkService network, AppService apps, DomainS
                 : byContainer.GetValueOrDefault(c.Name);
             return ForContainer(c, snapshot.ConfigOf(c), role, lanHost, network.Shared, app, snapshot.Containers);
         }, StringComparer.Ordinal);
-        var withContainers = all.Select(a => (App: a, Container: byName.GetValueOrDefault(a.ContainerName)))
+        var withContainers = all.Where(a => !a.OnServer).Select(a => (App: a, Container: byName.GetValueOrDefault(a.ContainerName)))
             .Select(x => (x.App, x.Container, Config: x.Container is null ? NetworkPortConfig.None : snapshot.ConfigOf(x.Container))).ToList();
         var tunnelByName = await TunnelByNameAsync(withContainers, domainsOn, ct);
         var appAddresses = withContainers.ToDictionary(x => x.App.Id, x => ForApp(x.App, x.Container, x.Config, lanHost, domainsOn, tunnelByName));
+        foreach (var app in all.Where(a => a.OnServer)) appAddresses[app.Id] = ForServerApp(app, await ServerContainerAsync(app, ct), domainsOn);
         return new AddressList(containers, appAddresses);
     }
 
     /// <summary>One app's addresses. <paramref name="app"/> needs its Ports and Domains loaded.</summary>
     public async Task<AppAddresses> ForAppAsync(AppDefinition app, string lanHost, CancellationToken ct = default)
     {
+        if (app.OnServer) return ForServerApp(app, await ServerContainerAsync(app, ct), await domains.EnabledAsync(ct));
         var snapshot = await network.SnapshotAsync(ct);
         var container = snapshot.Containers.FirstOrDefault(c => c.Name == app.ContainerName);
         var config = container is null ? NetworkPortConfig.None : snapshot.ConfigOf(container);
@@ -161,12 +168,13 @@ public sealed class AddressBook(NetworkService network, AppService apps, DomainS
 
     /// <summary>
     /// The address that stands for the app: its main domain when domains are on and it's live, else its web port's LAN
-    /// address, else nothing.
+    /// address (an app on a server's own address there), else nothing.
     /// </summary>
     public static string? Primary(AppAddresses a) =>
         a.Domains.FirstOrDefault() is { Live: true } main
             ? main.Href
-            : a.Lan.FirstOrDefault(x => x.ContainerPort == a.WebPort && x.Protocol == "tcp" && x.Href is not null)?.Href;
+            : (a.OnServer ? a.Addresses.Where(x => x.Kind == AddressKind.OwnLan) : a.Lan)
+                .FirstOrDefault(x => x.ContainerPort == a.WebPort && x.Protocol == "tcp" && x.Href is not null)?.Href;
 
     /// <summary>
     /// Whether a port opens in a browser: an app's web port always; otherwise a TCP port that isn't a known non-HTTP one,
@@ -234,6 +242,43 @@ public sealed class AddressBook(NetworkService network, AppService apps, DomainS
         // With no port known, the address alone: it still answers there on whatever it listens on.
         if (own is not null && ports.Count == 0) addresses.Add(new Address(AddressKind.OwnLan, own, null, own, null, "tcp", c.Running, c.Running ? null : Down(c)));
         return new ContainerAddresses(c.Name, addresses, WebFirst(chips, webPort), named, HostNetwork: false, sharesOf);
+    }
+
+    /// <summary>
+    /// A container on another engine (a Proxmox server's), which has an address of its own on the LAN and publishes nothing
+    /// on this host: each port it's known to listen on, reached at that address (10.1.1.50:5432, http://10.1.1.50:8080 for
+    /// a web port), its chip saying the port ("8080"); with no port known, the address alone, as a chip of no port (0) that
+    /// the list shows as its address. Its address is the one it has while it runs, else the fixed one its settings give it.
+    /// </summary>
+    public static ContainerAddresses ForEngineContainer(NetworkContainer c)
+    {
+        var own = c.Networks.Select(e => e.IpAddress ?? e.FixedAddress).FirstOrDefault(ip => ip is { Length: > 0 });
+        var addresses = new List<Address>();
+        var chips = new List<AddressChip>();
+        var note = c.Running ? null : Down(c);
+        var ports = c.Ports.Select(p => (Port: p.PrivatePort, Protocol: p.Type)).Distinct().OrderBy(p => p.Port).ThenBy(p => p.Protocol, StringComparer.Ordinal).ToList();
+        foreach (var (port, protocol) in ports)
+        {
+            var label = protocol == "tcp" ? port.ToString(System.Globalization.CultureInfo.InvariantCulture) : $"{port}/{protocol}";
+            if (own is null)
+            {
+                chips.Add(new AddressChip(label, "Its address on the LAN isn't known while it's stopped.", AddressChipKind.Unpublished, null, null, port, protocol));
+                continue;
+            }
+            var address = Own(own, port, protocol, IsWeb(port, protocol, database: false, appWebPort: false), c.Running, note);
+            addresses.Add(address);
+            var tooltip = $"{HostAndPort(address)}: its own address on the LAN{(c.Running ? "" : $" · {Down(c).ToLowerInvariant()}")}";
+            chips.Add(address.Href is { } href && c.Running
+                ? new AddressChip(label, tooltip, AddressChipKind.Open, href, null, port, protocol)
+                : new AddressChip(label, tooltip, AddressChipKind.Copy, address.Copy, null, port, protocol));
+        }
+        if (own is not null && ports.Count == 0)
+        {
+            addresses.Add(new Address(AddressKind.OwnLan, own, null, own, null, "tcp", c.Running, note));
+            chips.Add(new AddressChip(own, $"Its own address on the LAN: it answers there on whatever it listens on{(c.Running ? "" : $" · {Down(c).ToLowerInvariant()}")}",
+                AddressChipKind.Copy, own, null, 0, "tcp"));
+        }
+        return new ContainerAddresses(c.Name, addresses, WebFirst(chips, null), null, HostNetwork: false, null);
     }
 
     /// <summary>
@@ -324,6 +369,67 @@ public sealed class AddressBook(NetworkService network, AppService apps, DomainS
                 addresses.Add(Own(own, port, protocol, IsWeb(port, protocol, database: false, appWebPort: port == web?.ContainerPort), running, running ? null : down));
         }
         return new AppAddresses(app.Id, addresses, web?.ContainerPort, running);
+    }
+
+    /// <summary>
+    /// An app on a server's addresses: its domains (live while its container runs there), then each of its ports at its
+    /// container's own address on the LAN, where it answers on every port it listens on (nothing is published on this host).
+    /// While it doesn't run, its address isn't known: only its domains are listed.
+    /// </summary>
+    public static AppAddresses ForServerApp(AppDefinition app, NetworkContainer? container, bool domainsOn)
+    {
+        var web = PortRules.WebOf(app.Ports);
+        var running = container?.Running == true;
+        var addresses = new List<Address>();
+        var main = DomainService.MainOf(app.Domains);
+        foreach (var d in app.Domains.OrderBy(d => d.Hostname == main ? 0 : 1).ThenBy(d => d.Id))
+            addresses.Add(new Address(AddressKind.Domain, $"https://{d.Hostname}", $"https://{d.Hostname}/", $"https://{d.Hostname}", web?.ContainerPort, "tcp",
+                domainsOn && running && web is not null, d.Hostname == main ? "Main" : null));
+        if (container is not null && Deploy.ServerApps.AddressOf(container) is { } own)
+            foreach (var (port, protocol) in app.Ports.OrderBy(p => p == web ? 0 : 1).ThenBy(p => p.Id).Select(p => (p.ContainerPort, p.Protocol)).Distinct())
+                addresses.Add(Own(own, port, protocol, IsWeb(port, protocol, database: false, appWebPort: port == web?.ContainerPort), running, running ? null : Down(container)));
+        return new AppAddresses(app.Id, addresses, web?.ContainerPort, running) { OnServer = true };
+    }
+
+    /// <summary>
+    /// An app on a server as a list shows it (<see cref="ForServerApp"/>'s addresses): a chip for each of its ports at its
+    /// container's own address on the LAN, its web port first and opening it while it runs ("8080"); with no port, its
+    /// address alone, as a chip of no port (0). Without a container there, or while its address isn't known, nothing.
+    /// </summary>
+    public static ContainerAddresses ForServerAppContainer(AppDefinition app, NetworkContainer? container)
+    {
+        var addresses = ForServerApp(app, container, domainsOn: false).Addresses.Where(a => a.Kind == AddressKind.OwnLan).ToList();
+        var running = container?.Running == true;
+        var chips = new List<AddressChip>();
+        foreach (var a in addresses)
+        {
+            var label = a.Protocol == "tcp" ? a.ContainerPort!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) : $"{a.ContainerPort}/{a.Protocol}";
+            var tooltip = $"{HostAndPort(a)}: its own address on the LAN{(running ? "" : $" · {Down(container!).ToLowerInvariant()}")}";
+            chips.Add(a.Href is { } href && running
+                ? new AddressChip(label, tooltip, AddressChipKind.Open, href, null, a.ContainerPort!.Value, a.Protocol)
+                : new AddressChip(label, tooltip, AddressChipKind.Copy, a.Copy, null, a.ContainerPort!.Value, a.Protocol));
+        }
+        if (addresses.Count == 0 && container is not null && Deploy.ServerApps.AddressOf(container) is { } own)
+        {
+            addresses.Add(new Address(AddressKind.OwnLan, own, null, own, null, "tcp", running, running ? null : Down(container)));
+            chips.Add(new AddressChip(own, $"Its own address on the LAN: it answers there on whatever it listens on{(running ? "" : $" · {Down(container).ToLowerInvariant()}")}",
+                AddressChipKind.Copy, own, null, 0, "tcp"));
+        }
+        return new ContainerAddresses(app.ContainerName, addresses, WebFirst(chips, PortRules.WebOf(app.Ports)?.ContainerPort), null, HostNetwork: false, null);
+    }
+
+    // An app on a server's container, as its engine lists it; none while its server can't be read.
+    private async Task<NetworkContainer?> ServerContainerAsync(AppDefinition app, CancellationToken ct)
+    {
+        if (servers is null) return null;
+        try
+        {
+            return await servers.ContainerAsync(app, ct);
+        }
+        catch (Exception ex) when (ex is EngineException or DockerApiException or HttpRequestException or TimeoutException or InvalidOperationException)
+        {
+            return null;
+        }
     }
 
     // A saved port the container doesn't have yet: its new host port, or, saved as Internal, no host port at all.

@@ -4,6 +4,10 @@ Gitberth keeps what every container writes, stdout and stderr, as it writes it. 
 
 It works for every app, whatever it came from: a Git repository, an uploaded folder, a Compose file, an image from a registry, a local image, one made by hand, or a container Gitberth found already running. Previews are apps of their own, with their own logs. Only Gitberth's own short-lived helpers (a port scan, a backup's copy) are left out.
 
+An app Gitberth deployed to a [Proxmox server](proxmox-servers.md) has its logs too: Gitberth's agent in its container keeps
+its output, and Gitberth reads it from there, through its deploys like any app's. A container on a server that Gitberth
+didn't deploy has no logs in Gitberth: Proxmox's own console shows its output.
+
 ## Live and History
 
 An app's **Logs** tab has two views:

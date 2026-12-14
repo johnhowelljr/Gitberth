@@ -15,7 +15,7 @@
 
 <PageTitle>Dashboard · Gitberth</PageTitle>
 
-<PageHead Title="Dashboard" Tip="dashboard.title" Lead="@($"Everything on {HostName}, at a glance. Every app is in Apps.")">
+<PageHead Title="Dashboard" Tip="dashboard.title" Lead="@Lead">
     <Actions>
         @if (checkedAt is { } at)
         {
@@ -40,6 +40,15 @@
 @if (list.DockerError is { } dockerError)
 {
     <Banner Tone="critical" Title="Docker can't be read" Tip="apps.docker-error">@dockerError.TrimEnd('.'). Is /var/run/docker.sock mounted into the Gitberth container?</Banner>
+}
+
+@foreach (var problem in list.EngineProblems)
+{
+    @* A server that can't be read is said once, as the Apps list says it; this host's figures are all there. *@
+    <Banner Tone="warn" Icon="@Icons.Material.Outlined.Dns" Title="@($"{problem.Name} can't be read")" Tip="apps.engine-error">
+        <ChildContent>@problem.Message.TrimEnd('.'). Its containers count here again once it answers.</ChildContent>
+        <Actions><Btn Size="BtnSize.Sm" Href="settings#engines">Settings</Btn></Actions>
+    </Banner>
 }
 
 @* What Gitberth's own jobs say needs someone (Docker's disk getting full, a token about to expire), worst first. *@
@@ -198,7 +207,13 @@
         })
         .ToList();
 
-    private double AppsMemory => list.Apps.Sum(a => (double)(a.MemoryBytes ?? 0));
+    // This host's apps alone: a server's containers use that server's memory, not this host's (as the Apps list's strip counts it).
+    private double AppsMemory => list.Apps.Where(a => a.Engine is null).Sum(a => (double)(a.MemoryBytes ?? 0));
+
+    // "Everything on nas, at a glance", and on each kind of server it lists apps of.
+    private string Lead => list.Apps.Select(a => a.Engine?.Product).OfType<string>().Distinct().ToList() is { Count: > 0 } servers
+        ? $"Everything on {HostName} and on {Gitberth.Audit.AuditText.Join(servers)}, at a glance. Every app is in Apps."
+        : $"Everything on {HostName}, at a glance. Every app is in Apps.";
 
     private int Cpus => Math.Max(1, Stats.Current.Host?.Cpus ?? 1);
 
@@ -249,7 +264,8 @@
     {
         try
         {
-            list = await Catalog.ListAsync(lanHost);
+            // Every app the Apps list has, a server's containers too (read beside this host's, each server with its time limit).
+            list = await Catalog.ListAsync(lanHost, badges: true, otherEngines: true);
             recent = await Activity.RecentDeploysAsync(DateTime.UtcNow.AddDays(-30), 200);
             refreshError = null;
         }
@@ -268,12 +284,13 @@
     }
 
     private string ViewKey() => string.Join('|', DateTime.UtcNow.ToString("yyyyMMddHHmm", CultureInfo.InvariantCulture), refreshError, list.DockerError, Deploys24h, restoreBanner?.Text,
+        string.Join(';', list.EngineProblems.Select(p => p.Message)),
         string.Join(';', list.Apps.Select(a => $"{a.Key},{a.State},{a.StateText},{a.Pinned},{a.Update?.Available},{a.MemoryBytes / 1048576},{a.CpuPercent:0.0}")),
         string.Join(';', recent.Take(6).Select(r => $"{r.Item.At.Ticks}:{r.Item.Tone}:{r.Item.Text}")));
 
     private RenderFragment Row(AppSummary app)
     {
-        var health = Stats.Current.Containers.FirstOrDefault(c => c.Name == app.Container);
+        var health = Stats.Current.Find(app.ReadingsKey);
         return @<AppRow @key="app.Key" App="app" Compact="true" Kind="@kinds.GetValueOrDefault(app.Key)" Cpu="@(health?.Recent.Select(p => p.Cpu).ToList() ?? [])"
                         MemoryLimit="@health?.MemoryLimit" HostMemory="@Stats.Current.Host?.MemoryBytes" OnAction="a => RunAsync(app, a)" />;
     }

@@ -107,7 +107,7 @@ public sealed partial class CredentialWatchTests : IDisposable
         var github = new GitHubApi(Observed(CredentialWatch.GitHubKey, r => _github(r)));
         var gitlab = new GitLabApi(Observed(CredentialWatch.GitLabKey, r => _gitlab(r)), _settings);
         var cli = new DockerCli(_options);
-        var domains = new DomainService(_db, _settings, new CloudflareApi(new ImageKit.NoHttp()), new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
+        var domains = new DomainService(_db, _settings, new CloudflareApi(new ImageKit.NoHttp()), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
         var watch = new CredentialWatch(_settings, github, gitlab, new GitLabSettings(_settings, gitlab, new GitLabIntegrationState(), _audit), domains, _registries,
             _apiTokens, _notifier, board ?? Board, _signals, NullLogger<CredentialWatch>.Instance, _audit, _clock)
         {

@@ -1,8 +1,9 @@
 @*
-    The host at a glance, above the Apps list and on the dashboard: the apps as a waffle with their counts, CPU with its
-    last few minutes, the memory the apps use against the host's, and the disk.
+    At a glance, above the Apps list: every app in it as a waffle with their counts (a Proxmox server's containers too, so
+    this tile and the list's filters always agree), then this host's CPU with its last few minutes, the memory this host's
+    apps use against the host's, and its disk.
 *@
-<div class="gb-hoststrip @Class" role="group" aria-label="This host">
+<div class="gb-hoststrip @Class" role="group" aria-label="At a glance">
     <a class="gb-hs" href="apps" data-tip="apps.host.apps">
         <span class="gb-hs-k"><SvgIcon Icon="@Icons.Material.Outlined.GridView" />Apps</span>
         <span class="gb-hs-v">@Running <small>running of @Apps.Count</small></span>
@@ -61,7 +62,8 @@
     // Not running, for whatever reason: as the Apps list's Stopped filter counts them (those in trouble are among them).
     private int Stopped => Apps.Count(a => AppFacts.Passes(a, StatusFilter.Stopped));
 
-    private double AppsMemory => Apps.Sum(a => (double)(a.MemoryBytes ?? 0));
+    // This host's apps alone: a server's containers use that server's memory, not this host's.
+    private double AppsMemory => Apps.Where(a => a.Engine is null).Sum(a => (double)(a.MemoryBytes ?? 0));
 
     private int Cpus => Math.Max(1, Host?.Cpus ?? 1);
 

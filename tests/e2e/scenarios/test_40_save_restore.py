@@ -415,9 +415,10 @@ def delete_with_data(gitberth, page, app):
     page.wait_for_url(lambda u: urlsplit(u).path == "/apps", timeout=60_000)
 
 
-def restore_picked(gitberth, page, path, item, copy=False):
-    """Restore from a file: the backup's item picked, as it was or as a copy under the name offered, restored and followed
-    to Restored on a Restoring page that says nothing of a restart. Returns the copy's name, or None."""
+def restore_picked(gitberth, page, path, item, copy=False, replace=False):
+    """Restore from a file: the backup's item picked, as it was, as a copy under the name offered, or replacing the one
+    here, restored and followed to Restored on a Restoring page that says nothing of a restart. Returns the copy's name, or
+    None."""
     gitberth.open(page, "/settings#backup")
     page.locator("#backup #gb-restore-file").wait_for(state="attached", timeout=30_000)
     upload_and_open(page, path)
@@ -430,10 +431,24 @@ def restore_picked(gitberth, page, path, item, copy=False):
         if not choice.is_checked():
             choice.check()
         name = row.locator("input.gb-bk-copyname").input_value()
+    elif replace:
+        choice = row.get_by_role("radio", name="Replace it")
+        if not choice.is_checked():
+            choice.check()
     else:
         until(lambda: "Comes back as it was." in flat(row.inner_text()), 10, "the row to say it comes back as it was", seen=row.inner_text)
     summary.get_by_role("button", name="Restore the picked items").click()
-    gitberth.confirm(page, "Restore")
+    if replace:
+        # A Replace is confirmed by typing restore, as Restore everything is.
+        dialog = page.locator(".mud-dialog")
+        dialog.wait_for()
+        confirm = dialog.get_by_role("button", name="Restore", exact=True)
+        dialog.locator("input").fill("restore")
+        until(confirm.is_enabled, 10, "Restore to take the word")
+        confirm.click()
+        dialog.wait_for(state="detached")
+    else:
+        gitberth.confirm(page, "Restore")
     page.wait_for_url(re.compile(r"/restoring\?picked=1$"), timeout=60_000)
     title = page.locator("h1.gb-display")
     until(lambda: title.inner_text().strip().startswith("Restored"), 600, "the picked restore to end", interval=2, seen=lambda: restoring_text(page))

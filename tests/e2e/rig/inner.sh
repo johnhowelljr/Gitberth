@@ -69,7 +69,13 @@ build() {
   mkdir -p "$LOGS"
   shift 2
   if [ -n "${1:-}" ]; then file=$1; shift; set -- -f "$file" "$@"; else set --; fi
-  if ! docker build --progress=plain --provenance=false --sbom=false ${pull:+"$pull"} "$@" -t "$tag" "$ctx" >"$log" 2>&1; then
+  # The Podman rig (E2E_INSTANCE=p) builds with Podman's own builder: BuildKit's attestation flags don't apply there.
+  if command -v podman >/dev/null 2>&1; then
+    set -- podman build --layers ${pull:+"$pull"} "$@" -t "$tag" "$ctx"
+  else
+    set -- docker build --progress=plain --provenance=false --sbom=false ${pull:+"$pull"} "$@" -t "$tag" "$ctx"
+  fi
+  if ! "$@" >"$log" 2>&1; then
     tail -n 80 "$log" >&2
     die "building $tag failed (full log in the rig at $log)"
   fi
@@ -352,14 +358,18 @@ runner() {
   # The tree's own docs pictures, read-only: the docs' screenshots keep only a picture that looks different.
   docs=""
   [ ! -d "$SRC/docs/images" ] || docs="-v $SRC/docs/images:/docs-images:ro -e E2E_DOCS_IMAGES=/docs-images"
+  # With STDIN=-i (run.sh's E2E_STDIN=1, the run itself only): this script's stdin goes to pytest, which reads it once
+  # into memory before anything else (scenarios/e2e/given.py, loaded first as a plugin).
+  given=""
+  [ -z "${STDIN:-}" ] || given="-p e2e.given"
   # shellcheck disable=SC2086
-  docker run --rm --name gbe2e-runner --network "$NET" --shm-size 1g --label "$RIG_LABEL" $hosts $docs \
+  docker run --rm ${STDIN:-} --name gbe2e-runner --network "$NET" --shm-size 1g --label "$RIG_LABEL" $hosts $docs \
     -v gbe2e-trust:/trust:ro -e SSL_CERT_FILE=/trust/gitberth-bundle.pem \
     -v /var/run/docker.sock:/var/run/docker.sock -v "$E2E":/e2e:ro -v gitberth_gitberth-data:/gbdata -v "$OUT":/out \
     -e E2E_GITBERTH_URL=http://gitberth:8080 -e E2E_STANDIN_URL="http://$STANDIN:8099" -e E2E_ADMIN_PASSWORD="$pw" \
     -e E2E_PUBLIC_HOST="$PUBLIC_HOST" -e E2E_KEEP="${E2E_KEEP:-}" -e E2E_TEMPLATES="${E2E_TEMPLATES:-}" \
     -e E2E_SHOTS_ONLY="${E2E_SHOTS_ONLY:-}" -e E2E_GITBERTH_CONTAINER=gitberth -e E2E_OUT=/out -e E2E_COVERAGE="$COVERAGE" \
-    -w /e2e/scenarios gbe2e-runner:latest python3 -m pytest -p no:cacheprovider "$@"
+    -w /e2e/scenarios gbe2e-runner:latest python3 -m pytest -p no:cacheprovider $given "$@"
 }
 
 # helper <image> <args>: a short-lived container of the rig's for the coverage's scripts, on no network.
@@ -428,7 +438,10 @@ run_tests() {
   fi
   rm -rf "${OUT:?}"/* 2>/dev/null || true
   rc=0
+  # run.sh's E2E_STDIN=1: the run (not the import check above) gets this script's stdin.
+  [ "${E2E_STDIN:-}" != 1 ] || STDIN=-i
   runner --junitxml=/out/junit.xml "$@" || rc=$?
+  STDIN=
   echo "===== E2E REPORT ====="
   cat "$OUT/report.txt" 2>/dev/null || echo "(no report: pytest exited with $rc before writing one)"
   echo "===== END OF REPORT ====="

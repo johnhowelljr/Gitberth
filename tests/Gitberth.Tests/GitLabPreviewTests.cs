@@ -31,7 +31,7 @@ public sealed class GitLabPreviewTests : IDisposable
     public GitLabPreviewTests()
     {
         _previews = new PreviewService(_rig.Db, _rig.Actions, _rig.Apps, _rig.Domains, new GitHubPulls(new ImageKit.NoHttp(), _rig.Settings),
-            new GitClient(_rig.Options, _rig.Settings), _rig.Cli, _rig.Activity, new WatchState(), NullLogger<PreviewService>.Instance, gate: _rig.PreviewGate,
+            new GitClient(_rig.Options, _rig.Settings), _rig.Home, _rig.Activity, new WatchState(), NullLogger<PreviewService>.Instance, gate: _rig.PreviewGate,
             gitLab: new GitLabApi(new GitLabStub.Factory(_gitlab), _rig.Settings));
         _gitlab.Respond = r =>
         {

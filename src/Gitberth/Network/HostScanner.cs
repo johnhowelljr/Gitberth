@@ -9,11 +9,14 @@ namespace Gitberth.Network;
 /// <see cref="HostScanHelper"/>). Outside a container, in development, it reads /proc itself on Linux, and nothing on
 /// Windows. A failed read is kept for as long, so a broken engine isn't asked again on every page load.
 /// </summary>
-public sealed partial class HostScanner(DockerCli docker, GitberthOptions options, ILogger<HostScanner> logger)
+/// <param name="home">This host's engine: its helper runs there, in Gitberth's own image.</param>
+public sealed partial class HostScanner(Engines.HomeEngine home, GitberthOptions options, ILogger<HostScanner> logger)
 {
+    private readonly IDockerCli _docker = home.Cli;
+
     public static readonly TimeSpan Kept = TimeSpan.FromSeconds(30);
 
-    // Where a container's own mounts are listed: Docker mounts its hostname, hosts and resolv.conf from its own folder.
+    // Where a container's own mounts are listed: Docker and Podman mount its hostname, hosts and resolv.conf from its own folder.
     private const string MountInfo = "/proc/self/mountinfo";
     // Gitberth's own container's ID, read once: it doesn't change while Gitberth runs.
     private static readonly Lazy<string?> OwnId = new(() => ContainerIdIn(ReadText(MountInfo)));
@@ -147,7 +150,7 @@ public sealed partial class HostScanner(DockerCli docker, GitberthOptions option
             if (await OwnImageAsync(timer.Token) is not { } image) return HostScan.Failed("Gitberth couldn't find its own container's image", at);
             if (_sweep) await RemoveLeftoversAsync(timer.Token);
             at = DateTime.UtcNow;
-            var r = await docker.RunAsync(HostScanHelper.RunArgs(image, name), new ProcessOptions { MaxCapture = HostScanHelper.MaxOutput }, timer.Token);
+            var r = await _docker.RunContainerAsync(HostScanHelper.RunArgs(image, name), new ProcessOptions { MaxCapture = HostScanHelper.MaxOutput }, timer.Token);
             if (r.Ok) return HostScanHelper.ReadOutput(r.StdOut, at);
             // Docker removes a helper that fails to start; the next scan still looks, in case the engine finished one late.
             _sweep = true;
@@ -167,13 +170,13 @@ public sealed partial class HostScanner(DockerCli docker, GitberthOptions option
     // Helpers a scan that didn't finish left behind, or Gitberth stopping in the middle of one.
     private async Task RemoveLeftoversAsync(CancellationToken ct)
     {
-        var listed = await docker.RunAsync(HostScanHelper.LeftoverArgs, null, ct);
+        var listed = await _docker.ContainerIdsAsync(HostScanHelper.LeftoverFilters, ct);
         if (!listed.Ok) return;
         var ids = listed.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (ids.Length > 0)
         {
             logger.LogInformation("Removing {Count} helper container(s) left behind", ids.Length);
-            if (!(await docker.RunAsync(["rm", "-f", "-v", .. ids], null, ct)).Ok) return;
+            if (!(await _docker.RemoveWithVolumesAsync(ids, ct)).Ok) return;
         }
         _sweep = false;
     }
@@ -184,7 +187,7 @@ public sealed partial class HostScanner(DockerCli docker, GitberthOptions option
         using var timer = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
         {
-            await docker.RunAsync(["rm", "-f", "-v", name], null, timer.Token);
+            await _docker.RemoveWithVolumesAsync([name], timer.Token);
         }
         catch (OperationCanceledException)
         {
@@ -201,7 +204,7 @@ public sealed partial class HostScanner(DockerCli docker, GitberthOptions option
         if (_image is not null) return _image;
         foreach (var self in new[] { Environment.MachineName, MountedId() }.OfType<string>().Distinct())
         {
-            var r = await docker.RunAsync(["container", "inspect", "--format", "{{.Image}}", self], null, ct);
+            var r = await _docker.ContainerInspectAsync([self], "{{.Image}}", ct: ct);
             if (r.Ok && r.StdOut.Trim() is { Length: > 0 } image) return _image = image;
         }
         return null;
@@ -216,9 +219,15 @@ public sealed partial class HostScanner(DockerCli docker, GitberthOptions option
     /// </summary>
     public static string? OwnIdFromMounts() => OwnId.Value;
 
-    /// <summary>The ID of the container whose /proc/self/mountinfo this is: Docker mounts its hostname and hosts files from its own folder.</summary>
+    /// <summary>
+    /// The ID of the container whose /proc/self/mountinfo this is: Docker and Podman mount its hostname and hosts files from
+    /// its own folder. Docker's folder is looked for first, then Podman's.
+    /// </summary>
     internal static string? ContainerIdIn(string? mountinfo) =>
-        mountinfo is not null && ContainerId().Match(mountinfo) is { Success: true } m ? m.Groups[1].Value : null;
+        mountinfo is null ? null
+        : ContainerId().Match(mountinfo) is { Success: true } docker ? docker.Groups[1].Value
+        : PodmanContainerId().Match(mountinfo) is { Success: true } podman ? podman.Groups[1].Value
+        : null;
 
     private static string FirstLine(string text) =>
         text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "the helper container failed";
@@ -226,4 +235,9 @@ public sealed partial class HostScanner(DockerCli docker, GitberthOptions option
     // Docker mounts each container's hostname, hosts and resolv.conf from /var/lib/docker/containers/<id>/.
     [GeneratedRegex(@"/containers/([0-9a-f]{64})/")]
     private static partial Regex ContainerId();
+
+    // Podman mounts them from its storage's <driver>-containers/<id>/userdata/: /run/containers/storage/overlay-containers/<id>/
+    // userdata/hostname on a rootful host (vfs-containers with the vfs driver), and the same under the user's storage when rootless.
+    [GeneratedRegex(@"/[a-z0-9]+-containers/([0-9a-f]{64})/userdata/")]
+    private static partial Regex PodmanContainerId();
 }

@@ -14,10 +14,13 @@ namespace Gitberth.Network;
 /// network or a temporary one it makes and removes. Ones a restart of Gitberth left behind are removed at startup, the
 /// lan-check's networks with them. Outside a container (development) Gitberth has no image of its own: the probe and the
 /// lan-check are left out, and the check connects from Gitberth itself. None throws when Docker fails: the probe then says
-/// nothing (the new container's start still finds a taken port), and the others say they couldn't tell.
+/// nothing (the new container's start still finds a taken port), and the others say they couldn't tell. They run on this
+/// host's engine (<paramref name="home"/>), whose ports and LAN they look at.
 /// </summary>
-public sealed class HostHelpers(IContainerEngine engine, GitberthOptions options, ILogger<HostHelpers> logger) : IHostPortProbe, ILanCheck
+public sealed class HostHelpers(Engines.HomeEngine home, GitberthOptions options, ILogger<HostHelpers> logger) : IHostPortProbe, ILanCheck
 {
+    private readonly IContainerEngine _engine = home.Recreate;
+
     // Helpers made before this are a restart's leftovers; the ones this run makes come after it.
     private readonly DateTimeOffset _since = DateTimeOffset.UtcNow;
     private OwnImage? _image;
@@ -56,10 +59,10 @@ public sealed class HostHelpers(IContainerEngine engine, GitberthOptions options
             }
             // Made from here on, as far as removing goes: a create whose answer was lost made it too.
             made = true;
-            var id = await engine.CreateAsync(name, HostScanHelper.ProbeBody(image.Id, image.Volumes, ports), timer.Token);
+            var id = await _engine.CreateAsync(name, HostScanHelper.ProbeBody(image.Id, image.Volumes, ports), timer.Token);
             try
             {
-                await engine.StartAsync(id, timer.Token);
+                await _engine.StartAsync(id, timer.Token);
                 return null;
             }
             catch (EngineException ex) when (PortChanger.PortTaken(ex.Message) is not null)
@@ -97,9 +100,9 @@ public sealed class HostHelpers(IContainerEngine engine, GitberthOptions options
             if (await AddressOfAsync(address, timer.Token) is not { } ip) return new ConnectResult(false, $"Gitberth can't resolve {address}");
             if (await ImageAsync(timer.Token) is not { } image) return new ConnectResult(false, "Gitberth couldn't find its own container's image");
             made = true;
-            var id = await engine.CreateAsync(name, HostScanHelper.CheckBody(image.Id, image.Volumes, ip, port), timer.Token);
-            await engine.StartAsync(id, timer.Token);
-            return Answer(await engine.WaitAsync(id, timer.Token));
+            var id = await _engine.CreateAsync(name, HostScanHelper.CheckBody(image.Id, image.Volumes, ip, port), timer.Token);
+            await _engine.StartAsync(id, timer.Token);
+            return Answer(await _engine.WaitAsync(id, timer.Token));
         }
         catch (Exception ex) when (ex is EngineException || (ex is OperationCanceledException && !ct.IsCancellationRequested))
         {
@@ -161,14 +164,14 @@ public sealed class HostHelpers(IContainerEngine engine, GitberthOptions options
                 if (body["Labels"] is not JsonObject labels) body["Labels"] = labels = new JsonObject();
                 labels[HostScanHelper.Label] = HostScanHelper.LanCheckKind;
                 madeNetwork = true;
-                await engine.CreateNetworkAsync(body, timer.Token);
+                await _engine.CreateNetworkAsync(body, timer.Token);
             }
             made = true;
-            var id = await engine.CreateAsync(name, HostScanHelper.LanCheckBody(image.Id, image.Volumes, network, check.Address, check.Router, check.Ports, check.Targets), timer.Token);
-            await engine.StartAsync(id, timer.Token);
-            var exit = await engine.WaitAsync(id, timer.Token);
+            var id = await _engine.CreateAsync(name, HostScanHelper.LanCheckBody(image.Id, image.Volumes, network, check.Address, check.Router, check.Ports, check.Targets), timer.Token);
+            await _engine.StartAsync(id, timer.Token);
+            var exit = await _engine.WaitAsync(id, timer.Token);
             if (exit != 0) return LanScan.Failed(exit == 137 ? "the check helper ran out of memory" : $"the check helper exited with code {exit}");
-            return LanScan.Read(LogStream.Text(await engine.LogsAsync(id, LanCheckLines, timer.Token), tty: false), check.Router);
+            return LanScan.Read(LogStream.Text(await _engine.LogsAsync(id, LanCheckLines, timer.Token), tty: false), check.Router);
         }
         catch (Exception ex) when (ex is EngineException || (ex is OperationCanceledException && !ct.IsCancellationRequested))
         {
@@ -194,13 +197,13 @@ public sealed class HostHelpers(IContainerEngine engine, GitberthOptions options
     /// </summary>
     public async Task RemoveLeftoversAsync(CancellationToken ct)
     {
-        var leftovers = HostScanHelper.Leftovers(await engine.ListContainersAsync(ct), _since);
+        var leftovers = HostScanHelper.Leftovers(await _engine.ListContainersAsync(ct), _since);
         if (leftovers.Count > 0)
         {
             logger.LogInformation("Removing {Count} helper container(s) left behind", leftovers.Count);
             foreach (var id in leftovers) await RemoveAsync(id);
         }
-        var networks = HostScanHelper.LeftoverNetworks(await engine.ListNetworksAsync(ct), _since);
+        var networks = HostScanHelper.LeftoverNetworks(await _engine.ListNetworksAsync(ct), _since);
         if (networks.Count == 0) return;
         logger.LogInformation("Removing {Count} helper network(s) left behind", networks.Count);
         foreach (var id in networks) await RemoveNetworkAsync(id);
@@ -237,7 +240,7 @@ public sealed class HostHelpers(IContainerEngine engine, GitberthOptions options
         using var timer = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
         {
-            await engine.RemoveAsync(idOrName, force: true, timer.Token);
+            await _engine.RemoveAsync(idOrName, force: true, timer.Token);
         }
         catch (EngineException ex) when (ex.NotFound)
         {
@@ -254,7 +257,7 @@ public sealed class HostHelpers(IContainerEngine engine, GitberthOptions options
         using var timer = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
         {
-            await engine.RemoveNetworkAsync(idOrName, timer.Token);
+            await _engine.RemoveNetworkAsync(idOrName, timer.Token);
         }
         catch (EngineException ex) when (ex.NotFound)
         {
@@ -278,12 +281,12 @@ public sealed class HostHelpers(IContainerEngine engine, GitberthOptions options
     private async Task<OwnImage?> ImageAsync(CancellationToken ct)
     {
         if (_image is { } known) return known;
-        if (Image is { } given && await engine.InspectImageAsync(given, ct) is { } image)
+        if (Image is { } given && await _engine.InspectImageAsync(given, ct) is { } image)
             return _image = new OwnImage(ContainerPorts.Str(image, "Id"), image["Config"]?["Volumes"] is JsonObject paths ? paths.Select(v => v.Key).ToList() : []);
         foreach (var self in new[] { Environment.MachineName, HostScanner.OwnIdFromMounts() }.OfType<string>().Distinct())
         {
-            if (await engine.InspectContainerAsync(self, ct) is not { } inspect || ContainerPorts.Str(inspect, "Image") is not { Length: > 0 } id) continue;
-            var volumes = (await engine.InspectImageAsync(id, ct))?["Config"]?["Volumes"] is JsonObject declared ? declared.Select(v => v.Key).ToList() : [];
+            if (await _engine.InspectContainerAsync(self, ct) is not { } inspect || ContainerPorts.Str(inspect, "Image") is not { Length: > 0 } id) continue;
+            var volumes = (await _engine.InspectImageAsync(id, ct))?["Config"]?["Volumes"] is JsonObject declared ? declared.Select(v => v.Key).ToList() : [];
             return _image = new OwnImage(id, volumes);
         }
         return null;

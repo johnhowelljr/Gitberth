@@ -154,7 +154,7 @@ public sealed partial class DomainService
     {
         var port = OwnPort(Environment.GetEnvironmentVariable("ASPNETCORE_HTTP_PORTS"), Environment.GetEnvironmentVariable("ASPNETCORE_URLS"));
         if (options is not { RunningInContainer: true, OwnContainer: { } self }) return OwnService(null, port, tunnel);
-        var r = await docker.RunAsync(["container", "inspect", self], null, ct);
+        var r = await _docker.ContainerInspectAsync([self], ct: ct);
         return r.Ok ? OwnService(r.StdOut, port, tunnel) : null;
     }
 

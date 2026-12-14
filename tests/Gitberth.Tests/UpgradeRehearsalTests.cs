@@ -1248,17 +1248,17 @@ public sealed class UpgradeRehearsalTests(RehearsalSnapshot snapshot, ITestOutpu
             Cli = new DockerCli(Options) { Runner = RunDockerAsync };
             Api = new DockerApi("unix:///var/run/docker.sock", new Engine(this));
             HostPortMap? map = null;
-            Domains = new DomainService(Db, Settings, new CloudflareApi(new HttpFactory(new Cloudflare(this))), new TunnelLocator(Cli), Cli, Logger<DomainService>(),
+            Domains = new DomainService(Db, Settings, new CloudflareApi(new HttpFactory(new Cloudflare(this))), new TunnelLocator(TestEngines.Home(cli: Cli)), TestEngines.Home(cli: Cli), Logger<DomainService>(),
                 new Lazy<HostPortMap>(() => map!),
                 new Lazy<AppActions>(() => throw new InvalidOperationException("Something asked for AppActions to recreate an app.")));
             // As Program.cs wires it: joins and leaves wait for nothing while a port change is under way.
-            Net = new NetworkService(Api, Db, Options, Locks, new AppLocks(), new Lazy<PortChanger>(() => Changes().Changer));
-            Scanner = new HostScanner(Cli, Options, Logger<HostScanner>());
-            map = HostPorts = new HostPortMap(Net, Db, Domains, Scanner, Settings, new ContainerEventWatcher(Api, new StatsStore(Options), Logger<ContainerEventWatcher>()),
+            Net = new NetworkService(TestEngines.Home(api: Api), Db, Options, Locks, new AppLocks(), new Lazy<PortChanger>(() => Changes().Changer));
+            Scanner = new HostScanner(TestEngines.Home(cli: Cli), Options, Logger<HostScanner>());
+            map = HostPorts = new HostPortMap(Net, Db, Domains, Scanner, Settings, new ContainerEventWatcher(TestEngines.Home(api: Api), new StatsStore(Options), Logger<ContainerEventWatcher>()),
                 Logger<HostPortMap>());
             Health = new HealthSettings(Settings);
             Restarts = new RestartSchedules(Settings);
-            Apps = new AppService(Db, Protector, Cli, Settings, Health, Domains, Options, Restarts, Watch, Scanner, HostPorts, Net);
+            Apps = new AppService(Db, Protector, TestEngines.Of(cli: Cli), Settings, Health, Domains, Options, Restarts, Watch, Scanner, HostPorts, Net);
             Book = new AddressBook(Net, Apps, Domains, Db);
             Ingress = RehearsalTunnel.LiveIngress();
         }
@@ -1314,10 +1314,10 @@ public sealed class UpgradeRehearsalTests(RehearsalSnapshot snapshot, ITestOutpu
             var locks = new AppLocks();
             var hub = new LiveLogHub();
             var repoVariables = new RepoVariables(new GitHubApi(http), Settings);
-            var pipeline = new DeployPipeline(Db, new GitClient(Options, Settings), Cli, new ProjectAnalyzer(), locks, hub, Protector, Options, http, repoVariables,
+            var pipeline = new DeployPipeline(Db, new GitClient(Options, Settings), TestEngines.Of(cli: Cli), new ProjectAnalyzer(), locks, hub, Protector, Options, http, repoVariables,
                 Domains, Watch, new Stopped(), Logger<DeployPipeline>(), HostPorts, Scanner);
             var queue = new DeployQueue(pipeline, hub, Db, new Stopped(), Logger<DeployQueue>());
-            var actions = new AppActions(Db, queue, Cli, locks, Options, repoVariables, Domains, Restarts, Apps, Logger<AppActions>());
+            var actions = new AppActions(Db, queue, TestEngines.Home(cli: Cli), locks, Options, repoVariables, Domains, Restarts, Apps, Logger<AppActions>());
             _deploys = (locks, pipeline, actions);
             return _deploys.Value;
         }
@@ -1336,16 +1336,16 @@ public sealed class UpgradeRehearsalTests(RehearsalSnapshot snapshot, ITestOutpu
         {
             if (_changes is { } built) return built;
             var engine = new DockerEngine(Api);
-            var helpers = new HostHelpers(engine, Options, Logger<HostHelpers>());
+            var helpers = new HostHelpers(TestEngines.Home(recreate: engine), Options, Logger<HostHelpers>());
             PortChanger? changer = null;
-            var events = new ContainerEventWatcher(Api, new StatsStore(Options), Logger<ContainerEventWatcher>());
-            var containers = new ContainerService(Cli, Apps, Actions, new ContainerTitles(Settings),
-                new ContainerStatsCollector(Api, Health, new StatsStore(Options), events, Logger<ContainerStatsCollector>()), Options, Db, Locks,
+            var events = new ContainerEventWatcher(TestEngines.Home(api: Api), new StatsStore(Options), Logger<ContainerEventWatcher>());
+            var containers = new ContainerService(TestEngines.Home(cli: Cli), Apps, Actions, new ContainerTitles(Settings),
+                new ContainerStatsCollector(TestEngines.Of(api: Api), Health, new StatsStore(Options), events, Logger<ContainerStatsCollector>()), Options, Db, Locks,
                 new Lazy<PortChanger>(() => changer!), Net);
-            changer = new PortChanger(engine, new DbChangeJournal(Db), Locks,
+            changer = new PortChanger(TestEngines.Home(recreate: engine), new DbChangeJournal(Db), Locks,
                 new HostPortChecks(HostPorts, Scanner, Settings, Domains, new CloudflareApi(new HttpFactory(new Cloudflare(this))), Options, Logger<HostPortChecks>()),
-                helpers, helpers, new NameCheck(engine, Options), containers, Options, Logger<PortChanger>());
-            return (_changes = new RigChanges(engine, containers, changer, helpers, new NetworkKeeper(Net, Api, events, Locks, Db, Logger<NetworkKeeper>())));
+                helpers, helpers, new NameCheck(TestEngines.Home(recreate: engine), Options), containers, Options, Logger<PortChanger>());
+            return (_changes = new RigChanges(engine, containers, changer, helpers, new NetworkKeeper(Net, TestEngines.Home(api: Api), events, Locks, Db, Logger<NetworkKeeper>())));
         }
 
         /// <summary>
@@ -1355,11 +1355,11 @@ public sealed class UpgradeRehearsalTests(RehearsalSnapshot snapshot, ITestOutpu
         public async Task<Gitberth.Apps.AppCatalog> CatalogAsync()
         {
             var store = new StatsStore(Options);
-            var events = new ContainerEventWatcher(Api, store, Logger<ContainerEventWatcher>());
+            var events = new ContainerEventWatcher(TestEngines.Home(api: Api), store, Logger<ContainerEventWatcher>());
             var titles = new ContainerTitles(Settings);
             await titles.LoadAsync();
             _activity = new Gitberth.Apps.ActivityLog(Db, store);
-            return new Gitberth.Apps.AppCatalog(Db, Net, Book, Apps, new ContainerStatsCollector(Api, Health, store, events, Logger<ContainerStatsCollector>()), titles, Health,
+            return new Gitberth.Apps.AppCatalog(Db, Net, Book, Apps, new ContainerStatsCollector(TestEngines.Of(api: Api), Health, store, events, Logger<ContainerStatsCollector>()), titles, Health,
                 Restarts, new DbChangeJournal(Db), Domains, Protector, Options, _activity,
                 new Lazy<Gitberth.Images.UpdateService>(() => throw new InvalidOperationException("No update checks in the rehearsal.")), Logger<Gitberth.Apps.AppCatalog>());
         }
@@ -1368,7 +1368,7 @@ public sealed class UpgradeRehearsalTests(RehearsalSnapshot snapshot, ITestOutpu
 
         /// <summary>AppSync, as it hears each container's start from the event watcher.</summary>
         public Gitberth.Apps.AppSync Sync(Gitberth.Apps.AppCatalog catalog) =>
-            new(new ContainerEventWatcher(Api, new StatsStore(Options), Logger<ContainerEventWatcher>()), catalog, Db, new DbChangeJournal(Db), Net,
+            new(new ContainerEventWatcher(TestEngines.Home(api: Api), new StatsStore(Options), Logger<ContainerEventWatcher>()), catalog, Db, new DbChangeJournal(Db), Net,
                 _activity ?? new Gitberth.Apps.ActivityLog(Db, new StatsStore(Options)), Logger<Gitberth.Apps.AppSync>());
 
         /// <summary>The start's housekeeping, wired as Program.cs wires it, with the deploy queue stopped.</summary>
@@ -1377,7 +1377,7 @@ public sealed class UpgradeRehearsalTests(RehearsalSnapshot snapshot, ITestOutpu
             Directory.CreateDirectory(Options.WorkDir);
             var (locks, pipeline, actions) = Deploys();
             var changes = Changes();
-            return new StartupTasks(Db, Cli, locks, actions, pipeline, Options, Logger<StartupTasks>(), changes.Engine, changes.Changer, changes.Helpers, changes.Keeper);
+            return new StartupTasks(Db, TestEngines.Home(cli: Cli, recreate: changes.Engine), locks, actions, pipeline, Options, Logger<StartupTasks>(), changes.Changer, changes.Helpers, changes.Keeper);
         }
 
         /// <summary>Gitberth is stopping, so nothing takes a deploy off the queue and runs it.</summary>

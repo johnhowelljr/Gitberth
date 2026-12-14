@@ -237,7 +237,12 @@
                         <input id="upl-health" class="gb-input gb-input--mono" placeholder="/health" value="@model.HealthCheckPath" @onchange="e => model.HealthCheckPath = e.Value?.ToString()" />
                     </Field>
                 </div>
-                @if (!useCompose)
+                <RunsOnField Value="@model.EngineId" ValueChanged="SetServer" Unavailable="@(useCompose ? AppService.ComposeOnServer : null)" Disabled="Busy" />
+                @if (Server is { } restartOn && !useCompose)
+                {
+                    <p class="gb-server-note" data-tip="newapp.cfg.server-restart"><SvgIcon Icon="@Icons.Material.Outlined.RestartAlt" />It starts when @restartOn does, and Gitberth starts it again if it stops by itself. Stop it to keep it down.</p>
+                }
+                else if (!useCompose)
                 {
                     <Field Label="Restart" Tip="newapp.restart">
                         <Seg T="string" Options="AppFacts.RestartOptions" Value="model.RestartPolicy" ValueChanged="v => model.RestartPolicy = v" Label="Restart policy" />
@@ -246,10 +251,17 @@
             </div>
             <div class="gb-sec-head" style="border-top:1px solid var(--gb-line-1)">
                 <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.SettingsEthernet" /></span>
-                <div style="min-width:0"><div class="gb-h3">Ports<Tip Key="newapp.cfg.ports" /></div><p>@(AfterDeploy() is { } after ? $"After the deploy: {after}." : "On the LAN by default, at a free host port.")</p></div>
+                <div style="min-width:0"><div class="gb-h3">Ports<Tip Key="newapp.cfg.ports" /></div><p>@(OnServer ? $"Reached at its own address on your LAN, which {Server} gives it." : AfterDeploy() is { } after ? $"After the deploy: {after}." : "On the LAN by default, at a free host port.")</p></div>
                 <div style="margin-left:auto"><Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Add" OnClick="AddPort" Tip="newapp.cfg.add-port">Add port</Btn></div>
             </div>
-            <PortsTable Draft="ports" Name="@Slug" LanHost="@lanHost" LanIpv4Only="lanIpv4Only" Problems="portProblems" Disabled="@Busy" Marks="false" OnChanged="PortsChanged" />
+            @if (OnServer)
+            {
+                <ServerPortsTable Draft="ports" Server="@(Server!)" Problems="portProblems" Disabled="@Busy" OnChanged="PortsChanged" />
+            }
+            else
+            {
+                <PortsTable Draft="ports" Name="@Slug" LanHost="@lanHost" LanIpv4Only="lanIpv4Only" Problems="portProblems" Disabled="@Busy" Marks="false" OnChanged="PortsChanged" />
+            }
             <div class="gb-sec-body">
                 <div class="gb-label"><SvgIcon Icon="@Icons.Material.Outlined.Key" Size="sm" />
                     @if (useCompose)
@@ -265,9 +277,9 @@
                 @if (!useCompose)
                 {
                     <div class="gb-label"><SvgIcon Icon="@Icons.Material.Outlined.Storage" Size="sm" /><Tip Key="newapp.git.volumes">Volumes</Tip></div>
-                    <VolumesEditor Rows="model.Volumes" Slug="@Slug" />
+                    <VolumesEditor Rows="model.Volumes" Slug="@Slug" Server="@Server" />
                     <div class="gb-label"><SvgIcon Icon="@Icons.Material.Outlined.Speed" Size="sm" /><Tip Key="newapp.git.resources">Resources</Tip></div>
-                    <ResourceFields Draft="resources" Create="true" HostCpus="HostCpus" />
+                    <ResourceFields Draft="resources" Create="true" HostCpus="HostCpus" Server="@Server" />
                 }
                 @if (errors.Count > 0)
                 {
@@ -275,7 +287,8 @@
                 }
             </div>
             <div class="gb-card-foot" style="justify-content:flex-end;gap:10px">
-                <span class="gb-help" style="margin-right:auto">@(useCompose ? $"Creates the Compose project gb-{Slug}, then builds and starts its services." : $"Creates gb-{Slug}, then builds and starts it.") The deploy's log shows every step.</span>
+                <span class="gb-help" style="margin-right:auto">@(useCompose ? $"Creates the Compose project gb-{Slug}, then builds and starts its services."
+                    : OnServer ? $"Creates gb-{Slug} on {Server}: it's built here, shipped there and started." : $"Creates gb-{Slug}, then builds and starts it.") The deploy's log shows every step.</span>
                 <Btn Kind="BtnKind.Ghost" Href="apps">Cancel</Btn>
                 <Btn Kind="BtnKind.Primary" Size="BtnSize.Lg" Icon="@Icons.Material.Outlined.RocketLaunch" OnClick="CreateAsync" Busy="creating" Disabled="Busy" Tip="upload.deploy">Deploy</Btn>
             </div>
@@ -621,7 +634,7 @@
     {
         var name = !string.IsNullOrWhiteSpace(model.Name) ? model.Name
             : subdir is { Length: > 0 } sub ? $"{staged!.AppName}-{sub.Split('/')[^1]}" : staged!.AppName;
-        model = new AppSettingsModel { Name = name, RestartPolicy = model.RestartPolicy, AutoDeploy = false };
+        model = new AppSettingsModel { Name = name, RestartPolicy = model.RestartPolicy, AutoDeploy = false, EngineId = model.EngineId };
         (portProblems, triedCreate) = ([], false);
         await ChooseNameAsync();
         if (useCompose && composeInfo is { } compose)
@@ -677,7 +690,21 @@
     private void PortsChanged()
     {
         model.Ports = ports.ToPortRows().ToList();
-        if (triedCreate) portProblems = PortRules.Check(model.Ports, PortContext.None);
+        if (triedCreate) portProblems = OnServer ? ports.ServerProblems() : PortRules.Check(model.Ports, PortContext.None);
+    }
+
+    [Inject] private IEngines Engines { get; set; } = default!;
+
+    // The server picked in Runs on, by its name in Settings › Engines; null for this host.
+    private string? Server => model.EngineId is { } id ? Engines.Get(id)?.Name ?? id : null;
+
+    // It runs on a server, as one container (a Compose app stays on this host).
+    private bool OnServer => model.EngineId is not null && !useCompose;
+
+    private void SetServer(string? engineId)
+    {
+        model.EngineId = engineId;
+        if (triedCreate) PortsChanged();
     }
 
     private string? AfterDeploy() =>
@@ -723,14 +750,17 @@
         model.ProjectHint = projectHint;
         model.DockerfileMode = customize && !useCompose ? DockerfileMode.Custom : railpackOn && !useCompose ? DockerfileMode.Railpack : DockerfileMode.Auto;
         model.CustomDockerfile = customize && !useCompose ? customDockerfile : null;
-        model.Ports = ports.ToPortRows().ToList();
+        // On a server its ports are reached at its own address there: nothing of this host's is asked for them.
+        model.Ports = OnServer ? GitSource.ServerPorts(ports) : ports.ToPortRows().ToList();
+        // On a server it starts with its server and Gitberth brings it back (the line in place of the restart policy).
+        if (OnServer) model.RestartPolicy = "unless-stopped";
         (model.ComposeFile, model.WebService) = useCompose ? (composeFile, composeWeb) : (null, null);
         if (!useCompose) GitSource.SetLimits(model, resources);
         creating = true;
         try
         {
             triedCreate = true;
-            portProblems = await Apps.ValidatePortsAsync(null, model.Ports);
+            portProblems = OnServer ? ports.ServerProblems() : await Apps.ValidatePortsAsync(null, model.Ports);
             var all = await Apps.ValidateAsync(null, model);
             errors = all.Where(e => portProblems.All(p => p.Message != e)).ToList();
             if (errors.Count == 0 && portProblems.Count > 0) errors = ["Some ports need changing: see the Ports table."];

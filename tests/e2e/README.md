@@ -80,7 +80,19 @@ without git); `--lanes 1|2|3`; `--budget MIN` (impact's minutes in all, 10 by de
 `--coverage` (measure it).
 
 Variables: `E2E_KEEP=1` leaves the apps the scenarios made in place, so you can look at them afterwards.
-`E2E_INSTANCE=b|c` picks the rig for one lane. `E2E_TIMINGS`, `E2E_TEST_TIMINGS` and `E2E_TEMPLATES`: see
+`E2E_STDIN=1` (with `run.sh test`) hands what's piped into `run.sh` to the scenarios' runner as its stdin, read once into
+its memory as `NAME=value` lines (`scenarios/e2e/given.py`): never a variable, a file or a command line. Scenario 51,
+an app on a Proxmox server, runs only when it's given the test server that way (`PVE_ADDRESS=`, without the port when
+it's 8006, `PVE_TOKEN_ID=` and `PVE_TOKEN_SECRET=`), and is skipped otherwise:
+`E2E_STDIN=1 sh tests/e2e/run.sh test -k server_app`, with the three lines piped in from wherever you keep the token
+(never a file in the tree). The scenario types the token into the rig's **Settings › Engines**, picks the storages
+`local` and `local-lvm` and the bridge `vmbr0` (a fresh Proxmox VE's) and the numbers 9000-9099, so the server needs
+Proxmox VE 9.1 or later, those, and DHCP on the bridge's network, and the Docker host must reach the server and that
+network. What it makes there takes the container numbers 9000-9099 and names starting `gb-gbe2e-` (templates
+`gitberth-gbe2e-`), and it deletes them, stopping the app first when something failed. Whatever a run cut short leaves
+there is safe to remove by hand once the rig is down (`run.sh down`): while the rig's Gitberth runs, its keep-running
+check can make an app it still has again.
+`E2E_INSTANCE=b|c|p` picks the rig for one lane (`p`: the Podman rig, see "Lanes"). `E2E_TIMINGS`, `E2E_TEST_TIMINGS` and `E2E_TEMPLATES`: see
 "Timings" below. `E2E_DIND_IMAGE` (`docker:29-dind`) and `E2E_DIND_ARGS` (dockerd's flags, for example
 `--registry-mirror=https://mirror.gcr.io`, which a regression run sets: Docker Hub's pulls through it don't count
 against its anonymous limit): a rig whose engine had others is started again, its volume kept. `E2E_NUGET_VOLUME` is
@@ -114,6 +126,9 @@ test_31_template_smoke`), with production timings, and on the first rig: it pull
 first time), and they stay in that rig's engine, so the next run doesn't pull them again. A catalog change smokes just
 its own templates. Each template's outcome, time and error go to `templates.json` in the run's out folder; a regression
 run splits the templates into shares the lanes take from the queue.
+
+The engine contract tests (Docker, Podman, a Proxmox test server and Gitberth's agent) are unit tests that run only
+when they're given a real engine, outside the rigs: see CONTRIBUTING.md, "Engines and their contract tests".
 
 ## What a change runs
 
@@ -186,6 +201,12 @@ Gitberth; the template smoke stays on the first rig (a regression run's shares g
 one lane, `E2E_INSTANCE=b` (or `c`) picks the rig:
 `gitberth-e2e-b` on `gbe2e-lan-b` (192.168.71.0/24, UI on port 18093), or `gitberth-e2e-c` (192.168.72.0/24, port
 18094). `run.sh down` with the same `E2E_INSTANCE` removes it.
+
+`E2E_INSTANCE=p` is the Podman rig, for one lane only: `gitberth-e2e-p` on `gbe2e-lan-p` (192.168.73.0/24, port 18095),
+whose engine is rootful Podman serving Docker's API on the socket path Docker's would have, with Docker's CLI and
+Compose talking to it there (`rig/podman`, built on the host as `gbe2e-podman` when it's missing). Gitberth runs in it
+as it would on a Podman host, and builds its image with Podman's own builder. For example,
+`E2E_INSTANCE=p sh tests/e2e/run.sh smoke`. `--lanes` never takes it.
 
 A rig is never shared: every run starts by resetting it. A run holds its rigs (a flock on `/tmp/gbe2e-lock-<rig>`,
 which the runs it starts inherit through `E2E_LOCKED`), and also looks inside each rig for a run of an older `run.sh`.

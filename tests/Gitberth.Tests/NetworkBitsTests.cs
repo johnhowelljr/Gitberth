@@ -135,7 +135,7 @@ public sealed class NetworkBitsTests
         }
         var options = Options(inContainer: true, own: "gitberth");
 
-        Assert.Null(await new NameCheck(engine, options).AnswersAsync("gb-nope.invalid", 5432, default));
+        Assert.Null(await new NameCheck(TestEngines.Home(recreate: engine), options).AnswersAsync("gb-nope.invalid", 5432, default));
 
         // A connect the other side never answers: the listener's queue is full, so its SYN goes unanswered.
         using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -144,11 +144,11 @@ public sealed class NetworkBitsTests
         using var first = new TcpClient();
         await first.ConnectAsync(IPAddress.Loopback, port);
         await Eventually.UntilAsync(listener.Pending, "the first connection waits to be accepted");
-        Assert.False(await new NameCheck(engine, options) { ConnectWait = TimeSpan.FromMilliseconds(300) }.AnswersAsync("127.0.0.1", port, default));
+        Assert.False(await new NameCheck(TestEngines.Home(recreate: engine), options) { ConnectWait = TimeSpan.FromMilliseconds(300) }.AnswersAsync("127.0.0.1", port, default));
 
         // Docker not answering is "can't tell" too.
         engine.Fail = (call, _) => call == "inspect" ? new EngineException(500, "context deadline exceeded") : null;
-        Assert.Null(await new NameCheck(engine, options).AnswersAsync("gb-nope.invalid", 5432, default));
+        Assert.Null(await new NameCheck(TestEngines.Home(recreate: engine), options).AnswersAsync("gb-nope.invalid", 5432, default));
     }
 
     [Fact]
@@ -160,7 +160,7 @@ public sealed class NetworkBitsTests
             Runner = (_, _, _) => broken ? throw new InvalidOperationException("The engine went away.") : Task.FromResult(new ProcessResult(1, "", "Error: No such container")),
         };
         var log = new Lines<HostScanner>();
-        var scanner = new HostScanner(cli, Options(inContainer: true), log) { InContainer = true, ReadFile = _ => null, KeptFor = TimeSpan.Zero };
+        var scanner = new HostScanner(TestEngines.Home(cli: cli), Options(inContainer: true), log) { InContainer = true, ReadFile = _ => null, KeptFor = TimeSpan.Zero };
 
         var scan = await scanner.GetAsync();
         Assert.Equal("Gitberth couldn't find its own container's image", scan.Error);
@@ -171,7 +171,7 @@ public sealed class NetworkBitsTests
         await Eventually.UntilAsync(() => log.Has("Couldn't read the host's network again"), "the failed refresh is logged");
 
         // A /proc file that isn't there reads as nothing.
-        Assert.Null(new HostScanner(cli, Options(), log).ReadFile(Path.Combine(Path.GetTempPath(), "no-such-folder-" + Guid.NewGuid().ToString("N"), "mountinfo")));
+        Assert.Null(new HostScanner(TestEngines.Home(cli: cli), Options(), log).ReadFile(Path.Combine(Path.GetTempPath(), "no-such-folder-" + Guid.NewGuid().ToString("N"), "mountinfo")));
     }
 
     [Fact]
@@ -201,12 +201,12 @@ public sealed class NetworkBitsTests
         var target = new ContainerSettings { Resources = new ResourceSetting(null, null, null, null, null, null, 256) };
         HashSet<SettingField> pids = [SettingField.PidsLimit];
 
-        var unchecked_ = new ContainerUpdater(engine, new ContainerLocks(), new Lazy<PortChanger>(() => throw new InvalidOperationException("The journal is locked.")),
+        var unchecked_ = new ContainerUpdater(TestEngines.Home(recreate: engine), new ContainerLocks(), new Lazy<PortChanger>(() => throw new InvalidOperationException("The journal is locked.")),
             rig.Activity, NullLogger<ContainerUpdater>.Instance);
         var refused = await unchecked_.ApplyAsync("postgres", target, pids);
         Assert.Equal((false, "Couldn't check postgres before changing it (The journal is locked.)."), (refused.Ok, refused.Message));
 
-        var updater = new ContainerUpdater(engine, new ContainerLocks(), new Lazy<PortChanger>(() => throw new InvalidOperationException("unused")), rig.Activity,
+        var updater = new ContainerUpdater(TestEngines.Home(recreate: engine), new ContainerLocks(), new Lazy<PortChanger>(() => throw new InvalidOperationException("unused")), rig.Activity,
             NullLogger<ContainerUpdater>.Instance);
         engine.Fail = (call, _) => call == "inspect" ? new EngineException(500, "context deadline exceeded") : null;
         Assert.Equal("Couldn't read postgres from Docker (context deadline exceeded).", (await updater.ApplyToAsync("postgres", target, pids)).Message);

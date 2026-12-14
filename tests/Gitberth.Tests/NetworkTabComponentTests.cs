@@ -190,7 +190,7 @@ public sealed class NetworkTabComponentTests
     {
         await using var page = new PageRig();
         // The host's sockets can't be read (the helper's image can't even be found): its LAN ports are on every address.
-        page.Services.AddSingleton(new HostScanner(new DockerCli(page.Rig.Options) { Runner = (_, _, _) => throw new InvalidOperationException("Cannot connect to the Docker daemon.") },
+        page.Services.AddSingleton(new HostScanner(TestEngines.Home(cli: new DockerCli(page.Rig.Options) { Runner = (_, _, _) => throw new InvalidOperationException("Cannot connect to the Docker daemon.") }),
             page.Rig.Options, NullLogger<HostScanner>.Instance) { InContainer = true });
         // Docker can't say what the image exposes, nor list the containers to work out whether it may recreate postgres:
         // its ports stay read-only, as Docker has them.
@@ -220,8 +220,8 @@ public sealed class NetworkTabComponentTests
         // Own LAN addresses on, with the block 10.1.1.224/28 (LanAddressTests' LAN, kept in memory).
         var (engine, lan) = LanAddressTests.NewLan(new FakeClock());
         var api = new DockerApi("unix:///var/run/docker.sock", lan);
-        var helpers = new HostHelpers(engine, page.Rig.Options, NullLogger<HostHelpers>.Instance) { InContainer = true, Image = "gitberth:local" };
-        var addresses = new LanAddresses(page.Rig.Settings, page.Scanner, api, engine, helpers, new NetworkService(api, page.Rig.Db, page.Rig.Options), page.Rig.Db,
+        var helpers = new HostHelpers(TestEngines.Home(recreate: engine), page.Rig.Options, NullLogger<HostHelpers>.Instance) { InContainer = true, Image = "gitberth:local" };
+        var addresses = new LanAddresses(page.Rig.Settings, page.Scanner, TestEngines.Home(api: api, recreate: engine), helpers, new NetworkService(TestEngines.Home(api: api), page.Rig.Db, page.Rig.Options), page.Rig.Db,
             NullLogger<LanAddresses>.Instance, page.Audit);
         page.Services.AddSingleton(addresses);
         Assert.True((await addresses.TurnOnAsync("10.1.1.224/28")).Passed);

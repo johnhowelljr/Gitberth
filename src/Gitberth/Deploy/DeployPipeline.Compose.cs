@@ -21,7 +21,7 @@ public sealed partial class DeployPipeline
 {
     private ComposeRunner? _ownComposer;
 
-    private ComposeRunner Composer => composer ?? (_ownComposer ??= new ComposeRunner(docker, options,
+    private ComposeRunner Composer => composer ?? (_ownComposer ??= new ComposeRunner(engines.Home, options,
         Microsoft.Extensions.Logging.Abstractions.NullLogger<ComposeRunner>.Instance));
 
     /// <summary>How long docker compose up waits for every service to run (and be healthy, for one with a health check).</summary>
@@ -315,10 +315,10 @@ public sealed partial class DeployPipeline
     private async Task<Dictionary<string, string>> PinsAsync(string slug, ComposeImages ran)
     {
         var now = new Dictionary<string, string?>(StringComparer.Ordinal);
-        foreach (var image in ran.Refs.Values.Distinct()) now[image] = await docker.ImageIdAsync(image);
+        foreach (var image in ran.Refs.Values.Distinct()) now[image] = await _docker.ImageIdAsync(image);
         var pins = ran.Moved(slug, image => now.GetValueOrDefault(image));
         foreach (var (service, pin) in pins.ToList())
-            if (await docker.ImageIdAsync(pin) is null) pins.Remove(service);
+            if (await _docker.ImageIdAsync(pin) is null) pins.Remove(service);
         return pins;
     }
 
@@ -331,12 +331,12 @@ public sealed partial class DeployPipeline
         var ids = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (service, member) in plan.Members)
         {
-            var r = await docker.RunAsync(["container", "inspect", "--format", "{{.Image}}", member]);
+            var r = await _docker.ContainerInspectAsync([member], "{{.Image}}");
             if (!r.Ok || r.StdOut.Trim() is not { Length: > 0 } id) continue;
             ids[service] = id;
             if (plan.Images.GetValueOrDefault(service) is { } image && !ComposeImages.BuiltFor(slug, image))
             {
-                var tagged = await docker.RunAsync(["tag", id, ComposeImages.PinTag(slug, service, id)]);
+                var tagged = await _docker.TagAsync(id, ComposeImages.PinTag(slug, service, id));
                 if (!tagged.Ok) log.Line($"warning: the image {service} ran couldn't be kept for a rollback: {tagged.ErrorText.Trim()}");
             }
         }
@@ -481,6 +481,7 @@ public sealed partial class DeployPipeline
     {
         var services = (JsonObject)plan.Model["services"]!;
         var byCompose = new List<ComposeBuild>();
+        var can = await BuildsCanAsync(ct);
         foreach (var build in plan.Builds)
         {
             var args = await RunnerArgsAsync(app, dep, build, buildEnv, gitHubKeys, workDir, log);
@@ -492,16 +493,32 @@ public sealed partial class DeployPipeline
             await GatedAsync(log, async () =>
             {
                 log.Step(dep.NoCache ? $"Building {build.Service} ({build.Tag}) without the build cache" : $"Building {build.Service} ({build.Tag})");
-                var (list, env) = args.Value;
-                var hosts = await docker.NetworkHostsAsync(CancellationToken.None);
-                var reach = list.Contains("--network") ? [] : (List<string>)["--network", "host", .. hosts.SelectMany(h => new[] { "--add-host", $"{h.Host}:{h.Ip}" })];
+                var (built, env) = args.Value;
+                // Its image lands in the engine; and it reaches the other containers by name where builds can (EngineBuilds):
+                // on the host's network with each of them added, or where buildx's builder joins Gitberth's network.
+                var list = Engines.EngineBuilds.Landing(can, built);
+                var hosts = await _docker.NetworkHostsAsync(CancellationToken.None);
+                var reach = list.Contains("--network") || !Engines.EngineBuilds.ReachesContainers(can) ? []
+                    : (List<string>)["--network", "host", .. hosts.SelectMany(h => new[] { "--add-host", $"{h.Host}:{h.Ip}" })];
+                if (hosts.Count > 0 && !list.Contains("--network") && !Engines.EngineBuilds.ReachesContainers(can)) await JoinBuilderAsync(log, ct);
                 var context = list[^1];
-                List<string> Command(bool withReach) => [.. list.Take(list.Count - 1), .. withReach ? reach : [], context];
-                var result = await docker.RunAsync(Command(true), new ProcessOptions { Environment = env, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);
-                if (!result.Ok && (result.StdOut + result.StdErr).Contains("entitlement network.host", StringComparison.Ordinal))
-                    result = await docker.RunAsync(Command(false), new ProcessOptions { Environment = env, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);
-                if (!result.Ok)
-                    throw new DeployException(result.ExitCode == -1 ? result.ErrorText : $"The image of {build.Service} didn't build; the log above shows why. The running services weren't touched.");
+                var bases = new List<string>();
+                List<string> Command(bool withReach) => [.. list.Take(list.Count - 1), .. bases, .. withReach ? reach : [], context];
+                // The layouts of base images only this host has stay for both tries.
+                var basesDir = Path.Combine(workDir, $"bases-{build.Service}");
+                try
+                {
+                    var result = await WithLocalBasesAsync(can, basesDir, bases,
+                        () => _docker.BuildAsync(Command(true), new ProcessOptions { Environment = env, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct), log, ct);
+                    if (!result.Ok && (result.StdOut + result.StdErr).Contains("entitlement network.host", StringComparison.Ordinal))
+                        result = await _docker.BuildAsync(Command(false), new ProcessOptions { Environment = env, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);
+                    if (!result.Ok)
+                        throw new DeployException(result.ExitCode == -1 ? result.ErrorText : $"The image of {build.Service} didn't build; the log above shows why. The running services weren't touched.");
+                }
+                finally
+                {
+                    DropLocalBases(basesDir);
+                }
             }, ct);
             (services[build.Service] as JsonObject)?.Remove("build");
         }
@@ -515,6 +532,8 @@ public sealed partial class DeployPipeline
                 await GatedAsync(log, async () =>
                 {
                     log.Step($"Building {string.Join(", ", byCompose.Select(b => b.Service))} with docker compose build");
+                    // Where buildx builds in a container of its own, it joins Gitberth's network first, as for Gitberth's own builds.
+                    if (!Engines.EngineBuilds.ReachesContainers(can)) await JoinBuilderAsync(log, ct);
                     List<string> command = ["build", .. dep.NoCache ? new[] { "--no-cache", "--pull" } : [], .. byCompose.Select(b => b.Service)];
                     var result = await Composer.RunAsync(app.ComposeProject, buildFile, source.ProjectDir, command, log.Line, ct);
                     if (!result.Ok) throw new DeployException("docker compose build failed; the log above shows why. The running services weren't touched.");
@@ -651,17 +670,17 @@ public sealed partial class DeployPipeline
             }
         try
         {
-            await docker.EnsureNetworkAsync();
+            await _docker.EnsureNetworkAsync();
         }
         catch (InvalidOperationException ex)
         {
             return new SwapOutcome(false, false, ex.Message);
         }
-        var hadOld = await docker.ContainerExistsAsync(app.ContainerName);
+        var hadOld = await _docker.ContainerExistsAsync(app.ContainerName);
         // A service that keeps running has restarted before, maybe: only a restart from now on counts against it.
         var restarts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var service in unchanged)
-            if (plan.Members.GetValueOrDefault(service) is { } member && await docker.InspectStateAsync(member) is { } before) restarts[service] = before.RestartCount;
+            if (plan.Members.GetValueOrDefault(service) is { } member && await _docker.InspectStateAsync(member) is { } before) restarts[service] = before.RestartCount;
         var downPage = hadOld && webService is { Length: > 0 } && !unchanged.Contains(webService) && await ShowDownPageAsync(app, log);
         try
         {
@@ -789,16 +808,15 @@ public sealed partial class DeployPipeline
         var web = model[ComposeTransform.OwnKey]?["web"] is JsonValue w && w.TryGetValue<string>(out var webName) ? webName : "";
         if (model["services"]?[web]?["network_mode"] is JsonValue m && m.TryGetValue<string>(out var mode) && mode.Length > 0)
             log.Line($"The web service uses network mode {mode}, so it isn't on {options.Network}: other apps and the tunnel can't reach it by name.");
-        var api = await docker.ServerApiVersionAsync();
-        string[] priority = api is not null && api >= DockerCli.GwPriorityApi ? ["--gw-priority", "-1"] : [];
+        var api = await _docker.ServerApiVersionAsync();
+        var lowPriority = api is not null && api >= DockerCli.GwPriorityApi;
         var joined = new List<string>();
         foreach (var join in ComposeTransform.SharedJoins(model, slug, everyService))
         {
             var on = await OnSharedAsync(join.Member);
             if (join.Join && on != true)
             {
-                List<string> args = ["network", "connect", .. join.Alias is { } alias ? new[] { "--alias", alias } : [], .. priority, options.Network, join.Member];
-                var r = await docker.RunAsync(args);
+                var r = await _docker.NetworkConnectAsync(options.Network, join.Member, join.Alias, lowPriority);
                 if (!r.Ok && !r.ErrorText.Contains("already exists", StringComparison.OrdinalIgnoreCase))
                 {
                     if (join.Alias is not null) return $"{join.Member} couldn't join {options.Network}: {r.ErrorText}";
@@ -809,7 +827,7 @@ public sealed partial class DeployPipeline
             }
             else if (!join.Join && on == true)
             {
-                var r = await docker.RunAsync(["network", "disconnect", options.Network, join.Member]);
+                var r = await _docker.NetworkDisconnectAsync(options.Network, join.Member);
                 if (!r.Ok) log.Line($"warning: {join.Service} couldn't leave {options.Network}: {r.ErrorText.Trim()}");
             }
         }
@@ -820,7 +838,7 @@ public sealed partial class DeployPipeline
     // Whether a container is on Gitberth's shared network; null when it can't be told.
     private async Task<bool?> OnSharedAsync(string member)
     {
-        var r = await docker.RunAsync(["container", "inspect", "--format", "{{json .NetworkSettings.Networks}}", member]);
+        var r = await _docker.ContainerInspectAsync([member], "{{json .NetworkSettings.Networks}}");
         if (!r.Ok) return null;
         try
         {
@@ -870,7 +888,7 @@ public sealed partial class DeployPipeline
             foreach (var (service, member) in plan.Members)
             {
                 if (done.Contains(service)) continue;
-                var state = await docker.InspectStateAsync(member);
+                var state = await _docker.InspectStateAsync(member);
                 if (state is null) return $"The container of {service} disappeared.";
                 if (state.OomKilled) return $"{service} ran out of memory. Raise its memory limit in the Compose file.";
                 // A one-off job (a migration, a seed) that ended well, and that nothing restarts, has done its part.
@@ -899,9 +917,9 @@ public sealed partial class DeployPipeline
     {
         foreach (var (service, member) in plan.Members)
         {
-            var state = await docker.InspectStateAsync(member);
+            var state = await _docker.InspectStateAsync(member);
             if (state is { Running: true, RestartCount: 0 } && state.Health != "unhealthy") continue;
-            var tail = await docker.LogsTailAsync(member, 30);
+            var tail = await _docker.LogsTailAsync(member, 30);
             var output = (tail.StdOut + tail.StdErr).TrimEnd();
             if (!tail.Ok || output.Length == 0) continue;
             log.Step($"Last output from {service}:");
@@ -938,9 +956,9 @@ public sealed partial class DeployPipeline
             // The kept deploys' built images and the pins of the images they pulled stay; any other tag of the app's own goes.
             var kept = history.Where(d => keep.Contains(d.Id)).Select(d => ComposeImages.Parse(d.Images)).ToList();
             var images = kept.SelectMany(i => i.Refs.Values.Concat(i.PinTags(app.Slug))).ToHashSet(StringComparer.Ordinal);
-            foreach (var tag in await docker.ListImageTagsUnderAsync($"gitberth/{app.Slug}/"))
-                if (!images.Contains(tag) && (await docker.RemoveImageAsync(tag)).Ok) removed.Add(tag);
-            await docker.PruneDanglingImagesAsync(app.Slug);
+            foreach (var tag in await _docker.ListImageTagsUnderAsync($"gitberth/{app.Slug}/"))
+                if (!images.Contains(tag) && (await _docker.RemoveImageAsync(tag)).Ok) removed.Add(tag);
+            await _docker.PruneDanglingImagesAsync(app.Slug);
         }
         catch (Exception ex)
         {

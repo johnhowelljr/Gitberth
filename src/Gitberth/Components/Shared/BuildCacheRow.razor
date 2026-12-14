@@ -1,5 +1,6 @@
 @inject BuildCache Cache
 @inject Gitberth.Railpack.IRailpackBuildKit RailpackBuildKit
+@inject Gitberth.Deploy.BuildxBuilderCache Buildx
 @inject IDialogService Dialogs
 @inject ISnackbar Snackbar
 
@@ -31,6 +32,11 @@
             @* Railpack's builds keep their cache in gitberth-buildkit's own volume, not in Docker's build cache. *@
             <span class="gb-help" id="build-cache-railpack" style="margin:0">Railpack's builds (@Gitberth.Railpack.RailpackRelease.BuildKitContainer): @Gitberth.Disk.DiskText.Size(railpackBytes)</span>
         }
+        @if (builder is { CacheBytes: long builderBytes })
+        {
+            @* On an engine without BuildKit of its own (Podman), image builds keep their cache in buildx's builder's volume. *@
+            <span class="gb-help" id="build-cache-buildx" style="margin:0">Image builds (@Gitberth.Engines.EngineBuilds.BuildxBuilder): @Gitberth.Disk.DiskText.Size(builderBytes)</span>
+        }
     </div>
     <Btn Icon="@Icons.Material.Outlined.LayersClear" OnClick="ClearAsync" Busy="busy" Disabled="busy" Tip="settings.deploys.clear-cache">Clear build cache</Btn>
 </div>
@@ -41,6 +47,7 @@
 
     private BuildCacheReport? report;
     private Gitberth.Railpack.RailpackBuildKitStatus? railpack;
+    private Gitberth.Deploy.BuildxBuilderStatus? builder;
     private string? problem;
     private bool busy;
     private int? readFor;
@@ -79,6 +86,15 @@
             // Not known: no line, as when Railpack never built anything here.
             railpack = null;
         }
+        try
+        {
+            builder = await Buildx.StatusAsync(CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            // Not known: no line, as on an engine with BuildKit of its own.
+            builder = null;
+        }
     }
 
     private async Task ClearAsync()
@@ -88,8 +104,11 @@
         var railpackToo = railpack is { Exists: true } r
             ? $", and Railpack's own in {Gitberth.Railpack.RailpackRelease.BuildKitContainer}{(r.CacheBytes is long bytes ? $" ({Gitberth.Disk.DiskText.Size(bytes)})" : "")}"
             : "";
+        var builderToo = builder is { Exists: true } or { CacheBytes: > 0 }
+            ? $", and the image builds' in {Gitberth.Engines.EngineBuilds.BuildxBuilder}{(builder.CacheBytes is long held ? $" ({Gitberth.Disk.DiskText.Size(held)})" : "")}"
+            : "";
         if (await Dialogs.ShowMessageBoxAsync("Clear the build cache?",
-                $"Docker deletes every app's build cache{size}{railpackToo}. Nothing that runs changes, but the next build of each app runs every step again, so it takes longer.",
+                $"Docker deletes every app's build cache{size}{railpackToo}{builderToo}. Nothing that runs changes, but the next build of each app runs every step again, so it takes longer.",
                 yesText: "Clear build cache", cancelText: "Cancel") != true) return;
         busy = true;
         try

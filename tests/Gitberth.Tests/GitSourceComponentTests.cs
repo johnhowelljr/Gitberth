@@ -217,6 +217,39 @@ public class GitSourceComponentTests
     }
 
     [Fact]
+    public async Task On_a_server_the_limits_it_cant_run_are_said_and_cleared_and_never_made_with_the_app()
+    {
+        await using var rig = new Rig();
+        rig.Git.Branch("main", ("src/Shop.Web/Shop.Web.csproj", WebNet10));
+        await rig.Page.Rig.AddServerAsync();
+        var cut = rig.Show("https://github.com/acme/shop");
+        Analyzed(cut);
+
+        // A restart policy, a CPU priority and a process limit set for this host, then the server picked: the restart policy
+        // is the server's, and the limits it can't run are said where they were set, not hidden.
+        await NewAppWizardComponentTests.Seg(cut, "Restart policy", "On failure").PressAsync();
+        await cut.Find("select[aria-label='CPU priority']").ChangeToAsync("low");
+        await cut.Find("[aria-label='Process limit']").TypeAsync("200");
+        await cut.Find(".gb-runson-choice[data-server='pve-1']").PressAsync();
+        cut.WaitForAssertion(() => Says(cut, "Rack can't run a CPU priority and a process limit yet: clear them, or keep it on this host."), Wait);
+
+        // Created as it is: refused, and nothing is made.
+        await PageRig.Button(cut, "Create and deploy").PressAsync();
+        Says(cut, "Not created yet A server can't run CPU shares or pinned CPUs and a process limit yet: take them out, or keep it on this host.");
+        Assert.Null(await rig.Page.Rig.RowAsync(a => a.Repo == "shop"));
+
+        // Cleared: made with what a server runs.
+        await PageRig.Button(cut, "Clear them").PressAsync();
+        Assert.DoesNotContain("can't run a CPU priority", Text(cut));
+        await PageRig.Button(cut, "Create and deploy").PressAsync();
+        cut.WaitForAssertion(() => Assert.Contains("/apps/", rig.Page.Nav.Uri), Wait);
+        var app = (await rig.Page.Rig.RowAsync(a => a.Repo == "shop"))!;
+        Assert.Equal(("pve-1", "unless-stopped"), (app.EngineId, app.RestartPolicy));
+        var extras = Gitberth.Apps.GitExtras.Parse(app.RuntimeExtras);
+        Assert.Equal(((long?)null, (long?)null, (long?)null, (int?)null), (extras?.CpuShares, extras?.PidsLimit, extras?.ShmSize, extras?.RestartRetries));
+    }
+
+    [Fact]
     public async Task A_repository_with_several_apps_offers_each_and_a_link_to_a_folder_opens_on_its_branch_and_folder()
     {
         await using var rig = new Rig();
@@ -229,7 +262,7 @@ public class GitSourceComponentTests
             ("api/index.html", "<div id=root></div>"));
         // The host's own ports can't be read, nor Docker asked which names and host ports are taken: it goes on without them.
         // (AppService as Program.cs makes it, with the host's ports; its LAN address as saved in Settings.)
-        rig.Page.Services.AddSingleton(new Gitberth.Network.HostScanner(new Gitberth.Docker.DockerCli(rig.Page.Rig.Options) { Runner = (_, _, _) => throw new InvalidOperationException("No helper can run.") },
+        rig.Page.Services.AddSingleton(new Gitberth.Network.HostScanner(TestEngines.Home(cli: new Gitberth.Docker.DockerCli(rig.Page.Rig.Options) { Runner = (_, _, _) => throw new InvalidOperationException("No helper can run.") }),
             rig.Page.Rig.Options, NullLogger<Gitberth.Network.HostScanner>.Instance) { InContainer = true });
         rig.Page.Services.AddSingleton<AppService>();
         await rig.Page.Rig.Settings.SetAsync(SettingKeys.PublicHost, "10.1.1.80");

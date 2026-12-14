@@ -671,7 +671,7 @@ public sealed partial class NotificationTests : IDisposable
 
     private (ContainerAlerts Alerts, ContainerEventWatcher Watcher, Clock Clock) Alerts()
     {
-        var watcher = new ContainerEventWatcher(new DockerApi("unix:///var/run/docker.sock", new HttpClientHandler()),
+        var watcher = new ContainerEventWatcher(TestEngines.Home(api: new DockerApi("unix:///var/run/docker.sock", new HttpClientHandler())),
             new StatsStore(new GitberthOptions { DataDir = Path.GetTempPath() }), NullLogger<ContainerEventWatcher>.Instance);
         var clock = new Clock(T0.AddSeconds(30));
         var alerts = new ContainerAlerts(watcher, _notifier, _db, new GitberthOptions { DataDir = Path.GetTempPath(), OwnContainer = "gitberth" },

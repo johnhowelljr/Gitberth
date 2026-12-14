@@ -8,8 +8,15 @@ using Gitberth.Docker;
 
 namespace Gitberth.Workbench;
 
-/// <summary>What a terminal's ticket holds: the service (a Compose app's), whether it runs as root, and its first size.</summary>
-public sealed record TerminalDetails(string AppName, int? AppId, string? Service, bool Root, int Cols, int Rows);
+/// <summary>
+/// What a terminal's ticket holds: the service (a Compose app's), whether it runs as root, its first size, and the engine
+/// its container runs on when that isn't this host's (a Proxmox server: <see cref="EngineId"/>).
+/// </summary>
+/// <param name="Target">
+/// What the container is asked by when it isn't its name (the ticket's container): an app on a server's container's ID, as
+/// its app found it by its labels, since another container there may have its name.
+/// </param>
+public sealed record TerminalDetails(string AppName, int? AppId, string? Service, bool Root, int Cols, int Rows, string? EngineId = null, string? Target = null);
 
 /// <summary>Why a terminal can't be opened, or its ticket.</summary>
 public sealed record TerminalTicketOutcome(string? Ticket, string? Problem);
@@ -23,9 +30,11 @@ public sealed record TerminalTicketOutcome(string? Ticket, string? Problem);
 /// <remarks>
 /// The socket's protocol: binary messages are the terminal's bytes both ways; a text message from the page is
 /// {"type":"resize","cols":…,"rows":…}; a text message to the page is {"type":"exit","code":…} or {"type":"error","message":…}
-/// before Gitberth closes it.
+/// before Gitberth closes it. An app whose container runs on another engine (a Proxmox server's, where Gitberth's agent
+/// gives it its terminal) has its shell opened through that engine, never this host's Docker.
 /// </remarks>
-public sealed class TerminalSessions(DockerApi api, AppCatalog catalog, WorkbenchTickets tickets, ActivityLog activity, ILogger<TerminalSessions> logger,
+/// <param name="engines">The engines: this host's containers' terminals come through the home engine, another engine's from its agents.</param>
+public sealed class TerminalSessions(Engines.IEngines engines, AppCatalog catalog, WorkbenchTickets tickets, ActivityLog activity, ILogger<TerminalSessions> logger,
     Audit.AuditLog? audit = null)
 {
     public static readonly TimeSpan Idle = TimeSpan.FromMinutes(30);
@@ -37,7 +46,9 @@ public sealed class TerminalSessions(DockerApi api, AppCatalog catalog, Workbenc
     internal TimeSpan IdleAfter { get; init; } = Idle;
 
     /// <summary>Whether an app can have a terminal at all: not Gitberth's own container, its tunnel or one of its helpers.</summary>
-    public static bool Offered(AppSummary app) => !app.System && app.Role is not (Services.ContainerRole.Self or Services.ContainerRole.Helper);
+    public static bool Offered(AppSummary app) => !app.System && app.Role is not (Services.ContainerRole.Self or Services.ContainerRole.Helper)
+        // Another engine's container only once that engine runs commands and gives files.
+        && (app.Engine is null || app.Engine.Can.HasFlag(Engines.EngineCan.ExecAndFiles));
 
     /// <summary>A ticket for the app's terminal (a Compose app's <paramref name="service"/>), for <paramref name="user"/>; or why not.</summary>
     public async Task<TerminalTicketOutcome> IssueAsync(string appKey, string? service, bool root, int cols, int rows, string user, CancellationToken ct = default)
@@ -52,21 +63,34 @@ public sealed class TerminalSessions(DockerApi api, AppCatalog catalog, Workbenc
             container = Compose.ComposeNames.Member(row.Slug, s);
         }
         else if (!view.Summary.Running) return new TerminalTicketOutcome(null, $"{view.Summary.Title} isn't running: start it, then open its terminal.");
-        var details = new TerminalDetails(view.Summary.Title, view.Summary.AppId, view.Row?.IsCompose == true ? service : null, root, cols, rows);
+        var details = new TerminalDetails(view.Summary.Title, view.Summary.AppId, view.Row?.IsCompose == true ? service : null, root, cols, rows, view.Summary.Engine?.Id,
+            view.Summary.OnServer ? view.Summary.ContainerId : null);
         return new TerminalTicketOutcome(tickets.Issue(TicketKind.Terminal, user, appKey, container, details), null);
     }
+
+    // The API the app's container is reached through: its engine's when it runs on another engine; null when that engine
+    // isn't in Settings › Engines any more.
+    private IDockerApi? ApiOf(TerminalDetails details) =>
+        details.EngineId is not { } id ? engines.Home.Api : engines.Get(id) is { } engine && engine.Id != Engines.HomeEngine.HomeId ? engine.Api : null;
 
     /// <summary>The terminal itself, on an accepted socket, until either side ends it.</summary>
     public async Task RunAsync(WebSocket socket, WorkbenchTicket ticket, string? ip, CancellationToken ct)
     {
         var details = (TerminalDetails)ticket.Details;
         var who = $"{ticket.User}{(ip is { Length: > 0 } ? $" from {ip}" : "")}";
+        if (ApiOf(details) is not { } through)
+        {
+            await RefuseAsync(socket, $"{details.AppName} runs on a server that isn't in Settings › Engines any more, so it has no terminal now.");
+            return;
+        }
+        // Its name is what's said; the engine is asked by its ID when the ticket has one (an app on a server's container).
+        var target = details.Target ?? ticket.Container;
         string shell;
         try
         {
-            shell = await ShellAsync(ticket.Container, ct);
+            shell = await ShellAsync(through, target, ct);
         }
-        catch (Exception ex) when (ex is DockerApiException or HttpRequestException or IOException or TimeoutException or InvalidOperationException)
+        catch (Exception ex) when (ex is DockerApiException or HttpRequestException or IOException or TimeoutException or InvalidOperationException or NotSupportedException)
         {
             await RefuseAsync(socket, Refusal(ticket.Container, ex.Message));
             return;
@@ -80,9 +104,9 @@ public sealed class TerminalSessions(DockerApi api, AppCatalog catalog, Workbenc
         TerminalExec exec;
         try
         {
-            exec = await api.OpenTerminalAsync(ticket.Container, [shell], details.Root ? "0" : null, details.Cols, details.Rows, ct);
+            exec = await through.OpenTerminalAsync(target, [shell], details.Root ? "0" : null, details.Cols, details.Rows, ct);
         }
-        catch (Exception ex) when (ex is DockerApiException or HttpRequestException or IOException or TimeoutException)
+        catch (Exception ex) when (ex is DockerApiException or HttpRequestException or IOException or TimeoutException or NotSupportedException)
         {
             await RefuseAsync(socket, Refusal(ticket.Container, ex.Message));
             return;
@@ -99,7 +123,7 @@ public sealed class TerminalSessions(DockerApi api, AppCatalog catalog, Workbenc
         await using (exec)
         {
             var output = PumpOutAsync(exec, socket, sending, session.Token);
-            var input = PumpInAsync(socket, exec, idle, session.Token);
+            var input = PumpInAsync(through, socket, exec, idle, session.Token);
             var first = await Task.WhenAny(output, input, idle.Fired);
             ended = first == idle.Fired ? "idle" : first == output ? "shell" : "page";
             if (ended == "shell")
@@ -107,7 +131,7 @@ public sealed class TerminalSessions(DockerApi api, AppCatalog catalog, Workbenc
                 int? exitCode = null;
                 try
                 {
-                    exitCode = await api.ExecExitCodeAsync(exec.Id, CancellationToken.None);
+                    exitCode = await through.ExecExitCodeAsync(exec.Id, CancellationToken.None);
                 }
                 catch (Exception ex) when (ex is DockerApiException or HttpRequestException or IOException or TimeoutException)
                 {
@@ -137,10 +161,10 @@ public sealed class TerminalSessions(DockerApi api, AppCatalog catalog, Workbenc
     }
 
     // bash when the image has it, else /bin/sh; empty when it has no shell at all.
-    private async Task<string> ShellAsync(string container, CancellationToken ct)
+    private static async Task<string> ShellAsync(IDockerApi through, string container, CancellationToken ct)
     {
         using var stdout = new MemoryStream();
-        var result = await api.ExecAsync(container, ["/bin/sh", "-c", ShellProbe], null, null, stdout, ct);
+        var result = await through.ExecAsync(container, ["/bin/sh", "-c", ShellProbe], null, null, stdout, ct);
         if (result.ExitCode is 126 or 127 || NoShellSaid(result.StdErr)) return "";
         if (result.ExitCode != 0) throw new InvalidOperationException(result.StdErr.Trim() is { Length: > 0 } said ? said : $"the shell ended with exit code {result.ExitCode}");
         var shell = Encoding.UTF8.GetString(stdout.ToArray()).Trim().Split('\n')[0].Trim();
@@ -186,7 +210,7 @@ public sealed class TerminalSessions(DockerApi api, AppCatalog catalog, Workbenc
         }
     }
 
-    private async Task PumpInAsync(WebSocket socket, TerminalExec exec, IdleTimer idle, CancellationToken ct)
+    private async Task PumpInAsync(IDockerApi through, WebSocket socket, TerminalExec exec, IdleTimer idle, CancellationToken ct)
     {
         var buffer = new byte[16 * 1024];
         var text = new MemoryStream();
@@ -209,7 +233,7 @@ public sealed class TerminalSessions(DockerApi api, AppCatalog catalog, Workbenc
             {
                 try
                 {
-                    await api.ResizeTerminalAsync(exec.Id, size.Cols, size.Rows, ct);
+                    await through.ResizeTerminalAsync(exec.Id, size.Cols, size.Rows, ct);
                 }
                 catch (Exception ex) when (ex is DockerApiException or HttpRequestException or IOException or TimeoutException)
                 {

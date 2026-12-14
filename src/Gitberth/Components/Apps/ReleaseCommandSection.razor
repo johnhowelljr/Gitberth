@@ -46,6 +46,8 @@
 
 @code {
     [Parameter, EditorRequired] public AppView View { get; set; } = default!;
+    /// <summary>The server an app on a server runs on, by its name; null for an app on this host.</summary>
+    [Parameter] public string? Server { get; set; }
     /// <summary>Raised after a save, so the page reads the app again (a container without a row has one now).</summary>
     [Parameter] public EventCallback Saved { get; set; }
 
@@ -78,6 +80,9 @@
 
     private string Description => View.Row switch
     {
+        // On a server its two containers can't run at once: the new one runs it, the app down meanwhile.
+        _ when Server is { } on =>
+            $"Runs once for each new version, in its new container on {on}, after the running one has stopped and its volumes have moved there, before its app starts: database migrations, say. The app is down while it runs. If it fails, the container before starts again.",
         { IsCompose: true } => "Runs once for each new release, in a one-off container of its web service (or the one you pick), before the release is brought up: database migrations, say. If it fails, the running release stays.",
         { Deployed: true } => "Runs once for each new version, in a one-off container of it, before it takes over: database migrations, say. If it fails, the deploy stops and the running version stays.",
         _ => "Runs before a new image replaces the running container (an update, a rollback, a new tag), in a one-off container of the new image: database migrations, say. If it fails, nothing changes.",

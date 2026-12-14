@@ -34,13 +34,13 @@ public sealed partial class PortChanger
     {
         var name = request.Name;
         var s = request.Settings;
-        var existing = await engine.InspectContainerAsync(name, ct);
-        var version = await engine.VersionAsync(ct);
-        var networks = await engine.ListNetworksAsync(ct);
+        var existing = await _engine.InspectContainerAsync(name, ct);
+        var version = await _engine.VersionAsync(ct);
+        var networks = await _engine.ListNetworksAsync(ct);
         var lanAddress = await hostPorts.LanAddressAsync(ct);
         var lanHostIp = await hostPorts.LanHostIpAsync(ct);
-        var image = s.Image.Length == 0 ? null : await engine.InspectImageAsync(s.Image, ct);
-        var host = await OptionalAsync(() => engine.HostAsync(ct), null, "the host's CPUs and memory");
+        var image = s.Image.Length == 0 ? null : await _engine.InspectImageAsync(s.Image, ct);
+        var host = await OptionalAsync(() => _engine.HostAsync(ct), null, "the host's CPUs and memory");
 
         var rules = s.Ports.Select(r => r with { Protocol = r.Protocol.ToLowerInvariant() }).Distinct().ToList();
         var ownMode = ContainerSettingsJson.IsOwnMode(s.NetworkMode);
@@ -72,7 +72,7 @@ public sealed partial class PortChanger
         if (problem is null)
             foreach (var volume in volumes.Select(m => m.Source).Distinct(StringComparer.Ordinal).Where(v => v.StartsWith("gb-", StringComparison.Ordinal)))
             {
-                if (await OptionalAsync(() => engine.InspectVolumeAsync(volume, ct), null, "its volumes") is not { } left) continue;
+                if (await OptionalAsync(() => _engine.InspectVolumeAsync(volume, ct), null, "its volumes") is not { } left) continue;
                 var made = DateTimeOffset.TryParse(Str(left, "CreatedAt"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) ? $" (made {Ago(at)})" : "";
                 if (database && !request.UseExistingData)
                 {
@@ -234,7 +234,7 @@ public sealed partial class PortChanger
         string id;
         try
         {
-            id = await engine.CreateAsync(name, body, none);
+            id = await _engine.CreateAsync(name, body, none);
         }
         catch (Exception ex)
         {
@@ -251,7 +251,7 @@ public sealed partial class PortChanger
         {
             // 3. Its first start.
             steps.Begin(StepKind.Start);
-            if (await TryAsync(() => engine.StartAsync(id, none)) is { } startError)
+            if (await TryAsync(() => _engine.StartAsync(id, none)) is { } startError)
             {
                 steps.Fail(StepKind.Start);
                 return await RemoveFailedAsync(id, name, tty, scrub, PortTaken(startError) is { } portTaken
@@ -289,7 +289,7 @@ public sealed partial class PortChanger
 
             // 5. It passed: its restart policy.
             steps.Begin(StepKind.Policy);
-            var policyError = await TryAsync(() => engine.UpdateRestartPolicyAsync(id, ContainerSettingsJson.RestartJson(request.Settings.Restart), none));
+            var policyError = await TryAsync(() => _engine.UpdateRestartPolicyAsync(id, ContainerSettingsJson.RestartJson(request.Settings.Restart), none));
             if (policyError is null) steps.Done(StepKind.Policy);
             else steps.Fail(StepKind.Policy);
             var text = verified.Answering.Count > 0 ? $"{name} is created and answers on {Join(verified.Answering)} (checked from the host)."
@@ -300,7 +300,7 @@ public sealed partial class PortChanger
         }
 
         steps.Begin(StepKind.Policy);
-        var notStartedError = await TryAsync(() => engine.UpdateRestartPolicyAsync(id, ContainerSettingsJson.RestartJson(request.Settings.Restart), none));
+        var notStartedError = await TryAsync(() => _engine.UpdateRestartPolicyAsync(id, ContainerSettingsJson.RestartJson(request.Settings.Restart), none));
         if (notStartedError is null) steps.Done(StepKind.Policy);
         else steps.Fail(StepKind.Policy);
         return new PortChangeResult(PortChangeOutcome.Done, scrub($"{name} is created, not started."
@@ -311,7 +311,7 @@ public sealed partial class PortChanger
     private async Task<PortChangeResult> RemoveFailedAsync(string id, string name, bool tty, Func<string, string> scrub, string why)
     {
         var output = await LastOutputAsync(id, tty);
-        var removeError = await TryAsync(() => engine.RemoveAsync(id, true, CancellationToken.None), goneIsFine: true);
+        var removeError = await TryAsync(() => _engine.RemoveAsync(id, true, CancellationToken.None), goneIsFine: true);
         var text = why + (removeError is null
             ? " It was removed: nothing is left in Docker but its volumes."
             : $" It couldn't be removed ({removeError}): remove {name} when you like.");
@@ -324,7 +324,7 @@ public sealed partial class PortChanger
         try
         {
             if (await InspectAsync(name) is not { } made || !MadeSince(made, since)) return null;
-            return await TryAsync(() => engine.RemoveAsync(Str(made, "Id"), true, CancellationToken.None), goneIsFine: true) is { } error
+            return await TryAsync(() => _engine.RemoveAsync(Str(made, "Id"), true, CancellationToken.None), goneIsFine: true) is { } error
                 ? $"The container Docker may have made couldn't be removed ({error}): remove {name} when you like."
                 : null;
         }

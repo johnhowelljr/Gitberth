@@ -169,9 +169,9 @@ public sealed class LanAddressCardComponentTests
         var (engine, lan) = LanAddressTests.NewLan(new FakeClock());
         var flaky = new Flaky { InnerHandler = lan };
         var api = new DockerApi("unix:///var/run/docker.sock", flaky);
-        var helpers = new HostHelpers(engine, page.Rig.Options, NullLogger<HostHelpers>.Instance) { InContainer = true, Image = "gitberth:local" };
-        var addresses = new LanAddresses(page.Rig.Settings, page.Scanner, api, engine, helpers,
-            new NetworkService(api, page.Rig.Db, page.Rig.Options), page.Rig.Db, NullLogger<LanAddresses>.Instance, page.Audit);
+        var helpers = new HostHelpers(TestEngines.Home(recreate: engine), page.Rig.Options, NullLogger<HostHelpers>.Instance) { InContainer = true, Image = "gitberth:local" };
+        var addresses = new LanAddresses(page.Rig.Settings, page.Scanner, TestEngines.Home(api: api, recreate: engine), helpers,
+            new NetworkService(TestEngines.Home(api: api), page.Rig.Db, page.Rig.Options), page.Rig.Db, NullLogger<LanAddresses>.Instance, page.Audit);
         page.Services.AddSingleton(addresses);
         Assert.True((await addresses.TurnOnAsync("10.1.1.224/28")).Passed);
         return (engine, lan, flaky);

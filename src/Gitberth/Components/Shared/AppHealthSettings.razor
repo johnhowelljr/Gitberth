@@ -33,6 +33,11 @@
             </Field>
         </div>
     }
+    @if (Server is { } server)
+    {
+        @* On a server: the same rules, read from there. *@
+        <p class="gb-server-note" data-tip="app.settings.server-alerts"><SvgIcon Icon="@Icons.Material.Outlined.Info" />On @server its CPU and memory are read from the server, against its own CPUs and memory or the server's; its health check runs in Gitberth's agent there, and a restart is a clean shutdown and a start of its container.</p>
+    }
     <SwitchRow Title="Restart it when it turns unhealthy" Value="@(draft.RestartUnhealthy && !Self)" ValueChanged="v => draft = draft with { RestartUnhealthy = v }" Disabled="@Self"
                Tip="app.settings.alerts.restart" Sub="@RestartSub" />
     @if (Problem is { } problem)
@@ -51,6 +56,9 @@
 
     /// <summary>Gitberth's own container: alerts, but never restarted by itself.</summary>
     [Parameter] public bool Self { get; set; }
+
+    /// <summary>The server the app runs on, by its name; null for an app on this host.</summary>
+    [Parameter] public string? Server { get; set; }
 
     private AppHealthRules saved = new(), draft = new();
     private bool saving;

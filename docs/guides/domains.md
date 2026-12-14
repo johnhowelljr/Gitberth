@@ -264,6 +264,13 @@ cloudflared makes an outbound connection to Cloudflare, so there's no port to op
 
 For apps with a domain, a Git deploy starts the new version next to the old one and moves the domain's visitors to it before the old one stops. When it can't (the app has a volume, say), the domain shows the [down page](#the-down-page) while the container is replaced. See [How deploys and changes work](../concepts/how-deploys-work.md#deploys-without-downtime).
 
+**An app on a Proxmox server.** Its route goes to its container's own address on your LAN and its web port, like
+`http://192.168.50.61:3000`, and the line under the domain says **Port 3000, at its own address on the LAN
+(192.168.50.61:3000)**. Nothing is published on this host for it, so **Add domain and publish** never shows. cloudflared
+has to reach that address: a cloudflared on this host does when this host reaches the server's LAN. Each deploy replaces
+its container, so its domains show the down page for the few seconds that takes. See
+[Proxmox VE servers](proxmox-servers.md#domains).
+
 > **Note**
 > Gitberth's own page is an app too, so you could give it a domain. Whoever reaches Gitberth controls Docker on the host. Put Cloudflare Access in front of that domain before you add it. See [Security](../concepts/security.md#putting-a-domain-in-front-of-gitberth).
 

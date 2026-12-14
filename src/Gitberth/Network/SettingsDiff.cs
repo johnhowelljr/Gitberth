@@ -121,7 +121,8 @@ public static class SettingsDiff
 
     private static bool Same(SettingField field, ContainerSettings a, ContainerSettings b) => field switch
     {
-        SettingField.Image => a.Image == b.Image,
+        // The same reference however it's written: Podman's docker.io/library/redis:8 is the redis:8 picked again.
+        SettingField.Image => Images.ImageReference.Same(a.Image, b.Image),
         SettingField.Entrypoint => SameOptional(a.Entrypoint, b.Entrypoint),
         SettingField.Command => SameOptional(a.Command, b.Command),
         SettingField.WorkingDir => (a.WorkingDir ?? "") == (b.WorkingDir ?? ""),

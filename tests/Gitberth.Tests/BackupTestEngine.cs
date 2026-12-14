@@ -39,8 +39,11 @@ internal sealed class BackupHost : IDisposable
     }
 
     /// <param name="migrated">Its database made by migrations, as Gitberth makes it (a restore reads a saved one so).</param>
-    public BackupHost(bool migrated = false)
+    /// <param name="podman">Its engine Podman: its GET /version says so, and its archive calls are Podman's (<see cref="BackupTestEngine.Podman"/>).</param>
+    public BackupHost(bool migrated = false, bool podman = false)
     {
+        Engine.Podman = podman;
+        _podman = podman;
         var dir = Path.Combine(Path.GetTempPath(), "gitberth-backup-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(dir);
         var self = Engine.AddContainer(Self, "gitberth:local", "sha256:own", volumes: ["gitberth_gitberth-data:/data"]);
@@ -55,6 +58,10 @@ internal sealed class BackupHost : IDisposable
     }
 
     private readonly Lazy<SecretProtector> _protector;
+    private readonly bool _podman;
+
+    /// <summary>This host's engine over its own: Docker, or Podman when it's made so.</summary>
+    public Gitberth.Engines.HomeEngine Home() => _podman ? TestEngines.Home(api: TestEngines.PodmanApi(), backup: Engine) : TestEngines.Home(backup: Engine);
 
     /// <summary>Its secrets' protector: a key ring of its own in its keys folder, as Gitberth's (made when first used).</summary>
     public SecretProtector Protector => _protector.Value;
@@ -66,13 +73,13 @@ internal sealed class BackupHost : IDisposable
     public Lifetime App { get; } = new();
     public BackupPaths Paths => new(Options);
 
-    public BackupService Backup() => new(Engine, Db, Options, NullLogger<BackupService>.Instance) { Iterations = 1000, ChunkSize = 4096 };
+    public BackupService Backup() => new(Home(), Db, Options, NullLogger<BackupService>.Instance) { Iterations = 1000, ChunkSize = 4096 };
 
     /// <param name="values">A copy's database URLs, as Gitberth's databases would give them.</param>
     /// <param name="chooseSlug">New app's naming, as Gitberth's apps would answer.</param>
     public RestoreService Restore(Func<int, CancellationToken, Task<IReadOnlyList<Databases.ProvidedVariable>>>? values = null,
         Func<string, CancellationToken, Task<Services.NetworkName>>? chooseSlug = null) =>
-        new(Engine, Db, Options, Gate, NullLogger<RestoreService>.Instance, App, Protector)
+        new(Home(), Db, Options, Gate, NullLogger<RestoreService>.Instance, App, Protector)
         {
             ExitDelay = TimeSpan.Zero, DatabaseReady = TimeSpan.FromSeconds(5), CopyValues = values, ChooseSlug = chooseSlug,
         };
@@ -172,6 +179,9 @@ internal sealed class BackupTestEngine : IBackupEngine
     /// the usual answers. Given the container, the command, its standard input and output.
     /// </summary>
     public Func<string, IReadOnlyList<string>, Stream?, Stream?, Task<ExecResult?>>? Exec { get; set; }
+
+    /// <summary>As <see cref="Exec"/>, with the call's token: a command that runs until it's stopped.</summary>
+    public Func<string, IReadOnlyList<string>, Stream?, Stream?, CancellationToken, Task<ExecResult?>>? ExecUntilStopped { get; set; }
 
     private void Call(string line)
     {
@@ -489,12 +499,38 @@ internal sealed class BackupTestEngine : IBackupEngine
         }
     }
 
+    /// <summary>
+    /// Its archive calls as Podman's: a read names a folder's entries from / (/, /marker.txt) and gives every file the
+    /// container's own user (root), and a write into a container that isn't running, at anything but a mount's own path,
+    /// goes beside the mount: lost with the container. tar run in a running helper reads and writes its mounts, as GNU tar
+    /// in Gitberth's own image does.
+    /// </summary>
+    public bool Podman { get; set; }
+
     public Task<Stream> GetArchiveAsync(string container, string path, CancellationToken ct = default)
     {
         var volume = VolumeAt(container, path);
         Call($"get {container} {path} ({volume})");
         // A host folder with nothing in it: the folder alone.
-        lock (_gate) return Task.FromResult<Stream>(new MemoryStream(Files.GetValueOrDefault(volume) ?? (path == "/h" ? EmptyFolder("h") : Tar(""))));
+        byte[] files;
+        lock (_gate) files = Files.GetValueOrDefault(volume) ?? (path == "/h" ? EmptyFolder("h") : Tar(""));
+        return Task.FromResult<Stream>(new MemoryStream(Podman ? PodmansNames(files) : files));
+    }
+
+    // A folder's tar as Podman's archive gives it: its entries named from / and every one root's.
+    private static byte[] PodmansNames(byte[] docker)
+    {
+        var output = new MemoryStream();
+        using (var reader = new TarReader(new MemoryStream(docker)))
+        using (var writer = new TarWriter(output, TarEntryFormat.Pax, leaveOpen: true))
+            while (reader.GetNextEntry(copyData: true) is { } entry)
+            {
+                var slash = entry.Name.IndexOf('/');
+                var copy = new PaxTarEntry(entry.EntryType, slash < 0 ? "/" : "/" + entry.Name[(slash + 1)..]) { Uid = 0, Gid = 0, Mode = entry.Mode };
+                if (entry.DataStream is { } data) copy.DataStream = data;
+                writer.WriteEntry(copy);
+            }
+        return output.ToArray();
     }
 
     /// <summary>An empty folder as Docker's archive of it gives it.</summary>
@@ -521,10 +557,47 @@ internal sealed class BackupTestEngine : IBackupEngine
     public async Task PutArchiveAsync(string container, string path, Stream tar, CancellationToken ct = default)
     {
         var volume = VolumeAt(container, "/");
-        Call($"put {container} {path} ({volume})");
         var bytes = new MemoryStream();
         await tar.CopyToAsync(bytes, ct);
-        lock (_gate) Files[volume] = bytes.ToArray();
+        bool beside;
+        lock (_gate)
+        {
+            var c = Get(container);
+            beside = Podman && c["State"]?["Running"]?.GetValue<bool>() != true
+                && !(c["Mounts"] as JsonArray ?? []).OfType<JsonObject>().Any(m => (string?)m["Destination"] == path);
+        }
+        Call($"put {container} {path} ({(beside ? "beside the mount: lost" : volume)})");
+        if (!beside) lock (_gate) Files[volume] = bytes.ToArray();
+    }
+
+    // tar in a running helper, as Gitberth's VolumeFiles runs it: -cf writes the folder's files (its mount at -C's folder
+    // and the name last), -xf takes them into the mount under -C's folder.
+    private async Task<ExecResult> TarAsync(string container, IReadOnlyList<string> command, Stream? stdin, Stream? stdout, CancellationToken ct)
+    {
+        JsonArray mounts;
+        lock (_gate)
+        {
+            var c = Get(container);
+            if (c["State"]?["Running"]?.GetValue<bool>() != true) throw new DockerApiException(409, $"Container {container} is not running");
+            mounts = (JsonArray)c["Mounts"]!.DeepClone();
+        }
+        var folder = command[command.ToList().IndexOf("-C") + 1].TrimEnd('/');
+        string VolumeOf(JsonObject m) => (string?)m["Name"] ?? (string)m["Source"]!;
+        if (command.Contains("-cf"))
+        {
+            var at = folder + "/" + command[^1];
+            var mount = mounts.OfType<JsonObject>().FirstOrDefault(m => (string?)m["Destination"] == at)
+                ?? throw new DockerApiException(404, $"No mount at {at} in {container}");
+            byte[] files;
+            lock (_gate) files = Files.GetValueOrDefault(VolumeOf(mount)) ?? (at == "/h" ? EmptyFolder("h") : Tar(""));
+            if (stdout is not null) await stdout.WriteAsync(files, ct);
+            return new ExecResult(0, "");
+        }
+        var under = mounts.OfType<JsonObject>().Single(m => ((string)m["Destination"]!).StartsWith(folder + "/", StringComparison.Ordinal));
+        var bytes = new MemoryStream();
+        if (stdin is not null) await stdin.CopyToAsync(bytes, ct);
+        lock (_gate) Files[VolumeOf(under)] = bytes.ToArray();
+        return new ExecResult(0, "");
     }
 
     public async Task<ExecResult> ExecAsync(string container, IReadOnlyList<string> command, IReadOnlyDictionary<string, string>? env, Stream? stdin, Stream? stdout,
@@ -533,9 +606,12 @@ internal sealed class BackupTestEngine : IBackupEngine
         Call($"exec {container} {command[0]}" + (command[0] == "sh" ? " " + command[2][..Math.Min(40, command[2].Length)] : ""));
         if (env is not null && env.Values.Any(v => command.Any(c => c.Contains(v, StringComparison.Ordinal))))
             throw new InvalidOperationException("A secret went on a command line.");
+        if (ExecUntilStopped is { } until && await until(container, command, stdin, stdout, ct) is { } stoppedAnswer) return stoppedAnswer;
         if (Exec is { } exec && await exec(container, command, stdin, stdout) is { } answered) return answered;
         switch (command[0])
         {
+            case "tar":
+                return await TarAsync(container, command, stdin, stdout, ct);
             case "pg_dumpall":
                 if (stdout is not null) await stdout.WriteAsync(Encoding.UTF8.GetBytes(Dump), ct);
                 return new ExecResult(0, "");

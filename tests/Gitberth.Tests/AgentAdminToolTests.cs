@@ -155,6 +155,22 @@ public sealed class AgentAdminToolTests
             await page.RefusedAsync("set_env_vars", new { app = "postgres", set = new[] { new { name = "X", value = "1", build_time = true } } }));
     }
 
+    [Fact]
+    public async Task An_app_on_a_server_is_deleted_only_with_its_volumes_whose_data_goes_with_its_containers_there()
+    {
+        await using var page = new PageRig();
+        var shop = new AppDefinition { Name = "shop", Slug = "shop", Owner = "acme", Repo = "shop", EngineId = "pve-1", AutoDeploy = false };
+        shop.Volumes.Add(new VolumeMount { Source = "data", Target = "/data" });
+        var id = await page.Rig.AddAsync(shop);
+
+        Assert.Equal((409, "shop runs on pve-1: deleting it destroys its containers there, and the data in its volumes goes with them for good. Pass remove_volumes: true to delete it with them, or keep it."),
+            await page.RefusedAsync("delete_app", new { app = "shop", confirm = "shop" }));
+        Assert.NotNull(await page.Rig.RowAsync(a => a.Id == id));
+
+        Assert.Equal("Deleted shop.", (await page.OkAsync("delete_app", new { app = "shop", confirm = "shop", remove_volumes = true })).Str("message"));
+        Assert.Null(await page.Rig.RowAsync(a => a.Id == id));
+    }
+
     // ---- update_app_settings ----
 
     [Fact]

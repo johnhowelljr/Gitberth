@@ -29,7 +29,8 @@ public sealed class UptimeMonitor(
     GitberthOptions options,
     ILogger<UptimeMonitor> logger,
     AppService? apps = null,
-    TimeProvider? time = null) : BackgroundService
+    TimeProvider? time = null,
+    Deploy.ServerApps? servers = null) : BackgroundService
 {
     public const int DefaultInterval = 60, MinInterval = 30, MaxInterval = 900;
 
@@ -339,11 +340,16 @@ public sealed class UptimeMonitor(
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
             rows = await db.Apps.AsNoTracking().Include(a => a.Ports).Include(a => a.Domains).AsSplitQuery().Where(a => a.ParentAppId == null).ToListAsync(ct);
         _containers = rows.GroupBy(a => a.ContainerName, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Id, StringComparer.Ordinal);
-        return rows.Select(a => TargetOf(a, domainsOn, lanHost)).ToList();
+        // An app on a server is checked at its own address there, while its container runs.
+        var own = servers is null ? new Dictionary<int, string>() : await servers.AddressesAsync(rows.Where(a => a.OnServer), ct);
+        return rows.Select(a => TargetOf(a, domainsOn, lanHost, own.GetValueOrDefault(a.Id))).ToList();
     }
 
-    /// <summary>Where an app is checked: its main domain over HTTPS, else its web port on the LAN; or why it isn't.</summary>
-    internal static Target TargetOf(AppDefinition app, bool domainsOn, string? lanHost)
+    /// <summary>
+    /// Where an app is checked: its main domain over HTTPS, else its web port on the LAN (an app on a server: its web port at
+    /// its own address there, <paramref name="ownAddress"/>); or why it isn't.
+    /// </summary>
+    internal static Target TargetOf(AppDefinition app, bool domainsOn, string? lanHost, string? ownAddress = null)
     {
         Target Not(UptimeStatus status, string why) => new(app.Id, app.Name, app.ContainerName, null, status, why);
         if (!app.UptimeCheck) return Not(UptimeStatus.NotChecked, "Uptime checks are off for this app.");
@@ -351,6 +357,10 @@ public sealed class UptimeMonitor(
         if (app.Deployed && app.CurrentImage is null) return Not(UptimeStatus.NotChecked, "It's checked once its first deploy is live.");
         var path = PathOf(app.UptimePath);
         if (domainsOn && DomainService.MainOf(app.Domains) is { } host) return new(app.Id, app.Name, app.ContainerName, $"https://{host}{path}");
+        if (app.OnServer)
+            return PortRules.WebOf(app.Ports) is { } served && ownAddress is { Length: > 0 } at
+                ? new(app.Id, app.Name, app.ContainerName, $"http://{(at.Contains(':') ? $"[{at}]" : at)}:{served.ContainerPort.ToString(CultureInfo.InvariantCulture)}{path}")
+                : Not(UptimeStatus.NotChecked, PortRules.WebOf(app.Ports) is null ? "It has no domain, and no web port to check." : "It has no domain, and its container on its server isn't running.");
         if (PortRules.WebOf(app.Ports) is { HostPort: int port } web && web.Access is PortAccess.Lan or PortAccess.Custom)
         {
             var address = web.Access == PortAccess.Custom && web.HostIp is { Length: > 0 } ip && ip is not "0.0.0.0" and not "::" ? ip : lanHost;

@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Gitberth.Agent/Gitberth.Agent.csproj" />
     <Project Path="src/Gitberth/Gitberth.csproj" />
   </Folder>
   <Folder Name="/tests/">

@@ -69,9 +69,9 @@ public sealed class ContainerUpdaterTests
         var locks = new ContainerLocks();
         var journal = new MemoryJournal();
         var host = new FakeHost(engine);
-        var changer = new PortChanger(engine, journal, locks, host, host, host, host, host, new GitberthOptions { DataDir = Path.GetTempPath() },
+        var changer = new PortChanger(TestEngines.Home(recreate: engine), journal, locks, host, host, host, host, host, new GitberthOptions { DataDir = Path.GetTempPath() },
             NullLogger<PortChanger>.Instance, clock);
-        var updater = new ContainerUpdater(engine, locks, new Lazy<PortChanger>(changer), null!, NullLogger<ContainerUpdater>.Instance);
+        var updater = new ContainerUpdater(TestEngines.Home(recreate: engine), locks, new Lazy<PortChanger>(changer), null!, NullLogger<ContainerUpdater>.Instance);
 
         var done = await updater.ApplyAsync("sample-index", Limits(128L << 20), Memory);
 

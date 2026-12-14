@@ -191,11 +191,11 @@ public sealed class LanEngineTests(ITestOutputHelper output) : IDisposable
     }
 
     private async Task<NetworkService> NetworkServiceAsync(string? networkName = null) =>
-        new(Api(), await DbAsync(), Options()) { LanNetwork = networkName ?? Network };
+        new(TestEngines.Home(api: Api()), await DbAsync(), Options()) { LanNetwork = networkName ?? Network };
 
     // The engine for the helpers, guarded by container and network: they go by IDs, which only an inspect names.
     private HostHelpers Helpers() =>
-        new(new GuardedEngine(new DockerEngine(Api(guarded: false))), Options(), new Output<HostHelpers>(output))
+        new(TestEngines.Home(recreate: new GuardedEngine(new DockerEngine(Api(guarded: false)))), Options(), new Output<HostHelpers>(output))
         {
             NamePrefix = Prefix + "helper-",
             InContainer = true,
@@ -207,9 +207,10 @@ public sealed class LanEngineTests(ITestOutputHelper output) : IDisposable
         var db = await DbAsync();
         var options = Options();
         // The host's own /proc: the test runs on the host's network.
-        var scanner = new HostScanner(new DockerCli(options), options, new Output<HostScanner>(output)) { InContainer = false, OnLinux = true };
-        return new LanAddresses(new SettingsService(db, new SecretProtector(new EphemeralDataProtectionProvider())), scanner, Api(),
-            new GuardedEngine(new DockerEngine(Api(guarded: false))), Helpers(), await NetworkServiceAsync(networkName), db, new Output<LanAddresses>(output));
+        var scanner = new HostScanner(TestEngines.Home(cli: new DockerCli(options)), options, new Output<HostScanner>(output)) { InContainer = false, OnLinux = true };
+        return new LanAddresses(new SettingsService(db, new SecretProtector(new EphemeralDataProtectionProvider())), scanner,
+            TestEngines.Home(api: Api(), recreate: new GuardedEngine(new DockerEngine(Api(guarded: false)))), Helpers(), await NetworkServiceAsync(networkName), db,
+            new Output<LanAddresses>(output));
     }
 
     private async Task<string> NetworksAsync() =>

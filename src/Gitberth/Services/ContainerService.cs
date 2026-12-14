@@ -58,8 +58,9 @@ public sealed record ContainerList(IReadOnlyList<ContainerRow> Rows, string? Err
 /// </summary>
 /// <param name="changer">The port changes, which say when a container mustn't start; it asks this service who uses a container, so it comes when it's first needed.</param>
 /// <param name="network">Forgets the networks Gitberth kept a container on when Gitberth removes it.</param>
+/// <param name="home">This host's engine, whose containers these are: another engine's are acted on through it (EngineContainerActions), an app on a server through its server.</param>
 public sealed partial class ContainerService(
-    DockerCli docker,
+    Engines.HomeEngine home,
     AppService apps,
     AppActions actions,
     ContainerTitles titles,
@@ -71,6 +72,7 @@ public sealed partial class ContainerService(
     NetworkService? network = null) : IContainerUsers
 {
     private readonly ContainerLocks _locks = locks ?? new ContainerLocks();
+    private readonly IDockerCli _docker = home.Cli;
 
     /// <summary>
     /// On a port forwarder an older Gitberth started: the container and port it publishes, as "postgres:5432". Gitberth
@@ -100,7 +102,7 @@ public sealed partial class ContainerService(
 
     public async Task<ContainerList> ListAsync(CancellationToken ct = default)
     {
-        var (containers, error) = await docker.ListContainersAsync(managedOnly: false, ct);
+        var (containers, error) = await _docker.ListContainersAsync(managedOnly: false, ct);
         var appsBySlug = (await apps.ListLabelledAsync(ct)).ToDictionary(a => a.Slug, StringComparer.Ordinal);
         var members = await apps.DatabaseMembersAsync(ct);
         var memory = stats.Current.Containers
@@ -176,11 +178,11 @@ public sealed partial class ContainerService(
         bool Database(string image) => database || IsDatabaseImage(image);
         var r = action switch
         {
-            ContainerAction.Start => await docker.StartAsync(name, ct),
-            ContainerAction.Stop => await docker.StopStandaloneAsync(name, Database, ct),
-            ContainerAction.Restart => await docker.RestartStandaloneAsync(name, Database, ct),
+            ContainerAction.Start => await _docker.StartAsync(name, ct),
+            ContainerAction.Stop => await _docker.StopStandaloneAsync(name, Database, ct),
+            ContainerAction.Restart => await _docker.RestartStandaloneAsync(name, Database, ct),
             // The container goes, its volumes stay.
-            _ => await docker.RemoveAsync(name, ct),
+            _ => await _docker.RemoveAsync(name, ct),
         };
         // What Gitberth kept for a removed container goes with it: its networks and port notes. Not while a change of its
         // name isn't settled: those are then the original's, which may get the name back (NetworkService.ForgetAsync).
@@ -254,7 +256,7 @@ public sealed partial class ContainerService(
     {
         var list = await ListAsync(ct);
         var names = list.Rows.Where(r => r.Running).Select(r => r.Container.Name).Append(name).Distinct(StringComparer.Ordinal).ToList();
-        var details = await docker.InspectContainersAsync(names, ct);
+        var details = await _docker.InspectContainersAsync(names, ct);
         var target = details.FirstOrDefault(d => d.Name == name);
         if (target is null) return ([], [], null);
         var hosts = HostNamesOf(target);
@@ -287,7 +289,7 @@ public sealed partial class ContainerService(
     private async Task<string?> SharedDataAsync(string name, CancellationToken ct)
     {
         var names = (await ListAsync(ct)).Rows.Where(r => r.Running).Select(r => r.Container.Name).Append(name).Distinct(StringComparer.Ordinal).ToList();
-        var details = await docker.InspectContainersAsync(names, ct);
+        var details = await _docker.InspectContainersAsync(names, ct);
         return details.FirstOrDefault(d => d.Name == name) is { Running: false } target
             ? SharedData(name, target.Mounts, details.Where(d => d.Running && d.Name != name).Select(d => (d.Name, d.Image, d.Mounts)))
             : null;
@@ -328,7 +330,7 @@ public sealed partial class ContainerService(
     internal static ContainerRole RoleOf(ContainerSummary c, IReadOnlyDictionary<string, NavApp> appsBySlug, string? self, IReadOnlySet<string>? members = null)
     {
         if (self is not null && (c.Name == self || (c.Id.Length > 0 && c.Id.StartsWith(self, StringComparison.Ordinal)))) return ContainerRole.Self;
-        if (HostScanHelper.IsHelper(c.Labels)) return ContainerRole.Helper;
+        if (HostScanHelper.IsHelper(c.Labels, c.Name)) return ContainerRole.Helper;
         // An app's own Redis is part of its app while the app keeps it, whatever the app's container is called. One no app
         // keeps any more (its app forgotten, or its row lost) is a container like any other: seen, started, stopped, removed.
         if (Gitberth.Databases.DatabaseNames.IsMember(c.Labels))

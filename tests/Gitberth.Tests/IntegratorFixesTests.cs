@@ -385,8 +385,8 @@ public sealed class OneActivityRecordTests : IDisposable
         var locks = new ContainerLocks();
         var options = new GitberthOptions { DataDir = _dir };
         PortChanger? changer = null;
-        var updater = new ContainerUpdater(engine, locks, new Lazy<PortChanger>(() => changer!), _activity, NullLogger<ContainerUpdater>.Instance);
-        changer = new PortChanger(engine, new DbChangeJournal(_db), locks, fakeHost, fakeHost, fakeHost, fakeHost, fakeHost, options, NullLogger<PortChanger>.Instance, clock, updater);
+        var updater = new ContainerUpdater(TestEngines.Home(recreate: engine), locks, new Lazy<PortChanger>(() => changer!), _activity, NullLogger<ContainerUpdater>.Instance);
+        changer = new PortChanger(TestEngines.Home(recreate: engine), new DbChangeJournal(_db), locks, fakeHost, fakeHost, fakeHost, fakeHost, fakeHost, options, NullLogger<PortChanger>.Instance, clock, updater);
         var host = new Host(engine, _db, _activity);
         return (new AppSettingsService(host, changer, updater, engine, options, NullLogger<AppSettingsService>.Instance), host, engine);
     }
@@ -513,7 +513,7 @@ public sealed class ImageAppPortsTests
         inspect["State"]!["StartedAt"] = "2026-11-01T10:00:00Z";
         engine.Add(inspect).Listens = [80];
         var locks = new ContainerLocks();
-        return (new PortChanger(engine, new MemoryJournal(), locks, host, host, host, host, host, new GitberthOptions { DataDir = Path.GetTempPath() },
+        return (new PortChanger(TestEngines.Home(recreate: engine), new MemoryJournal(), locks, host, host, host, host, host, new GitberthOptions { DataDir = Path.GetTempPath() },
             NullLogger<PortChanger>.Instance, clock), engine);
     }
 

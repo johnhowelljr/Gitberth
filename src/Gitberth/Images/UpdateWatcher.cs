@@ -1,5 +1,6 @@
 using System.Globalization;
 using Gitberth.Apps;
+using Gitberth.Data;
 using Gitberth.Services;
 
 namespace Gitberth.Images;
@@ -15,6 +16,18 @@ public sealed record AutoWindow(TimeOnly From, TimeOnly To)
     public static readonly AutoWindow Default = new(new TimeOnly(3, 0), new TimeOnly(5, 0));
 
     public bool Contains(TimeOnly time) => From <= To ? time >= From && time < To : time >= From || time < To;
+
+    /// <summary>
+    /// When the window that's open at <paramref name="now"/> opened, at <paramref name="now"/>'s offset (its DateTime is the
+    /// local time it opened at, which names the window); null when it's closed then.
+    /// </summary>
+    public DateTimeOffset? OpenedAt(DateTimeOffset now)
+    {
+        var time = TimeOnly.FromDateTime(now.DateTime);
+        if (!Contains(time)) return null;
+        var since = time.ToTimeSpan() - From.ToTimeSpan();
+        return now - (since < TimeSpan.Zero ? since + TimeSpan.FromDays(1) : since);
+    }
 
     /// <summary>"03:00-05:00" as a window; null for anything else.</summary>
     public static AutoWindow? Parse(string? text)
@@ -41,11 +54,14 @@ public sealed record AutoWindow(TimeOnly From, TimeOnly To)
 /// only when an app names a sign-in for it), and a refused sign-in waits 24 hours. There's no other cap: every reference
 /// that's due is asked on the same look. So it stays far below Docker Hub's anonymous limit. Inside the automatic-update
 /// window (03:00 to 05:00 by default, updates.autoWindow, in Gitberth's own time zone: its TZ, UTC when unset) it updates
-/// the apps whose policy is Auto, never a database, Gitberth itself or what Compose, Swarm or Kubernetes look after. It
-/// changes nothing in Docker otherwise.
+/// the apps whose policy is Auto, never a database, Gitberth itself or what Compose, Swarm or Kubernetes look after; an
+/// image app on a server is updated by a deploy there, which pulls its tag again and ships it, each waited for, while the
+/// window is open; one whose server doesn't answer first waits for the next window. It changes nothing in Docker otherwise.
 /// </summary>
+/// <param name="actions">Queues the deploys that update Gitberth's image apps on servers (a deploy pulls their tag again); none in older tests.</param>
+/// <param name="engines">Asks an app's server whether it answers before its automatic update is queued; none in older tests (not asked).</param>
 public sealed class UpdateWatcher(UpdateService updates, SettingsService settings, GitberthOptions options, ILogger<UpdateWatcher> logger,
-    TimeProvider? time = null, Backup.RestoreGate? restoreGate = null) : BackgroundService
+    TimeProvider? time = null, Backup.RestoreGate? restoreGate = null, AppActions? actions = null, Engines.IEngines? engines = null) : BackgroundService
 {
     /// <summary>Hours between checks of a reference (1 to 168); 6 when unset.</summary>
     public const string CheckHoursKey = "updates.checkHours";
@@ -117,5 +133,34 @@ public sealed class UpdateWatcher(UpdateService updates, SettingsService setting
         if (!window.Contains(TimeOnly.FromDateTime(_time.GetLocalNow().DateTime))) return;
         var updated = await updates.AutoUpdateAsync(options.OwnContainer, ct);
         if (updated.Count > 0) logger.LogInformation("Updated {Containers} automatically", string.Join(", ", updated));
+        // An image app on a server is updated by a deploy there, which pulls its tag again and ships it.
+        if (actions is null) return;
+        var deployed = await updates.ServerAutoUpdateAsync((appId, token) => actions.DeployAsync(appId, DeployTrigger.Manual, token), ct, window, _time,
+            engines is null ? null : UnreachableAsync);
+        if (deployed.Count > 0) logger.LogInformation("Updated {Apps} on their servers automatically", string.Join(", ", deployed));
+    }
+
+    /// <summary>How long an app's server may take to answer before its automatic update waits for the next window.</summary>
+    internal TimeSpan ServerWait { get; set; } = TimeSpan.FromSeconds(10);
+
+    // Why an app's server can't be reached now (it's asked for its CPUs and memory, as the health alerts ask it), in a few
+    // words; null when it answers, and when it isn't in Settings › Engines any more (its deploy says so).
+    private async Task<string?> UnreachableAsync(AppDefinition app, CancellationToken ct)
+    {
+        if (app.EngineId is not { } id || engines?.Get(id) is not { } engine) return null;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(ServerWait);
+        try
+        {
+            await engine.Api.GetHostInfoAsync(limit.Token);
+            return null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            logger.LogInformation(ex, "{Server} didn't answer, so {App}'s automatic update waits for the next window", engine.Name, app.Name);
+            return ex is OperationCanceledException
+                ? $"{engine.Name} didn't answer within {AppCatalog.Seconds(ServerWait)}"
+                : $"{engine.Name} couldn't be reached";
+        }
     }
 }

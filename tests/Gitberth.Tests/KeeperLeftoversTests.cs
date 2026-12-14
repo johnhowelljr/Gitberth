@@ -181,7 +181,7 @@ public sealed class KeeperLeftoversTests : IAsyncLifetime
     {
         await Rig.Settings.SetAsync(SettingKeys.KeepState, "{\"tracks\": [not json");
         var log = new LogLines<AppKeeper>();
-        var keeper = new AppKeeper(Rig.Db, _k.Engine, Rig.Actions, Rig.ContainerLocks, Rig.Events, _k.Notifier, Rig.Activity, Rig.Settings, _k.Switch, _k.Board,
+        var keeper = new AppKeeper(Rig.Db, TestEngines.Home(recreate: _k.Engine), Rig.Actions, Rig.ContainerLocks, Rig.Events, _k.Notifier, Rig.Activity, Rig.Settings, _k.Switch, _k.Board,
             Rig.Options, log, _k.Audit, expected: _k.Expected);
         Rig.Engine.SetExited("gb-orb", 3, T, policy: "no");
 
@@ -195,7 +195,7 @@ public sealed class KeeperLeftoversTests : IAsyncLifetime
     public async Task One_apps_trouble_is_its_own_and_a_pass_keeps_what_it_did_when_it_cant_save_it()
     {
         var log = new LogLines<AppKeeper>();
-        var keeper = new AppKeeper(Rig.Db, _k.Engine, Rig.Actions, Rig.ContainerLocks, Rig.Events, _k.Notifier, Rig.Activity, Rig.Settings, _k.Switch, _k.Board,
+        var keeper = new AppKeeper(Rig.Db, TestEngines.Home(recreate: _k.Engine), Rig.Actions, Rig.ContainerLocks, Rig.Events, _k.Notifier, Rig.Activity, Rig.Settings, _k.Switch, _k.Board,
             Rig.Options, log, _k.Audit, expected: _k.Expected);
         // orb's container is gone, and the database refuses the deploy that would make it again; kanban crashed.
         Rig.Engine.Remove("gb-orb");
@@ -222,7 +222,7 @@ public sealed class KeeperLeftoversTests : IAsyncLifetime
         var notifier = new Notifier(_k.Choices, new NotificationSender(new ImageKit.NoHttp(), new SmtpMailer()), new SettingsService(lost, ImageKit.Protector()),
             NullLogger<Notifier>.Instance);
         var log = new LogLines<AppKeeper>();
-        var keeper = new AppKeeper(Rig.Db, _k.Engine, Rig.Actions, Rig.ContainerLocks, Rig.Events, notifier, Rig.Activity, Rig.Settings, _k.Switch, _k.Board,
+        var keeper = new AppKeeper(Rig.Db, TestEngines.Home(recreate: _k.Engine), Rig.Actions, Rig.ContainerLocks, Rig.Events, notifier, Rig.Activity, Rig.Settings, _k.Switch, _k.Board,
             Rig.Options, log, _k.Audit, expected: _k.Expected);
 
         // kanban crashes once, is started, and runs: its notice can't be made.
@@ -249,9 +249,9 @@ public sealed class KeeperLeftoversTests : IAsyncLifetime
     {
         // Gitberth's deployments can't be read: start-up's own recovery fails, and so does every pass.
         await SqlAsync("PRAGMA foreign_keys=OFF; ALTER TABLE \"Deployments\" RENAME TO \"DeploymentsGone\";");
-        var startup = new StartupTasks(Rig.Db, Rig.Cli, Rig.AppLocks, Rig.Actions, Rig.Pipeline, Rig.Options, NullLogger<StartupTasks>.Instance);
+        var startup = new StartupTasks(Rig.Db, Rig.Home, Rig.AppLocks, Rig.Actions, Rig.Pipeline, Rig.Options, NullLogger<StartupTasks>.Instance);
         var log = new LogLines<AppKeeper>();
-        var keeper = new AppKeeper(Rig.Db, _k.Engine, Rig.Actions, Rig.ContainerLocks, Rig.Events, _k.Notifier, Rig.Activity, Rig.Settings, _k.Switch, _k.Board,
+        var keeper = new AppKeeper(Rig.Db, TestEngines.Home(recreate: _k.Engine), Rig.Actions, Rig.ContainerLocks, Rig.Events, _k.Notifier, Rig.Activity, Rig.Settings, _k.Switch, _k.Board,
             Rig.Options, log, _k.Audit, startup: startup, expected: _k.Expected)
         {
             FirstPassAfter = TimeSpan.Zero,

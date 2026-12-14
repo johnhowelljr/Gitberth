@@ -63,7 +63,7 @@ public sealed class EngineIntegrationTests(ITestOutputHelper output) : IAsyncLif
         var db = new Db(new DbContextOptionsBuilder<GitberthDb>().UseSqlite($"Data Source={Path.Combine(_dir, "gitberth.db")}").Options);
         await using (var context = db.CreateDbContext()) await context.Database.MigrateAsync();
         _journal = new DbChangeJournal(db);
-        _helpers = new HostHelpers(_engine, _options, Log<HostHelpers>()) { NamePrefix = HelperPrefix, InContainer = true };
+        _helpers = new HostHelpers(TestEngines.Home(recreate: _engine), _options, Log<HostHelpers>()) { NamePrefix = HelperPrefix, InContainer = true };
         Assert.NotNull(await _real.InspectImageAsync(Image, default));
         // The small public images the settings tests run, by fixed tags; pulled when the host hasn't got them.
         foreach (var (repository, tag) in new[] { ("alpine", "3.19"), ("alpine", "3.20") })
@@ -438,7 +438,7 @@ public sealed class EngineIntegrationTests(ITestOutputHelper output) : IAsyncLif
     private PortChanger Changer(GuardedEngine? engine = null)
     {
         var host = new ItHost(_real, _lan);
-        return new PortChanger(engine ?? _engine, _journal, new ContainerLocks(), host, _helpers, _helpers, new NameCheck(_real, _options), host, _options,
+        return new PortChanger(TestEngines.Home(recreate: engine ?? _engine), _journal, new ContainerLocks(), host, _helpers, _helpers, new NameCheck(TestEngines.Home(recreate: _real), _options), host, _options,
             Log<PortChanger>()) { StableFor = TimeSpan.FromSeconds(5) };
     }
 

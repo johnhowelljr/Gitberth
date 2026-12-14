@@ -27,11 +27,11 @@ public sealed partial class ZeroDowntimeTests
         var states = new DownStates();
         var docker = new DockerCli(_options) { Runner = _docker.RunAsync };
         var http = new Factory(_cloudflare);
-        var domains = new DomainService(_db, _settings, new CloudflareApi(http), new TunnelLocator(docker), docker, NullLogger<DomainService>.Instance, down: states)
+        var domains = new DomainService(_db, _settings, new CloudflareApi(http), new TunnelLocator(TestEngines.Home(cli: docker)), TestEngines.Home(cli: docker), NullLogger<DomainService>.Instance, down: states)
         {
             TunnelPoll = TimeSpan.FromMilliseconds(5),
         };
-        var pipeline = new DeployPipeline(_db, Git(), docker, new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector,
+        var pipeline = new DeployPipeline(_db, Git(), TestEngines.Of(cli: docker), new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector,
             _options, http, new RepoVariables(new GitHubApi(http), _settings), domains, new WatchState(), new Lifetime(), NullLogger<DeployPipeline>.Instance,
             downStates: states)
         {
@@ -150,7 +150,7 @@ public sealed partial class ZeroDowntimeTests
     {
         var (_, states) = WithDownPage();
         var docker = new DockerCli(_options) { Runner = _docker.RunAsync };
-        var domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(docker), docker, NullLogger<DomainService>.Instance, down: states);
+        var domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(TestEngines.Home(cli: docker)), TestEngines.Home(cli: docker), NullLogger<DomainService>.Instance, down: states);
         await using (var db = _db.CreateDbContext())
             await db.Apps.Where(a => a.Id == _appId).ExecuteUpdateAsync(s => s.SetProperty(a => a.DesiredState, DesiredState.Stopped));
         _docker.Containers.Single().Running = false;
@@ -184,7 +184,7 @@ public sealed partial class ZeroDowntimeTests
     {
         var (_, states) = WithDownPage();
         var docker = new DockerCli(_options) { Runner = _docker.RunAsync };
-        var domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(docker), docker, NullLogger<DomainService>.Instance, down: states);
+        var domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(TestEngines.Home(cli: docker)), TestEngines.Home(cli: docker), NullLogger<DomainService>.Instance, down: states);
         _docker.Containers.Single().Running = false;
         states.Set(_appId, DownReason.NotRunning);
         states.MarkReady();
@@ -208,7 +208,7 @@ public sealed partial class ZeroDowntimeTests
     {
         var (_, states) = WithDownPage();
         var docker = new DockerCli(_options) { Runner = _docker.RunAsync };
-        var domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(docker), docker, NullLogger<DomainService>.Instance, down: states);
+        var domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(TestEngines.Home(cli: docker)), TestEngines.Home(cli: docker), NullLogger<DomainService>.Instance, down: states);
         _docker.Containers.Single().Running = false;
         states.Set(_appId, DownReason.NotRunning);
         states.MarkReady();
@@ -220,7 +220,7 @@ public sealed partial class ZeroDowntimeTests
         // yet, and that look asks for a sync all the same. (A container that stopped a moment ago is in the same place.)
         var restarted = new DownStates();
         restarted.MarkReady();
-        var again = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(docker), docker, NullLogger<DomainService>.Instance, down: restarted);
+        var again = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(TestEngines.Home(cli: docker)), TestEngines.Home(cli: docker), NullLogger<DomainService>.Instance, down: restarted);
         var report = await again.SyncAsync();
 
         // It stays on its down page: no Cloudflare error for the grace, and no tunnel change to undo once it's over.
@@ -247,7 +247,7 @@ public sealed partial class ZeroDowntimeTests
         WithOwnersHostHeader();
         var (_, states) = WithDownPage();
         var docker = new DockerCli(_options) { Runner = _docker.RunAsync };
-        var domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(docker), docker, NullLogger<DomainService>.Instance, down: states);
+        var domains = new DomainService(_db, _settings, new CloudflareApi(new Factory(_cloudflare)), new TunnelLocator(TestEngines.Home(cli: docker)), TestEngines.Home(cli: docker), NullLogger<DomainService>.Instance, down: states);
         await using (var db = _db.CreateDbContext())
             await db.Apps.Where(a => a.Id == _appId).ExecuteUpdateAsync(s => s.SetProperty(a => a.DesiredState, DesiredState.Stopped));
         _docker.Containers.Single().Running = false;

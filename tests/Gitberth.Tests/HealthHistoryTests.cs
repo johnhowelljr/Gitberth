@@ -290,7 +290,7 @@ public class HealthHistoryTests
     {
         var options = new GitberthOptions { DataDir = Path.GetTempPath() };
         using var docker = new DockerApi(options);
-        var watcher = new ContainerEventWatcher(docker, new StatsStore(options), NullLogger<ContainerEventWatcher>.Instance);
+        var watcher = new ContainerEventWatcher(TestEngines.Home(api: docker), new StatsStore(options), NullLogger<ContainerEventWatcher>.Instance);
         var now = DateTime.UtcNow;
         var late = new ContainerEvent(now.AddSeconds(-5), "a", "gb-web", "start");
         var early = new ContainerEvent(now.AddSeconds(-10), "a", "gb-web", "die", ExitCode: 1);
@@ -308,7 +308,7 @@ public class HealthHistoryTests
     {
         var options = new GitberthOptions { DataDir = Path.GetTempPath() };
         using var docker = new DockerApi(options);
-        var watcher = new ContainerEventWatcher(docker, new StatsStore(options), NullLogger<ContainerEventWatcher>.Instance);
+        var watcher = new ContainerEventWatcher(TestEngines.Home(api: docker), new StatsStore(options), NullLogger<ContainerEventWatcher>.Instance);
         var now = DateTime.UtcNow;
         var started = new List<string>();
         // A handler that throws keeps the start from nobody else, and doesn't stop the watching.

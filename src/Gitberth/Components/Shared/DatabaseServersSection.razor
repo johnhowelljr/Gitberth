@@ -56,7 +56,7 @@
                         </div>
                         <dl class="gb-kv">
                             <dt><Tip Key="settings.databases.image">Image</Tip></dt>
-                            <dd class="gb-mono">@s.Image</dd>
+                            <dd class="gb-mono">@ImageReference.FamiliarOf(s.Image)</dd>
                             <dt><Tip Key="settings.databases.reach">Apps reach it as</Tip></dt>
                             <dd>@(s.Alias is { } alias ? (MarkupString)$"<span class=\"gb-mono\">{System.Net.WebUtility.HtmlEncode(alias)}:5432</span> on {System.Net.WebUtility.HtmlEncode(Network)}" : (MarkupString)"Not on Gitberth's network")</dd>
                             <dt><Tip Key="settings.databases.user">Gitberth signs in as</Tip></dt>

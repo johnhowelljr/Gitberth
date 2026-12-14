@@ -184,8 +184,8 @@ public sealed class BackupSectionComponentTests
         await using var page = new PageRig();
         StandIns(page);
         var share = new UnreadableShare();
-        page.Services.AddSingleton(sp => new AutoDestinations(sp.GetRequiredService<IBackupEngine>(), sp.GetRequiredService<Gitberth.Docker.DockerCli>(),
-            sp.GetRequiredService<Gitberth.Security.SecretProtector>(), sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<GitberthOptions>()) { Open = _ => share });
+        page.Services.AddSingleton(sp => new AutoDestinations(sp.GetRequiredService<Gitberth.Engines.HomeEngine>(), sp.GetRequiredService<Gitberth.Security.SecretProtector>(),
+            sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<GitberthOptions>()) { Open = _ => share });
         var autoBackups = page.Services.GetRequiredService<AutoBackups>();
         await autoBackups.SetPassphraseAsync("correct horse battery", "correct horse battery");
         await autoBackups.SaveAsync((await autoBackups.ConfigAsync()) with { Schedule = AutoSchedule.Daily, At = "03:00", Folder = "/mnt/backups" }, null, null);

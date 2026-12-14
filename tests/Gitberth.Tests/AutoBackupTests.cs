@@ -707,8 +707,8 @@ internal sealed class AutoRig : IDisposable
     {
         Notify = new NotificationSettings(Settings);
         Notifier = new Notifier(Notify, new NotificationSender(new ImageKit.NoHttp(), new SmtpMailer()), Settings, NullLogger<Notifier>.Instance);
-        var destinations = new AutoDestinations(Host.Engine, new DockerCli(Host.Options), Host.Protector, new ImageKit.NoHttp(), Host.Options) { Open = _ => Destination };
-        return new AutoBackups(Backup, Restore, Host.Gate, Settings, Host.Protector, destinations, Host.Engine, Notifier, Board,
+        var destinations = new AutoDestinations(TestEngines.Home(cli: new DockerCli(Host.Options), backup: Host.Engine), Host.Protector, new ImageKit.NoHttp(), Host.Options) { Open = _ => Destination };
+        return new AutoBackups(Backup, Restore, Host.Gate, Settings, Host.Protector, destinations, TestEngines.Home(backup: Host.Engine), Notifier, Board,
             logger ?? NullLogger<AutoBackups>.Instance, Audit, Clock) { Iterations = 1000 };
     }
 

@@ -45,7 +45,7 @@ public sealed class KeptNetworkOwnershipTests : IDisposable
             db.ContainerPortNotes.Add(new ContainerPortNote { ContainerName = "postgres", Port = 9187 });
             db.SaveChanges();
         }
-        _network = new NetworkService(new DockerApi("unix:///var/run/docker.sock", new NoEngine()), _db, new GitberthOptions { DataDir = Path.GetTempPath() });
+        _network = new NetworkService(TestEngines.Home(api: new DockerApi("unix:///var/run/docker.sock", new NoEngine())), _db, new GitberthOptions { DataDir = Path.GetTempPath() });
     }
 
     public void Dispose() => _connection.Dispose();

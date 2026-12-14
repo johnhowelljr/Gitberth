@@ -86,4 +86,55 @@ public class ImageReferenceTests
         Assert.True(ImageReference.IsImageId("sha256:" + Hex));
         Assert.False(ImageReference.IsImageId("postgres:18"));
     }
+
+    // What Docker keeps of a name it was given, then what Podman writes for the same image (its inspect, its lists).
+    [Theory]
+    [InlineData("busybox:1.37", "docker.io/library/busybox:1.37")]
+    [InlineData("redis", "docker.io/library/redis:latest")]
+    [InlineData("gitberth/shop:1a2b3c4", "docker.io/gitberth/shop:1a2b3c4")]
+    [InlineData("gitberth/shop/web:pin-0123456789ab", "docker.io/gitberth/shop/web:pin-0123456789ab")]
+    [InlineData("gitberth:e2e", "docker.io/library/gitberth:e2e")]
+    [InlineData("postgres:18@sha256:" + Hex, "docker.io/library/postgres@sha256:" + Hex)]
+    [InlineData("index.docker.io/library/redis:8", "redis:8")]
+    [InlineData("ghcr.io/o/r:1.2", "ghcr.io/o/r:1.2")]
+    [InlineData("localhost/x:dev", "localhost/x:dev")]
+    [InlineData(" redis:8 ", "redis:8")]
+    public void Names_of_one_image_are_the_same_however_an_engine_writes_them(string docker, string podman)
+    {
+        Assert.True(ImageReference.Same(docker, podman));
+        Assert.True(ImageReference.Same(podman, docker));
+        Assert.Equal(ImageReference.Key(docker), ImageReference.Key(podman));
+    }
+
+    [Theory]
+    [InlineData("redis:8", "redis:7")]
+    [InlineData("redis", "redis:8")]
+    [InlineData("ghcr.io/o/r:1", "docker.io/o/r:1")]
+    [InlineData("localhost/x:dev", "x:dev")]
+    [InlineData("gitberth/shop:1a2b3c4", "gitberth/shop2:1a2b3c4")]
+    [InlineData("postgres", null)]
+    public void Names_of_other_images_are_not(string a, string? b) => Assert.False(ImageReference.Same(a, b));
+
+    [Fact]
+    public void What_isnt_a_reference_is_compared_as_it_is()
+    {
+        // An image ID, as a container made from one names it: itself, trimmed.
+        Assert.Equal("sha256:" + Hex, ImageReference.Key(" sha256:" + Hex));
+        Assert.True(ImageReference.Same("sha256:" + Hex, "sha256:" + Hex));
+        Assert.False(ImageReference.Same("sha256:" + Hex, Hex));
+        Assert.False(ImageReference.Same("sha256:" + Hex, "redis:8"));
+        Assert.Equal("", ImageReference.Key(null));
+        Assert.True(ImageReference.Same(null, " "));
+    }
+
+    [Theory]
+    [InlineData("docker.io/library/busybox:1.37", "busybox:1.37")]
+    [InlineData("docker.io/gitberth/shop:1a2b3c4", "gitberth/shop:1a2b3c4")]
+    [InlineData("docker.io/library/gitberth:e2e", "gitberth:e2e")]
+    [InlineData("gitberth/shop:1a2b3c4", "gitberth/shop:1a2b3c4")]
+    [InlineData("ghcr.io/o/r:1.2", "ghcr.io/o/r:1.2")]
+    [InlineData("localhost/x:dev", "localhost/x:dev")]
+    [InlineData(" sha256:" + Hex + " ", "sha256:" + Hex)]
+    [InlineData("<none>:<none>", "<none>:<none>")]
+    public void A_name_as_docker_writes_it(string text, string familiar) => Assert.Equal(familiar, ImageReference.FamiliarOf(text));
 }

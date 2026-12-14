@@ -346,7 +346,7 @@ public sealed class CronSchedulerTests : IDisposable
     private CronScheduler Scheduler(string? crons = Hello, string? secret = "s3cret")
     {
         var options = new GitberthOptions { DataDir = _dir, DockerPath = WriteFakeDocker(_dir, crons, secret) };
-        return new CronScheduler(_db, new DockerCli(options), new Factory(_app), options, NullLogger<CronScheduler>.Instance);
+        return new CronScheduler(_db, TestEngines.Home(cli: new DockerCli(options)), new Factory(_app), options, NullLogger<CronScheduler>.Instance);
     }
 
     private static string WriteFakeDocker(string dir, string? crons, string? secret)
@@ -608,7 +608,7 @@ public sealed class CronSchedulerTests : IDisposable
             await db.Database.ExecuteSqlRawAsync("ALTER TABLE Apps RENAME TO AppsGone");
         var options = new GitberthOptions { DataDir = _dir, DockerPath = WriteFakeDocker(_dir, Hello, null) };
         var log = new LogLines<CronScheduler>();
-        var scheduler = new CronScheduler(_db, new DockerCli(options), new Factory(_app), options, log) { Time = new FakeClock() };
+        var scheduler = new CronScheduler(_db, TestEngines.Home(cli: new DockerCli(options)), new Factory(_app), options, log) { Time = new FakeClock() };
 
         await scheduler.StartAsync(default);
         await Eventually.UntilAsync(() => log.All.Count(l => l.Contains("Starting the cron jobs due at", StringComparison.Ordinal)) >= 2, "two minutes to fail");

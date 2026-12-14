@@ -68,6 +68,9 @@ public sealed class RestartSchedules(SettingsService settings)
     public async Task SetAsync(string container, RestartInterval? every, CancellationToken ct = default)
     {
         if (every is { } e && RestartInterval.Problem(e.Amount, e.Unit) is { } problem) throw new ArgumentException(problem);
+        // Another engine's container (pve-1~web) is never restarted on a schedule: only its owner's own click acts on it.
+        if (every is not null && Engines.EngineKeys.IsOther(container))
+            throw new ArgumentException($"{Engines.EngineKeys.NameOf(container)} runs on another engine: Gitberth doesn't restart it on a schedule.");
         await _gate.WaitAsync(ct);
         try
         {

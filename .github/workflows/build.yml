@@ -139,9 +139,11 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # The version Gitberth shows: a release tag's number (main keeps the csproj's), and the commit.
+          # Every published image carries Gitberth's agent (amd64's and arm64's alike): a builder that can't build it fails.
           build-args: |
             GITBERTH_VERSION=${{ github.ref_type == 'tag' && github.ref_name || '' }}
             GITBERTH_COMMIT=${{ github.sha }}
+            GITBERTH_REQUIRE_AGENT=1
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

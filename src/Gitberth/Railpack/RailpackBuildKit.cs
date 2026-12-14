@@ -19,12 +19,15 @@ public sealed record RailpackCacheChange(long? Before, long? After, bool Removed
 /// network). This owns the container, its volume (the build cache) and the buildx builder, all called gitberth-buildkit.
 /// It's made on the first Railpack build, started before each one, and stopped when no build has needed it for a while.
 /// Its RUN steps share its network namespace, and its buildkitd.toml (written by its entrypoint) points them at Docker's
-/// DNS there, so they reach the app containers by name as the apps do. buildx reaches it through docker exec (the remote
-/// driver's docker-container://), so it opens no port.
+/// DNS there, so they reach the app containers by name as the apps do; on an engine whose DNS isn't Docker's (Podman's
+/// answers at the network's gateway), the container's own resolv.conf does that, and nothing is written. buildx reaches it
+/// through docker exec (the remote driver's docker-container://), so it opens no port.
 /// </summary>
-/// <param name="api">Reads its volume's size (system/df); without it (a deploy's own copy in tests) the size isn't known.</param>
-public sealed class RailpackBuildKit(DockerCli docker, GitberthOptions options, ILogger<RailpackBuildKit> logger, DockerApi? api = null) : IRailpackBuildKit, IDisposable
+/// <param name="home">This host's engine, which builds run on: what it can do says its DNS, and its API reads the volume's size (system/df).</param>
+public sealed class RailpackBuildKit(Engines.HomeEngine home, GitberthOptions options, ILogger<RailpackBuildKit> logger) : IRailpackBuildKit, IDisposable
 {
+    private readonly IDockerCli _docker = home.Cli;
+
     /// <summary>The pin it was made from: a different one (Gitberth was updated) makes it again, its cache kept.</summary>
     public const string ImageLabel = "gitberth.buildkit-image";
 
@@ -69,26 +72,27 @@ public sealed class RailpackBuildKit(DockerCli docker, GitberthOptions options, 
         {
             _busy = true;
             Interlocked.Increment(ref _idleGeneration);
-            var script = Script(KeepStorageMb(DiskTotal?.Invoke() ?? ReadDiskTotal()));
+            var embeddedDns = (await home.ReadCanAsync(ct)).HasFlag(Engines.EngineCan.EmbeddedDns);
+            var script = Script(KeepStorageMb(DiskTotal?.Invoke() ?? ReadDiskTotal()), embeddedDns);
             var found = await InspectAsync(ct);
             if (found is not null && (found.Image != RailpackRelease.BuildKitImage || found.Args != Stamp(script)))
             {
                 log.Line($"{Name} was made from another BuildKit or other settings, so it's made again; its build cache stays.");
-                await docker.RemoveAsync(Name, CancellationToken.None);
+                await _docker.RemoveAsync(Name, CancellationToken.None);
                 found = null;
             }
             if (found is null)
             {
-                if (!await docker.ImageExistsAsync(RailpackRelease.BuildKitImage, ct))
+                if (!await _docker.ImageExistsAsync(RailpackRelease.BuildKitImage, ct))
                 {
                     log.Step(RailpackText.DownloadingBuildKit);
-                    var pull = await docker.RunAsync(["pull", RailpackRelease.BuildKitImage], new ProcessOptions { OnLine = log.Line, MaxCapture = 64 * 1024 }, ct);
+                    var pull = await _docker.PullAsync(RailpackRelease.BuildKitImage, null, new ProcessOptions { OnLine = log.Line, MaxCapture = 64 * 1024 }, ct);
                     if (!pull.Ok) throw new DeployException(RailpackText.BuildKitFailed(Words(pull)));
                 }
-                var run = await docker.RunAsync(RunArgs(script), new ProcessOptions { MaxCapture = 64 * 1024 }, ct);
+                var run = await _docker.RunContainerAsync(RunArgs(script), new ProcessOptions { MaxCapture = 64 * 1024 }, ct);
                 if (!run.Ok)
                 {
-                    await docker.RemoveAsync(Name, CancellationToken.None);
+                    await _docker.RemoveAsync(Name, CancellationToken.None);
                     var why = Words(run);
                     throw new DeployException(why.Contains("privileged", StringComparison.OrdinalIgnoreCase) ? RailpackText.NoPrivileged(why) : RailpackText.BuildKitFailed(why));
                 }
@@ -96,15 +100,15 @@ public sealed class RailpackBuildKit(DockerCli docker, GitberthOptions options, 
             else if (!found.Running)
             {
                 log.Step(RailpackText.StartingBuildKit);
-                var start = await docker.StartAsync(Name, ct);
+                var start = await _docker.StartAsync(Name, ct);
                 if (!start.Ok) throw new DeployException(RailpackText.BuildKitFailed(Words(start)));
             }
             if (!_builderChecked)
             {
                 // The builder lives in Gitberth's container's /root/.docker/buildx, which a restart of Gitberth loses.
-                if (!(await docker.RunAsync(["buildx", "inspect", Name], null, ct)).Ok)
+                if (!(await _docker.BuildAsync(["buildx", "inspect", Name], null, ct)).Ok)
                 {
-                    var create = await docker.RunAsync(["buildx", "create", "--name", Name, "--driver", "remote", $"docker-container://{Name}"], null, ct);
+                    var create = await _docker.BuildAsync(["buildx", "create", "--name", Name, "--driver", "remote", $"docker-container://{Name}"], null, ct);
                     if (!create.Ok && !create.ErrorText.Contains("existing instance", StringComparison.OrdinalIgnoreCase))
                         throw new DeployException(RailpackText.BuildKitFailed(Words(create)));
                 }
@@ -133,8 +137,8 @@ public sealed class RailpackBuildKit(DockerCli docker, GitberthOptions options, 
     /// <summary>What buildkitd logged since <paramref name="since"/> (the frontend's own words go there), its last 40 lines.</summary>
     public async Task<IReadOnlyList<string>> LogTailAsync(DateTimeOffset since, CancellationToken ct)
     {
-        var r = await docker.RunAsync(["logs", "--since", since.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", System.Globalization.CultureInfo.InvariantCulture),
-            "--tail", "40", Name], new ProcessOptions { MaxCapture = 64 * 1024 }, ct);
+        var r = await _docker.LogsAsync(Name, new LogsQuery(Tail: 40,
+            Since: since.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", System.Globalization.CultureInfo.InvariantCulture)), new ProcessOptions { MaxCapture = 64 * 1024 }, ct);
         return (r.StdOut + "\n" + r.StdErr).Split('\n').Select(l => l.TrimEnd()).Where(l => l.Length > 0).ToList();
     }
 
@@ -158,7 +162,7 @@ public sealed class RailpackBuildKit(DockerCli docker, GitberthOptions options, 
             if (found.Running)
             {
                 var before = await SizeAsync(ct);
-                var prune = await docker.RunAsync(PruneArgs(unusedFor), new ProcessOptions { MaxCapture = 64 * 1024 }, ct);
+                var prune = await _docker.BuildAsync(PruneArgs(unusedFor), new ProcessOptions { MaxCapture = 64 * 1024 }, ct);
                 if (!prune.Ok) logger.LogWarning("Pruning gitberth-buildkit's cache failed: {Why}", Words(prune));
                 return new RailpackCacheChange(before, await SizeAsync(ct), Removed: false);
             }
@@ -201,9 +205,13 @@ public sealed class RailpackBuildKit(DockerCli docker, GitberthOptions options, 
     /// place of 127.0.0.11), then buildkitd with its RUN steps in the container's own network namespace and its cache kept
     /// to <paramref name="keepStorageMb"/> MB (reserved 2048 MB, no free-space target, that many at most).
     /// </summary>
-    internal static string Script(long keepStorageMb) =>
-        "mkdir -p /etc/buildkit && printf \"[dns]\\n  nameservers = [\\\"127.0.0.11\\\"]\\n\" >/etc/buildkit/buildkitd.toml"
-        + $" && exec buildkitd --oci-worker-net=host --oci-worker-gc --oci-worker-gc-keepstorage=2048,0,{keepStorageMb}";
+    /// <param name="embeddedDns">
+    /// The engine's DNS is Docker's (<see cref="Engines.EngineCan.EmbeddedDns"/>). Otherwise there's no buildkitd.toml: on
+    /// Podman 127.0.0.11 answers nothing, and the container's resolv.conf (its network's gateway) is what the RUN steps need.
+    /// </param>
+    internal static string Script(long keepStorageMb, bool embeddedDns = true) =>
+        (embeddedDns ? "mkdir -p /etc/buildkit && printf \"[dns]\\n  nameservers = [\\\"127.0.0.11\\\"]\\n\" >/etc/buildkit/buildkitd.toml && " : "")
+        + $"exec buildkitd --oci-worker-net=host --oci-worker-gc --oci-worker-gc-keepstorage=2048,0,{keepStorageMb}";
 
     /// <summary>Its prune through buildx: by the cleanup's age, in whole hours, or everything no build uses now.</summary>
     internal static List<string> PruneArgs(TimeSpan? unusedFor) => unusedFor is { } age
@@ -220,8 +228,8 @@ public sealed class RailpackBuildKit(DockerCli docker, GitberthOptions options, 
 
     private async Task<Found?> InspectAsync(CancellationToken ct)
     {
-        var r = await docker.RunAsync(["container", "inspect", "--format",
-            $"{{{{.State.Running}}}} {{{{index .Config.Labels \"{ImageLabel}\"}}}} {{{{index .Config.Labels \"{ArgsLabel}\"}}}}", Name], null, ct);
+        var r = await _docker.ContainerInspectAsync([Name],
+            $"{{{{.State.Running}}}} {{{{index .Config.Labels \"{ImageLabel}\"}}}} {{{{index .Config.Labels \"{ArgsLabel}\"}}}}", ct: ct);
         if (!r.Ok) return null;
         var parts = r.StdOut.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         string? Part(int i) => i < parts.Length && parts[i] != "<no value>" ? parts[i] : null;
@@ -239,7 +247,7 @@ public sealed class RailpackBuildKit(DockerCli docker, GitberthOptions options, 
             ProcessResult r;
             try
             {
-                r = await docker.RunAsync(["buildx", "inspect", "--bootstrap", Name], new ProcessOptions { MaxCapture = 64 * 1024 }, wait.Token);
+                r = await _docker.BuildAsync(["buildx", "inspect", "--bootstrap", Name], new ProcessOptions { MaxCapture = 64 * 1024 }, wait.Token);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -260,7 +268,7 @@ public sealed class RailpackBuildKit(DockerCli docker, GitberthOptions options, 
             {
                 if (_busy || generation != Volatile.Read(ref _idleGeneration)) return;
                 if (await InspectAsync(CancellationToken.None) is not { Running: true }) return;
-                var stop = await docker.StopAsync(Name, timeoutSeconds: 5);
+                var stop = await _docker.StopAsync(Name, timeoutSeconds: 5);
                 if (stop.Ok) logger.LogInformation("Stopped {Container}: no Railpack build needed it for {Minutes} minutes", Name, IdleStop.TotalMinutes);
                 else logger.LogWarning("Stopping {Container} failed: {Why}", Name, Words(stop));
             }
@@ -280,8 +288,8 @@ public sealed class RailpackBuildKit(DockerCli docker, GitberthOptions options, 
         var exists = await InspectAsync(ct) is not null;
         var before = await SizeAsync(ct);
         if (!exists && before is null) return null;
-        if (exists) await docker.RemoveAsync(Name, ct);
-        var removed = await docker.RemoveVolumeAsync(Name, ct);
+        if (exists) await _docker.RemoveAsync(Name, ct);
+        var removed = await _docker.RemoveVolumeAsync(Name, ct);
         _size = null;
         // The builder points at a container that's gone: made again with it.
         _builderChecked = false;
@@ -292,10 +300,9 @@ public sealed class RailpackBuildKit(DockerCli docker, GitberthOptions options, 
     // The volume's size, read now (after a change, or for the cleanup).
     private async Task<long?> SizeAsync(CancellationToken ct)
     {
-        if (api is null) return null;
         try
         {
-            var bytes = await api.VolumeSizeAsync(Name, ct);
+            var bytes = await home.Api.VolumeSizeAsync(Name, ct);
             _size = (bytes, Time.GetUtcNow());
             return bytes;
         }

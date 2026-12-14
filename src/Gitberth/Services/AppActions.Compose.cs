@@ -14,7 +14,7 @@ public sealed partial class AppActions
 {
     private ComposeRunner? _ownComposer;
 
-    private ComposeRunner Composer => composer ?? (_ownComposer ??= new ComposeRunner(docker, options,
+    private ComposeRunner Composer => composer ?? (_ownComposer ??= new ComposeRunner(home, options,
         Microsoft.Extensions.Logging.Abstractions.NullLogger<ComposeRunner>.Instance));
 
     /// <summary>The key a Compose app's deploy has in <see cref="RollbackImagesAsync"/>: its release is kept, so it can run again.</summary>
@@ -97,8 +97,8 @@ public sealed partial class AppActions
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
             brought = ComposeImages.Parse(await db.Deployments.AsNoTracking().Where(d => d.AppId == app.Id && d.Status == DeployStatus.Succeeded)
                 .OrderByDescending(d => d.Id).Select(d => d.Images).FirstOrDefaultAsync(ct)).BroughtUp;
-        if (brought.Count == 0) return await docker.ContainerExistsAsync(app.ContainerName, ct);
-        var (containers, error) = await docker.ListContainersAsync(managedOnly: true, ct);
+        if (brought.Count == 0) return await _docker.ContainerExistsAsync(app.ContainerName, ct);
+        var (containers, error) = await _docker.ListContainersAsync(managedOnly: true, ct);
         if (error is not null) return false;
         var services = containers.Where(c => c.Labels.GetValueOrDefault("gitberth.app") == app.Slug)
             .Select(c => c.Labels.GetValueOrDefault(ComposeNames.ServiceLabel)).OfType<string>().ToHashSet(StringComparer.Ordinal);
@@ -111,7 +111,7 @@ public sealed partial class AppActions
         using (await locks.AcquireAsync(app.Id))
         {
             var current = await CurrentReleaseAsync(app);
-            if (verb == "restart" && !await docker.ContainerExistsAsync(app.ContainerName)) return "There's no container to restart. Start or deploy the app instead.";
+            if (verb == "restart" && !await _docker.ContainerExistsAsync(app.ContainerName)) return "There's no container to restart. Start or deploy the app instead.";
             var r = await Composer.RunAsync(app.ComposeProject, current?.File, null, verb == "stop" ? ["stop", "-t", "20"] : ["restart", "-t", "20"]);
             return r.Ok ? null : Last(r.ErrorText);
         }
@@ -138,23 +138,23 @@ public sealed partial class AppActions
         // go first, or `down -v` would leave those volumes "in use".
         if (volumes && appFiles is not null)
         {
-            var (all, _) = await docker.ListContainersAsync(managedOnly: true);
+            var (all, _) = await _docker.ListContainersAsync(managedOnly: true);
             await appFiles.LetGoOfContainersAsync([.. all.Where(c => c.Labels.GetValueOrDefault("gitberth.app") == app.Slug).Select(c => c.Name)]);
         }
         var down = await Composer.RunAsync(app.ComposeProject, current?.File, null, ["down", "--remove-orphans", "-t", "20", .. volumes ? new[] { "-v" } : []]);
         if (!down.Ok) logger.LogWarning("docker compose down for {App} said: {Error}", app.Slug, Last(down.ErrorText));
         // Anything of the app's left behind (an orphan of an interrupted deploy) goes by its labels.
-        var (left, _) = await docker.ListContainersAsync(managedOnly: true);
+        var (left, _) = await _docker.ListContainersAsync(managedOnly: true);
         foreach (var c in left.Where(c => c.Labels.GetValueOrDefault("gitberth.app") == app.Slug && c.Labels.ContainsKey(ComposeNames.ServiceLabel)))
-            await docker.RemoveAsync(c.Name);
+            await _docker.RemoveAsync(c.Name);
         if (images)
         {
-            var own = await docker.ListImageTagsUnderAsync($"gitberth/{app.Slug}/");
+            var own = await _docker.ListImageTagsUnderAsync($"gitberth/{app.Slug}/");
             var (needed, ids, inUse) = await PulledFactsAsync(app, app.IsPreview ? ComposeImages.None : used);
-            foreach (var image in ImagesToRemove(app, own, used, needed, ids, inUse)) await docker.RemoveImageAsync(image);
-            await docker.PruneDanglingImagesAsync(app.Slug);
+            foreach (var image in ImagesToRemove(app, own, used, needed, ids, inUse)) await _docker.RemoveImageAsync(image);
+            await _docker.PruneDanglingImagesAsync(app.Slug);
             // A tag of its own a container still uses stays: the disk cleanup removes it once nothing does.
-            if ((await docker.ListImageTagsUnderAsync($"gitberth/{app.Slug}/")).Count > 0)
+            if ((await _docker.ListImageTagsUnderAsync($"gitberth/{app.Slug}/")).Count > 0)
                 await Disk.DiskLeftovers.RecordAsync(dbFactory, $"gitberth/{app.Slug}/", prefix: true, DateTime.UtcNow);
         }
         // Its images kept on purpose: an earlier app's leftovers under the slug no longer take any of them.
@@ -207,8 +207,8 @@ public sealed partial class AppActions
         var inUse = new HashSet<string>(StringComparer.Ordinal);
         foreach (var image in pulled)
         {
-            ids[image] = await docker.ImageIdAsync(image);
-            if (ids[image] is { } id && (await docker.ContainersOfImageAsync(id)).Count > 0) inUse.Add(id);
+            ids[image] = await _docker.ImageIdAsync(image);
+            if (ids[image] is { } id && (await _docker.ContainersOfImageAsync(id)).Count > 0) inUse.Add(id);
         }
         return (needed, ids, inUse);
     }

@@ -57,9 +57,12 @@ public sealed class ServerCreation
 /// </summary>
 /// <param name="images">Pulls the server's image first, so its create reads the image's ports and volumes.</param>
 /// <param name="creator">Creates the server as an app; null in tests that never create one.</param>
-public sealed class DatabaseServers(DockerCli docker, SettingsService settings, GitberthOptions options, ILogger<DatabaseServers> logger,
+/// <param name="home">This host's engine: the Postgres servers Gitberth uses run there (an app on a server gets no database yet).</param>
+public sealed class DatabaseServers(Engines.HomeEngine home, SettingsService settings, GitberthOptions options, ILogger<DatabaseServers> logger,
     Lazy<ImageService>? images = null, Lazy<AppCreator>? creator = null, Audit.AuditLog? audit = null)
 {
+    private readonly IDockerCli _docker = home.Cli;
+
     /// <summary>The image a server Gitberth sets up runs.</summary>
     public const string ServerImage = "postgres:18";
 
@@ -81,11 +84,11 @@ public sealed class DatabaseServers(DockerCli docker, SettingsService settings, 
     /// <summary>Every Postgres server on the host, those Gitberth can use first, then by name.</summary>
     public async Task<IReadOnlyList<PostgresServer>> ListAsync(CancellationToken ct = default)
     {
-        var (all, error) = await docker.ListContainersAsync(managedOnly: false, ct);
+        var (all, error) = await _docker.ListContainersAsync(managedOnly: false, ct);
         if (error is not null) throw new InvalidOperationException($"Docker didn't list its containers ({error}).");
         var names = all.Where(IsServer).Select(c => c.Name).ToList();
         if (names.Count == 0) return [];
-        var details = await docker.InspectContainersAsync(names, ct);
+        var details = await _docker.InspectContainersAsync(names, ct);
         var servers = new List<PostgresServer>();
         foreach (var d in details)
         {
@@ -97,7 +100,7 @@ public sealed class DatabaseServers(DockerCli docker, SettingsService settings, 
 
     // A container of a Postgres image, never one of Gitberth's helpers or a deploy's temporary one.
     private static bool IsServer(ContainerSummary c) =>
-        ConnectionDetails.EngineOf(c.Image) == DatabaseEngine.Postgres && !HostScanHelper.IsHelper(c.Labels) && !c.Labels.ContainsKey(ContainerSpecFactory.BridgeLabel);
+        ConnectionDetails.EngineOf(c.Image) == DatabaseEngine.Postgres && !HostScanHelper.IsHelper(c.Labels, c.Name) && !c.Labels.ContainsKey(ContainerSpecFactory.BridgeLabel);
 
     /// <summary>
     /// The server new databases go on: the one Settings › Databases chose while Gitberth can use it, else the only one it
@@ -132,7 +135,7 @@ public sealed class DatabaseServers(DockerCli docker, SettingsService settings, 
     /// <summary>How Gitberth signs in to the server; null when there's no such server or Gitberth can't use it.</summary>
     internal async Task<(PostgresServer? Server, ServerLogin? Login)> LoginAsync(string container, CancellationToken ct = default)
     {
-        var details = (await docker.InspectContainersAsync([container], ct)).FirstOrDefault();
+        var details = (await _docker.InspectContainersAsync([container], ct)).FirstOrDefault();
         if (details is null || ConnectionDetails.EngineOf(details.Image) != DatabaseEngine.Postgres) return (null, null);
         return await ReadAsync(details, ct);
     }
@@ -174,7 +177,7 @@ public sealed class DatabaseServers(DockerCli docker, SettingsService settings, 
             ask.CancelAfter(AskWait);
             try
             {
-                r = await PostgresAdmin.RunAsync(docker, container, user, password, "postgres", PostgresSql.Probe, ask.Token);
+                r = await PostgresAdmin.RunAsync(_docker, container, user, password, "postgres", PostgresSql.Probe, ask.Token);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -293,8 +296,8 @@ public sealed class DatabaseServers(DockerCli docker, SettingsService settings, 
             using var ask = new CancellationTokenSource(AskWait);
             try
             {
-                if ((await docker.ExecAsync(container, ["pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-q"], ct: ask.Token)).Ok) break;
-                if (await docker.InspectStateAsync(container, ask.Token) is { Running: false })
+                if ((await _docker.ExecAsync(container, ["pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-q"], ct: ask.Token)).Ok) break;
+                if (await _docker.InspectStateAsync(container, ask.Token) is { Running: false })
                 {
                     logger.LogWarning("{Container} stopped while it set itself up: see its logs", container);
                     break;

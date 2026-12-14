@@ -50,6 +50,13 @@ public interface IHookUpdates
 /// puts the old one back if the new one fails. The image it ran before is kept for Roll back; the one before that goes
 /// once nothing uses it, and so does the one the tag named on the host before the pull moved it (after a rollback, the
 /// image the app was rolled back from).
+/// <para>
+/// An image app on a server (GitAppSettings.PullsOnServer) follows its tag the same way, but what it runs is there: a
+/// template made from the image its last deploy that worked pulled here, with Gitberth's agent added. So its registry's
+/// newest digest is compared with the digest that deploy kept (Deployment.ImageDigest), never with what the tag names here
+/// now; its update is a deploy (which pulls the tag again and ships it), and its Roll back a deploy of an earlier deploy's
+/// image, by its digest. The change engine's update and rollback are refused for it, in words.
+/// </para>
 /// </summary>
 public sealed partial class UpdateService : IHookUpdates
 {
@@ -65,6 +72,8 @@ public sealed partial class UpdateService : IHookUpdates
     private readonly ILogger<UpdateService> _logger;
     // An image never changes under its ID; a tag can move at any time.
     private readonly ConcurrentDictionary<string, JsonObject?> _byId = new(StringComparer.Ordinal);
+    // The images an app on a server shipped that weren't on this host when last looked for, by their IDs, and when.
+    private readonly ConcurrentDictionary<string, DateTime> _missedById = new(StringComparer.Ordinal);
     // A tag's image as last looked up, with where the changes stood then (ContainerSnapshot.Mark).
     private readonly ConcurrentDictionary<string, (DateTime At, JsonObject? Image, long? Mark)> _byTag = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<PortChangePlan, Prepared> _prepared = new();
@@ -91,13 +100,17 @@ public sealed partial class UpdateService : IHookUpdates
     internal sealed record Followed(string Key, int? AppId, ImageReference Reference, int? RegistryId, string RunningId, IReadOnlyList<string> RunningDigests,
         JsonObject? Image, UpdatePolicy Policy, string? Name = null);
 
-    public UpdateService(AppCatalog catalog, AppSettingsService settings, ImageService images, PortChanger changer, IContainerEngine engine,
+    /// <param name="home">
+    /// This host's engine, whose containers follow tags (an app on a server is deployed, and updated by its deploys): its
+    /// recreate engine reads a container, and its list's mark says whether anything changed.
+    /// </param>
+    public UpdateService(AppCatalog catalog, AppSettingsService settings, ImageService images, PortChanger changer, Engines.HomeEngine home,
         IDbContextFactory<GitberthDb> dbFactory, ActivityLog activity, ILogger<UpdateService> logger, Audit.AuditLog? audit = null,
-        Credentials.CredentialSignals? signals = null, Notifications.Notifier? notifier = null, Docker.ContainerSnapshot? containers = null)
-        : this(new LiveSteps(catalog, settings, changer, engine, activity), images, dbFactory, logger, audit, signals)
+        Credentials.CredentialSignals? signals = null, Notifications.Notifier? notifier = null)
+        : this(new LiveSteps(catalog, settings, changer, home.Recreate, activity), images, dbFactory, logger, audit, signals)
     {
         Notifier = notifier;
-        Containers = containers;
+        Containers = home.Containers;
     }
 
     /// <summary>
@@ -171,6 +184,7 @@ public sealed partial class UpdateService : IHookUpdates
     public async Task<UpdateStatus> StatusAsync(string key, CancellationToken ct = default)
     {
         var row = await RowAsync(key, ct);
+        if (row is not null && GitAppSettings.PullsOnServer(row)) return await ServerStatusAsync(row, check: false, ct);
         var subject = SubjectOf(key, row, await _steps.InspectContainerAsync(key, ct));
         return await StatusOfAsync(subject, await ChecksAsync(ct), row?.PreviousImage, ct);
     }
@@ -182,6 +196,7 @@ public sealed partial class UpdateService : IHookUpdates
     public async Task<UpdateStatus> CheckAsync(string key, CancellationToken ct = default)
     {
         var row = await RowAsync(key, ct);
+        if (row is not null && GitAppSettings.PullsOnServer(row)) return await ServerStatusAsync(row, check: true, ct);
         var subject = SubjectOf(key, row, await _steps.InspectContainerAsync(key, ct));
         if (!subject.Git && ImageReference.Parse(subject.Tracked) is { Digest: null } reference
             && !ImageOrigins.NeverAsked(reference, subject.RunningImageId is { } id ? await ByIdAsync(id, ct) : null))
@@ -221,7 +236,8 @@ public sealed partial class UpdateService : IHookUpdates
     public async Task<UpdatePrepared> PrepareAsync(string key, IProgress<PullProgress>? progress = null, CancellationToken ct = default)
     {
         if (await RowAsync(key, ct) is { Deployed: true } deployed)
-            return Blocked(deployed.IsCompose ? "A Compose app's images are updated by deploying it: use Deploy." : "A GitHub app is updated by a new commit: use Deploy.");
+            return Blocked(GitAppSettings.PullsOnServer(deployed) ? ServerUpdateIsDeploy(deployed)
+                : deployed.IsCompose ? "A Compose app's images are updated by deploying it: use Deploy." : "A GitHub app is updated by a new commit: use Deploy.");
         if (await _steps.InspectContainerAsync(key, ct) is not { } inspect) return Blocked($"{key} has no container to update: start it first.");
         var row = await _steps.AdoptAsync(key, ct);
         // The tag it runs, never another: an image changed in Settings is never taken back to the tag it was made from.
@@ -292,7 +308,10 @@ public sealed partial class UpdateService : IHookUpdates
     /// <summary>Plans going back to the image the app ran before its last update (an ID, so nothing is pulled).</summary>
     public async Task<UpdatePrepared> PrepareRollbackAsync(string key, CancellationToken ct = default)
     {
-        if ((await RowAsync(key, ct))?.PreviousImage is not { } previous) return Blocked("There's no earlier image to go back to: Gitberth hasn't updated it.");
+        var app = await RowAsync(key, ct);
+        if (app is not null && GitAppSettings.PullsOnServer(app))
+            return Blocked($"{app.Name} runs on a server: Roll back deploys the image an earlier deploy shipped there again, from its Activity or its Updates card.");
+        if (app?.PreviousImage is not { } previous) return Blocked("There's no earlier image to go back to: Gitberth hasn't updated it.");
         if (await _steps.InspectContainerAsync(key, ct) is not { } inspect) return Blocked($"{key} has no container: start it first.");
         if (await _images.InspectAsync(previous, ct) is not { } image) return Blocked($"The image it ran before ({ImageService.Short(previous)}) isn't on this host any more.");
         var row = await _steps.AdoptAsync(key, ct);
@@ -494,7 +513,8 @@ public sealed partial class UpdateService : IHookUpdates
         List<AppDefinition> rows;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
             // [builder B, B6] An uploaded app is built from its upload, as a Git app from its repo: never an image update's.
-            rows = await db.Apps.AsNoTracking().Where(a => a.UpdatePolicy == UpdatePolicy.Auto && a.Source != AppSource.Git && a.Source != AppSource.Compose && a.Source != AppSource.Upload).ToListAsync(ct);
+            rows = await db.Apps.AsNoTracking().Where(a => a.UpdatePolicy == UpdatePolicy.Auto && a.Source != AppSource.Git && a.Source != AppSource.Compose && a.Source != AppSource.Upload
+                && a.EngineId == null).ToListAsync(ct);
         var updated = new List<string>();
         foreach (var row in rows)
         {
@@ -679,15 +699,33 @@ public sealed partial class UpdateService : IHookUpdates
     private async Task<UpdateStatus> StatusCoreAsync(UpdateSubject s, IReadOnlyDictionary<string, ImageCheck> checks, bool canRollBack, CancellationToken ct)
     {
         if (s.Git) return new UpdateStatus(ImageOrigin.Built, null, false, null, null, null, "Built from its repo: a new commit is its update.", null, false);
-        var running = s.RunningImageId is null ? null : await ByIdAsync(s.RunningImageId, ct);
-        var runningDigests = Digests(running);
+        // What an app on a server shipped can leave this host (its tag moved, and the clean-up took it): that's kept a while.
+        var running = s.RunningImageId is null ? null : await ByIdAsync(s.RunningImageId, ct, keepMiss: s.OnServer);
+        // An app on a server runs what its last deploy that worked shipped there: that image's digest, as the deploy kept it.
+        var runningDigests = s.ServerDigests.Count > 0 ? [.. s.ServerDigests] : Digests(running);
         if (ImageReference.Parse(s.Tracked) is not { Digest: null } reference)
-            return new UpdateStatus(ImageOrigin.Pinned, s.Tracked, false, runningDigests.FirstOrDefault(), null, null, "Pinned to a digest: nothing to check.", null, canRollBack);
+            return new UpdateStatus(ImageOrigin.Pinned, s.Tracked, false, runningDigests.FirstOrDefault(), null, null, "Pinned to a digest: nothing to check.", null, canRollBack)
+                { OnServer = s.OnServer };
 
         var check = checks.GetValueOrDefault(reference.Canonical);
         // The free check, for every tag: it names another image on this host than the one the container runs (a rebuild, or
         // someone's pull).
         var tagged = await ByTagAsync(s.Tracked!, ct);
+        // An app on a server whose deploys didn't keep what they shipped (made before Gitberth kept it): as far as Gitberth
+        // knows, its last deploy shipped what its tag names on this host.
+        if (s.OnServer && running is null && s.ServerDigests.Count == 0)
+        {
+            running = tagged;
+            runningDigests = Digests(running);
+        }
+        return Status(s, reference, check, running, runningDigests, tagged, canRollBack) with { OnServer = s.OnServer };
+    }
+
+    private UpdateStatus Status(UpdateSubject s, ImageReference reference, ImageCheck? check, JsonObject? running, List<string> runningDigests,
+        JsonObject? tagged, bool canRollBack)
+    {
+        // What it runs is known: its image on this host, or (an app on a server) the digest its last deploy kept.
+        var known = running is not null || s.ServerDigests.Count > 0;
         var newerHere = running is not null && tagged is not null && Str(tagged, "Id") != Str(running, "Id") && !Older(tagged, running);
         if (ImageOrigins.Of(reference, check, running) == ImageOrigin.Local)
         {
@@ -701,11 +739,213 @@ public sealed partial class UpdateService : IHookUpdates
         }
 
         var runningDigest = runningDigests.FirstOrDefault();
-        var remoteNewer = check!.RemoteDigest is { } latest && running is not null && !runningDigests.Contains(latest);
+        var remoteNewer = check!.RemoteDigest is { } latest && known && !runningDigests.Contains(latest);
         var text = check.Error ?? (remoteNewer ? $"Update available: {reference.Familiar} ({Abbrev(check.RemoteDigest!)})"
             : newerHere ? $"A newer image of {reference.Familiar} is on this host ({Built(tagged!)})"
             : $"Up to date ({reference.Familiar}).");
         return new UpdateStatus(ImageOrigin.Registry, s.Tracked, remoteNewer || newerHere, runningDigest, check.RemoteDigest, check.CheckedAt, text, check.Error, canRollBack);
+    }
+
+    // ---- Engines: image apps on servers ----
+
+    /// <summary>What an app on a server runs, as its deploys kept it: the image its last deploy that worked shipped there.</summary>
+    /// <param name="Deployment">That deploy.</param>
+    /// <param name="ImageId">The image's ID on this host; null for a deploy from before Gitberth kept it.</param>
+    /// <param name="Digest">Its registry's digest in the repository the app follows; null when it has none (a local image).</param>
+    internal sealed record Shipped(int Deployment, string? ImageId, string? Digest, string? Tag);
+
+    /// <summary>Each of these apps' image on its server, from its last deploy that worked; an app with none isn't in it.</summary>
+    internal static async Task<Dictionary<int, Shipped>> ShippedAsync(GitberthDb db, IReadOnlyCollection<int> appIds, CancellationToken ct)
+    {
+        if (appIds.Count == 0) return [];
+        var last = await db.Deployments.AsNoTracking().Where(d => appIds.Contains(d.AppId) && d.Status == DeployStatus.Succeeded)
+            .GroupBy(d => d.AppId).Select(g => g.Max(d => d.Id)).ToListAsync(ct);
+        return await db.Deployments.AsNoTracking().Where(d => last.Contains(d.Id))
+            .ToDictionaryAsync(d => d.AppId, d => new Shipped(d.Id, d.ImageId, d.ImageDigest, d.ImageTag), ct);
+    }
+
+    /// <summary>An app on a server whose image is pulled, as the badges and the checks see it: its tag, against what its last deploy shipped.</summary>
+    internal static UpdateSubject ServerSubject(AppDefinition row, Shipped? shipped) =>
+        new(row.ContainerName, TrackableOrNull(row.ImageRef ?? ""), shipped?.ImageId, Git: false, row.UpdatePolicy)
+        {
+            OnServer = true,
+            ServerDigests = shipped?.Digest is { Length: > 0 } digest ? [digest] : [],
+        };
+
+    /// <summary>What Update does for an app on a server: a deploy, which pulls its tag again and ships it.</summary>
+    internal static string ServerUpdateIsDeploy(AppDefinition app) =>
+        $"{app.Name} runs on a server: Update deploys it there, which pulls {(ImageReference.Parse(app.ImageRef) is { } r ? r.Familiar : "its tag")} again and ships it. Use Update or Deploy on its page.";
+
+    /// <summary>
+    /// An app on a server's update status: its tag (asked of its registry first with <paramref name="check"/>, as Check for
+    /// update does here) against the digest of the image its last deploy that worked shipped there, and the earlier deploy
+    /// Roll back deploys again: the last one before it that shipped another image, while that image is still on this host.
+    /// </summary>
+    private async Task<UpdateStatus> ServerStatusAsync(AppDefinition row, bool check, CancellationToken ct)
+    {
+        Shipped? now, previous = null;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            now = (await ShippedAsync(db, [row.Id], ct)).GetValueOrDefault(row.Id);
+            if (now is { Digest: { } digest })
+                foreach (var d in await db.Deployments.AsNoTracking()
+                             .Where(d => d.AppId == row.Id && d.Id < now.Deployment && d.Status == DeployStatus.Succeeded && d.ImageDigest != null && d.ImageDigest != digest)
+                             .OrderByDescending(d => d.Id).Take(5).Select(d => new Shipped(d.Id, d.ImageId, d.ImageDigest, d.ImageTag)).ToListAsync(ct))
+                {
+                    // Deployed again from this host: only while it's still here.
+                    if (Deploy.ServerImages.Pinned(d.Tag, d.Digest) is { } pinned && await _images.InspectAsync(pinned, ct) is not null)
+                    {
+                        previous = d;
+                        break;
+                    }
+                }
+        }
+        var subject = ServerSubject(row, now);
+        if (check && ImageReference.Parse(subject.Tracked) is { Digest: null } reference && !ImageOrigins.NeverAsked(reference))
+            await CheckReferenceAsync(reference, row.RegistryId, ct);
+        var status = await StatusCoreAsync(subject, await ChecksAsync(ct), previous is not null, ct);
+        return previous is null ? status : status with
+        {
+            Previous = $"{ShippedName(previous.Tag) ?? ImageReference.Parse(subject.Tracked)?.Familiar ?? "its previous image"} ({Abbrev(previous.Digest!)})",
+            RollBackTo = previous.Deployment,
+        };
+    }
+
+    // The image an earlier deploy shipped, by that deploy's own tag (nginx:1.28), whatever the app follows now; by its
+    // repository alone when that deploy was itself a roll back, by digest (nginx).
+    private static string? ShippedName(string? tag) =>
+        ImageReference.Parse(tag) is { } shipped ? shipped.Digest is null ? shipped.Familiar : shipped.Name : null;
+
+    /// <summary>
+    /// The automatic updates of apps on servers (set to Automatically), while the window is open, looked at again before each
+    /// app: each whose tag has a newer image than its last deploy shipped, and no deploy queued or under way, is deployed
+    /// (<paramref name="deploy"/> queues it: its deploy pulls the tag again and ships it, as Update does), one after another,
+    /// each waited for. Never a database. One whose deploy didn't work (the one before runs again, as a deploy's swap leaves
+    /// it) goes back to Tell me, and its Activity says why, as an automatic update here does. Two wait for the next window,
+    /// still set to Automatically, each said once in its Activity: one whose automatic deploy was cancelled in this window
+    /// (someone stopped it: it isn't queued again before the next), and one whose server can't be reached before anything is
+    /// queued (<paramref name="unreachable"/>), which nothing was shipped to and whose container is as it was.
+    /// </summary>
+    /// <param name="window">When it may run, in <paramref name="clock"/>'s local time (Gitberth's own); the default one when none.</param>
+    /// <param name="clock">Whose local time the window is in; <see cref="Time"/> when none.</param>
+    /// <param name="unreachable">Why an app's server can't be reached now, in a few words (one cheap call to it), or null when it can; none: not asked.</param>
+    /// <returns>The apps updated.</returns>
+    internal async Task<IReadOnlyList<string>> ServerAutoUpdateAsync(Func<int, CancellationToken, Task<int>> deploy, CancellationToken ct, AutoWindow? window = null,
+        TimeProvider? clock = null, Func<AppDefinition, CancellationToken, Task<string?>>? unreachable = null)
+    {
+        window ??= AutoWindow.Default;
+        clock ??= Time;
+        // The window open now, by when it opened (in Gitberth's local time): none, and nothing's done.
+        if (window.OpenedAt(clock.GetLocalNow()) is not { } opened) return [];
+        List<AppDefinition> rows;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+            // Not one its owner stopped: a deploy would only find it stopped, and leave it so.
+            rows = (await db.Apps.AsNoTracking().Where(a => a.UpdatePolicy == UpdatePolicy.Auto && a.EngineId != null && a.DesiredState == DesiredState.Running).ToListAsync(ct))
+                .Where(GitAppSettings.PullsOnServer).ToList();
+        var updated = new List<string>();
+        foreach (var row in rows)
+        {
+            // Each deploy is waited for: the window can close meanwhile, and what's left waits for the next.
+            if (window.OpenedAt(clock.GetLocalNow()) is not { } still || still.DateTime != opened.DateTime) break;
+            var key = row.ContainerName;
+            if (ContainerService.IsDatabaseImage(row.ImageRef ?? "")) continue;
+            // Its server couldn't be reached earlier in this window: it waits for the next.
+            if (_waitsForNextWindow.TryGetValue(row.Id, out var waits) && waits == opened.DateTime) continue;
+            await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+                if (await db.Deployments.AnyAsync(d => d.AppId == row.Id && (d.Status == DeployStatus.Queued || d.Status == DeployStatus.Cloning
+                        || d.Status == DeployStatus.Building || d.Status == DeployStatus.Starting), ct))
+                    continue;
+            if (!(await ServerStatusAsync(row, check: false, ct)).Available) continue;
+            // Its automatic deploy was cancelled in this window (said when it was): not queued again before the next.
+            if (await AutoDeployCancelledAsync(row.Id, opened.UtcDateTime, ct)) continue;
+            if (unreachable is not null && await unreachable(row, ct) is { } why)
+            {
+                _waitsForNextWindow[row.Id] = opened.DateTime;
+                await _steps.ActivityAsync(key, row.Id, ActivityKind.Updated,
+                    $"Automatic update to {row.ImageRef} waits for the next window: {why}, so nothing was changed. Updates stay set to Automatically.",
+                    ActivityTone.Neutral, ct);
+                continue;
+            }
+            var id = await deploy(row.Id, ct);
+            await _steps.ActivityAsync(key, row.Id, ActivityKind.Updated, $"Automatic update: deploying the newest {row.ImageRef} as deploy #{id}.", ActivityTone.Neutral, ct);
+            var status = await DeployEndAsync(id, ct);
+            if (status == DeployStatus.Succeeded)
+            {
+                updated.Add(key);
+                continue;
+            }
+            if (status == DeployStatus.Cancelled)
+            {
+                await _steps.ActivityAsync(key, row.Id, ActivityKind.Updated,
+                    $"Automatic update to {row.ImageRef} was cancelled (deploy #{id}), so Gitberth doesn't try it again before the next window. Updates stay set to Automatically.",
+                    ActivityTone.Neutral, ct);
+                continue;
+            }
+            // Gitberth stopping, or a deploy that didn't end within the hour: the next window tries again.
+            if (status is not (DeployStatus.Failed or DeployStatus.RolledBack)) continue;
+            await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+                await db.Apps.Where(a => a.Id == row.Id).ExecuteUpdateAsync(s => s.SetProperty(a => a.UpdatePolicy, UpdatePolicy.Notify), ct).InPlainWords();
+            _audit?.Record(new Audit.AuditEntry("app.updates.changed", $"Set {row.Name} back to Tell me: its automatic update failed.")
+            {
+                AppId = row.Id, AppName = row.Name, Container = key, Changes = [new("Updates", "Automatically", "Tell me")],
+            });
+            await _steps.ActivityAsync(key, row.Id, ActivityKind.Updated,
+                $"Automatic update to {row.ImageRef} failed (deploy #{id}), so its container on its server wasn't replaced or was put back. Updates are back to Tell me until you choose Automatically again.",
+                ActivityTone.Warning, ct);
+        }
+        return updated;
+    }
+
+    // The apps on servers whose server couldn't be reached in a window, by their IDs, with when that window opened (its local
+    // time): they wait for the next.
+    private readonly ConcurrentDictionary<int, DateTime> _waitsForNextWindow = new();
+
+    // Whether an automatic update's deploy of the app (one Gitberth queued by itself: no one asked for it) was cancelled
+    // since the window opened.
+    private async Task<bool> AutoDeployCancelledAsync(int appId, DateTime since, CancellationToken ct)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        return await db.Deployments.AnyAsync(d => d.AppId == appId && d.Status == DeployStatus.Cancelled && d.Trigger == DeployTrigger.Manual
+            && d.RequestedBy == null && d.QueuedAt >= since, ct);
+    }
+
+    /// <summary>
+    /// An app on a server its owner rolled back to an earlier deploy's image: set to Automatically, it goes back to Tell me, so
+    /// the next night's automatic updates don't take it forward again (as a roll back here does), and its Activity says so.
+    /// </summary>
+    public async Task RolledBackOnServerAsync(int appId, CancellationToken ct = default)
+    {
+        AppDefinition? row;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            row = await db.Apps.AsNoTracking().FirstOrDefaultAsync(a => a.Id == appId, ct);
+            if (row is not { UpdatePolicy: UpdatePolicy.Auto }) return;
+            await db.Apps.Where(a => a.Id == appId).ExecuteUpdateAsync(s => s.SetProperty(a => a.UpdatePolicy, UpdatePolicy.Notify), ct).InPlainWords();
+        }
+        _audit?.Record(new Audit.AuditEntry("app.updates.changed", $"Set {row.Name} back to Tell me: it was rolled back to an earlier image.")
+        {
+            AppId = row.Id, AppName = row.Name, Container = row.ContainerName, Changes = [new("Updates", "Automatically", "Tell me")],
+        });
+        await _steps.ActivityAsync(row.ContainerName, row.Id, ActivityKind.Settings,
+            "Automatic updates paused after a roll back: updates are back to Tell me until you choose Automatically again.", ActivityTone.Neutral, ct);
+    }
+
+    /// <summary>How often a deploy the automatic updates queued is looked at until it ends.</summary>
+    internal TimeSpan DeployPoll { get; set; } = TimeSpan.FromSeconds(2);
+
+    // A deploy's end, waited for (an hour at most): its status then.
+    private async Task<DeployStatus?> DeployEndAsync(int deploymentId, CancellationToken ct)
+    {
+        var until = Now + TimeSpan.FromHours(1);
+        while (true)
+        {
+            await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+                if (await db.Deployments.AsNoTracking().Where(d => d.Id == deploymentId).Select(d => (DeployStatus?)d.Status).FirstOrDefaultAsync(ct) is not
+                    (DeployStatus.Queued or DeployStatus.Cloning or DeployStatus.Building or DeployStatus.Starting) and var status)
+                    return status;
+            if (Now >= until) return null;
+            await Task.Delay(DeployPoll, Time, ct);
+        }
     }
 
     // Every container that follows a tag, helpers and Gitberth's temporaries left out, and an app's own Redis while its app
@@ -739,6 +979,21 @@ public sealed partial class UpdateService : IHookUpdates
             var runningId = Str(c, "ImageID");
             var image = await ByIdAsync(runningId, ct);
             followed.Add(new Followed(name, row?.Id, reference, row?.RegistryId, runningId, Digests(image), image, row?.UpdatePolicy ?? UpdatePolicy.Notify, row?.Name));
+        }
+        // Gitberth's image apps on servers: their tag, against the digest of what their last deploy that worked shipped there
+        // (nothing on the server is asked).
+        var onServers = rows.Where(GitAppSettings.PullsOnServer).ToList();
+        if (onServers.Count == 0) return followed;
+        Dictionary<int, Shipped> shipped;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+            shipped = await ShippedAsync(db, [.. onServers.Select(r => r.Id)], ct);
+        foreach (var row in onServers)
+        {
+            if (ImageReference.Parse(TrackableOrNull(row.ImageRef ?? "")) is not { Digest: null } reference) continue;
+            var s = shipped.GetValueOrDefault(row.Id);
+            var image = s?.ImageId is { } id ? await ByIdAsync(id, ct, keepMiss: true) : null;
+            followed.Add(new Followed(row.ContainerName, row.Id, reference, row.RegistryId, s?.ImageId ?? "",
+                s?.Digest is { Length: > 0 } digest ? [digest] : Digests(image), image, row.UpdatePolicy, row.Name));
         }
         return followed;
     }
@@ -823,12 +1078,33 @@ public sealed partial class UpdateService : IHookUpdates
         return await db.ImageChecks.AsNoTracking().ToDictionaryAsync(c => c.Reference, StringComparer.Ordinal, ct);
     }
 
-    private async Task<JsonObject?> ByIdAsync(string id, CancellationToken ct)
+    /// <summary>
+    /// How long "it isn't on this host" is kept for an image an app on a server shipped, which can leave this host while the
+    /// app runs it there: the badges are worked out often (Apps, the Dashboard, its page), and the image coming back (a pull)
+    /// is seen within this time.
+    /// </summary>
+    internal static readonly TimeSpan MissKept = TimeSpan.FromMinutes(5);
+
+    // An image by its ID, kept once found. With keepMiss (what an app on a server shipped), not finding it is kept too, for
+    // MissKept; this host's apps' images are in use, so they're always there.
+    private async Task<JsonObject?> ByIdAsync(string id, CancellationToken ct, bool keepMiss = false)
     {
         if (_byId.TryGetValue(id, out var known)) return known;
+        var now = Now;
+        if (keepMiss && _missedById.TryGetValue(id, out var missed) && now - missed < MissKept) return null;
         var image = await _images.InspectAsync(id, ct);
         // A gone image may come back under a new ID, never under this one; but don't keep a miss for good.
-        if (image is not null) _byId[id] = image;
+        if (image is not null)
+        {
+            _byId[id] = image;
+            _missedById.TryRemove(id, out _);
+        }
+        else if (keepMiss)
+        {
+            foreach (var (old, at) in _missedById)
+                if (now - at >= MissKept) _missedById.TryRemove(old, out _);
+            _missedById[id] = now;
+        }
         return image;
     }
 
@@ -847,6 +1123,13 @@ public sealed partial class UpdateService : IHookUpdates
     }
 
     private void Forget(string tag) => _byTag.TryRemove(tag, out _);
+
+    /// <summary>
+    /// The ID of the image a tag names on this host now (kept as the badges keep it, <see cref="ByTagAsync"/>); null when
+    /// it names none. The Apps list compares it with the image a container runs: "the tag has moved on".
+    /// </summary>
+    public async Task<string?> TagImageIdAsync(string tag, CancellationToken ct = default) =>
+        await ByTagAsync(tag, ct) is { } image && Str(image, "Id") is { Length: > 0 } id ? id : null;
 
     private static UpdatePrepared Blocked(string why) => new(null, null, why);
 

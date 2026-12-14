@@ -217,8 +217,8 @@ public sealed partial class PortChanger
         // The original may have been started while this one was checked.
         if (await BothRunAsync(row) is { } both) return await DecideAsync(row, c.Scrub(both.Message), both.Lead);
         // It passed: it gets the original's restart policy, and the original goes.
-        var policyError = await TryAsync(() => engine.UpdateRestartPolicyAsync(newId, NewPolicyOf(row), none));
-        var note = await TryAsync(() => engine.RemoveAsync(row.OldId, false, none), goneIsFine: true) is { } removeError
+        var policyError = await TryAsync(() => _engine.UpdateRestartPolicyAsync(newId, NewPolicyOf(row), none));
+        var note = await TryAsync(() => _engine.RemoveAsync(row.OldId, false, none), goneIsFine: true) is { } removeError
             ? $" The original, {row.OldName}, couldn't be removed ({removeError})."
             : " The original is removed (its volumes stay).";
         if (policyError is not null) note += " " + PolicyNote(row, policyError);
@@ -364,22 +364,22 @@ public sealed partial class PortChanger
             if (original is not null)
             {
                 // Down for good before the new one may run: the two mount the same volumes.
-                error = await TryAsync(() => engine.StopAsync(row.OldId, StopOf(original, IsDatabase(original, container)).Seconds, none), goneIsFine: true);
+                error = await TryAsync(() => _engine.StopAsync(row.OldId, StopOf(original, IsDatabase(original, container)).Seconds, none), goneIsFine: true);
                 if (error is null && await InspectAsync(row.OldId) is { } now)
                 {
                     if (ContainerPorts.Running(now)) error = "the original still runs";
-                    else if (NameOf(now) == container) error = await TryAsync(() => engine.RenameAsync(row.OldId, row.OldName, none));
+                    else if (NameOf(now) == container) error = await TryAsync(() => _engine.RenameAsync(row.OldId, row.OldName, none));
                 }
             }
-            if (error is null && NameOf(made) != container) error = await TryAsync(() => engine.RenameAsync(newId, container, none));
+            if (error is null && NameOf(made) != container) error = await TryAsync(() => _engine.RenameAsync(newId, container, none));
             // A new container only gets the original's restart policy once it's kept (and a failed rollback turned it off).
-            if (error is null) error = await TryAsync(() => engine.UpdateRestartPolicyAsync(newId, NewPolicyOf(row), none));
-            if (error is null && row.WasRunning && !ContainerPorts.Running(made)) error = await TryAsync(() => engine.StartAsync(newId, none));
+            if (error is null) error = await TryAsync(() => _engine.UpdateRestartPolicyAsync(newId, NewPolicyOf(row), none));
+            if (error is null && row.WasRunning && !ContainerPorts.Running(made)) error = await TryAsync(() => _engine.StartAsync(newId, none));
             if (error is not null)
                 return await DecideAsync(row, $"Couldn't keep the new {container}: {error}.", $"{On(row.Kind, container)} didn't finish.");
 
             var note = original is null ? ""
-                : await TryAsync(() => engine.RemoveAsync(row.OldId, false, none), goneIsFine: true) is { } removeError
+                : await TryAsync(() => _engine.RemoveAsync(row.OldId, false, none), goneIsFine: true) is { } removeError
                     ? $" The original, {row.OldName}, couldn't be removed ({removeError})."
                     : " The original is removed (its volumes stay).";
             var text = $"{container} keeps the new container.{note}";
@@ -440,30 +440,30 @@ public sealed partial class PortChanger
         if (newId is not null && made is not null)
         {
             // Nothing may start it again, and it must be down: they mount the same volumes. Docker's 404 means it's gone.
-            if (await TryAsync(() => engine.UpdateRestartPolicyAsync(newId, NoRestart(), none), goneIsFine: true) is { } policyError)
+            if (await TryAsync(() => _engine.UpdateRestartPolicyAsync(newId, NoRestart(), none), goneIsFine: true) is { } policyError)
                 return new PutBack($"wasn't put back, because the new one's restart policy couldn't be turned off: {policyError}", null);
-            if (await TryAsync(() => engine.StopAsync(newId, StopOf(made, IsDatabase(made, row.ContainerName)).Seconds, none), goneIsFine: true) is { } stopError)
+            if (await TryAsync(() => _engine.StopAsync(newId, StopOf(made, IsDatabase(made, row.ContainerName)).Seconds, none), goneIsFine: true) is { } stopError)
                 return new PutBack($"wasn't put back, because the new one didn't stop: {stopError}", null);
             made = await InspectAsync(newId);
             if (made is not null && ContainerPorts.Running(made)) return new PutBack("wasn't put back, because the new one still runs", null);
         }
         if (made is not null && NameOf(made) == row.ContainerName
-            && await TryAsync(() => engine.RenameAsync(newId!, row.TempName, none)) is { } aside)
+            && await TryAsync(() => _engine.RenameAsync(newId!, row.TempName, none)) is { } aside)
             return new PutBack($"couldn't take its name back: {Conflict(aside, row.TempName)}", null);
         if (await InspectAsync(row.OldId) is not { } original) return new PutBack("is gone", null);
-        if (NameOf(original) != row.ContainerName && await TryAsync(() => engine.RenameAsync(row.OldId, row.ContainerName, none)) is { } back)
+        if (NameOf(original) != row.ContainerName && await TryAsync(() => _engine.RenameAsync(row.OldId, row.ContainerName, none)) is { } back)
             return new PutBack($"couldn't take its name back: {Conflict(back, row.ContainerName)}", null);
         if (start)
         {
-            var startError = await TryAsync(() => engine.StartAsync(row.OldId, none));
+            var startError = await TryAsync(() => _engine.StartAsync(row.OldId, none));
             if (startError is null && await StateAsync(row.OldId) is not { Running: true }) startError = "it stopped again";
             if (startError is not null) return new PutBack($"didn't start again: {startError}", null);
         }
 
         string? note = null;
-        if (await TryAsync(() => engine.UpdateRestartPolicyAsync(row.OldId, PolicyOf(row), none)) is { } restoreError)
+        if (await TryAsync(() => _engine.UpdateRestartPolicyAsync(row.OldId, PolicyOf(row), none)) is { } restoreError)
             note = $"Its restart policy couldn't be put back ({restoreError}).";
-        if (made is not null && await TryAsync(() => engine.RemoveAsync(newId!, true, none), goneIsFine: true) is { } removeError)
+        if (made is not null && await TryAsync(() => _engine.RemoveAsync(newId!, true, none), goneIsFine: true) is { } removeError)
             note = (note is null ? "" : note + " ") + $"The new container, {row.TempName}, couldn't be removed ({removeError}).";
         return new PutBack(null, note);
     }
@@ -476,10 +476,10 @@ public sealed partial class PortChanger
         var none = CancellationToken.None;
         string? note = null;
         var newId = row.NewId ?? (byTempName ? await TempIdAsync(row) : null);
-        if (newId is not null && await TryAsync(() => engine.RemoveAsync(newId, true, none), goneIsFine: true) is { } removeError)
+        if (newId is not null && await TryAsync(() => _engine.RemoveAsync(newId, true, none), goneIsFine: true) is { } removeError)
             note = $"The new container, {row.TempName}, couldn't be removed ({removeError}).";
         if (row.Step >= ChangeStep.Disarming
-            && await TryAsync(() => engine.UpdateRestartPolicyAsync(row.OldId, PolicyOf(row), none), goneIsFine: true) is { } policyError)
+            && await TryAsync(() => _engine.UpdateRestartPolicyAsync(row.OldId, PolicyOf(row), none), goneIsFine: true) is { } policyError)
             note = (note is null ? "" : note + " ") + $"Its restart policy couldn't be put back ({policyError}).";
         return note;
     }
@@ -511,9 +511,9 @@ public sealed partial class PortChanger
         }
         var notes = new List<string>();
         // It passed: it gets the original's restart policy, which a new container only gets then.
-        if (row.NewId is { } newId && await TryAsync(() => engine.UpdateRestartPolicyAsync(newId, NewPolicyOf(row), none)) is { } policyError)
+        if (row.NewId is { } newId && await TryAsync(() => _engine.UpdateRestartPolicyAsync(newId, NewPolicyOf(row), none)) is { } policyError)
             notes.Add(PolicyNote(row, policyError));
-        if (await TryAsync(() => engine.RemoveAsync(row.OldId, false, none), goneIsFine: true) is { } removeError)
+        if (await TryAsync(() => _engine.RemoveAsync(row.OldId, false, none), goneIsFine: true) is { } removeError)
             notes.Add($"The original, {row.OldName}, couldn't be removed ({removeError}).");
         var text = (notice ?? $"{row.ContainerName} started {WithWhat(row.Kind)} and passed its checks.") + string.Concat(notes.Select(n => " " + n));
         await EndAsync(row, ChangeOutcome.Done, text, null, notice is null ? null : text);
@@ -629,7 +629,7 @@ public sealed partial class PortChanger
         {
             try
             {
-                return await engine.InspectContainerAsync(idOrName, CancellationToken.None);
+                return await _engine.InspectContainerAsync(idOrName, CancellationToken.None);
             }
             catch (EngineException ex) when (ex.NotFound)
             {
@@ -648,7 +648,7 @@ public sealed partial class PortChanger
     {
         try
         {
-            return await engine.InspectContainerAsync(id, CancellationToken.None) is { } inspect ? NameOf(inspect) : fallback;
+            return await _engine.InspectContainerAsync(id, CancellationToken.None) is { } inspect ? NameOf(inspect) : fallback;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -701,7 +701,7 @@ public sealed partial class PortChanger
     {
         try
         {
-            return await engine.InspectContainerAsync(id, CancellationToken.None) is { } inspect ? StateOf(inspect) : null;
+            return await _engine.InspectContainerAsync(id, CancellationToken.None) is { } inspect ? StateOf(inspect) : null;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

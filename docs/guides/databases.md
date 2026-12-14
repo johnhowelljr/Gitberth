@@ -3,6 +3,8 @@
 An app can have a Postgres database or a Redis of its own, added from its page, like a database integration on Vercel.
 Gitberth makes the database and its login, and puts the connection string in a variable the app reads, such as
 `DATABASE_URL`. Each [preview](previews.md) gets its own, empty or a copy of production's, and loses it when it goes.
+An app on a [Proxmox server](proxmox-servers.md) gets its own there instead: a container of its own beside the app's,
+at its own address on your LAN (see [Its databases](proxmox-servers.md#its-databases)).
 
 ```mermaid
 flowchart TD
@@ -136,7 +138,7 @@ Choose what in the app's **Settings › Previews**, under **Each preview's datab
 |---|---|
 | **None of its own** | No database. A variable that would give it production's database [stops its deploy](previews.md#productions-database), as before. |
 | **An empty one** (the default) | A database and a role of its own on the same server, empty, so its migrations make their own tables. |
-| **A copy of production's** | The same, with production's data copied in when it's made (`pg_dump` piped into `pg_restore`, inside the server's container, owned by the preview's role). |
+| **A copy of production's** | The same, with production's data copied in when it's made (`pg_dump` piped into `pg_restore`, inside the server's container, owned by the preview's role). For an app on a Proxmox server, `pg_dump` runs in production's Postgres container there and `pg_restore` in the preview's own (see [Previews on a Proxmox server](previews.md#on-a-proxmox-server)). |
 
 > **Note**
 > **A copy of production's** puts whatever production's database holds, people's personal data too, in every preview,

@@ -194,8 +194,8 @@ public sealed class FixBackendTests : IDisposable
     {
         PortChanger? changer = null;
         var locks = new ContainerLocks();
-        var updater = new ContainerUpdater(engine, locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
-        changer = new PortChanger(engine, new MemoryJournal(), locks, host, host, host, host, host, new GitberthOptions { DataDir = Path.GetTempPath(), Network = "gitberth" },
+        var updater = new ContainerUpdater(TestEngines.Home(recreate: engine), locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
+        changer = new PortChanger(TestEngines.Home(recreate: engine), new MemoryJournal(), locks, host, host, host, host, host, new GitberthOptions { DataDir = Path.GetTempPath(), Network = "gitberth" },
             NullLogger<PortChanger>.Instance, clock, updater);
         return changer;
     }

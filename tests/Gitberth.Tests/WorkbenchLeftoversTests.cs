@@ -37,7 +37,7 @@ public sealed class WorkbenchLeftoversTests
         var tickets = new WorkbenchTickets();
         var builder = WebApplication.CreateSlimBuilder();
         builder.Services.AddSingleton(tickets);
-        builder.Services.AddSingleton(new AppFiles(new DockerApi("tcp://127.0.0.1:2375", new Refusing()), new SelfContainer(new DockerCli(options), options, NullLogger<SelfContainer>.Instance), options, NullLogger<AppFiles>.Instance));
+        builder.Services.AddSingleton(new AppFiles(TestEngines.Of(api: new DockerApi("tcp://127.0.0.1:2375", new Refusing())), new SelfContainer(new DockerCli(options), options, NullLogger<SelfContainer>.Instance), options, NullLogger<AppFiles>.Instance));
         await using var app = builder.Build();
         FileEndpoints.Map(app);
         var endpoints = ((IEndpointRouteBuilder)app).DataSources.SelectMany(d => d.Endpoints).OfType<RouteEndpoint>().ToList();

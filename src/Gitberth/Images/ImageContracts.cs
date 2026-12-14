@@ -65,6 +65,22 @@ public sealed partial record ImageReference(string Registry, string Repository, 
     /// <summary>Whether <paramref name="text"/> names an image by its ID: 64 hex digits, with or without sha256:.</summary>
     public static bool IsImageId(string? text) => text is not null && ImageId().IsMatch(text.Trim());
 
+    /// <summary>
+    /// The form two names of an image are compared in, whichever engine wrote them: <see cref="Canonical"/> for a reference
+    /// (Podman writes docker.io/library/busybox:1.37 where Docker keeps the busybox:1.37 a container was made with), else the
+    /// text itself, trimmed (an image ID, or anything that isn't a reference); "" for none.
+    /// </summary>
+    public static string Key(string? text) => Parse(text)?.Canonical ?? text?.Trim() ?? "";
+
+    /// <summary>Whether two names are of the same image, compared as <see cref="Key"/>s: busybox:1.37 and docker.io/library/busybox:1.37 are.</summary>
+    public static bool Same(string? a, string? b) => string.Equals(Key(a), Key(b), StringComparison.Ordinal);
+
+    /// <summary>
+    /// A name as Docker writes one given in short (<see cref="Familiar"/>): gitberth/shop:1a2b3c4 for Podman's
+    /// docker.io/gitberth/shop:1a2b3c4; the text itself, trimmed, when it isn't a reference (an image ID); "" for none.
+    /// </summary>
+    public static string FamiliarOf(string? text) => Parse(text)?.Familiar ?? text?.Trim() ?? "";
+
     /// <summary>What POST /images/create?fromImage= takes: docker.io/library/postgres.</summary>
     public string FromImage => $"{Registry}/{Repository}";
 
@@ -219,6 +235,15 @@ public sealed record UpdateStatus(ImageOrigin Origin, string? Tracked, bool Avai
 {
     /// <summary>The image Roll back goes to, as its button names it: "postgres:18 (3a42…)"; null when there's none.</summary>
     public string? Previous { get; init; }
+
+    /// <summary>
+    /// An app on a server: the earlier deploy whose image Roll back deploys again (its deploys' rollback, through the same
+    /// swap); null for an app on this host, whose Roll back recreates its container on the image it ran before.
+    /// </summary>
+    public int? RollBackTo { get; init; }
+
+    /// <summary>An app on a server whose image is pulled: Update is a deploy there, which pulls its tag again and ships it.</summary>
+    public bool OnServer { get; init; }
 }
 
 /// <param name="Plan">The engine's plan for the update or rollback, ready for the dialog; null with Blocked.</param>

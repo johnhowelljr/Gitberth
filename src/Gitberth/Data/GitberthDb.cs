@@ -32,6 +32,8 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
     // [B6] Settings › Shared variables, and the apps that picked them.
     public DbSet<SharedVariable> SharedVariables => Set<SharedVariable>();
     public DbSet<SharedVariableApp> SharedVariableApps => Set<SharedVariableApp>();
+    // Settings › Engines: the engines besides the home engine (Proxmox servers).
+    public DbSet<EngineDefinition> Engines => Set<EngineDefinition>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -194,6 +196,13 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
             e.HasKey(a => new { a.SharedVariableId, a.AppId });
             e.HasIndex(a => a.AppId);
             e.HasOne<AppDefinition>().WithMany().HasForeignKey(a => a.AppId).OnDelete(DeleteBehavior.Cascade);
+        });
+        // The engines besides the home engine: a table of their own, which nothing else references yet.
+        b.Entity<EngineDefinition>(e =>
+        {
+            e.ToTable("Engines");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Kind).HasConversion<string>();
         });
 
         // SQLite hands DateTime back as Unspecified; everything is stored as UTC.

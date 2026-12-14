@@ -240,8 +240,8 @@ public sealed class AgentLeftoversTests
                 ? Task.FromResult(new ProcessResult(0, "180001|t\n", ""))
                 : page.Rig.Engine.RunAsync(args, options, ct),
         };
-        page.Services.AddSingleton(new DatabaseService(page.Rig.Db, cli, page.Rig.Protector,
-            new DatabaseServers(cli, page.Rig.Settings, page.Rig.Options, NullLogger<DatabaseServers>.Instance), page.Rig.Options,
+        page.Services.AddSingleton(new DatabaseService(page.Rig.Db, TestEngines.Home(cli: cli), page.Rig.Protector,
+            new DatabaseServers(TestEngines.Home(cli: cli), page.Rig.Settings, page.Rig.Options, NullLogger<DatabaseServers>.Instance), page.Rig.Options,
             NullLogger<DatabaseService>.Instance, catalog: page.Rig.Catalog));
         page.Rig.Engine.SetRunning("postgres", DateTime.UtcNow.AddHours(-1));
         var added = await page.OkAsync("add_database", new { app = "orb", kind = "postgres" });
@@ -323,7 +323,7 @@ public sealed class AgentLeftoversTests
         var inspect = (JsonObject)page.Rig.Engine.Inspect("web-int").DeepClone();
         engine.Images[(string)inspect["Config"]!["Image"]!] = new JsonObject { ["Id"] = (string)inspect["Image"]!, ["Config"] = new JsonObject() };
         engine.Add(inspect).Listens = [80];
-        page.Services.AddSingleton<IContainerEngine>(engine);
+        page.Services.AddSingleton(new Gitberth.Engines.HomeEngine(page.Rig.Api, page.Rig.Cli, engine));
         page.Services.GetRequiredService<PortChanger>().StableFor = TimeSpan.Zero;
 
         var done = await page.OkAsync("add_domain", new { app = "web-int", hostname = "shop.example.com" });

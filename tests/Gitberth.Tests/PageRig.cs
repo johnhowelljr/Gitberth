@@ -56,7 +56,7 @@ internal sealed class PageRig : BunitContext
         Http = new FakeHttp();
         Rig = new AppsRig(Http);
         // The host's network, read as on CT 101: its /proc files from the fixtures (no helper container is run).
-        Scanner = new HostScanner(Rig.Cli, Rig.Options, NullLogger<HostScanner>.Instance)
+        Scanner = new HostScanner(Rig.Home, Rig.Options, NullLogger<HostScanner>.Instance)
         {
             InContainer = false, OnLinux = true, ReadFile = path => Proc.GetValueOrDefault(path),
         };
@@ -78,6 +78,14 @@ internal sealed class PageRig : BunitContext
 
     /// <summary>The audit log, in memory: what the page recorded.</summary>
     public Gitberth.Audit.AuditLog Audit { get; } = new();
+
+    /// <summary>
+    /// How Settings › Engines reads a server's certificate: the stand-in server's own (its fingerprint, as Proxmox would
+    /// show it), unless a test says otherwise.
+    /// </summary>
+    public Func<string, CancellationToken, Task<Gitberth.Engines.Proxmox.ProxmoxCertificate>> Certificate { get; set; } = (_, _) =>
+        Task.FromResult(new Gitberth.Engines.Proxmox.ProxmoxCertificate(Gitberth.Tests.Engines.Proxmox.ProxmoxStandIn.Fingerprint, "CN=pve.test", "CN=Proxmox Virtual Environment",
+            new DateTime(2027, 12, 18, 10, 38, 19, DateTimeKind.Utc)));
 
     /// <summary>MudBlazor's snackbars. Asking for it (or for any service) builds the services: register a test's own first.</summary>
     public ISnackbar Snackbar
@@ -203,6 +211,23 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton(rig.Cli);
         // Settings › System's Docker calls: none counted unless a test counts some.
         services.AddSingleton(new Gitberth.Docker.DockerCalls());
+        // The engines, as Program.cs has them: this host's, and the Proxmox servers a test adds (Rig.AddServerAsync), whose
+        // checks reach the rig's stand-in server and read the certificate the test gives (Certificate). No face of an engine
+        // is handed out on its own. This host's is over the clients given here: a test's own DockerApi or DockerCli, when it
+        // gives one, is what it reaches.
+        services.AddSingleton(sp => sp.GetRequiredService<DockerApi>() is var api && sp.GetRequiredService<DockerCli>() is var cli
+            && ReferenceEquals(api, rig.Api) && ReferenceEquals(cli, rig.Cli) ? rig.Home : new Gitberth.Engines.HomeEngine(api, cli, new DockerEngine(api)));
+        services.AddSingleton(rig.Engines);
+        services.AddSingleton<Gitberth.Engines.IEngines>(sp => sp.GetRequiredService<Gitberth.Engines.HomeEngine>() is var home && !ReferenceEquals(home, rig.Home)
+            ? new OverHome(home, rig.Engines) : rig.Engines);
+        services.AddSingleton(rig.Servers);
+        services.AddSingleton(sp => new Gitberth.Engines.EngineSettings(rig.Db, rig.Protector, rig.Engines, Audit)
+        {
+            Handler = _ => rig.Proxmox,
+            ReadCertificate = (address, ct) => Certificate(address, ct),
+        });
+        services.AddSingleton<EngineContainerActions>();
+        services.AddSingleton<Gitberth.Engines.EngineFollower>();
         services.AddSingleton(rig.Domains);
         services.AddSingleton(rig.Health);
         services.AddSingleton(rig.Titles);
@@ -242,7 +267,7 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton<TunnelLocator>();
         services.AddSingleton<EdgeService>();
         services.AddSingleton<GitClient>();
-        services.AddSingleton<SelfContainer>();
+        services.AddSingleton(sp => ActivatorUtilities.CreateInstance<SelfContainer>(sp, sp.GetRequiredService<Gitberth.Engines.HomeEngine>().Cli));
         services.AddSingleton<Gitberth.Compose.ComposeRunner>();
         services.AddSingleton<Gitberth.Compose.ComposeApps>();
         services.AddSingleton<ProjectAnalyzer>();
@@ -274,12 +299,12 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton<GitHubWebhookEndpoint>();
         services.AddSingleton<GitLabWebhookEndpoint>();
         services.AddSingleton<WebhookKeeper>();
+        services.AddSingleton<BuildxBuilderCache>();
         services.AddSingleton<BuildCache>();
         services.AddSingleton<WatchState>();
         services.AddSingleton<HostPortMap>();
         services.AddSingleton(sp => new Lazy<HostPortMap>(sp.GetRequiredService<HostPortMap>));
         services.AddSingleton(sp => new Lazy<AppActions>(sp.GetRequiredService<AppActions>));
-        services.AddSingleton<IContainerEngine, DockerEngine>();
         services.AddSingleton<HostHelpers>();
         services.AddSingleton<IHostPortProbe>(sp => sp.GetRequiredService<HostHelpers>());
         services.AddSingleton<ILanCheck>(sp => sp.GetRequiredService<HostHelpers>());
@@ -292,7 +317,6 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton<IHealthProbe, HealthProbe>();
         services.AddSingleton<AppSettingsService>();
         services.AddSingleton(_ => new Gitberth.Backup.RestoreGate(rig.Options));
-        services.AddSingleton<Gitberth.Backup.IBackupEngine>(sp => sp.GetRequiredService<DockerApi>());
         services.AddSingleton<Gitberth.Backup.BackupService>();
         services.AddSingleton<Gitberth.Backup.IBackupService>(sp => sp.GetRequiredService<Gitberth.Backup.BackupService>());
         services.AddSingleton<Gitberth.Backup.RestoreService>();
@@ -308,7 +332,7 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton<UploadStore>();
         services.AddSingleton<UploadApps>();
         services.AddSingleton(sp => new Lazy<AppCatalog>(sp.GetRequiredService<AppCatalog>));
-        services.AddSingleton(sp => new OneOffRunner(sp.GetRequiredService<DockerCli>(), rig.Options, NullLogger<OneOffRunner>.Instance, sp.GetRequiredService<DockerApi>()));
+        services.AddSingleton(sp => new OneOffRunner(sp.GetRequiredService<Gitberth.Engines.HomeEngine>(), rig.Options, NullLogger<OneOffRunner>.Instance));
         services.AddSingleton<ReleaseCommands>();
         services.AddSingleton(sp => new Lazy<ReleaseCommands>(sp.GetRequiredService<ReleaseCommands>));
         services.AddSingleton<CommandJobs>();
@@ -367,6 +391,16 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton<DiskCleanup>();
         services.AddSingleton<CredentialSignals>();
         services.AddSingleton<CredentialWatch>();
+    }
+
+    // The rig's engines, with this host's over the clients a test gave in place of the rig's.
+    private sealed class OverHome(Gitberth.Engines.HomeEngine home, Gitberth.Engines.IEngines inner) : Gitberth.Engines.IEngines
+    {
+        public Gitberth.Engines.HomeEngine Home => home;
+        public IReadOnlyList<Gitberth.Engines.IEngine> All => [home, .. inner.All.Where(e => !ReferenceEquals(e, inner.Home))];
+        public Gitberth.Engines.IEngine? Get(string id) => id == Gitberth.Engines.HomeEngine.HomeId ? home : inner.Get(id);
+        public Gitberth.Engines.IEngine For(AppDefinition app) => app.EngineId is null ? home : inner.For(app);
+        public event Action? Changed { add => inner.Changed += value; remove => inner.Changed -= value; }
     }
 
     private bool _disposed;

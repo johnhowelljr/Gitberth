@@ -206,6 +206,19 @@ public static class BackupText
     /// <summary>Under a picked row that isn't here: what happens to it.</summary>
     public const string AsItWas = "Comes back as it was.";
 
+    /// <summary>
+    /// Where a picked app comes back, as its row says it: "Comes back on this host.", "Comes back on pve-test, its data with
+    /// it." (an app on a server: its copy too, as a new app there).
+    /// </summary>
+    public static string Where(string where, RestoreAction action) => where == "on this host"
+        ? action == RestoreAction.Copy ? "The copy runs on this host." : "Comes back on this host."
+        : action switch
+        {
+            RestoreAction.Copy => $"The copy runs {where}, as a new app there with its own name, card and address, the saved data in it.",
+            RestoreAction.Replace => $"Replaced {where}: what it has there now is kept aside, stopped, until the restored app works (then it goes), and comes back if the restore fails.",
+            _ => $"Comes back {where}, its data with it.",
+        };
+
     /// <summary>Why the copy's name can't be used, or null when it can.</summary>
     public static string? CopyNameProblem(string? name) => AppService.NameProblem(name);
 

@@ -543,9 +543,9 @@ public sealed partial class TemplateTests
     {
         var log = new AuditLog();
         apps ??= rig.Apps;
-        var compose = new ComposeApps(rig.Db, apps, rig.Actions, rig.Protector, rig.Cli, rig.Health, rig.Stats, rig.Options, NullLogger<ComposeApps>.Instance, audit: log);
-        servers ??= new DatabaseServers(rig.Cli, rig.Settings, rig.Options, NullLogger<DatabaseServers>.Instance);
-        return (new TemplateInstaller(catalog, compose, apps, rig.Actions, rig.Databases, servers, rig.Domains, NullLogger<TemplateInstaller>.Instance, rig.Cli, rig.Options), log);
+        var compose = new ComposeApps(rig.Db, apps, rig.Actions, rig.Protector, rig.Home, rig.Health, rig.Stats, rig.Options, NullLogger<ComposeApps>.Instance, audit: log);
+        servers ??= new DatabaseServers(rig.Home, rig.Settings, rig.Options, NullLogger<DatabaseServers>.Instance);
+        return (new TemplateInstaller(catalog, compose, apps, rig.Actions, rig.Databases, servers, rig.Domains, NullLogger<TemplateInstaller>.Instance, rig.Home, rig.Options), log);
     }
 
     private static async Task<AppDefinition> AppAsync(AppsRig rig, int id)
@@ -684,9 +684,9 @@ public sealed partial class TemplateTests
     {
         using var rig = new AppsRig();
         var map = new HostPortMap(rig.Network, rig.Db, rig.Domains,
-            new HostScanner(rig.Cli, rig.Options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = false }, rig.Settings, rig.Events,
+            new HostScanner(rig.Home, rig.Options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = false }, rig.Settings, rig.Events,
             NullLogger<HostPortMap>.Instance);
-        var apps = new AppService(rig.Db, rig.Protector, rig.Cli, rig.Settings, rig.Health, rig.Domains, rig.Options, rig.Restarts, new WatchState(),
+        var apps = new AppService(rig.Db, rig.Protector, rig.Engines, rig.Settings, rig.Health, rig.Domains, rig.Options, rig.Restarts, new WatchState(),
             hostPorts: map, network: rig.Network);
         var (installer, _) = InstallerFor(rig, TemplateCatalog.Bundled, apps);
         // Both listen on 80: the first gets it, the second the next one, though the map kept its view of the host meanwhile.
@@ -776,7 +776,7 @@ public sealed partial class TemplateTests
         using var rig = new AppsRig();
         var host = new PostgresHost();
         host.Containers.Add(PostgresHost.Server("analytics-db"));
-        var servers = new DatabaseServers(new DockerCli(rig.Options) { Runner = host.RunAsync }, rig.Settings, rig.Options, NullLogger<DatabaseServers>.Instance);
+        var servers = new DatabaseServers(TestEngines.Home(cli: new DockerCli(rig.Options) { Runner = host.RunAsync }), rig.Settings, rig.Options, NullLogger<DatabaseServers>.Instance);
         var (installer, _) = InstallerFor(rig, TemplateCatalog.Bundled, servers: servers);
         var plan = await installer.PlanAsync(new TemplateRequest("miniflux", null, NoInputs()), "host");
         Assert.Equal([TemplateInstaller.ChooseServer], plan.Problems);

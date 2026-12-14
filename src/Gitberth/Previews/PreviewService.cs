@@ -85,6 +85,8 @@ public sealed record PreviewOf(PreviewInfo Info, int ParentId, string ParentName
 /// <param name="hostPorts">Picks a preview's host port; without it (in tests) the first one no saved port has from its container port up.</param>
 /// <param name="gate">One change to previews at a time, shared with deleting an app (AppActions); without it, one of its own.</param>
 /// <param name="gitLab">GitLab's API, for a GitLab project's merge requests; without it (in older tests) a GitLab app's previews have none.</param>
+/// <param name="home">This host's engine, where the previews of its apps run; an app on a server's run on the same server, each a container of its own there.</param>
+/// <param name="serverApps">Where a preview on a server runs and is reached (its container there, its address); without it (in older tests) none is read.</param>
 public sealed class PreviewService(
     IDbContextFactory<GitberthDb> dbFactory,
     AppActions actions,
@@ -92,7 +94,7 @@ public sealed class PreviewService(
     DomainService domains,
     GitHubPulls pulls,
     GitClient git,
-    DockerCli docker,
+    Engines.HomeEngine home,
     ActivityLog activity,
     WatchState watch,
     ILogger<PreviewService> logger,
@@ -105,7 +107,8 @@ public sealed class PreviewService(
     GitLabApi? gitLab = null,
     Backup.RestoreGate? restoreGate = null,
     GiteaApi? gitea = null,
-    BitbucketApi? bitbucket = null)
+    BitbucketApi? bitbucket = null,
+    ServerApps? serverApps = null)
 {
     /// <summary>How often a repo's pull requests are asked for at most when nothing says they changed.</summary>
     internal TimeSpan PullsEvery { get; set; } = TimeSpan.FromMinutes(5);
@@ -116,6 +119,7 @@ public sealed class PreviewService(
     // One change to previews at a time: the watcher's pass, a removal by hand, a settings save, a promote, and an app
     // being deleted with its previews.
     private readonly PreviewGate _gate = gate ?? new PreviewGate();
+    private readonly IDockerCli _docker = home.Cli;
 
     /// <summary>A repo's open pull requests as GitHub last listed them, and the heads the repo listed then.</summary>
     /// <param name="Forks">Pull requests from forks are in it with their heads (a Bitbucket fork's read from the fork), for an app that previews them.</param>
@@ -506,9 +510,13 @@ public sealed class PreviewService(
             DetectedKind = parent.DetectedKind,
             DetectedSummary = parent.DetectedSummary,
             DetectedPort = parent.DetectedPort,
+            // A preview of an app on a server runs on the same server, in a container of its own at its own address there
+            // (its own card and agent key, made by its first deploy), and stays there: it isn't moved with its parent.
+            EngineId = parent.EngineId,
         };
         PreviewCopy.Sync(row, parent, info);
-        if (PortRules.WebOf(row.Ports) is { } web) web.HostPort = await HostPortAsync(web.ContainerPort, ct);
+        // On a server its web port is reached at its own address: nothing is published on this host.
+        if (!row.OnServer && PortRules.WebOf(row.Ports) is { } web) web.HostPort = await HostPortAsync(web.ContainerPort, ct);
         var hostname = await domains.EnabledAsync(ct) && await domains.MainHostnameAsync(parent.Id, ct) is { } main
             ? PreviewNames.Hostname(main, parent.Slug, target.Kind, target.Branch, target.PullRequest)
             : null;
@@ -562,7 +570,7 @@ public sealed class PreviewService(
     // Docker's list, the preview waits for the next look. Later changes are checked where they're made (VolumeOwners).
     private async Task<HashSet<string>> VolumesTakenAsync(CancellationToken ct)
     {
-        var taken = new HashSet<string>(await docker.VolumeNamesAsync(ct)
+        var taken = new HashSet<string>(await _docker.VolumeNamesAsync(ct)
             ?? throw new InvalidOperationException("Docker didn't say which volumes it has, so the preview's volumes can't be checked yet."), StringComparer.Ordinal);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         taken.UnionWith((await VolumeOwners.LoadAsync(db, ct)).Names);
@@ -855,8 +863,22 @@ public sealed class PreviewService(
             latest = (await db.Deployments.AsNoTracking().Where(d => newest.Contains(d.Id)).ToListAsync(ct)).ToDictionary(d => d.AppId);
         }
         if (mine.Count == 0) return [];
-        var (containers, _) = await docker.ListContainersAsync(managedOnly: true, ct);
+        var (containers, _) = await _docker.ListContainersAsync(managedOnly: true, ct);
         var running = containers.Where(c => c.State == "running").Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
+        // Previews on a server: whether each runs there, and its own address, from the server's list kept while its events
+        // are followed (no call). A server that can't be read leaves them not running for now.
+        var onServer = new Dictionary<int, (bool Running, string? Address)>();
+        foreach (var (row, _) in mine.Where(m => m.Row.OnServer))
+        {
+            try
+            {
+                if (serverApps is not null && await serverApps.ContainerAsync(row, ct) is { } c) onServer[row.Id] = (c.Running, c.Running ? ServerApps.AddressOf(c) : null);
+            }
+            catch (Exception ex) when (ex is EngineException or InvalidOperationException or HttpRequestException or TimeoutException or DockerApiException)
+            {
+                logger.LogDebug(ex, "Couldn't read the preview {Preview} on its server", row.Slug);
+            }
+        }
         var runs = mine.Select(m => new PreviewPlanner.Run(m.Row.Id, m.Row.CurrentImage, m.Row.DesiredState, latest.GetValueOrDefault(m.Row.Id)?.IsActive == true, m.Info.CreatedAt)).ToList();
         var occupied = runs.Count(PreviewPlanner.Occupies);
         var host = RepoRef.HostOf(parent.Owner);
@@ -865,14 +887,16 @@ public sealed class PreviewService(
             {
                 var (row, info) = m;
                 var deploy = latest.GetValueOrDefault(row.Id);
-                var isRunning = running.Contains(row.ContainerName);
+                var there = onServer.GetValueOrDefault(row.Id);
+                var isRunning = row.OnServer ? there.Running : running.Contains(row.ContainerName);
                 var (state, text) = PreviewStates.Of(new PreviewFacts(deploy, isRunning, row.DesiredState, row.CurrentImage, occupied, parent.PreviewLimit));
                 var web = PortRules.WebOf(row.Ports);
                 var domain = DomainService.MainOf(row.Domains);
                 var commitMessage = deploy?.CommitSha == row.CurrentCommit ? deploy?.CommitMessage : null;
                 return new PreviewRow(row.Id, row.ContainerName, row.Name, info.Kind, info.Branch, info.PullRequest, info.Title, UrlOf(parent, info, instance),
                     state, text, row.CurrentCommit is { Length: >= 7 } sha ? sha[..7] : info.HeadSha is { Length: >= 7 } head ? head[..7] : null, commitMessage,
-                    domain, web?.HostPort is int port ? $"http://{Host(lanHost)}:{port.ToString(CultureInfo.InvariantCulture)}" : null,
+                    domain, row.OnServer ? (web is not null && there.Address is { } address ? $"http://{Host(address)}:{web.ContainerPort.ToString(CultureInfo.InvariantCulture)}" : null)
+                        : web?.HostPort is int port ? $"http://{Host(lanHost)}:{port.ToString(CultureInfo.InvariantCulture)}" : null,
                     info.LastActivityAt, info.LastActivityAt.AddDays(parent.PreviewExpiryDays), deploy?.Id, row.CurrentCommit is not null && info.HeadRepo is null,
                     info.FromFork, isRunning, host, info.HeadRepo);
             })

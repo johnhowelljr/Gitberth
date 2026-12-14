@@ -4,8 +4,8 @@
 apps.title:
   title: Apps
   text: >-
-    Every container on this host, whoever started it, read again every 5 seconds. Search, filter, sort and group it
-    with the bar below; click an app's name to open its page.
+    Every container on this host, whoever started it, and those of the Proxmox servers in **Settings › Engines**, read
+    again every 5 seconds. Search, filter, sort and group it with the bar below; click an app's name to open its page.
   more: guides/manage-apps#the-apps-list
 
 apps.paste:
@@ -35,8 +35,9 @@ apps.trouble:
 apps.host.apps:
   title: Apps
   text: >-
-    How many apps run now, out of every container on this host, with a square for each: filled while it runs, hollow
-    when it's stopped, orange when it's in trouble. Stopped counts every app that isn't running, those in trouble too.
+    How many apps run now, out of every app in the list (a Proxmox server's containers too), with a square for each:
+    filled while it runs, hollow when it's stopped, orange when it's in trouble. Stopped counts every app that isn't
+    running, those in trouble too.
   more: guides/manage-apps#the-apps-list
 
 apps.host.cpu:
@@ -49,8 +50,8 @@ apps.host.cpu:
 apps.host.memory:
   title: Memory
   text: >-
-    The memory every app's container uses now, added up, against the host's memory in GiB. What the host uses for
-    anything else isn't counted. Click it for the Health page.
+    The memory this host's apps use now, added up, against the host's memory in GiB. A Proxmox server's containers use
+    its own memory and aren't counted, nor is what the host uses for anything else. Click it for the Health page.
   more: guides/health-and-monitoring#reading-the-charts
 
 apps.host.disk:
@@ -270,3 +271,9 @@ apps.port.unpublished:
     The container listens on this port, but it isn't published on the host. Containers on its networks reach it by
     name; the line below says how.
   more: guides/networking#reach-other-containers-by-name
+
+apps.engine-error:
+  title: A server can't be read
+  text: >-
+    Gitberth couldn't read the containers of one of the Proxmox servers in **Settings › Engines** this time: it's down,
+    slow, or refused the token. Its containers show again once it answers; this host's apps aren't held up by it.

@@ -60,12 +60,26 @@ public sealed partial class DomainService
         var served = apps.Where(a => a.Domains.Count > 0 && PortRules.WebOf(a.Ports) is not null).ToList();
         if (served.Count == 0) return EdgePlan.None;
         string ContainerOf(AppDefinition app) => picked.TryGetValue(app.Id, out var p) ? p.Container : app.ContainerName;
-        var labels = await RoutesLabelsAsync(served.Select(ContainerOf).Distinct(StringComparer.Ordinal).ToList(), ct);
+        var labels = await RoutesLabelsAsync(served.Where(a => !a.OnServer).Select(ContainerOf).Distinct(StringComparer.Ordinal).ToList(), ct);
         var appSites = new Dictionary<int, List<EdgeSite>>();
         foreach (var app in served)
         {
-            if (!labels.TryGetValue(ContainerOf(app), out var json) || VercelRouting.Parse(json) is not { Any: true } rules) continue;
-            var upstream = $"http://{ContainerOf(app)}:{PortRules.WebOf(app.Ports)!.ContainerPort}";
+            string? json;
+            string upstream;
+            if (app.OnServer)
+            {
+                // On a server: the rules its image carries (the image is still on this host), to its own address there, while
+                // its container runs.
+                if (!picked.TryGetValue(app.Id, out var there) || app.CurrentImage is not { } image) continue;
+                json = await _docker.ImageLabelAsync(image, ImageLabels.Routes, ct);
+                upstream = there.Service;
+            }
+            else
+            {
+                if (!labels.TryGetValue(ContainerOf(app), out json)) continue;
+                upstream = $"http://{ContainerOf(app)}:{PortRules.WebOf(app.Ports)!.ContainerPort}";
+            }
+            if (VercelRouting.Parse(json) is not { Any: true } rules) continue;
             appSites[app.Id] = app.Domains.Select(d => new EdgeSite(d.Hostname, null, upstream, rules)).ToList();
         }
         var edgeApps = appSites.Keys.ToHashSet();
@@ -74,20 +88,22 @@ public sealed partial class DomainService
         var sites = appSites.Values.SelectMany(s => s).Concat(twinSites).ToList();
         if (sites.Count == 0) return EdgePlan.None;
 
-        var (port, error) = await edge.ApplyAsync(NginxRouting.EdgeConfig(sites), ct);
+        // Where the edge looks the apps up: Docker's own DNS, or Gitberth's network's where the engine has none.
+        var dns = await edge.DnsAsync(ct);
+        var (port, error) = await edge.ApplyAsync(NginxRouting.EdgeConfig(sites, dns), ct);
         if (error is not null && error.StartsWith(EdgeService.Refused, StringComparison.Ordinal) && edgeApps.Count > 0 && port is not null)
         {
             // nginx refused the file: each app's rules are checked on their own, and only the ones nginx refuses are left
             // out. Every other app keeps its rules, and the www redirects stay.
             var ids = edgeApps.Order().ToList();
-            var verdicts = await edge.CheckAsync(ids.Select(id => NginxRouting.EdgeConfig(appSites[id])).ToList(), ct);
+            var verdicts = await edge.CheckAsync(ids.Select(id => NginxRouting.EdgeConfig(appSites[id], dns)).ToList(), ct);
             var refused = new Dictionary<int, string>();
             for (var n = 0; verdicts is not null && n < ids.Count; n++)
                 if (verdicts[n] is { } why) refused[ids[n]] = why;
             if (refused.Count > 0)
             {
                 var kept = appSites.Where(s => !refused.ContainsKey(s.Key)).SelectMany(s => s.Value).Concat(twinSites).ToList();
-                var (_, again) = kept.Count == 0 ? (port, (string?)null) : await edge.ApplyAsync(NginxRouting.EdgeConfig(kept), ct);
+                var (_, again) = kept.Count == 0 ? (port, (string?)null) : await edge.ApplyAsync(NginxRouting.EdgeConfig(kept, dns), ct);
                 if (again is null)
                 {
                     edgeApps.ExceptWith(refused.Keys);
@@ -108,7 +124,7 @@ public sealed partial class DomainService
             // Each app's rules on their own are fine, or the check couldn't run: the redirects still work without them.
             if (twinSites.Count > 0)
             {
-                var (_, again) = await edge.ApplyAsync(NginxRouting.EdgeConfig(twinSites), ct);
+                var (_, again) = await edge.ApplyAsync(NginxRouting.EdgeConfig(twinSites, dns), ct);
                 if (again is null)
                 {
                     notes.Add(new DomainNote(null, EdgeRulesNote(apps, edgeApps, error), Problem: true));
@@ -152,8 +168,7 @@ public sealed partial class DomainService
     {
         if (containers.Count == 0) return new Dictionary<string, string>(StringComparer.Ordinal);
         // A container that's gone makes inspect fail, but it still prints the others.
-        var r = await docker.RunAsync(["container", "inspect", "--format", RoutesFormat, .. containers],
-            new ProcessOptions { MaxCapture = 8 * 1024 * 1024 }, ct);
+        var r = await _docker.ContainerInspectAsync(containers, RoutesFormat, new ProcessOptions { MaxCapture = 8 * 1024 * 1024 }, ct);
         return ParseRoutesLabels(r.StdOut);
     }
 

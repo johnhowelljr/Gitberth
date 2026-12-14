@@ -10,6 +10,7 @@ using Gitberth.Data;
 using Gitberth.Deploy;
 using Gitberth.Docker;
 using Gitberth.Domains;
+using Gitberth.Engines;
 using Gitberth.Health;
 using Gitberth.Network;
 using Gitberth.Notifications;
@@ -68,13 +69,14 @@ internal sealed class KeepPass
 /// What Gitberth itself is changing in Docker: a death it hears is its own stop (a deploy's swap) or someone else's. None in
 /// older tests.
 /// </param>
+/// <param name="home">This host's engine, whose apps it brings back; an app on a server is brought back through its server (<paramref name="servers"/>).</param>
 /// <param name="containers">
-/// The containers' list the background loops share (<see cref="DockerApi.Containers"/>), and the inspects kept with it; in
-/// tests, one of its own over <paramref name="engine"/>, which keeps nothing.
+/// The containers' list the background loops share (<see cref="Engines.HomeEngine.Containers"/>), and the inspects kept with
+/// it; in tests, one of its own over <paramref name="home"/>'s recreate engine, which keeps nothing.
 /// </param>
 public sealed class AppKeeper(
     IDbContextFactory<GitberthDb> dbFactory,
-    IContainerEngine engine,
+    Engines.HomeEngine home,
     AppActions actions,
     ContainerLocks containerLocks,
     ContainerEventWatcher events,
@@ -92,10 +94,13 @@ public sealed class AppKeeper(
     TimeProvider? time = null,
     ExpectedChanges? expected = null,
     Backup.RestoreGate? restoreGate = null,
-    ContainerSnapshot? containers = null) : BackgroundService
+    ContainerSnapshot? containers = null,
+    ServerApps? servers = null,
+    Lazy<Databases.DatabaseService>? databases = null) : BackgroundService
 {
+    private readonly IContainerEngine _engine = home.Recreate;
     private readonly ContainerSnapshot _containers = containers
-        ?? new ContainerSnapshot(async ct => DockerApi.ParseContainers((await engine.ListContainersAsync(ct)).ToJsonString()));
+        ?? new ContainerSnapshot(async ct => DockerApi.ParseContainers((await home.Recreate.ListContainersAsync(ct)).ToJsonString()));
 
     /// <summary>Its items on the attention board.</summary>
     public const string Source = "keep-running";
@@ -460,6 +465,7 @@ public sealed class AppKeeper(
     private async Task<Look> LookAsync(Seen s, CancellationToken ct)
     {
         var app = s.App;
+        if (app.OnServer) return await LookOnServerAsync(s, ct);
         if (s.Kind == KeepKind.Compose && s.World.Services.GetValueOrDefault(app.Id) is { Count: > 0 } services)
             return await LookAtServicesAsync(s, services, ct);
         var box = s.Boxes.FirstOrDefault(b => b.Name == app.ContainerName);
@@ -515,6 +521,127 @@ public sealed class AppKeeper(
         return wait ?? left ?? web ?? new Look(new KeepVerdict(KeepAction.None));
     }
 
+    // When each app on a server was first seen down, by its ID: brought back once it's been down for the grace.
+    private readonly Dictionary<int, DateTime> _serverDownSince = [];
+
+    /// <summary>
+    /// An app on a server: its container with the app's name there, read through its engine (its own reboots are the
+    /// server's: it starts at boot). Proxmox keeps no exit code, so a stop isn't told from a crash: one meant to run that
+    /// doesn't is started again once two looks the grace apart find it down. A missing one is made again by a deploy, as a
+    /// Git app's is; one never deployed is left, and so is one whose first deploy kept it stopped after it failed its checks
+    /// (<see cref="ServerApps.NeverWorkedAsync"/>). A server that doesn't answer, or isn't in Settings › Engines any more, is
+    /// no reason to stop the pass: its apps are looked at again next time.
+    /// </summary>
+    private async Task<Look> LookOnServerAsync(Seen s, CancellationToken ct)
+    {
+        var app = s.App;
+        if (servers is null) return new Look(new KeepVerdict(KeepAction.None), Own: false);
+        ServerContainer? current;
+        try
+        {
+            current = await servers.CurrentAsync(app, ct);
+        }
+        catch (Exception ex) when (ex is EngineException or InvalidOperationException or HttpRequestException or TimeoutException)
+        {
+            logger.LogDebug(ex, "The keep-running check can't see {Container} on its server for now", app.ContainerName);
+            return new Look(new KeepVerdict(KeepAction.None), Own: false);
+        }
+        if (current is null)
+        {
+            _serverDownSince.Remove(app.Id);
+            return app.CurrentImage is null ? new Look(new KeepVerdict(KeepAction.None), Own: false) : Missing(app.ContainerName, s.Now);
+        }
+        _missingSince.Remove(app.ContainerName);
+        var id = current.Vmid.ToString(CultureInfo.InvariantCulture);
+        // Its databases there (Settings › Databases), from the server's list kept while its events are followed (no call):
+        // one that's stopped while the app runs is brought back as the app would be, starting it through its server; one
+        // whose address changed (DHCP) has the app deployed again with it, unless something else has the app right now.
+        var seen = current.Running ? await DatabasesSeenAsync(app, ct) : null;
+        if (current.Running && seen?.Any(d => !d.Running) != true)
+        {
+            _serverDownSince.Remove(app.Id);
+            if (seen is { Count: > 0 } && databases is not null && Busy(s) is null) await FollowDatabasesAsync(app, seen, ct);
+            if (app.TemplateId is not null && Busy(s) is null) await FollowTemplateAddressAsync(app, ct);
+            return new Look(new KeepVerdict(KeepAction.None, Rule: 1), id);
+        }
+        // Its first deploy there kept it stopped because it failed its checks, and the app never had one that worked: it's left
+        // as it is (as a Git app is that was never deployed) until someone starts it or deploys again.
+        bool neverWorked;
+        try
+        {
+            neverWorked = await servers.NeverWorkedAsync(app, ct);
+        }
+        catch (Exception ex) when (ex is EngineException or InvalidOperationException or HttpRequestException or TimeoutException)
+        {
+            logger.LogDebug(ex, "The keep-running check can't see {Container} on its server for now", app.ContainerName);
+            return new Look(new KeepVerdict(KeepAction.None), Own: false);
+        }
+        if (neverWorked)
+        {
+            _serverDownSince.Remove(app.Id);
+            return new Look(new KeepVerdict(KeepAction.None), Own: false);
+        }
+        if (!_serverDownSince.TryGetValue(app.Id, out var since)) _serverDownSince[app.Id] = since = s.Now;
+        var why = new KeepReason(KeepCause.ServerDown);
+        return new Look(new KeepVerdict(s.Now - since >= Grace ? KeepAction.BringBack : KeepAction.Wait, why, 12), id, FinishedAt: since);
+    }
+
+    // A server app's databases there, as the server's kept list has them; null when it can't be read now.
+    private async Task<IReadOnlyList<NetworkContainer>?> DatabasesSeenAsync(AppDefinition app, CancellationToken ct)
+    {
+        try
+        {
+            return await servers!.DatabasesAsync(app, ct);
+        }
+        catch (Exception ex) when (ex is EngineException or InvalidOperationException or HttpRequestException or TimeoutException or DockerApiException)
+        {
+            logger.LogDebug(ex, "The keep-running check can't see {Container}'s databases on its server for now", app.ContainerName);
+            return null;
+        }
+    }
+
+    // The address each template's app on a server was last deployed again for, by its ID: once per address, never in a loop.
+    private readonly Dictionary<int, string> _templateFollowed = [];
+
+    // A template's app on a server whose values were made with no address on the LAN (its first deploy, before its container
+    // had one) or another one than its container has now (DHCP): deployed again without a build, which tells it where it's
+    // reached. Its container's address from the server's list kept while its events are followed (no call). One reached at
+    // its domain has nothing to follow.
+    private async Task FollowTemplateAddressAsync(AppDefinition app, CancellationToken ct)
+    {
+        try
+        {
+            if (await servers!.AddressAsync(app, ct) is not { } now || _templateFollowed.GetValueOrDefault(app.Id) == now) return;
+            await using (var db = await dbFactory.CreateDbContextAsync(ct))
+            {
+                var key = Templates.TemplateBuiltIns.AddressKey(app.Id);
+                var made = await db.Settings.AsNoTracking().Where(x => x.Key == key).Select(x => x.Value).FirstOrDefaultAsync(ct);
+                if (made is null or Templates.TemplateBuiltIns.ByDomain || made == now) return;
+            }
+            _templateFollowed[app.Id] = now;
+            var deployment = await actions.ApplyIfRunningAsync(app.Id, ct);
+            logger.LogInformation("{App} is at {Address} on its server, which its template's values didn't say yet: {What}", app.Slug, now,
+                deployment is not null ? $"deploy {deployment} tells it" : "its next deploy tells it");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "The keep-running check couldn't give {Container} its address on its server; it tries again next time", app.ContainerName);
+        }
+    }
+
+    // A server app's databases whose addresses changed: the app is given the new ones (DatabaseService.FollowAddressesAsync).
+    private async Task FollowDatabasesAsync(AppDefinition app, IReadOnlyList<NetworkContainer> seen, CancellationToken ct)
+    {
+        try
+        {
+            await databases!.Value.FollowAddressesAsync(app, seen, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "The keep-running check couldn't give {Container} its databases' new addresses; it tries again next time", app.ContainerName);
+        }
+    }
+
     // Missing: made again once two looks a pass apart both found it gone.
     private Look Missing(string key, DateTime now)
     {
@@ -546,7 +673,7 @@ public sealed class AppKeeper(
 
         // Read afresh, never as kept: whether it's brought back is decided on it, and a kept one could still say it runs
         // if its stop's event never came.
-        var inspect = await engine.InspectContainerAsync(box.Id, ct);
+        var inspect = await _engine.InspectContainerAsync(box.Id, ct);
         if (inspect is null) return Missing(s.App.ContainerName, s.Now);
         var state = inspect["State"];
         var finished = Time(state, "FinishedAt");
@@ -698,7 +825,7 @@ public sealed class AppKeeper(
     private async Task<BringBackResult> DoAsync(Seen s, Look look, CancellationToken ct)
     {
         var kind = look.Verdict.Action == KeepAction.MakeAgain ? BringBackKind.Recreate : BringBackKind.Start;
-        if (kind == BringBackKind.Recreate && s.Kind == KeepKind.Git && s.App.CurrentImage is { } image && await engine.InspectImageAsync(image, ct) is null)
+        if (kind == BringBackKind.Recreate && s.Kind == KeepKind.Git && s.App.CurrentImage is { } image && await _engine.InspectImageAsync(image, ct) is null)
             kind = BringBackKind.Build;
         return await actions.BringBackAsync(new BringBackRequest(s.App.Id, kind, look.Services), ct);
     }
@@ -708,7 +835,7 @@ public sealed class AppKeeper(
     {
         try
         {
-            return Time((await engine.InspectContainerAsync(container, ct))?["State"], "StartedAt");
+            return Time((await _engine.InspectContainerAsync(container, ct))?["State"], "StartedAt");
         }
         catch (EngineException)
         {
@@ -951,7 +1078,7 @@ public sealed class AppKeeper(
 
     // A running container's inspect, as kept since its last event; read with the engine (its failures are the engine's)
     // when not. A stopped one's is always read afresh: what's done about it comes from it.
-    private Task<JsonObject?> InspectAsync(string id, CancellationToken ct) => _containers.InspectAsync(id, ContainerSnapshot.Followed, engine.InspectContainerAsync, ct);
+    private Task<JsonObject?> InspectAsync(string id, CancellationToken ct) => _containers.InspectAsync(id, ContainerSnapshot.Followed, _engine.InspectContainerAsync, ct);
 
     private sealed record Own(string? Name, DateTime? StartedAt, DateTime? StoppedAt);
 
@@ -962,7 +1089,7 @@ public sealed class AppKeeper(
         var self = options.OwnContainer;
         var mine = self is null ? null : boxes.FirstOrDefault(b => b.Name == self || b.Id.StartsWith(self, StringComparison.Ordinal));
         if (mine is null) return _own = new Own(null, null, null);
-        var state = (await engine.InspectContainerAsync(mine.Id, ct))?["State"];
+        var state = (await _engine.InspectContainerAsync(mine.Id, ct))?["State"];
         return _own = new Own(mine.Name, Time(state, "StartedAt"), Time(state, "FinishedAt"));
     }
 

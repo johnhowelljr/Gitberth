@@ -522,7 +522,7 @@ public class DomainsTests
             }),
         };
         var domains = new DomainService(db, settings, new CloudflareApi(new Factory(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError)))),
-            new TunnelLocator(cli), cli, NullLogger<DomainService>.Instance);
+            new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
         async Task<string> SummaryAsync() => Assert.Single((await domains.GetOverviewAsync(appId)).Domains).Summary;
 
         Assert.Equal("Not routed: kanban has no web port.", await SummaryAsync());

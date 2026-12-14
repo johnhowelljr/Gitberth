@@ -19,7 +19,7 @@ public sealed partial class DatabaseServiceTests
     // The servers' service on a docker CLI the test answers first (the host's answers the rest).
     private DatabaseServers ServersWith(Func<IReadOnlyList<string>, CancellationToken, Task<ProcessResult>?> first, TimeSpan? askWait = null,
         TimeSpan? readyWait = null, Lazy<ImageService>? images = null, Lazy<AppCreator>? creator = null) =>
-        new(new DockerCli(_options) { Runner = (args, options, ct) => first(args, ct) ?? _host.RunAsync(args, options, ct) },
+        new(TestEngines.Home(cli: new DockerCli(_options) { Runner = (args, options, ct) => first(args, ct) ?? _host.RunAsync(args, options, ct) }),
             new SettingsService(_db, _protector), _options, NullLogger<DatabaseServers>.Instance, images, creator, _audit)
         {
             ReadyPoll = TimeSpan.FromMilliseconds(5),

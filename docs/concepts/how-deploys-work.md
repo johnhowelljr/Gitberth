@@ -135,9 +135,23 @@ A Git app's settings (and a Compose app's variables and ports) are saved in Gitb
 - **Most other settings** (environment, ports, volumes, health check) apply with a deploy without a build, through the same swap and checks as a deploy. **Save for next deploy** keeps them for later instead, and the app shows **Saved, not live yet** with **Apply now**.
 - **Settings that change the build** (branch, folder, build settings, build-time variables) need a new build: **Rebuild and deploy**.
 
+## A deploy to a Proxmox server
+
+An app on a [Proxmox VE server](../guides/proxmox-servers.md) is built or pulled on this host as above. Then Gitberth
+adds its agent to the image, ships the result to the server as a template, makes the app's new container there, stopped,
+and swaps it in: the old container shuts down cleanly, the app's volumes move to the new one, and the new one starts and
+is checked (its address on the LAN, its agent, its web port, its health check and health URL). The app is down for those
+few seconds, with the down page on its domains, and keeps its address. If the new container fails its checks, the old
+one comes back with its volumes, and stays as it was.
+
+Every settings change of such an app is made live this way, by a deploy: its memory and CPUs too, which its container
+takes when it's made. What its server can't run yet is refused before anything is built. See
+[What a deploy does](../guides/proxmox-servers.md#what-a-deploy-does).
+
 ## Related
 
 - [Deploys and rollbacks](../guides/deploys-and-rollbacks.md)
+- [Proxmox VE servers](../guides/proxmox-servers.md)
 - [Image updates](../guides/updates.md)
 - [Networking](../guides/networking.md)
 - [Architecture](architecture.md)

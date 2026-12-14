@@ -32,9 +32,15 @@
                 var index = i;
                 <a id="@($"gb-hit-{index}")" role="option" aria-selected="@(index == selected ? "true" : "false")" href="@hit.Href"
                    class="gb-search-hit @(index == selected ? "gb-search-hit--on" : null)" @onclick="Close" @onmouseover="() => selected = index">
-                    <AppLogo Image="@hit.Image" Name="@hit.Container" Size="26" Self="@(hit.Role == ContainerRole.Self)" Kind="@kinds.GetValueOrDefault(hit.Key)" Dim="@(!hit.Running)" />
+                    <AppLogo Image="@hit.Image" Name="@hit.Name" Size="26" Self="@(hit.Role == ContainerRole.Self)" Kind="@kinds.GetValueOrDefault(hit.Key)" Dim="@(!hit.Running)" />
                     <span class="gb-grow" style="display:flex;flex-direction:column;min-width:0">
-                        <span class="gb-search-hit-t">@hit.Title</span>
+                        <span class="gb-search-hit-t">
+                            @hit.Title
+                            @if (hit.Engine is { } engine)
+                            {
+                                <EngineMark Name="@engine.Name" />
+                            }
+                        </span>
                         <span class="gb-search-hit-s">@hit.Image</span>
                     </span>
                     <StatusLabel State="hit.State" Text="@hit.StateText" />
@@ -95,7 +101,7 @@
         {
             try
             {
-                list = await Catalog.ListAsync(await Book.LanHostAsync(Nav.BaseUri));
+                list = await Catalog.ListAsync(await Book.LanHostAsync(Nav.BaseUri), badges: true, otherEngines: true);
                 kinds = await AppKinds.LoadAsync(Db);
                 loadedAt = DateTime.UtcNow;
             }

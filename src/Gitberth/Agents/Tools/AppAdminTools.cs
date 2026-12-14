@@ -48,9 +48,64 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
     Lazy<AppCreator> creator, ComposeApps compose, GitClient git, ProjectAnalyzer analyzer, RepoVariables repoVariables, PreviewService previews,
     DatabaseService databases, DeployHooks hooks, UptimeSettings uptimeSettings, DomainService domains, GitberthOptions options,
     TemplateCatalog templates, TemplateInstaller installer, Images.ImageService images, GitLabApi? gitLab = null, Railpack.IRailpackPlanner? railpack = null,
-    Git.GitHostStore? gitHosts = null)
+    Git.GitHostStore? gitHosts = null, ServerMove? move = null)
 {
     private static readonly Railpack.NoRailpack NoPlanner = new();
+
+    [McpServerTool(Name = "move_app", Title = "Move an app between this host and servers", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
+    [ToolAccess(ApiAccess.Admin)]
+    [Description("Moves an app, its data included, as its Settings' Move does: from this host onto a Proxmox server in Settings › Engines, or from its server " +
+        "back to this host (server: \"this host\") or onto another server. It's down while its data is copied: on this host it's stopped and its volumes' files, " +
+        "its Postgres database and its Redis are read; on a server it's stopped first, and they're read through its agents while its app doesn't run (its container held). It's made " +
+        "where it goes with its data in place (on this host: its volumes, a database of its own on this host's Postgres server for new databases, a Redis " +
+        "container of its own), and only once it passes its checks is it switched there and what it had where it was removed. On a server it gets its own " +
+        "address on the LAN (moved between servers, its network card stays its own, so DHCP may give it the same one); on this host, this host's address and a port of it. " +
+        "Its domains follow it; its previews are removed and come back at their next commit. If anything fails before the switch, it stays where it was, " +
+        "started again as it was. Pass confirm with the app's name. Returns at once with the deployment_id of the move's run; with wait it follows it (up to 10 minutes).")]
+    public async Task<object> MoveApp(
+        [Description("The app: its key, name or number.")] string app,
+        [Description("The app's name, repeated, to show the move is meant.")] string? confirm = null,
+        [Description("Where it goes: a server's ID or name in Settings › Engines, or \"this host\". Leave out when there's only one place it can go.")] string? server = null,
+        [Description("Wait for the move to end (up to 10 minutes) and return how it went.")] bool wait = false,
+        CancellationToken ct = default)
+    {
+        var view = await ctx.AppAsync(app, ct);
+        AgentContext.Confirm(confirm, view.Summary, "move");
+        if (move is null) throw ToolError.Conflict("This Gitberth can't move apps to a server.");
+        if (view.Row is not { } row) throw ToolError.Conflict($"{view.Summary.Title} isn't one of Gitberth's apps, so it isn't moved.");
+        var home = server is not null && (string.Equals(server.Trim(), ServerMove.ThisHost, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(server.Trim(), Gitberth.Engines.HomeEngine.HomeId, StringComparison.OrdinalIgnoreCase));
+        var to = server is null || home ? null : move.Servers().FirstOrDefault(s => string.Equals(s.Id, server.Trim(), StringComparison.Ordinal)
+            || string.Equals(s.Name, server.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (server is not null && !home && to is null) throw ToolError.NotFound($"There's no server {server} in Settings › Engines that runs Gitberth's apps.");
+        var plan = await move.PlanAsync(row.Id, home ? Gitberth.Engines.HomeEngine.HomeId : to?.Id, ct);
+        if (plan.Refused.Count > 0) throw ToolError.Conflict(string.Join(" ", plan.Refused));
+        if (plan.ServerId is not { } engineId) throw new ToolError($"Say where to move it: {string.Join(", ", plan.Servers.Select(s => s.Name))}.");
+        int id;
+        try
+        {
+            id = await move.StartAsync(row.Id, engineId, ct);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw ToolError.Conflict(ex.Message);
+        }
+        if (wait)
+        {
+            // Its run passes its checks there, then switches it and removes what it had here: followed to the end.
+            await ctx.WaitForDeployAsync(id, ct);
+            while (move.IsMoving(row.Id)) await Task.Delay(250, ct);
+            return await ctx.WaitForDeployAsync(id, ct);
+        }
+        return new
+        {
+            deployment_id = id,
+            server = plan.Server,
+            happens = plan.Happens,
+            message = $"Moving {view.Summary.Title} from {plan.From} to {plan.Server}. get_deployment follows it, or call again with wait.",
+            page = $"{await ctx.RootAsync(ct)}apps/{row.Id}/deployments/{id}",
+        };
+    }
 
     [McpServerTool(Name = "create_app", Title = "Create an app", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
     [ToolAccess(ApiAccess.Admin)]
@@ -133,6 +188,9 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
         }
         if (view.Row is { Deployed: true } row)
         {
+            // An app on a server keeps its data in its containers' volumes there, which go with them: asked for, or refused.
+            if (!remove_volumes && await actions.KeepsDataOnServerAsync(row, ct) is { } kept)
+                throw ToolError.Conflict($"{kept} Pass remove_volumes: true to delete it with them, or keep it.");
             var report = await actions.DeleteAsync(row.Id, remove_images, remove_volumes, remove_databases);
             var trouble = report.Notes.Where(n => n.Problem).Select(n => n.Text).ToList();
             return new
@@ -398,12 +456,13 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
     [McpServerTool(Name = "add_database", Title = "Add a database", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
     [ToolAccess(ApiAccess.Admin)]
     [Description("Gives the app a database of its own, as its Settings tab › Databases does: a Postgres database and role on a Postgres server, or a Redis of its own. " +
+        "An app on a Proxmox server gets a Postgres or a Redis container of its own there instead, made by its next deploy. " +
         "Its connection string goes in the variable (DATABASE_URL or REDIS_URL by default), and the app is redeployed or recreated with it. The connection string is never returned.")]
     public async Task<object> AddDatabase(
         [Description("The app: its key, name or number.")] string app,
         [Description("postgres or redis.")] string kind,
         [Description("The variable the connection string goes in; DATABASE_URL for Postgres, REDIS_URL for Redis when left out.")] string? variable = null,
-        [Description("Postgres: the server's container (list_databases lists them); the default server when left out.")] string? server = null,
+        [Description("Postgres on this host: the server's container (list_databases lists them); the default server when left out. Not used for an app on a Proxmox server.")] string? server = null,
         CancellationToken ct = default)
     {
         var view = await ctx.AppAsync(app, ct);
@@ -758,7 +817,7 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
             throw ToolError.Conflict(loaded.Access.Recreate ?? $"Gitberth doesn't change {title}'s image.");
         var wanted = image.Trim();
         if (Images.ImageReference.Parse(wanted) is null) throw new ToolError(Images.ImageService.NotAReference(wanted));
-        if (wanted == loaded.Container.Image || await images.InspectAsync(wanted, ct) is not null) return wanted;
+        if (Images.ImageReference.Same(wanted, loaded.Container.Image) || await images.InspectAsync(wanted, ct) is not null) return wanted;
         var pull = images.StartPull(wanted, registryId: loaded.Options.RegistryId);
         if (await AgentContext.WaitAsync(pull.Completion, ct) is not { } pulled)
             throw ToolError.Conflict($"Still pulling {wanted} after 10 minutes: call again once it's pulled (list_images shows it then).");

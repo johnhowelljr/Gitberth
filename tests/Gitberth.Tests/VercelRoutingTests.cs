@@ -612,7 +612,7 @@ public sealed class VercelRoutingTests
                 return Task.FromResult(new ProcessResult(1, printed[args[3]], "Error response from daemon: No such container: gbc-gone\n"));
             },
         };
-        var domains = new DomainService(null!, null!, null!, null!, cli, NullLogger<DomainService>.Instance);
+        var domains = new DomainService(null!, null!, null!, null!, TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
 
         var labels = await domains.RoutesLabelsAsync(["gbc-attacker", "gbc-attacker2", "gbc-plain", "gbc-victim", "gbc-gone"], CancellationToken.None);
 
@@ -1025,8 +1025,8 @@ public sealed class VercelRoutingTests
                 return Answer(1, "", "not expected: " + string.Join(' ', args));
             },
         };
-        var edge = new EdgeService(cli, settings, new GitberthOptions { DataDir = Path.GetTempPath() }, NullLogger<EdgeService>.Instance);
-        var domains = new DomainService(db, settings, null!, null!, cli, NullLogger<DomainService>.Instance, edge: edge);
+        var edge = new EdgeService(TestEngines.Home(cli: cli), settings, new GitberthOptions { DataDir = Path.GetTempPath() }, NullLogger<EdgeService>.Instance);
+        var domains = new DomainService(db, settings, null!, null!, TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance, edge: edge);
         static Gitberth.Data.AppDefinition App(int id, string slug, string host) => new()
         {
             Id = id, Name = slug, Slug = slug, Container = "gb-" + slug,

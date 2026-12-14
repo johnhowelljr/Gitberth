@@ -317,7 +317,6 @@ c0ea0160  Gitberth.Images.TagRanking.VersionHead
 0bdb7fb6  Gitberth.Images.UpdateService.Temporary
 7feaa821  Gitberth.Network.CloneSpec.ThermalThrottle
 73dc5676  Gitberth.Network.ConnectionDetails.NetPlain
-6518cb00  Gitberth.Network.HostScanner.ContainerId
 9ca7686a  Gitberth.Network.NetworkService.AliasName
 53634e1b  Gitberth.Network.NetworkService.ShortId
 4338fbc3  Gitberth.Network.PortChanger.PortNumber

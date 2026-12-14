@@ -138,7 +138,7 @@ public sealed class AuditActorTests
         using var rig = new AppsRig();
         var log = new AuditLog();
         var queue = new DeployQueue(rig.Pipeline, new LiveLogHub(), rig.Db, new Running(), NullLogger<DeployQueue>.Instance) { Runner = (_, _) => Task.CompletedTask };
-        var actions = new AppActions(rig.Db, queue, rig.Cli, rig.AppLocks, rig.Options, new RepoVariables(new GitHubApi(new NoHttp()), rig.Settings), rig.Domains,
+        var actions = new AppActions(rig.Db, queue, rig.Home, rig.AppLocks, rig.Options, new RepoVariables(new GitHubApi(new NoHttp()), rig.Settings), rig.Domains,
             rig.Restarts, rig.Apps, NullLogger<AppActions>.Instance, rig.Catalog, audit: log);
 
         int deployment;
@@ -162,7 +162,7 @@ public sealed class AuditActorTests
         using var rig = new AppsRig();
         var log = new AuditLog();
         var hub = new LiveLogHub();
-        var pipeline = new DeployPipeline(rig.Db, new Gitberth.Git.GitClient(rig.Options, rig.Settings), rig.Cli, new Gitberth.Detection.ProjectAnalyzer(), rig.AppLocks, hub,
+        var pipeline = new DeployPipeline(rig.Db, new Gitberth.Git.GitClient(rig.Options, rig.Settings), rig.Engines, new Gitberth.Detection.ProjectAnalyzer(), rig.AppLocks, hub,
             rig.Protector, rig.Options, new NoHttp(), new RepoVariables(new GitHubApi(new NoHttp()), rig.Settings), rig.Domains, new WatchState(), new Running(),
             NullLogger<DeployPipeline>.Instance, audit: log);
         var queue = new DeployQueue(pipeline, hub, rig.Db, new Running(), NullLogger<DeployQueue>.Instance, log);
@@ -196,7 +196,7 @@ public sealed class AuditActorTests
         using var rig = new AppsRig();
         var log = new AuditLog();
         var queue = new DeployQueue(rig.Pipeline, new LiveLogHub(), rig.Db, new Running(), NullLogger<DeployQueue>.Instance) { Runner = (_, _) => Task.CompletedTask };
-        var actions = new AppActions(rig.Db, queue, rig.Cli, rig.AppLocks, rig.Options, new RepoVariables(new GitHubApi(new NoHttp()), rig.Settings), rig.Domains,
+        var actions = new AppActions(rig.Db, queue, rig.Home, rig.AppLocks, rig.Options, new RepoVariables(new GitHubApi(new NoHttp()), rig.Settings), rig.Domains,
             rig.Restarts, rig.Apps, NullLogger<AppActions>.Instance, rig.Catalog, audit: log);
         async Task<(int Hooked, int Polled)> QueueTwoAsync(int appId)
         {

@@ -981,6 +981,7 @@ def test_settings(shooter):
     ("domains", "settings-domains"), ("uptime", "settings-uptime"), ("network", "settings-network"),
     ("own-lan", "settings-own-lan"), ("deploys", "settings-deploys"), ("databases", "settings-databases"),
     ("audit", "settings-audit"), ("keep", "settings-keep"), ("disk", "settings-disk"), ("backup", "settings-backup"),
+    ("engines", "settings-engines"),
 ])
 def test_settings_section(shooter, sid, name):
     page = shooter.page()
@@ -990,6 +991,10 @@ def test_settings_section(shooter, sid, name):
         until(lambda: "measuring…" not in s.inner_text(), 120, "Save and restore's sizes", seen=lambda: flat(s.inner_text())[:400])
         s.locator("#bk-pass").fill("correct horse battery")
         s.locator("#bk-pass-again").fill("correct horse battery")
+    if sid == "engines":
+        # The first step of adding a server, its address typed as the guide's example: nothing is asked of a server.
+        s.get_by_role("button", name="Add a Proxmox server").click()
+        s.locator("#eng-address").fill("192.168.50.2")
     shooter.quiet(page)
     shooter.detail(page, s, name)
 

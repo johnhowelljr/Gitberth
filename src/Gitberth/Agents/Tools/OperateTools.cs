@@ -80,8 +80,9 @@ public sealed class OperateTools(AgentContext ctx, AppActions actions, AppServic
     [McpServerTool(Name = "rollback_app", Title = "Roll back an app", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
     [ToolAccess(ApiAccess.Operate)]
     [Description("Rolls the app back. A Git or Compose app goes back to an earlier successful deploy whose image is still kept (list_deployments says can_roll_back): " +
-        "pass its deployment_id. An app that runs a registry's image goes back to the image it ran before its last update: leave deployment_id out. " +
-        "Pass confirm with the app's name. Returns at once (with the new deployment_id, for a Git app); with wait it follows it to the end.")]
+        "pass its deployment_id. An app that runs a registry's image goes back to the image it ran before its last update: leave deployment_id out " +
+        "(on a Proxmox server, that's a deploy of the image its deploy before shipped there). " +
+        "Pass confirm with the app's name. Returns at once (with the new deployment_id, for a Git app or an app on a server); with wait it follows it to the end.")]
     public async Task<object> RollbackApp(
         [Description("The app: its key, name or number.")] string app,
         [Description("The app's name, repeated, to show the rollback is meant.")] string? confirm = null,
@@ -92,6 +93,19 @@ public sealed class OperateTools(AgentContext ctx, AppActions actions, AppServic
         var view = await ctx.AppAsync(app, ct);
         AgentContext.Confirm(confirm, view.Summary, "roll back");
         if (AppCommands.Refusal(view.Summary, ContainerAction.Restart) is { } refusal) throw ToolError.Conflict(refusal);
+        // An image app on a server: the image the deploy before its last one shipped, deployed again by its digest, as its Updates
+        // card's Roll back does (its automatic updates paused).
+        if (view.Row is { } image && GitAppSettings.PullsOnServer(image))
+        {
+            var status = await updates.StatusAsync(view.Summary.Key, ct);
+            if (status.RollBackTo is not int back)
+                throw ToolError.Conflict($"{view.Summary.Title} has no earlier image to go back to: none of its earlier deploys shipped another image that's still on this host.");
+            if (deployment_id is int asked && asked != back)
+                throw ToolError.Conflict($"{view.Summary.Title} goes back to deploy #{back}, the last earlier one that shipped another image ({status.Previous}): leave deployment_id out, or pass {back}.");
+            var rolled = await actions.RollbackAsync(image.Id, back);
+            await updates.RolledBackOnServerAsync(image.Id, ct);
+            return await DeployedAsync(rolled, wait, ct);
+        }
         if (view.Row is { Deployed: true } row)
         {
             if (deployment_id is not int to) throw new ToolError($"Say which deploy of {view.Summary.Title} to go back to: deployment_id, from list_deployments (one with can_roll_back).");
@@ -169,7 +183,8 @@ public sealed class OperateTools(AgentContext ctx, AppActions actions, AppServic
     [McpServerTool(Name = "apply_update", Title = "Apply an update", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
     [ToolAccess(ApiAccess.Operate)]
     [Description("Updates an app that runs a registry's tag, like Update on its page: pulls the tag and recreates the app on the new image, " +
-        "putting the old one back if the new one doesn't stay up. Returns once it started; with wait it follows it to the end.")]
+        "putting the old one back if the new one doesn't stay up (on a Proxmox server, a deploy there, which pulls the tag again and ships it). " +
+        "Returns once it started; with wait it follows it to the end.")]
     public async Task<object> ApplyUpdate(
         [Description("The app: its key, name or number.")] string app,
         [Description("Wait for the update to end (up to 10 minutes) and return the outcome.")] bool wait = false,
@@ -179,6 +194,9 @@ public sealed class OperateTools(AgentContext ctx, AppActions actions, AppServic
         if (view.Summary.Source is AppSource.Git or AppSource.Compose or AppSource.Upload)
             throw new ToolError($"{view.Summary.Title} is built or deployed by Gitberth: deploy_app brings it up to date.");
         if (AppCommands.Refusal(view.Summary, ContainerAction.Restart) is { } refusal) throw ToolError.Conflict(refusal);
+        // An image app on a server: its update is a deploy there, which pulls its tag again and ships it, as its page's Update.
+        if (view.Row is { } image && GitAppSettings.PullsOnServer(image))
+            return await DeployedAsync(await actions.DeployAsync(image.Id, DeployTrigger.Manual, ct), wait, ct);
         var prepared = await updates.PrepareAsync(view.Summary.Key, ct: ct);
         return await StartChangeAsync(view.Summary, prepared, "update", wait, ct);
     }

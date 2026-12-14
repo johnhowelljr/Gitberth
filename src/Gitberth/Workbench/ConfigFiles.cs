@@ -16,6 +16,9 @@ public sealed record ConfigFileInput(string Path, string? Content, bool Secret, 
 /// <param name="HostPath">Where it is on the Docker host, which the app's container mounts; null when that can't be known.</param>
 public sealed record ConfigFileView(int Id, string Path, string? Content, bool Secret, string Mode, string? Service, DateTime UpdatedAt, int Size, string? HostPath);
 
+/// <summary>A config file of an app on a server as its deploy ships it: its path in the container, its file in the layer's build context, and its mode.</summary>
+public sealed record ImageConfigFile(string Path, string File, int Mode);
+
 /// <summary>What a save or a removal did: why it was refused, or what it says now.</summary>
 /// <param name="Rewritten">Only its contents changed, rewritten where the container has it: the app sees them at once.</param>
 public sealed record ConfigOutcome(bool Ok, string Message, int? Id = null, string? HostPath = null, bool Rewritten = false);
@@ -26,7 +29,10 @@ public sealed record ConfigOutcome(bool Ok, string Message, int? Id = null, stri
 /// saved), and its mode. Each is written to /data/configs/&lt;app&gt;/&lt;file&gt; and bind-mounted from where that is on the
 /// Docker host. Changing a file's contents rewrites it in place, so the container sees it at once; adding or removing one
 /// changes the app's mounts: a Git, uploaded or Compose app's at its next deploy, any other app's through the change
-/// dialog, as any mount. Backups carry them with Gitberth's data.
+/// dialog, as any mount. An app on a server has no mounts from this host: its files go into the image each deploy ships
+/// there (<see cref="ForImageAsync"/>, written from the database into the layer's build context, never kept in the data
+/// folder), so every change, its contents' too, takes effect at its next deploy; none is at or under /.gitberth, the
+/// agent's own folder there (<see cref="ServerPathProblem"/>). Backups carry them with Gitberth's data (its database).
 /// </summary>
 public sealed partial class ConfigFiles(IDbContextFactory<GitberthDb> dbFactory, SecretProtector protector, SelfContainer self, GitberthOptions options,
     ILogger<ConfigFiles> logger, Lazy<AppCatalog>? catalog = null, Audit.AuditLog? audit = null)
@@ -62,6 +68,21 @@ public sealed partial class ConfigFiles(IDbContextFactory<GitberthDb> dbFactory,
 
     /// <summary>The path as it's kept: its names joined by single slashes.</summary>
     public static string CleanPath(string path) => "/" + string.Join('/', path.Split('/', StringSplitOptions.RemoveEmptyEntries));
+
+    /// <summary>
+    /// Why an app on a server can't have a config file at <paramref name="path"/> (one <see cref="PathProblem"/> takes): at or
+    /// under /.gitberth, the agent's own folder in its container (<see cref="Deploy.ServerImages.AgentFolder"/>), where the
+    /// file would take the place of the agent, run.json or the mark that a release command ran. Null when it can. (On this
+    /// host such a file is a mount of the app's like any other, and the app's container has no agent.)
+    /// </summary>
+    public static string? ServerPathProblem(string path)
+    {
+        const string Own = Deploy.ServerImages.AgentFolder;
+        var clean = CleanPath(path);
+        if (clean != Own && !clean.StartsWith(Own + "/", StringComparison.Ordinal)) return null;
+        var where = clean == Own ? $"{Own} is" : $"{clean} is in {Own},";
+        return $"{where} Gitberth's own folder in an app's container on a server (its agent, and how it starts the app): give the config file another path.";
+    }
 
     /// <summary>A mode written in octal (644, 0640, 0755) as a number; null when it isn't one, or has more than rwx for owner, group and others.</summary>
     public static int? ParseMode(string? mode)
@@ -118,6 +139,7 @@ public sealed partial class ConfigFiles(IDbContextFactory<GitberthDb> dbFactory,
         {
             return new ConfigOutcome(false, ex.Message);
         }
+        if (app.OnServer && ServerPathProblem(path) is { } own) return new ConfigOutcome(false, own);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var service = app.IsCompose && input.Service is { Length: > 0 } svc && svc != app.WebService ? svc : null;
         if (await db.ConfigFiles.AnyAsync(f => f.AppId == app.Id && f.Path == path && f.Id != (id ?? 0), ct))
@@ -157,20 +179,32 @@ public sealed partial class ConfigFiles(IDbContextFactory<GitberthDb> dbFactory,
         row.ContentProtected = protector.Protect(content);
         row.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
-        try
+        if (app.OnServer)
         {
-            await WriteInPlaceAsync(FileOf(options, app.Id, row.Id), Encoding.UTF8.GetBytes(content), mode, ct);
+            // Nothing reads an app on a server's files from the data folder: each deploy writes them from the database into
+            // its layer's build context (ForImageAsync). What an earlier save left there goes.
+            Deploy.DeployPaths.TryDeleteDirectory(FolderOf(options, app.Id));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        else
         {
-            logger.LogWarning(ex, "Couldn't write {App}'s config file {Path}", app.Slug, path);
-            return new ConfigOutcome(false, $"It's saved, but Gitberth couldn't write it to its data folder: {ex.Message.TrimEnd('.')}.", row.Id);
+            try
+            {
+                await WriteInPlaceAsync(FileOf(options, app.Id, row.Id), Encoding.UTF8.GetBytes(content), mode, ct);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(ex, "Couldn't write {App}'s config file {Path}", app.Slug, path);
+                return new ConfigOutcome(false, $"It's saved, but Gitberth couldn't write it to its data folder: {ex.Message.TrimEnd('.')}.", row.Id);
+            }
         }
         audit?.Record(new Audit.AuditEntry(added ? "app.config.added" : "app.config.changed",
             added ? $"Added the config file {path} to {app.Name}." : $"Changed {app.Name}'s config file {path}.")
         {
             AppId = app.Id, AppName = app.Name, Container = app.ContainerName, Target = path, Changes = changes,
         });
+        // An app on a server has it in its image: whatever changed, its next deploy ships it.
+        if (app.OnServer)
+            return new ConfigOutcome(true, added ? $"Added {path}: the app's next deploy puts it in its container." : $"Saved {path}: the app's next deploy puts it in its container.", row.Id);
         var host = await HostPathAsync(app.Id, row.Id, ct);
         var rewritten = !added && !moved;
         var message = added
@@ -199,7 +233,31 @@ public sealed partial class ConfigFiles(IDbContextFactory<GitberthDb> dbFactory,
             AppId = app.Id, AppName = app.Name, Container = app.ContainerName, Target = row.Path, Changes = [new("Path", row.Path, null)],
         });
         return new ConfigOutcome(true, app.Deployed ? $"Removed {row.Path}: the app's next deploy leaves it out." : $"Removed {row.Path}: Review and apply takes it out of the container.",
-            row.Id, host);
+            row.Id, app.OnServer ? null : host);
+    }
+
+    /// <summary>
+    /// An app on a server's config files, for the layer its deploy ships (a server mounts nothing from this host): each
+    /// written from Gitberth's database into <paramref name="folder"/> as a file named by its ID, with its mode, which the
+    /// layer copies to its path. Its paths, files and modes, by path. A Compose app's other services' never reach a server.
+    /// One at or under /.gitberth (saved before that was refused) stops the deploy in <see cref="ServerPathProblem"/>'s
+    /// sentence, before anything is written: the layer would ship it over the agent's own files. Nothing of the app's is
+    /// kept in the data folder (<see cref="FolderOf"/>): what an earlier save left there goes.
+    /// </summary>
+    public async Task<IReadOnlyList<ImageConfigFile>> ForImageAsync(AppDefinition app, string folder, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var rows = await db.ConfigFiles.AsNoTracking().Where(f => f.AppId == app.Id && f.Service == null).OrderBy(f => f.Path).ToListAsync(ct);
+        if (rows.Select(f => ServerPathProblem(f.Path)).FirstOrDefault(p => p is not null) is { } own) throw new Deploy.DeployException(own);
+        Deploy.DeployPaths.TryDeleteDirectory(FolderOf(options, app.Id));
+        var list = new List<ImageConfigFile>(rows.Count);
+        foreach (var f in rows)
+        {
+            var name = f.Id.ToString(CultureInfo.InvariantCulture);
+            await WriteInPlaceAsync(Path.Combine(folder, name), Encoding.UTF8.GetBytes(protector.TryUnprotect(f.ContentProtected)), f.Mode, ct);
+            list.Add(new ImageConfigFile(f.Path, name, f.Mode));
+        }
+        return list;
     }
 
     /// <summary>

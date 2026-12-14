@@ -48,11 +48,11 @@ public class HostHelpersTests
         _engine.Add(sample);
     }
 
-    private HostHelpers Helpers() => new(_engine, new GitberthOptions { DataDir = Path.GetTempPath() }, NullLogger<HostHelpers>.Instance) { InContainer = true };
+    private HostHelpers Helpers() => new(TestEngines.Home(recreate: _engine), new GitberthOptions { DataDir = Path.GetTempPath() }, NullLogger<HostHelpers>.Instance) { InContainer = true };
 
     // With the answers a name lookup from Gitberth's own container gives.
     private HostHelpers Helpers(Func<string, CancellationToken, Task<IPAddress[]>> resolve) =>
-        new(_engine, new GitberthOptions { DataDir = Path.GetTempPath() }, NullLogger<HostHelpers>.Instance) { InContainer = true, Resolve = resolve };
+        new(TestEngines.Home(recreate: _engine), new GitberthOptions { DataDir = Path.GetTempPath() }, NullLogger<HostHelpers>.Instance) { InContainer = true, Resolve = resolve };
 
     [Fact]
     public void The_probe_and_the_check_run_gitberths_image_with_nothing_else()
@@ -190,7 +190,7 @@ public class HostHelpersTests
     [Fact]
     public async Task Outside_a_container_the_check_connects_itself_and_there_is_no_probe()
     {
-        var helpers = new HostHelpers(_engine, new GitberthOptions { DataDir = Path.GetTempPath() }, NullLogger<HostHelpers>.Instance);
+        var helpers = new HostHelpers(TestEngines.Home(recreate: _engine), new GitberthOptions { DataDir = Path.GetTempPath() }, NullLogger<HostHelpers>.Instance);
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
@@ -217,10 +217,10 @@ public class HostHelpersTests
         Assert.Empty(NameCheck.Named(DockerFixtures.Inspect("sample-index")));
 
         // Outside a container Gitberth reaches nothing by name.
-        var outside = new NameCheck(_engine, new GitberthOptions { DataDir = Path.GetTempPath() });
+        var outside = new NameCheck(TestEngines.Home(recreate: _engine), new GitberthOptions { DataDir = Path.GetTempPath() });
         Assert.Null(await outside.AnswersAsync("postgres", 5432, default));
         // Inside one, a container that's only on the default bridge can't be told either.
-        var inside = new NameCheck(_engine, new GitberthOptions { DataDir = Path.GetTempPath(), RunningInContainer = true });
+        var inside = new NameCheck(TestEngines.Home(recreate: _engine), new GitberthOptions { DataDir = Path.GetTempPath(), RunningInContainer = true });
         Assert.Null(await inside.AnswersAsync("sample-index", 80, default));
         Assert.Null(await inside.AnswersAsync("gone", 80, default));
     }

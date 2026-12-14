@@ -22,6 +22,15 @@ def docker(*args, check=True, timeout=120, input=None):
     return r.stdout
 
 
+def familiar(ref):
+    """An image reference as Docker writes one it was given in short: the Podman rig's engine writes Docker Hub's names in
+    full (docker.io/library/redis:8, docker.io/gitberth/shop:1a2b3c4), where Docker keeps redis:8 and gitberth/shop:1a2b3c4."""
+    for prefix in ("docker.io/library/", "docker.io/"):
+        if ref and ref.startswith(prefix):
+            return ref[len(prefix):]
+    return ref
+
+
 class Engine:
     def inspect(self, name):
         """docker container inspect, or None when there's no such container."""
@@ -74,9 +83,9 @@ class Engine:
         return c["Config"]["Labels"] or {}
 
     def image_of(self, name):
-        """The image reference the container was created from (Config.Image)."""
+        """The image reference the container was created from (Config.Image), as Docker writes it (familiar)."""
         c = self.inspect(name)
-        return c["Config"]["Image"] if c else None
+        return familiar(c["Config"]["Image"]) if c else None
 
     def mounts(self, name):
         c = self.inspect(name)
@@ -100,6 +109,12 @@ class Engine:
         ip = (((c or {}).get("NetworkSettings") or {}).get("Networks") or {}).get(network, {}).get("IPAddress")
         assert ip, f"{name} has no address on the network {network} (it's on {self.networks(name)})"
         return ip
+
+    def default_address(self, name):
+        """The container's IPv4 address on the engine's default network, where `docker run` puts it without --network:
+        Docker's is bridge, Podman's podman."""
+        networks = self.networks(name)
+        return self.address(name, next((n for n in ("bridge", "podman") if n in networks), "bridge"))
 
     def exec(self, name, *cmd, check=True, timeout=60, env=None):
         """Runs a command in the container (with env's variables added); returns its output."""

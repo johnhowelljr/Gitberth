@@ -47,7 +47,7 @@ public sealed class OneOffLeftoversTests : IDisposable
         var answers = new EngineAnswers(engine);
         var docker = new DockerCli(_options) { Runner = cli ?? ((_, _, _) => Task.FromResult(new ProcessResult(0, "", ""))) };
         var log = new LogLines<OneOffRunner>();
-        return (new OneOffRunner(docker, _options, log, answers.Api()), answers, log);
+        return (new OneOffRunner(TestEngines.Home(api: answers.Api(), cli: docker), _options, log), answers, log);
     }
 
     [Fact]
@@ -141,7 +141,7 @@ public sealed class OneOffLeftoversTests : IDisposable
                 _ => new ProcessResult(1, "", "Error response from daemon: permission denied"),
             }),
         };
-        var runner = new OneOffRunner(cli, _options, log);
+        var runner = new OneOffRunner(TestEngines.Home(cli: cli), _options, log);
         var spec = ContainerSpecFactory.For(new AppDefinition { Name = "api", Slug = "api" }, "gitberth/api:abc1234", [], "gitberth", ports: [], restartPolicy: "no", bridge: true);
         var noShell = await runner.RunSpecAsync(spec, "true", TimeSpan.FromMinutes(1), null, default);
         Assert.Equal((CommandRunStatus.Failed, "There's no shell (/bin/sh) in the image, so a command can't run in it."), (noShell.Status, noShell.Error));
@@ -168,9 +168,9 @@ public sealed class OneOffLeftoversTests : IDisposable
                 ? exit == 99 ? throw new OperationCanceledException() : Task.FromResult(new ProcessResult(exit, exit == 2 ? "/bin/sh: not found" : "", exit == -1 ? "docker compose isn't installed" : ""))
                 : Task.FromResult(new ProcessResult(0, "", "")),
         };
-        var release = new ReleaseCommands(rig.Db, new OneOffRunner(compose, _options, NullLogger<OneOffRunner>.Instance), NullLogger<ReleaseCommands>.Instance,
+        var release = new ReleaseCommands(rig.Db, new OneOffRunner(TestEngines.Home(cli: compose), _options, NullLogger<OneOffRunner>.Instance), NullLogger<ReleaseCommands>.Instance,
             new Lazy<Apps.AppCatalog>(() => rig.Catalog));
-        var composer = new ComposeRunner(compose, _options, NullLogger<ComposeRunner>.Instance);
+        var composer = new ComposeRunner(TestEngines.Home(cli: compose), _options, NullLogger<ComposeRunner>.Instance);
         var app = new AppDefinition { Name = "shop", Slug = "shop", ComposeFile = "compose.yaml", WebService = "web", ReleaseCommand = "rake db:migrate", CurrentImage = "x" };
 
         using (var log = Log(out var path))
@@ -210,7 +210,7 @@ public sealed class OneOffLeftoversTests : IDisposable
             return Task.FromResult(path == "/containers/create" ? EngineAnswers.Json("""{"Id":"c1"}""", HttpStatusCode.Created) : EngineAnswers.NoContent());
         });
         var cli = new DockerCli(_options) { Runner = (_, _, _) => Task.FromResult(new ProcessResult(0, "", "")) };
-        var release = new ReleaseCommands(rig.Db, new OneOffRunner(cli, _options, NullLogger<OneOffRunner>.Instance, engine.Api()), NullLogger<ReleaseCommands>.Instance,
+        var release = new ReleaseCommands(rig.Db, new OneOffRunner(TestEngines.Home(api: engine.Api(), cli: cli), _options, NullLogger<OneOffRunner>.Instance), NullLogger<ReleaseCommands>.Instance,
             new Lazy<Apps.AppCatalog>(() => rig.Catalog));
 
         Assert.Equal("Nothing changed: its release command couldn't run (Cannot connect to the Docker daemon).", await release.BeforeImageChangeAsync("gb-pg", Body, default));

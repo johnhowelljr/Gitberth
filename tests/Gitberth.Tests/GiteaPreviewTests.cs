@@ -35,7 +35,7 @@ public sealed class GiteaPreviewTests : IDisposable
     public GiteaPreviewTests()
     {
         _previews = new PreviewService(_rig.Db, _rig.Actions, _rig.Apps, _rig.Domains, new GitHubPulls(new ImageKit.NoHttp(), _rig.Settings),
-            new GitClient(_rig.Options, _rig.Settings), _rig.Cli, _rig.Activity, new WatchState(), NullLogger<PreviewService>.Instance, gate: _rig.PreviewGate,
+            new GitClient(_rig.Options, _rig.Settings), _rig.Home, _rig.Activity, new WatchState(), NullLogger<PreviewService>.Instance, gate: _rig.PreviewGate,
             gitea: new GiteaApi(new GitLabStub.Factory(_forgejo), new GitHostStore(_rig.Settings)));
         _forgejo.Respond = r => r.RequestUri!.AbsolutePath == "/api/v1/repos/acme/orb/pulls"
             ? GitLabStub.Json(HttpStatusCode.OK, _open)

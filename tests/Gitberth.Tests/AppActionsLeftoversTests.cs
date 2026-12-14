@@ -39,17 +39,17 @@ public sealed class AppActionsLeftoversTests
             Directory.CreateDirectory(rig.Options.WorkDir);
             ContainerService? containers = null;
             AppSettingsService? settings = null;
-            Actions = new AppActions(rig.Db, rig.Queue, rig.Cli, rig.AppLocks, rig.Options, rig.RepoVariables, rig.Domains, rig.Restarts, rig.Apps,
+            Actions = new AppActions(rig.Db, rig.Queue, rig.Home, rig.AppLocks, rig.Options, rig.RepoVariables, rig.Domains, rig.Restarts, rig.Apps,
                 NullLogger<AppActions>.Instance, rig.Catalog, new Lazy<ContainerService>(() => containers!), changer: null,
                 settings: new Lazy<AppSettingsService>(() => settings!), rig.Network, rig.Titles, rig.Health, rig.PreviewGate, audit: Audit,
                 databases: new Lazy<DatabaseService>(() => throw new InvalidOperationException("The databases can't be read now.")));
-            Containers = containers = new ContainerService(rig.Cli, rig.Apps, Actions, rig.Titles, rig.Stats, rig.Options, rig.Db, rig.ContainerLocks, changer: null, rig.Network);
+            Containers = containers = new ContainerService(rig.Home, rig.Apps, Actions, rig.Titles, rig.Stats, rig.Options, rig.Db, rig.ContainerLocks, changer: null, rig.Network);
             var engine = new DockerEngine(rig.Api);
             var host = new FakeHost(new FakeEngine(new FakeClock()));
             PortChanger? changer = null;
-            var updater = new ContainerUpdater(engine, rig.ContainerLocks, new Lazy<PortChanger>(() => changer!), rig.Activity, NullLogger<ContainerUpdater>.Instance);
-            changer = new PortChanger(engine, rig.Journal, rig.ContainerLocks, host, host, host, host, containers, rig.Options, NullLogger<PortChanger>.Instance, updater: updater);
-            settings = new AppSettingsService(rig.Catalog, rig.Apps, new Lazy<AppActions>(() => Actions), changer, updater, engine, rig.AppLocks, rig.Domains,
+            var updater = new ContainerUpdater(TestEngines.Home(recreate: engine), rig.ContainerLocks, new Lazy<PortChanger>(() => changer!), rig.Activity, NullLogger<ContainerUpdater>.Instance);
+            changer = new PortChanger(TestEngines.Home(recreate: engine), rig.Journal, rig.ContainerLocks, host, host, host, host, containers, rig.Options, NullLogger<PortChanger>.Instance, updater: updater);
+            settings = new AppSettingsService(rig.Catalog, rig.Apps, new Lazy<AppActions>(() => Actions), changer, updater, TestEngines.Home(recreate: engine), rig.AppLocks, rig.Domains,
                 rig.Health, rig.Restarts, rig.Protector, rig.Db, rig.Options, rig.Activity, NullLogger<AppSettingsService>.Instance);
         }
 

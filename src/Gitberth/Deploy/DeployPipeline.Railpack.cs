@@ -24,7 +24,7 @@ public sealed partial class DeployPipeline
     private IRailpackPlanner Planner => railpack ?? NoPlanner;
 
     // Program.cs gives the one gitberth-buildkit; a pipeline made in a test has one of its own over its docker.
-    private RailpackBuildKit BuildKit => buildKit ?? (_ownBuildKit ??= new RailpackBuildKit(docker, options, NullLogger<RailpackBuildKit>.Instance));
+    private RailpackBuildKit BuildKit => buildKit ?? (_ownBuildKit ??= new RailpackBuildKit(engines.Home, options, NullLogger<RailpackBuildKit>.Instance));
 
     /// <summary>How long the finishing build (Gitberth's labels and PORT on Railpack's image) may take.</summary>
     internal TimeSpan FinishTimeout { get; set; } = TimeSpan.FromMinutes(2);
@@ -138,12 +138,12 @@ public sealed partial class DeployPipeline
             await SetStatusAsync(db, dep, DeployStatus.Building);
             await BuildKit.EnsureAsync(log, ct);
             // Its build steps share gitberth-buildkit's place on Gitberth's network, with Docker's DNS there.
-            var hosts = await docker.NetworkHostsAsync(CancellationToken.None);
+            var hosts = await _docker.NetworkHostsAsync(CancellationToken.None);
             if (hosts.Count > 0) log.Line(RailpackText.Reachable(hosts.Select(h => h.Host)));
             log.Step(dep.NoCache ? RailpackText.BuildingWithoutCache(tag) : RailpackText.Building(tag));
             ran = true;
             var started = DateTimeOffset.UtcNow;
-            var result = await docker.RunAsync(build, new ProcessOptions { Environment = processEnv, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);
+            var result = await _docker.BuildAsync(build, new ProcessOptions { Environment = processEnv, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);
             if (!result.Ok && BuilderLost(result))
             {
                 // buildx's builder went with a restart of Gitberth, or gitberth-buildkit stopped meanwhile: ready again, built once more.
@@ -151,7 +151,7 @@ public sealed partial class DeployPipeline
                 BuildKit.ForgetBuilder();
                 await BuildKit.EnsureAsync(log, ct);
                 started = DateTimeOffset.UtcNow;
-                result = await docker.RunAsync(build, new ProcessOptions { Environment = processEnv, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);
+                result = await _docker.BuildAsync(build, new ProcessOptions { Environment = processEnv, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);
             }
             if (!result.Ok)
             {
@@ -163,12 +163,20 @@ public sealed partial class DeployPipeline
             log.Step(RailpackText.Finishing(web));
             Directory.CreateDirectory(Path.Combine(railpackDir, "finish"));
             await File.WriteAllTextAsync(Path.Combine(railpackDir, "finish", "Dockerfile"), FinishDockerfile(temporary, web), CancellationToken.None);
+            // It starts FROM the image Railpack's build loaded, which only the engine has: where BuildKit isn't the engine's
+            // own, a BuildKit container can't see it, so the engine's own builder finishes it.
+            var onEngine = Engines.EngineBuilds.OnEnginesBuilder(await BuildsCanAsync(ct), finish);
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
             limit.CancelAfter(FinishTimeout);
             ProcessResult finished;
             try
             {
-                finished = await docker.RunAsync(finish, new ProcessOptions { OnLine = log.Line, MaxCapture = 16 * 1024 }, limit.Token);
+                finished = await _docker.BuildAsync(onEngine ?? finish, new ProcessOptions
+                {
+                    Environment = onEngine is null ? null : Engines.EngineBuilds.EnginesBuilderEnvironment,
+                    OnLine = log.Line,
+                    MaxCapture = 16 * 1024,
+                }, limit.Token);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -179,7 +187,7 @@ public sealed partial class DeployPipeline
         finally
         {
             // The final image keeps the layers; the tag Railpack built goes, however it went.
-            if (ran) await docker.RemoveImageAsync(temporary, CancellationToken.None);
+            if (ran) await _docker.RemoveImageAsync(temporary, CancellationToken.None);
             BuildKit.BuildEnded();
             _buildGate.Release();
         }
@@ -235,12 +243,12 @@ public sealed partial class DeployPipeline
     private async Task<IReadOnlyList<string>> PreviousVersionsAsync(AppDefinition app, DeployLog log)
     {
         if (app.CurrentImage is not { } current) return [];
-        if (!await docker.ImageExistsAsync(current, CancellationToken.None))
+        if (!await _docker.ImageExistsAsync(current, CancellationToken.None))
         {
             if (app.DetectedKind == nameof(ProjectKind.Railpack)) log.Line(RailpackText.VersionsLookedUpAgain);
             return [];
         }
-        var label = await docker.ImageLabelAsync(current, ImageLabels.RailpackPackages, CancellationToken.None);
+        var label = await _docker.ImageLabelAsync(current, ImageLabels.RailpackPackages, CancellationToken.None);
         return label?.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(p => p.Contains('@')).ToList() ?? [];
     }
 
@@ -284,8 +292,8 @@ public sealed partial class DeployPipeline
         bool mayMove, DeployLog log)
     {
         if (await ListeningAsync(container, listen, log) is not { } timedOut) return (null, null);
-        if (PortRules.WebOf(listen) is not { } web || await docker.InspectStateAsync(container) is not { Running: true }) return (timedOut, null);
-        var read = await docker.ExecAsync(container, ["cat", "/proc/net/tcp", "/proc/net/tcp6"], maxCapture: 256 * 1024);
+        if (PortRules.WebOf(listen) is not { } web || await _docker.InspectStateAsync(container) is not { Running: true }) return (timedOut, null);
+        var read = await _docker.ExecAsync(container, ["cat", "/proc/net/tcp", "/proc/net/tcp6"], maxCapture: 256 * 1024);
         // A missing tcp6 (no IPv6) makes cat fail after it printed tcp.
         if (read.StdOut.Trim().Length == 0) return (timedOut, null);
         var sockets = ProcNet.ParseSockets(read.StdOut, "tcp");

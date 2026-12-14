@@ -201,10 +201,10 @@ public partial class AppDefinition
     public string NetworkName => Source == AppSource.Existing ? ContainerName : Slug;
 
     /// <summary>
-    /// Gitberth deploys it, from a repo, an uploaded folder or a Compose file it keeps: its database row is the truth for its
-    /// settings, and a deploy applies them.
+    /// Gitberth deploys it, from a repo, an uploaded folder or a Compose file it keeps, or onto a server (<see cref="OnServer"/>,
+    /// wherever its image comes from): its database row is the truth for its settings, and a deploy applies them.
     /// </summary>
-    public bool Deployed => Source is AppSource.Git or AppSource.Compose or AppSource.Upload;
+    public bool Deployed => Source is AppSource.Git or AppSource.Compose or AppSource.Upload || OnServer;
 
     /// <summary>
     /// It comes from a GitHub repo: the watcher, previews, build filters and the GitHub integration are its. An inline
@@ -249,6 +249,31 @@ public partial class AppDefinition
     /// </summary>
     public string? SharedApplied { get; set; }
     // ---- [B6] end ----
+
+    // ---- Engines: apps on a server ----
+    /// <summary>
+    /// The engine the app runs on, by its ID in Settings › Engines (a Proxmox server's: pve-1); null for the engine Gitberth
+    /// itself runs on. On a server the app runs in a container of its own, at an address of its own on the LAN, with
+    /// Gitberth's agent as its first process.
+    /// </summary>
+    public string? EngineId { get; set; }
+
+    /// <summary>
+    /// The key the app's containers on a server let Gitberth in with (their agent's), encrypted with SecretProtector: 32
+    /// random bytes as hex, made at the app's first deploy to a server and kept across its deploys. Null until then.
+    /// </summary>
+    public string? ProtectedAgentKey { get; set; }
+
+    /// <summary>
+    /// The network card address every container of the app on a server gets (BC:24:11:XX:XX:XX, as Proxmox draws its own),
+    /// drawn once at its first deploy there and never changed: the LAN's DHCP gives a card the same address each time, so a
+    /// redeploy keeps the app's address. Null until then.
+    /// </summary>
+    public string? LanMac { get; set; }
+
+    /// <summary>It runs on a server, rather than on the engine Gitberth itself runs on.</summary>
+    public bool OnServer => EngineId is not null;
+    // ---- Engines end ----
 }
 
 /// <summary>A port of an app: the container port, who reaches it (its Access), and the host port that leads to it when it's published.</summary>
@@ -538,6 +563,20 @@ public class Deployment
     public string? RequestedBy { get; set; }
     /// <summary>A Compose app's deploy: each service's image (a JSON object, service → image), so Roll back runs them again.</summary>
     public string? Images { get; set; }
+
+    // ---- Engines: what a deploy to a server shipped ----
+    /// <summary>
+    /// An app on a server's deploy: the ID (sha256:…) on this host of the image it shipped there, before Gitberth's agent was
+    /// added; null for any other deploy, and for one from before Gitberth kept it. A rollback to this deploy ships exactly it.
+    /// </summary>
+    public string? ImageId { get; set; }
+
+    /// <summary>
+    /// An app on a server's deploy: the registry's digest (sha256:…) of the image it shipped, in the repository its tag names,
+    /// read on this host from that image right after its pull; null when the image has none (a local image) or for any other
+    /// deploy. The update checks compare the registry's newest digest of the app's tag with this one's.
+    /// </summary>
+    public string? ImageDigest { get; set; }
 
     public bool IsActive => Status is DeployStatus.Queued or DeployStatus.Cloning or DeployStatus.Building or DeployStatus.Starting;
     public string ShortSha => CommitSha is { Length: >= 7 } ? CommitSha[..7] : CommitSha ?? "";

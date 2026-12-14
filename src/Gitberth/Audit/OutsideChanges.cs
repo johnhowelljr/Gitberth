@@ -29,6 +29,10 @@ public sealed record DockerChange(DateTime Time, string Type, string Action, str
                 foreach (var p in attrs.EnumerateObject())
                     if (p.Value.ValueKind == JsonValueKind.String) attributes[p.Name] = p.Value.GetString() ?? "";
             if (type.Length == 0) type = attributes.ContainsKey("image") ? "container" : "";
+            // Podman's names for what Docker calls otherwise (a removal), and its volumes' events, whose name is only an attribute.
+            action = Engines.EngineEvents.DockerAction(type, action);
+            if (type == "network") (action, id, attributes) = Engines.EngineEvents.DockerNetworkEvent(action, id, attributes);
+            if (id.Length == 0 && type == "volume" && attributes.TryGetValue("name", out var volume)) id = volume;
             var nanos = root.TryGetProperty("timeNano", out var tn) && tn.ValueKind == JsonValueKind.Number && tn.TryGetInt64(out var ns) ? ns
                 : root.TryGetProperty("time", out var ts) && ts.ValueKind == JsonValueKind.Number && ts.TryGetInt64(out var s) ? s * 1_000_000_000 : 0;
             if (type.Length == 0 || action.Length == 0 || id.Length == 0 || nanos <= 0) return null;
@@ -57,10 +61,11 @@ public sealed record OutsideChange(DateTime At, string Action, string Summary, s
 /// Tells Gitberth's own Docker changes from everyone else's, and says each other one once. Pure, driven by the events and a
 /// clock. Left out: Gitberth's own changes (<see cref="ExpectedChanges"/>), its own container and its helpers, a crash
 /// (die, oom: the Health page's), Docker's own restart of a container after it died (a start within
-/// <see cref="RestartPolicyWindow"/> of a death no kill caused, with no stop or kill since; docker stop's events can say
-/// "stop" before or after the death), and a network join or leave that's only part of a container starting or
-/// stopping (see the remarks). A container's events a few seconds apart are one change: docker stop's kill, die and
-/// stop are "stopped", docker restart's are "restarted", docker run's create and start are "created and started".
+/// <see cref="RestartPolicyWindow"/> of a death no kill or stop caused, with no stop or kill since; docker stop's events can
+/// say "stop" before or after the death, and Podman's say it before, with no kill), and a network join or leave that's
+/// only part of a container starting or stopping (see the remarks). A container's events a few seconds apart are one
+/// change: docker stop's kill, die and stop are "stopped", docker restart's are "restarted", docker run's create and start
+/// are "created and started".
 /// </summary>
 /// <remarks>
 /// <para>
@@ -216,7 +221,9 @@ public sealed class OutsideChangeBuffer(ExpectedChanges expected, Func<DockerCha
                 _died[change.Id] = (change.Time, signalled);
                 return;
             case "stop" or "kill":
-                if (change.Action == "kill") _signalled[change.Id] = change.Time;
+                // A kill's signal, or a stop said before the death it causes (Podman's docker stop says "stop" first, and no
+                // kill at all): the death that follows is no crash.
+                if (change.Action == "kill" || !_died.ContainsKey(change.Id)) _signalled[change.Id] = change.Time;
                 if (_died.TryGetValue(change.Id, out var died)) _died[change.Id] = died with { StoppedSince = true };
                 break;
             case "start" when _died.TryGetValue(change.Id, out var crashed) && !crashed.StoppedSince && change.Time - crashed.At <= RestartPolicyWindow:
@@ -403,15 +410,21 @@ public sealed class OutsideChangeBuffer(ExpectedChanges expected, Func<DockerCha
 /// Follows Docker's events for the audit log, apart from the Health page's watcher: containers, images, networks and volumes.
 /// Each change Gitberth didn't make (<see cref="OutsideChangeBuffer"/>) is recorded with the actor "outside Gitberth", against
 /// the app whose container it was. Settings › Audit log turns it off (<see cref="AuditLog.RecordOutside"/>). It starts from
-/// the moment Gitberth starts: what happened while Gitberth was away isn't known to be anyone's.
+/// the moment Gitberth starts: what happened while Gitberth was away isn't known to be anyone's. It follows this host's
+/// engine: a server's own changes aren't followed for the audit log yet.
 /// </summary>
-public sealed class OutsideChanges(DockerApi docker, ExpectedChanges expected, AuditLog audit, GitberthOptions options, IDbContextFactory<GitberthDb> dbFactory,
+public sealed class OutsideChanges(Engines.HomeEngine home, ExpectedChanges expected, AuditLog audit, GitberthOptions options, IDbContextFactory<GitberthDb> dbFactory,
     ILogger<OutsideChanges> logger) : BackgroundService
 {
+    private readonly IDockerApi _docker = home.Api;
+
     private static readonly TimeSpan Retry = TimeSpan.FromSeconds(10);
 
-    /// <summary>The events asked for: everything a change makes, and die to know Docker's own restarts.</summary>
-    internal const string Filters = """{"type":["container","image","network","volume"],"event":["create","destroy","rename","update","start","stop","kill","restart","pause","unpause","die","pull","delete","tag","untag","load","import","connect","disconnect"]}""";
+    /// <summary>
+    /// The events asked for: everything a change makes, and die to know Docker's own restarts; and remove, Podman's name for
+    /// a removal, which its filters go by (Docker never says it; Engines.EngineEvents).
+    /// </summary>
+    internal const string Filters = """{"type":["container","image","network","volume"],"event":["create","destroy","rename","update","start","stop","kill","restart","pause","unpause","die","pull","delete","tag","untag","load","import","connect","disconnect","remove"]}""";
 
     private readonly Lock _lock = new();
     private OutsideChangeBuffer? _buffer;
@@ -430,7 +443,7 @@ public sealed class OutsideChanges(DockerApi docker, ExpectedChanges expected, A
         {
             try
             {
-                await foreach (var line in docker.StreamEventLinesAsync(since, Filters, stoppingToken))
+                await foreach (var line in _docker.StreamEventLinesAsync(since, Filters, stoppingToken))
                 {
                     if (failing) logger.LogInformation("The audit log follows Docker's events again");
                     failing = false;

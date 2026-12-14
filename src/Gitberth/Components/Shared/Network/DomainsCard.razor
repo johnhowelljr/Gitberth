@@ -237,6 +237,11 @@
     /// app's ports are its container's, so publishing goes through the change dialog first.
     /// </summary>
     [Parameter] public bool FromRepo { get; set; }
+    /// <summary>
+    /// It runs on a server, at its own address on the LAN: the tunnel reaches it there, so nothing of it is published on this
+    /// host for a domain.
+    /// </summary>
+    [Parameter] public bool OnServer { get; set; }
     /// <summary>Raised after domains change (or the web port was published for one), so the page reads the app again.</summary>
     [Parameter] public EventCallback OnChanged { get; set; }
     /// <summary>Raised with the domains as they're read, so the page's diagram draws them.</summary>
@@ -260,7 +265,7 @@
     private int downKey;
 
     // Adding a domain publishes the web port on the host only first: it's Internal, and cloudflared reaches apps by host port.
-    private bool PublishFirst => web is { Access: PortAccess.Internal } && (needsHost || overview?.Tunnel is { HostNetwork: true });
+    private bool PublishFirst => !OnServer && web is { Access: PortAccess.Internal } && (needsHost || overview?.Tunnel is { HostNetwork: true });
 
     // A domain can be added now: there's a web port for it, and nothing restarts the app while a deploy runs.
     private bool CanAdd => !busy && web is not null && !(PublishFirst && Deploying) && overview?.Enabled != false;

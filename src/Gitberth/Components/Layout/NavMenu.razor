@@ -36,7 +36,7 @@
     @foreach (var app in Pinned)
     {
         <NavLink class="gb-nav-app" href="@app.Href" Match="NavLinkMatch.Prefix" data-tip-text="@app.Title">
-            <AppLogo Image="@app.Image" Name="@app.Container" Size="20" Self="@(app.Role == ContainerRole.Self)" Kind="@Kinds.GetValueOrDefault(app.Key)" Dim="@(!app.Running)" />
+            <AppLogo Image="@app.Image" Name="@app.Name" Size="20" Self="@(app.Role == ContainerRole.Self)" Kind="@Kinds.GetValueOrDefault(app.Key)" Dim="@(!app.Running)" />
             <span>@app.Title</span>
             <StatusDot State="app.State" />
         </NavLink>
@@ -84,7 +84,7 @@
     private async Task LoadAsync()
     {
         // No update badges: the menu shows none, so no image is looked up for them every 15 seconds in every open tab.
-        try { list = await Catalog.ListAsync(lanHost, badges: false); }
+        try { list = await Catalog.ListAsync(lanHost, badges: false, otherEngines: true); }
         catch (Exception) { /* the last list stays; the pages say what's wrong with Docker */ }
         Kinds = await AppKinds.LoadAsync(Db);
         loaded = true;

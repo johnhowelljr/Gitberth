@@ -159,7 +159,7 @@ public sealed partial class ZeroDowntimeTests
         var docker = new DockerCli(_options) { Runner = _docker.RunAsync };
         var http = new Factory(_cloudflare);
         // A pipeline as WithDownPage's, with a reporter that can't be reached.
-        var pipeline = new Deploy.DeployPipeline(_db, Git(), docker, new Detection.ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector,
+        var pipeline = new Deploy.DeployPipeline(_db, Git(), TestEngines.Of(cli: docker), new Detection.ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector,
             _options, http, new RepoVariables(new GitHubApi(http), _settings), _domains, new WatchState(), new Lifetime(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<Deploy.DeployPipeline>.Instance, reporter: new Unreachable())
         {

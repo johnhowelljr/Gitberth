@@ -221,11 +221,15 @@ public sealed record LanChange(string? Error, string? Done = null, string? Check
 /// <item>The host and cloudflared can't reach these addresses (ipvlan keeps its parent apart), so checks run from helpers on
 /// gitberth-lan, and domains keep using host ports.</item>
 /// </list>
-/// One test, address change or turn on or off at a time: two temporary networks can't share the interface.
+/// One test, address change or turn on or off at a time: two temporary networks can't share the interface. It's this
+/// host's (<paramref name="home"/>): a container on a server has an address of its own there already.
 /// </summary>
-public sealed class LanAddresses(SettingsService settings, HostScanner scanner, DockerApi api, IContainerEngine engine, HostHelpers helpers,
+public sealed class LanAddresses(SettingsService settings, HostScanner scanner, Engines.HomeEngine home, HostHelpers helpers,
     NetworkService networks, IDbContextFactory<GitberthDb> dbFactory, ILogger<LanAddresses> logger, Audit.AuditLog? audit = null)
 {
+    private readonly IDockerApi _api = home.Api;
+    private readonly IContainerEngine _engine = home.Recreate;
+
     /// <summary>The network own LAN addresses are on.</summary>
     public const string Network = "gitberth-lan";
 
@@ -248,7 +252,7 @@ public sealed class LanAddresses(SettingsService settings, HostScanner scanner, 
         var scan = await scanner.LatestAsync(ct);
         var saved = await settings.GetAsync(SettingKeys.OwnLanBlock, ct);
         var problem = helpers.InContainer ? null : "Gitberth tests addresses with a helper container, which needs Gitberth to run in one.";
-        if (await api.InspectNetworkAsync(Name, ct) is { } on)
+        if (await _api.InspectNetworkAsync(Name, ct) is { } on)
             return new LanState(true, saved ?? IpRangeOf(on), LanSubnet.From(on, scan.Address), await HoldersAsync(ct), null);
         var subnet = LanSubnet.From(scan);
         problem ??= subnet is null ? $"Gitberth couldn't read this host's network{(scan.Error is { } why ? $" ({why.TrimEnd('.')})" : "")}." : null;
@@ -318,7 +322,7 @@ public sealed class LanAddresses(SettingsService settings, HostScanner scanner, 
         {
             try
             {
-                await engine.CreateNetworkAsync(NetworkBody(Name, subnet!, block.IpRange, new Dictionary<string, string> { ["gitberth.managed"] = "true" }), ct);
+                await _engine.CreateNetworkAsync(NetworkBody(Name, subnet!, block.IpRange, new Dictionary<string, string> { ["gitberth.managed"] = "true" }), ct);
             }
             catch (EngineException ex)
             {
@@ -364,7 +368,7 @@ public sealed class LanAddresses(SettingsService settings, HostScanner scanner, 
         try
         {
             var errors = new List<string>();
-            var on = (await api.ListContainersAsync(ct)).Where(c => c.Networks.Any(e => e.Network == Name)).Select(c => c.Name);
+            var on = (await _api.ListContainersAsync(ct)).Where(c => c.Networks.Any(e => e.Network == Name)).Select(c => c.Name);
             foreach (var container in (await HoldersAsync(ct)).Select(h => h.Container).Union(on, StringComparer.Ordinal))
                 if ((await networks.SetLanAddressAsync(container, null, ct)).Error is { } error && !error.StartsWith("There's no container called", StringComparison.Ordinal))
                     errors.Add(error);
@@ -375,11 +379,11 @@ public sealed class LanAddresses(SettingsService settings, HostScanner scanner, 
                 await db.KeptNetworks.Where(k => k.Network == Name).ExecuteDeleteAsync(ct).InPlainWords();
                 await db.AppNetworks.Where(n => n.Network == Name).ExecuteDeleteAsync(ct).InPlainWords();
             }
-            if (await api.InspectNetworkAsync(Name, ct) is not null)
+            if (await _api.InspectNetworkAsync(Name, ct) is not null)
             {
                 try
                 {
-                    await engine.RemoveNetworkAsync(Name, ct);
+                    await _engine.RemoveNetworkAsync(Name, ct);
                 }
                 catch (EngineException ex) when (!ex.NotFound)
                 {
@@ -443,7 +447,7 @@ public sealed class LanAddresses(SettingsService settings, HostScanner scanner, 
             ? new LanHolder(container, app.Name, address, $"apps/{app.Id}")
             : new LanHolder(container, container, address, $"containers/{Uri.EscapeDataString(container)}");
         // Not the lan-check, which only sits on gitberth-lan while it checks.
-        foreach (var c in (await api.ListContainersAsync(ct)).Where(c => !HostScanHelper.IsHelper(c.Labels)))
+        foreach (var c in (await _api.ListContainersAsync(ct)).Where(c => !HostScanHelper.IsHelper(c.Labels, c.Name)))
             if (c.Networks.FirstOrDefault(e => e.Network == Name) is { } e && (e.FixedAddress ?? e.IpAddress) is { } address)
                 holders[c.Name] = Holder(c.Name, address);
         foreach (var k in kept) holders.TryAdd(k.ContainerName, Holder(k.ContainerName, k.IPv4Address!));
@@ -456,7 +460,7 @@ public sealed class LanAddresses(SettingsService settings, HostScanner scanner, 
     public async Task<LanAddressView> ForAsync(string container, CancellationToken ct = default)
     {
         var own = await networks.OwnAddressOfAsync(container, ct);
-        var info = await api.InspectNetworkAsync(Name, ct);
+        var info = await _api.InspectNetworkAsync(Name, ct);
         var block = info is null ? null : await BlockAsync(info, ct);
         var subnet = info is null ? null : LanSubnet.From(info, (await scanner.LatestAsync(ct)).Address);
         var automatic = own.Address is { } address && block is not null && TryParse(address, out var ip) && block.Contains(ip);
@@ -473,7 +477,7 @@ public sealed class LanAddresses(SettingsService settings, HostScanner scanner, 
     {
         try
         {
-            if (await api.InspectNetworkAsync(Name, ct) is not { } info) return new LanChange(OffText);
+            if (await _api.InspectNetworkAsync(Name, ct) is not { } info) return new LanChange(OffText);
             var own = await networks.OwnAddressOfAsync(container, ct);
             if (own.Refusal is { } refusal) return new LanChange(refusal);
             if (await BlockAsync(info, ct) is not { } block || LanSubnet.From(info, (await scanner.LatestAsync(ct)).Address) is not { } subnet)
@@ -555,7 +559,7 @@ public sealed class LanAddresses(SettingsService settings, HostScanner scanner, 
     private async Task<(LanSubnet? Subnet, IReadOnlyList<NetworkInfo> Networks, string? Problem)> FactsAsync(CancellationToken ct)
     {
         var scan = await scanner.LatestAsync(ct);
-        var all = await api.ListNetworksAsync(ct);
+        var all = await _api.ListNetworksAsync(ct);
         var subnet = all.FirstOrDefault(n => n.Name == Name) is { } on ? LanSubnet.From(on, scan.Address) : LanSubnet.From(scan);
         var problem = !helpers.InContainer ? "Gitberth tests addresses with a helper container, which needs Gitberth to run in one."
             : subnet is null ? $"Gitberth couldn't read this host's network{(scan.Error is { } why ? $" ({why.TrimEnd('.')})" : "")}."
@@ -589,7 +593,7 @@ public sealed class LanAddresses(SettingsService settings, HostScanner scanner, 
     {
         try
         {
-            await engine.RemoveNetworkAsync(Name, CancellationToken.None);
+            await _engine.RemoveNetworkAsync(Name, CancellationToken.None);
         }
         catch (EngineException ex) when (!ex.NotFound)
         {

@@ -167,6 +167,67 @@ public class DockerApiTests
         Assert.Equal("sha256:3a4264520e121176619f54ff867d12774bc81e95e7b84db58d63bccdb6144b81", (string)image!["Id"]!);
     }
 
+    // What Podman 6.2.1 keeps of an image's HEALTHCHECK --interval=2s --timeout=3s --start-period=5s --retries=2, at the top
+    // of its own API's inspect: Docker's shape, durations in nanoseconds.
+    private const string PodmansCheck = """{"Test":["CMD-SHELL","test ! -f /tmp/sick"],"StartPeriod":5000000000,"Interval":2000000000,"Timeout":3000000000,"Retries":2}""";
+
+    [Fact]
+    public async Task On_Podman_an_images_health_check_which_its_docker_api_leaves_out_is_read_from_its_own_api_by_the_images_id()
+    {
+        static string Id(char c) => "sha256:" + new string(c, 64);
+        static string Own(char c) => $"/v1.44/libpod/images/sha256%3A{new string(c, 64)}/json";
+        var answers = new Dictionary<string, (string Body, HttpStatusCode Status)>(StringComparer.Ordinal)
+        {
+            // Its Docker API, as Podman answers it: no Healthcheck in the Config, whatever the image has.
+            ["/v1.44/images/hc%3A1/json"] = ("""{"Id":"@ID","Config":{"Cmd":["sleep","300"]}}""".Replace("@ID", Id('a'), StringComparison.Ordinal), HttpStatusCode.OK),
+            ["/v1.44/images/none%3A1/json"] = ("""{"Id":"@ID","Config":null}""".Replace("@ID", Id('b'), StringComparison.Ordinal), HttpStatusCode.OK),
+            ["/v1.44/images/plain%3A1/json"] = ("""{"Id":"@ID","Config":{"Cmd":["sleep","300"]}}""".Replace("@ID", Id('c'), StringComparison.Ordinal), HttpStatusCode.OK),
+            ["/v1.44/images/given%3A1/json"] = ("""{"Id":"@ID","Config":{"Healthcheck":{"Test":["CMD","true"]}}}""".Replace("@ID", Id('d'), StringComparison.Ordinal), HttpStatusCode.OK),
+            ["/v1.44/images/unnamed%3A1/json"] = ("""{"Config":{}}""", HttpStatusCode.OK),
+            ["/v1.44/images/gone%3A1/json"] = ("""{"Id":"@ID","Config":{}}""".Replace("@ID", Id('e'), StringComparison.Ordinal), HttpStatusCode.OK),
+            ["/v1.44/images/refused%3A1/json"] = ("""{"Id":"@ID","Config":{}}""".Replace("@ID", Id('f'), StringComparison.Ordinal), HttpStatusCode.OK),
+            // Its own API, asked by ID: the image's check at the top (HEALTHCHECK NONE's too), none for an image without one.
+            [Own('a')] = ($$"""{"Id":"{{new string('a', 64)}}","Healthcheck":{{PodmansCheck}}}""", HttpStatusCode.OK),
+            [Own('b')] = ("""{"Healthcheck":{"Test":["NONE"]}}""", HttpStatusCode.OK),
+            [Own('c')] = ("""{"Config":{"Cmd":["sleep","300"]}}""", HttpStatusCode.OK),
+            ["/v1.44/libpod/images/unnamed%3A1/json"] = ($$"""{"Healthcheck":{{PodmansCheck}}}""", HttpStatusCode.OK),
+            [Own('e')] = ("""{"cause":"image not known","message":"image not known","response":404}""", HttpStatusCode.NotFound),
+            [Own('f')] = ("""{"message":"something broke","response":500}""", HttpStatusCode.InternalServerError),
+        };
+        var (api, engine) = Connect(path => answers.TryGetValue(path, out var a)
+            ? Answer(a.Body, a.Status)
+            : Answer($$"""{"message":"page not found: {{path}}"}""", HttpStatusCode.NotFound), TestEngines.PodmanVersion);
+        using var _ = api;
+
+        // The Config gets it as Docker's API would give it; one that's null is made for it.
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(PodmansCheck), (await api.InspectImageAsync("hc:1"))!["Config"]!["Healthcheck"]));
+        Assert.Equal("""{"Healthcheck":{"Test":["NONE"]}}""", (await api.InspectImageAsync("none:1"))!["Config"]!.ToJsonString());
+        // An image without one has none; one its Docker API gave is kept, and Podman's own isn't asked.
+        Assert.Null((await api.InspectImageAsync("plain:1"))!["Config"]!["Healthcheck"]);
+        Assert.Equal("""{"Test":["CMD","true"]}""", (await api.InspectImageAsync("given:1"))!["Config"]!["Healthcheck"]!.ToJsonString());
+        Assert.DoesNotContain(engine.Calls, c => c.Contains("libpod/images/sha256%3Ad", StringComparison.Ordinal));
+        // An answer without an ID is asked again by the name it was asked by.
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(PodmansCheck), (await api.InspectImageAsync("unnamed:1"))!["Config"]!["Healthcheck"]));
+        // Podman finding no such image there, or refusing the ask, leaves the image as its Docker API gave it.
+        Assert.Equal("{}", (await api.InspectImageAsync("gone:1"))!["Config"]!.ToJsonString());
+        Assert.Equal("{}", (await api.InspectImageAsync("refused:1"))!["Config"]!.ToJsonString());
+        // No image is no image: its own API isn't asked.
+        Assert.Null(await api.InspectImageAsync("nowhere:1"));
+        Assert.DoesNotContain(engine.Calls, c => c.Contains("libpod/images/nowhere", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task On_Docker_an_image_without_a_health_check_has_none_and_nothing_else_is_asked()
+    {
+        var (api, engine) = Connect(path => path == "/v1.56/images/plain%3A1/json"
+            ? Answer("""{"Id":"sha256:cc","Config":{"Cmd":["sleep","300"]}}""")
+            : Answer($$"""{"message":"page not found: {{path}}"}""", HttpStatusCode.NotFound));
+        using var _ = api;
+
+        Assert.Null((await api.InspectImageAsync("plain:1"))!["Config"]!["Healthcheck"]);
+        Assert.Equal(["GET /version", "GET /v1.56/images/plain%3A1/json"], engine.Calls);
+    }
+
     [Fact]
     public async Task Lists_the_networks_with_their_ranges_and_labels()
     {

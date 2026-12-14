@@ -51,7 +51,7 @@ public sealed partial class PortChanger
         JsonObject? newImage = null;
         try
         {
-            if (fields.Contains(SettingField.Image)) newImage = await engine.InspectImageAsync(target.Image, ct);
+            if (fields.Contains(SettingField.Image)) newImage = await _engine.InspectImageAsync(target.Image, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -95,7 +95,7 @@ public sealed partial class PortChanger
         try
         {
             foreach (var taken in new[] { temp, parked })
-                if (refused is null && await engine.InspectContainerAsync(taken, ct) is not null)
+                if (refused is null && await _engine.InspectContainerAsync(taken, ct) is not null)
                     refused = $"Nothing changed: another container is already called {taken}.";
             if (refused is null && now.Running && probed.Count > 0
                 && await probe.ProbeAsync(probed.Select(b => new ProbePort(b.HostIp, b.HostPort, b.Protocol)).ToList(), ct) is { } probeError)
@@ -222,7 +222,7 @@ public sealed partial class PortChanger
         c.Steps.Begin(StepKind.Create);
         try
         {
-            c.NewId = await engine.CreateAsync(c.TempName, body, none);
+            c.NewId = await _engine.CreateAsync(c.TempName, body, none);
         }
         catch (Exception ex)
         {
@@ -239,7 +239,7 @@ public sealed partial class PortChanger
 
         // 3. Neither Docker nor an "always" policy may start the old one next to the new one, on the same volumes.
         c.Steps.Begin(StepKind.Disarm);
-        if (await TryAsync(() => engine.UpdateRestartPolicyAsync(c.OldId, NoRestart(), none)) is { } disarm)
+        if (await TryAsync(() => _engine.UpdateRestartPolicyAsync(c.OldId, NoRestart(), none)) is { } disarm)
         {
             c.Steps.Fail(StepKind.Disarm);
             return await UndoBeforeStopAsync(c, $"Nothing changed: Docker didn't turn off {c.Name}'s restart policy ({disarm}).", byTempName: false);
@@ -253,7 +253,7 @@ public sealed partial class PortChanger
             await SaveAsync(c, r => r with { Step = ChangeStep.Stopping, StopAt = _time.GetUtcNow().UtcDateTime });
             c.StopAt = _time.GetUtcNow();
             c.Steps.Begin(StepKind.Stop);
-            if (await TryAsync(() => engine.StopAsync(c.OldId, c.Stop.Seconds, none)) is { } stopError)
+            if (await TryAsync(() => _engine.StopAsync(c.OldId, c.Stop.Seconds, none)) is { } stopError)
             {
                 c.Steps.Fail(StepKind.Stop);
                 return await UndoStopAsync(c, stopError);
@@ -264,12 +264,12 @@ public sealed partial class PortChanger
         // 5. The names swap before the start, so the new container comes up under its own name.
         await SaveAsync(c, r => r with { Step = ChangeStep.Renaming });
         c.Steps.Begin(StepKind.Swap);
-        if (await TryAsync(() => engine.RenameAsync(c.OldId, c.OldName, none)) is { } aside)
+        if (await TryAsync(() => _engine.RenameAsync(c.OldId, c.OldName, none)) is { } aside)
         {
             c.Steps.Fail(StepKind.Swap);
             return await UndoAfterStopAsync(c, $"Couldn't rename {c.Name} to {c.OldName} ({Conflict(aside, c.OldName)}).");
         }
-        if (await TryAsync(() => engine.RenameAsync(c.NewId!, c.Name, none)) is { } take)
+        if (await TryAsync(() => _engine.RenameAsync(c.NewId!, c.Name, none)) is { } take)
         {
             c.Steps.Fail(StepKind.Swap);
             return await UndoAfterStopAsync(c, $"Couldn't give the new container the name {c.Name} ({Conflict(take, c.Name)}).");
@@ -289,7 +289,7 @@ public sealed partial class PortChanger
         // 6. The new container starts. A port someone took since the probe shows up here.
         await SaveAsync(c, r => r with { Step = ChangeStep.Starting });
         c.Steps.Begin(StepKind.Start, NextAfterStart(c));
-        if (await TryAsync(() => engine.StartAsync(c.NewId!, none)) is { } startError)
+        if (await TryAsync(() => _engine.StartAsync(c.NewId!, none)) is { } startError)
         {
             c.Steps.Fail(StepKind.Start);
             return await RollbackAsync(c, PortTaken(startError) is { } taken
@@ -475,8 +475,8 @@ public sealed partial class PortChanger
         if (await BothRunAsync(c.Row) is { } both) return await DecideAsync(c.Row, c.Scrub(both.Message), both.Lead);
         c.Steps.Begin(StepKind.RemoveOld);
         // It passed: now it may have its restart policy, the new one when the change sets one, else the original's.
-        var policyError = await TryAsync(() => engine.UpdateRestartPolicyAsync(c.NewId!, NewPolicyOf(c.Row), none));
-        var removeError = await TryAsync(() => engine.RemoveAsync(c.OldId, false, none), goneIsFine: true);
+        var policyError = await TryAsync(() => _engine.UpdateRestartPolicyAsync(c.NewId!, NewPolicyOf(c.Row), none));
+        var removeError = await TryAsync(() => _engine.RemoveAsync(c.OldId, false, none), goneIsFine: true);
         if (removeError is null) c.Steps.Done(StepKind.RemoveOld);
         else c.Steps.Fail(StepKind.RemoveOld);
 
@@ -563,7 +563,7 @@ public sealed partial class PortChanger
     private async Task WaitStoppedAsync(string id, TimeSpan max)
     {
         using var stop = new CancellationTokenSource();
-        var waited = engine.WaitAsync(id, stop.Token);
+        var waited = _engine.WaitAsync(id, stop.Token);
         await Task.WhenAny(waited, Task.Delay(max, _time, stop.Token));
         await stop.CancelAsync();
         _ = waited.ContinueWith(t => t.Exception, TaskScheduler.Default);
@@ -843,7 +843,7 @@ public sealed partial class PortChanger
     {
         try
         {
-            var text = LogStream.Text(await engine.LogsAsync(id, LogLines, CancellationToken.None), tty).TrimEnd();
+            var text = LogStream.Text(await _engine.LogsAsync(id, LogLines, CancellationToken.None), tty).TrimEnd();
             return text.Length == 0 ? null : text;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

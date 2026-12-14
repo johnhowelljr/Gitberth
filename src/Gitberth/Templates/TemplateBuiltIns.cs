@@ -13,6 +13,16 @@ namespace Gitberth.Templates;
 /// </summary>
 public sealed class TemplateBuiltIns(DomainService domains, AppService apps)
 {
+    /// <summary>
+    /// Where a template's app on a server keeps the address its last deploy made its values with (Settings): its LAN
+    /// address, <see cref="ByDomain"/>, or "" while its container had none. The keep-running look deploys it again without a
+    /// build when its container's address there isn't that one (its first deploy, or DHCP gave it another).
+    /// </summary>
+    public static string AddressKey(int appId) => $"templates.server-address.{appId.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+
+    /// <summary>What <see cref="AddressKey"/> holds when the app's values were made with its domain.</summary>
+    public const string ByDomain = "domain";
+
     /// <summary>The built-ins for an address, in order.</summary>
     public static IReadOnlyList<(string Key, string Value)> Values(TemplateAddress address) =>
     [

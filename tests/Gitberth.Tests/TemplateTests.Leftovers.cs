@@ -109,7 +109,7 @@ public sealed partial class TemplateTests
     {
         using var rig = new AppsRig();
         var cli = new DockerCli(rig.Options) { Runner = (a, _, _) => Task.FromResult(a is ["ps", ..] ? new ProcessResult(1, "", "Cannot connect to the Docker daemon") : new ProcessResult(0, "", "")) };
-        var (installer, _) = InstallerFor(rig, TemplateCatalog.Bundled, servers: new DatabaseServers(cli, rig.Settings, rig.Options, NullLogger<DatabaseServers>.Instance));
+        var (installer, _) = InstallerFor(rig, TemplateCatalog.Bundled, servers: new DatabaseServers(TestEngines.Home(cli: cli), rig.Settings, rig.Options, NullLogger<DatabaseServers>.Instance));
         var plan = await installer.PlanAsync(new TemplateRequest("miniflux", null, new Dictionary<string, string>()), "host");
         Assert.Contains(plan.Problems, p => p.StartsWith("Docker didn't list its containers (", StringComparison.Ordinal));
 
@@ -130,9 +130,9 @@ public sealed partial class TemplateTests
     {
         using var rig = new AppsRig();
         var map = new HostPortMap(rig.Network, rig.Db, rig.Domains,
-            new HostScanner(rig.Cli, rig.Options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = false }, rig.Settings, rig.Events,
+            new HostScanner(rig.Home, rig.Options, NullLogger<HostScanner>.Instance) { InContainer = false, OnLinux = false }, rig.Settings, rig.Events,
             NullLogger<HostPortMap>.Instance);
-        var apps = new AppService(rig.Db, rig.Protector, rig.Cli, rig.Settings, rig.Health, rig.Domains, rig.Options, rig.Restarts, new WatchState(),
+        var apps = new AppService(rig.Db, rig.Protector, rig.Engines, rig.Settings, rig.Health, rig.Domains, rig.Options, rig.Restarts, new WatchState(),
             hostPorts: map, network: rig.Network);
         var (installer, _) = InstallerFor(rig, TemplateCatalog.Bundled, apps);
         // The plan the page showed a moment ago: host port 80 is free, and the map keeps that view.
@@ -164,7 +164,7 @@ public sealed partial class TemplateTests
         using var rig = new AppsRig();
         var host = new PostgresHost();
         host.Containers.Add(PostgresHost.Server("analytics-db"));
-        var servers = new DatabaseServers(new DockerCli(rig.Options) { Runner = host.RunAsync }, rig.Settings, rig.Options, NullLogger<DatabaseServers>.Instance);
+        var servers = new DatabaseServers(TestEngines.Home(cli: new DockerCli(rig.Options) { Runner = host.RunAsync }), rig.Settings, rig.Options, NullLogger<DatabaseServers>.Instance);
         Assert.Null(await servers.SetDefaultAsync("analytics-db"));
         var (installer, _) = InstallerFor(rig, TemplateCatalog.Bundled, servers: servers);
         var before = await rig.CountAppsAsync();

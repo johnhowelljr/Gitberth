@@ -302,6 +302,31 @@ public class HealthAlertsTests
         Assert.Equal(TimeSpan.FromHours(3), ChartRanges.Step(ChartRange.Quarter));
     }
 
+    [Fact]
+    public async Task Another_engines_containers_are_never_looked_at_for_alerts()
+    {
+        using var rig = new AutoRig();
+        await rig.TellAsync();
+        var (alerts, board, rules) = Alerts(rig);
+        await rules.SaveAlertsAsync(new AlertRules { CpuPercent = 90, CpuMinutes = 1, MemoryPercent = 90, MemoryMinutes = 1 });
+        var host = new DockerHostInfo("host", 4, 8UL << 30, "29.0.0");
+        // A Proxmox server's container far over both lines for minutes, read through its engine: kept apart from this host's.
+        var high = new ContainerHealth("pve-1~web", "lxc", "running", "Up", null, null, true, 1000UL << 20, 1UL << 30,
+            [.. Enumerable.Range(0, 25).Select(i => new StatsPoint(T0.AddSeconds(-120 + i * 5), 390, null, null, 1000 << 20))], [], [], []);
+        var snapshot = new HealthSnapshot(T0, null, host, [])
+        {
+            Engines = [new EngineReadings("pve-1", "Rack", Gitberth.Engines.EngineKind.ProxmoxLxc, T0, null, [high])],
+        };
+
+        await alerts.LookAsync(snapshot, default);
+
+        Assert.Empty(rig.Notices());
+        Assert.Empty(alerts.Alerting);
+        Assert.Empty(board.Items);
+        Assert.Same(high, snapshot.Find("pve-1~web"));
+        Assert.Null(snapshot.Find("web"));
+    }
+
     // ---- unhealthy restarts ----
 
     [Theory]
@@ -325,11 +350,11 @@ public class HealthAlertsTests
         // limit reads as none.
         docker ??= new DockerApi(options);
         var store = new StatsStore(options);
-        var stats = new ContainerStatsCollector(docker, new HealthSettings(rig.Settings), store,
-            new ContainerEventWatcher(docker, store, NullLogger<ContainerEventWatcher>.Instance), NullLogger<ContainerStatsCollector>.Instance);
+        var stats = new ContainerStatsCollector(TestEngines.Of(api: docker), new HealthSettings(rig.Settings), store,
+            new ContainerEventWatcher(TestEngines.Home(api: docker), store, NullLogger<ContainerEventWatcher>.Instance), NullLogger<ContainerStatsCollector>.Instance);
         var rules = new HealthRules(rig.Settings, rig.Audit);
         rules.LoadAsync().GetAwaiter().GetResult();
-        return (new ResourceAlerts(stats, rules, docker, rig.Notifier, new ActivityLog(rig.Host.Db, store), rig.Board, new ContainerTitles(rig.Settings), rig.Settings,
+        return (new ResourceAlerts(stats, rules, TestEngines.Home(api: docker), rig.Notifier, new ActivityLog(rig.Host.Db, store), rig.Board, new ContainerTitles(rig.Settings), rig.Settings,
             rig.Host.Db, NullLogger<ResourceAlerts>.Instance, time), rig.Board, rules);
     }
 }

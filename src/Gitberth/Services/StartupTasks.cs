@@ -12,27 +12,28 @@ namespace Gitberth.Services;
 /// from those, once Docker answers: remove the helpers a restart left behind, finish or undo the port changes it cut
 /// short, then check the networks Gitberth keeps containers on. Each port forwarder an older Gitberth made is named once.
 /// </summary>
-/// <param name="engine">The Engine API, asked whether Docker is up before port changes are settled.</param>
-/// <param name="changer">Finishes or undoes the port changes a restart cut short, acting only on the containers its journal names.</param>
+/// <param name="home">This host's engine: its apps' containers, and its recreate engine, asked whether Docker is up before port changes are settled.</param>
+/// <param name="changer">Finishes or undoes the port changes a restart cut short, acting only on the containers its journal names; none in tests that don't settle.</param>
 /// <param name="audit">Where an interrupted deploy's end is recorded, against the one who asked for it; none in older tests.</param>
 public sealed class StartupTasks(
     IDbContextFactory<GitberthDb> dbFactory,
-    DockerCli docker,
+    Engines.HomeEngine home,
     AppLocks locks,
     AppActions actions,
     DeployPipeline pipeline,
     GitberthOptions options,
     ILogger<StartupTasks> logger,
-    IContainerEngine? engine = null,
     PortChanger? changer = null,
     HostHelpers? helpers = null,
     NetworkKeeper? keeper = null,
     Audit.AuditLog? audit = null,
-    Backup.RestoreGate? restoreGate = null) : BackgroundService
+    Backup.RestoreGate? restoreGate = null,
+    Lazy<ServerMove>? moves = null) : BackgroundService
 {
     private static readonly TimeSpan DockerRetry = TimeSpan.FromSeconds(10);
 
     private readonly DateTime _startedAt = DateTime.UtcNow;
+    private readonly IDockerCli _docker = home.Cli;
 
     /// <summary>The settling once Docker answers (<see cref="SettleAsync"/>), which the start doesn't wait for; a test can.</summary>
     internal Task Settled { get; private set; } = Task.CompletedTask;
@@ -84,7 +85,7 @@ public sealed class StartupTasks(
         // Apart from the rest: Docker may not be up yet, and settling a change can wait out a container's stop timeout.
         Settled = Task.Run(() => SettleAsync(stoppingToken), CancellationToken.None);
 
-        var info = await docker.GetInfoAsync(stoppingToken);
+        var info = await _docker.GetInfoAsync(stoppingToken);
         if (info.ServerVersion is null)
         {
             logger.LogWarning("Docker isn't reachable ({Error}). Is /var/run/docker.sock mounted into this container?", info.Error);
@@ -94,11 +95,11 @@ public sealed class StartupTasks(
 
         try
         {
-            await docker.EnsureNetworkAsync(stoppingToken);
+            await _docker.EnsureNetworkAsync(stoppingToken);
             if (options.OwnContainer is { } self)
             {
                 // By its ID, which its hostname is only unless it was set otherwise; joining the app network lets health checks reach apps by name.
-                var error = await docker.ConnectToNetworkAsync(self, stoppingToken);
+                var error = await _docker.ConnectToNetworkAsync(self, stoppingToken);
                 if (error is not null) logger.LogWarning("Couldn't join the '{Network}' network ({Error}); health URL checks may fail.", options.Network, error);
             }
         }
@@ -109,12 +110,15 @@ public sealed class StartupTasks(
 
         // Git apps: their deploys' containers. Any other app's missing container is created again from its saved settings
         // once the changes a restart cut short are settled (SettleAsync). Not while a restore runs: it deploys them itself,
-        // at the commit each ran rather than its branch's tip.
+        // at the commit each ran rather than its branch's tip. An app on a server has its container there, which starts
+        // with its server: nothing of this host's stands for it.
         List<AppDefinition> apps = [];
         if (restoreGate?.Holding == true) logger.LogInformation("A restore is running: it brings the apps back itself");
         else
             await using (var db = await dbFactory.CreateDbContextAsync(stoppingToken))
-                apps = await db.Apps.AsNoTracking().Where(a => a.Source == AppSource.Git || a.Source == AppSource.Compose || a.Source == AppSource.Upload).ToListAsync(stoppingToken);
+                apps = await db.Apps.AsNoTracking()
+                    .Where(a => (a.Source == AppSource.Git || a.Source == AppSource.Compose || a.Source == AppSource.Upload) && a.EngineId == null)
+                    .ToListAsync(stoppingToken);
         foreach (var app in apps)
         {
             // A Compose app with a service's container missing comes back with its current release (or, with none kept, a deploy).
@@ -128,14 +132,14 @@ public sealed class StartupTasks(
             bool missing;
             using (await locks.AcquireAsync(app.Id, stoppingToken))
             {
-                var exists = await docker.ContainerExistsAsync(app.ContainerName, stoppingToken);
+                var exists = await _docker.ContainerExistsAsync(app.ContainerName, stoppingToken);
                 var previous = exists ? null : await MovedAsideAsync(app, stoppingToken);
                 missing = !exists && previous is null;
                 if (previous is not null)
                 {
                     logger.LogWarning("Restoring {Container} after an interrupted deploy", app.ContainerName);
-                    var renamed = await docker.RenameAsync(previous, app.ContainerName, stoppingToken);
-                    if (renamed.Ok && app.DesiredState == DesiredState.Running) await docker.StartAsync(app.ContainerName, stoppingToken);
+                    var renamed = await _docker.RenameAsync(previous, app.ContainerName, stoppingToken);
+                    if (renamed.Ok && app.DesiredState == DesiredState.Running) await _docker.StartAsync(app.ContainerName, stoppingToken);
                 }
             }
             // Meant to run but has no container at all (removed by hand, or lost when Gitberth stopped mid-swap): start it again
@@ -166,14 +170,14 @@ public sealed class StartupTasks(
     /// </summary>
     private async Task SettleAsync(CancellationToken ct)
     {
-        if (engine is null || changer is null) return;
+        if (changer is null) return;
         try
         {
             for (var said = false; ; said = true)
             {
                 try
                 {
-                    await engine.VersionAsync(ct);
+                    await home.Recreate.VersionAsync(ct);
                     break;
                 }
                 catch (EngineException ex)
@@ -183,6 +187,12 @@ public sealed class StartupTasks(
                 }
             }
             if (helpers is not null) await QuietlyAsync(() => helpers.RemoveLeftoversAsync(ct), "Removing helper containers left behind failed");
+            // What moves a restart cut short left where they were going (the apps stay where they were).
+            if (moves is not null)
+                await QuietlyAsync(async () =>
+                {
+                    foreach (var said in await moves.Value.SettleCutShortAsync(ct)) logger.LogInformation("{Said}", said);
+                }, "Clearing what cut-short moves left failed");
             await QuietlyAsync(() => changer.RecoverAsync(ct), "Settling the port changes a restart cut short failed");
             if (restoreGate?.Holding == true) return;
             if (keeper is not null) await QuietlyAsync(() => keeper.ReconcileAsync(ct), "Checking the networks Gitberth keeps containers on failed");
@@ -208,14 +218,13 @@ public sealed class StartupTasks(
     /// </summary>
     internal async Task CreateMissingAsync(CancellationToken ct)
     {
-        if (engine is null) return;
         List<AppDefinition> apps;
         HashSet<string> changing;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
         {
             apps = await db.Apps.AsNoTracking()
                 .Where(a => (a.Source == AppSource.Registry || a.Source == AppSource.Local || a.Source == AppSource.Manual)
-                    && a.DesiredState == DesiredState.Running && a.SpecProtected != null && a.ContainerId != null)
+                    && a.DesiredState == DesiredState.Running && a.SpecProtected != null && a.ContainerId != null && a.EngineId == null)
                 .ToListAsync(ct);
             if (apps.Count == 0) return;
             changing = (await db.ContainerChanges.AsNoTracking()
@@ -224,7 +233,7 @@ public sealed class StartupTasks(
         }
         foreach (var app in apps.Where(a => !changing.Contains(a.ContainerName)))
         {
-            if (await engine.InspectContainerAsync(app.ContainerName, ct) is not null) continue;
+            if (await home.Recreate.InspectContainerAsync(app.ContainerName, ct) is not null) continue;
             logger.LogWarning("{Container} is missing; creating it again from its saved settings", app.ContainerName);
             if (await actions.CreateAgainAsync(app, ct) is { } error) logger.LogWarning("Couldn't create {Container} again: {Error}", app.ContainerName, error);
         }
@@ -245,7 +254,7 @@ public sealed class StartupTasks(
     // Older Gitberths published a container's port through a forwarder container; each one left is named once.
     private async Task NameForwardersAsync(CancellationToken ct)
     {
-        var (containers, _) = await docker.ListContainersAsync(managedOnly: false, ct);
+        var (containers, _) = await _docker.ListContainersAsync(managedOnly: false, ct);
         foreach (var c in containers)
             if (ForwarderWarning(c) is { } warning) logger.LogWarning("{Warning}", warning);
     }
@@ -263,7 +272,7 @@ public sealed class StartupTasks(
     private async Task<string?> MovedAsideAsync(AppDefinition app, CancellationToken ct)
     {
         var previous = app.ContainerName + DeployPipeline.PreviousSuffix;
-        return await docker.ContainerExistsAsync(previous, ct) ? previous : null;
+        return await _docker.ContainerExistsAsync(previous, ct) ? previous : null;
     }
 
     private async Task TidyAsync(CancellationToken stoppingToken)

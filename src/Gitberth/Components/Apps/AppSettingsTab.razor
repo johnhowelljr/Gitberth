@@ -36,6 +36,8 @@ else
     var compose = View.Row?.IsCompose == true;
     var image = Settings.Image;
     var all = ReadOnlyAll;
+    // An app on a server: what its server can't carry yet is hidden, or said once where someone would look for it.
+    var server = Server;
     <div class="gb-settings">
         <nav class="gb-toc" aria-label="Settings sections">
             @foreach (var (id, title, icon, dot) in Toc(changed, opt))
@@ -93,6 +95,15 @@ else
                     <SwitchRow Title="Notifications" Sub="Tell about its deploys, crashes and health checks, where Settings › Notifications sends them." Value="Options.Notify"
                                ValueChanged="v => Set(() => Options.Notify = v)" Changed="@opt.Contains("notifications")" Tip="app.settings.notifications" />
                 </div>
+                @if (RunsOn is { } runsOn)
+                {
+                    @* Where it runs; an app moves from here (ServerMove), its data included: from this host onto a server, or from its server back to this host or onto another server. *@
+                    <div class="gb-ro-note gb-runs-on" data-runs-on="@(server is null ? "here" : "server")">
+                        <SvgIcon Icon="@(server is null ? Icons.Material.Outlined.Computer : Icons.Material.Outlined.Dns)" Size="sm" />
+                        <span>Runs on <strong>@runsOn</strong>@(server is null ? ", next to Gitberth. Moving it to a server takes its data with it; it's down while its data is copied." : ". Moving it back to this host, or to another server, takes its data with it; it's down while its data is copied.")</span>
+                        <Btn Kind="BtnKind.Ghost" Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Dns" OnClick="MoveAsync">@(server is null ? "Move to a server" : "Move…")</Btn>
+                    </div>
+                }
             </SettingsSection>
 
             @if ((git || upload) && Git is not null && View.Row is { } row)
@@ -199,10 +210,11 @@ else
                     <ComposeSourceSection View="View" Saved="OnSaved" />
                 }
 
-                @* Previews are saved on their own: none of it touches the app's container. *@
+                @* Previews are saved on their own: none of it touches the app's container. An app on a server's run on the same
+                   server, each a container of its own there. *@
                 @if (git && !row.IsPreview)
                 {
-                    <PreviewSettingsSection App="row" Saved="OnSaved" />
+                    <PreviewSettingsSection App="row" Server="@server" Saved="OnSaved" />
                 }
             }
             else if (compose)
@@ -224,7 +236,7 @@ else
                                     <span>Image <span class="gb-mono">@ShortId(image.Id)</span>@(image.Created is { } created ? $", made {Format.Ago(created)}" : "")@(image.SizeBytes > 0 ? $", {AppFacts.Bytes(image.SizeBytes)}" : "").</span>
                                     @if (image.Tags.Count > 1)
                                     {
-                                        <span> Also tagged <span class="gb-mono">@string.Join(", ", image.Tags.Where(t => t != app.Image).Take(3))</span>.</span>
+                                        <span> Also tagged <span class="gb-mono">@string.Join(", ", image.Tags.Where(t => !ImageReference.Same(t, app.Image)).Take(3))</span>.</span>
                                     }
                                 }
                             </span>
@@ -258,6 +270,11 @@ else
                                 }
                             </div>
                         </Field>
+                        @if (server is not null)
+                        {
+                            @* On a server its update is a deploy there: the tag pulled again here, and shipped. *@
+                            <p class="gb-server-note" data-tip="app.settings.server-updates"><SvgIcon Icon="@Icons.Material.Outlined.CloudDownload" />On @server an update is a deploy: Gitberth pulls its tag again here and ships it, and the app is down for a few seconds while its container is replaced.</p>
+                        }
                     }
                 </SettingsSection>
             }
@@ -268,16 +285,18 @@ else
                 <DeployHooksSection View="View" Saved="OnSaved" />
             }
 
-            @* [builder B, B2] Saved on its own too: it runs before each new version or image takes over. *@
-            @if (ReleaseCommandSection.Shows(View, Settings)) { <ReleaseCommandSection View="View" Saved="OnSaved" /> }
+            @* [builder B, B2] Saved on its own too: it runs before each new version or image takes over (on a server, in its new
+               container before its app starts). *@
+            @if (ReleaseCommandSection.Shows(View, Settings)) { <ReleaseCommandSection View="View" Server="@server" Saved="OnSaved" /> }
 
-            @* [builder B, B3] Saved on its own too; an image app's mounts of them go into the draft, for the apply bar. *@
-            @if (ConfigFilesSection.Shows(View)) { <ConfigFilesSection View="View" Draft="Draft" Changed="Changed" Saved="OnSaved" /> }
+            @* [builder B, B3] Saved on its own too; an image app's mounts of them go into the draft, for the apply bar. On a server
+               they go into the image its next deploy ships. *@
+            @if (ConfigFilesSection.Shows(View)) { <ConfigFilesSection View="View" Draft="Draft" Server="@server" Changed="Changed" Saved="OnSaved" /> }
 
             @* Saved on its own too: a database is made and dropped when asked, and the app takes it as any settings change. *@
             @if (HasDatabases)
             {
-                <DatabasesSection View="View" Saved="OnSaved" />
+                <DatabasesSection View="View" Server="@server" Saved="OnSaved" />
             }
 
             @if (!compose)
@@ -313,7 +332,13 @@ else
             </SettingsSection>
 
             <SettingsSection Id="sec-volumes" Title="Volumes" Icon="@Icons.Material.Outlined.Storage" Changed="@changed.Contains(SettingField.Mounts)"
-                             Description="Storage that outlives the container. Recreating never deletes a volume." Tip="app.settings.volumes">
+                             Description="@(server is null ? "Storage that outlives the container. Recreating never deletes a volume." : $"Each volume is a disk of its own on {server}: every deploy moves it to the new container.")"
+                             Tip="app.settings.volumes">
+                @if (server is not null && VolumesProblem is { } volumesProblem)
+                {
+                    @* Said where the change is made, before it's saved: the next deploy would refuse it. *@
+                    <div class="gb-server-warn" role="alert" data-tip="app.settings.server-volumes"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" />@volumesProblem</div>
+                }
                 @if (Draft.Mounts.Count == 0)
                 {
                     <EmptyState Small="true" Title="No volumes">What it writes stays inside the container, and goes when it's recreated. Add a volume for data that must stay.</EmptyState>
@@ -367,24 +392,33 @@ else
                 {
                     <div class="gb-tbl-actions">
                         <Btn Icon="@Icons.Material.Outlined.Add" OnClick="() => SetMount(() => Draft.AddMount(MountKind.Volume))" Tip="app.settings.volumes.named">Named volume</Btn>
-                        <Btn Icon="@Icons.Material.Outlined.Folder" OnClick="() => SetMount(() => Draft.AddMount(MountKind.Bind))" Tip="app.settings.volumes.bind">Host folder</Btn>
-                        <Btn Kind="BtnKind.Ghost" OnClick="() => SetMount(() => Draft.AddMount(MountKind.Tmpfs))" Tip="app.settings.volumes.tmpfs">Temporary (tmpfs)</Btn>
+                        @* A server's container has volumes of its own only: no folder of this host, no tmpfs. *@
+                        @if (server is null)
+                        {
+                            <Btn Icon="@Icons.Material.Outlined.Folder" OnClick="() => SetMount(() => Draft.AddMount(MountKind.Bind))" Tip="app.settings.volumes.bind">Host folder</Btn>
+                            <Btn Kind="BtnKind.Ghost" OnClick="() => SetMount(() => Draft.AddMount(MountKind.Tmpfs))" Tip="app.settings.volumes.tmpfs">Temporary (tmpfs)</Btn>
+                        }
                     </div>
                 }
             </SettingsSection>
             }
 
             <SettingsSection Id="sec-restart" Title="Restart" Icon="@Icons.Material.Outlined.RestartAlt" Changed="@(changed.Contains(SettingField.RestartPolicy) || opt.Contains("scheduled restart"))"
-                             Description="@(compose ? "An optional restart of all its services on a schedule. What Docker does when a service stops is its Compose file's (unless-stopped where it doesn't say)." : "What Docker does when it stops, and an optional restart on a schedule.")"
+                             Description="@(server is not null ? $"How it comes back on {server}, and an optional restart on a schedule." : compose ? "An optional restart of all its services on a schedule. What Docker does when a service stops is its Compose file's (unless-stopped where it doesn't say)." : "What Docker does when it stops, and an optional restart on a schedule.")"
                              Tip="app.settings.restart">
-                @if (!compose)
+                @if (server is not null)
+                {
+                    @* On a server: it starts with its server, and the keep-running check brings it back. *@
+                    <p class="gb-server-note" data-tip="app.settings.server-restart"><SvgIcon Icon="@Icons.Material.Outlined.RestartAlt" />It starts when @server does, and Gitberth starts it again if it stops by itself.</p>
+                }
+                else if (!compose)
                 {
                 <Field Label="When it stops" Tip="app.settings.restart-policy" Changed="@changed.Contains(SettingField.RestartPolicy)" Was="@AppFacts.RestartWords(Draft.Loaded.Restart.Name)" OnUndo="() => Undo(Draft.UndoRestart)"
                        Help="@RestartHelp(Draft.RestartPolicy)">
                     <Seg T="string" Options="RestartOptions" Value="Draft.RestartPolicy" ValueChanged="v => Set(() => Draft.RestartPolicy = v)" Label="Restart policy" Disabled="@RO(SettingField.RestartPolicy)" />
                 </Field>
                 }
-                @if (!compose && Draft.RestartPolicy == "on-failure")
+                @if (!compose && server is null && Draft.RestartPolicy == "on-failure")
                 {
                     <div class="gb-fgrid--3 gb-fgrid">
                         <Field Label="Tries before it gives up" For="set-retries" Tip="app.settings.restart.retries" Help="0 tries for ever.">
@@ -392,8 +426,9 @@ else
                         </Field>
                     </div>
                 }
+                @* Every app has one; on a server it's its container's restart there (a clean shutdown, then a start), as Restart does. *@
                 <Field Label="Scheduled restart" Tip="app.settings.scheduled-restart" Changed="@opt.Contains("scheduled restart")"
-                       Help="@($"For an app that leaks memory, say. Counted from when it last started. {(compose ? "Gitberth replaces every service from the release that runs, with a deploy's checks; while its web service is replaced, its domains show the down page." : RestartScheduleDialog.WhatHappens(git || upload))}")">
+                       Help="@($"For an app that leaks memory, say. Counted from when it last started. {(server is not null ? RestartScheduleDialog.OnServer(server) : compose ? "Gitberth replaces every service from the release that runs, with a deploy's checks; while its web service is replaced, its domains show the down page." : RestartScheduleDialog.WhatHappens(git || upload))}")">
                     <div class="gb-row" style="flex-wrap:wrap">
                         <SwitchRow Title="@(Options.RestartOn ? "Every" : "Off")" Value="Options.RestartOn" ValueChanged="v => Set(() => Options.RestartOn = v)" />
                         @if (Options.RestartOn)
@@ -413,7 +448,7 @@ else
             {
             <SettingsSection Id="sec-resources" Title="Resources" Icon="@Icons.Material.Outlined.Speed" Changed="@(changed.Overlaps([SettingField.Memory, SettingField.Cpu, SettingField.PidsLimit, SettingField.ShmSize]))"
                              Description="@ResourcesLine" Tip="app.settings.resources">
-                <ResourceFields Draft="Draft" ReadOnly="@(f => RO(f))" HostCpus="HostCpus" Changed="Changed" />
+                <ResourceFields Draft="Draft" ReadOnly="@(f => RO(f))" HostCpus="HostCpus" Changed="Changed" Server="@server" />
             </SettingsSection>
 
             <SettingsSection Id="sec-health" Title="Health check" Icon="@Icons.Material.Outlined.HealthAndSafety" Changed="@changed.Contains(SettingField.Health)" Description="@HealthLine"
@@ -435,24 +470,30 @@ else
                 }
                 else if (Draft.HealthMode == HealthMode.Image)
                 {
-                    <p class="gb-help">@(image?.Health.Test is { Count: > 1 } test ? $"The image's own: {ContainerSettingsDraft.HealthText(Security.Masking.Args(test))}" : "The image has no check of its own, so Docker reports no health.")</p>
+                    <p class="gb-help">@(image?.Health.Test is { Count: > 1 } test ? $"The image's own: {ContainerSettingsDraft.HealthText(Security.Masking.Args(test))}" : Server is null ? "The image has no check of its own, so Docker reports no health." : "The image has no check of its own, so its agent reports no health.")</p>
                 }
             </SettingsSection>
 
             <SettingsLabels Draft="Draft" ReadOnly="@(f => RO(f))" Changed="Changed" />
 
-            <SettingsLogging Draft="Draft" ReadOnly="@(f => RO(f))" Changed="Changed" />
+            @* On a server Gitberth's agent keeps its logs: there's no log driver to pick. *@
+            @if (server is null)
+            {
+                <SettingsLogging Draft="Draft" ReadOnly="@(f => RO(f))" Changed="Changed" />
+            }
 
-            <SettingsAdvanced Draft="Draft" ReadOnly="@(f => RO(f))" Changed="Changed" ImageStopSignal="@image?.StopSignal" />
+            <SettingsAdvanced Draft="Draft" ReadOnly="@(f => RO(f))" Changed="Changed" ImageStopSignal="@image?.StopSignal" Server="@server" />
             }
 
             @* ---- builder A: its health alerts and unhealthy restarts, kept by container name ---- *@
-            <AppHealthSettings Container="@app.Container" Self="@(app.Role == ContainerRole.Self)" />
+            @* On a server too: its readings are the server's, and its health check its agent's (ServerHealth). *@
+            <AppHealthSettings Container="@app.Container" Self="@(app.Role == ContainerRole.Self)" Server="@server" />
 
             @if (app.Role != ContainerRole.Self)
             {
                 <SettingsSection Id="sec-remove" Title="@($"Remove {app.Title}")" Icon="@Icons.Material.Outlined.Delete" Danger="true" Tip="app.settings.remove"
-                                 Description="@(compose ? "Takes down all its services (docker compose down) and deletes its history. Its images and volumes go only if you tick them."
+                                 Description="@(server is not null ? $"Destroys its containers on {server} and deletes its history. Its images on this host go only if you tick them."
+                                     : compose ? "Takes down all its services (docker compose down) and deletes its history. Its images and volumes go only if you tick them."
                                      : git || upload ? "Stops and removes the container and deletes its history. Its images and volumes go only if you tick them." : "Stops and removes the container. Its volumes stay unless you tick them in the next step.")">
                     <div class="gb-row" style="justify-content:space-between;flex-wrap:wrap;gap:12px">
                         <span class="gb-help">@RemoveLine</span>
@@ -516,19 +557,27 @@ else
         [
             (UpdatePolicy.Off, "When I ask", "Nothing's checked until you ask.", Tip: "app.settings.updates.off"),
             (UpdatePolicy.Notify, "Tell me", "A badge appears on the app when a newer build of its tag is on this host.", Tip: "app.settings.updates.notify"),
-            (UpdatePolicy.Auto, "Automatically", "Recreates it on a newer build of its tag, in the hours set in Settings.", Tip: "app.settings.updates.auto"),
+            (UpdatePolicy.Auto, "Automatically", Server is null ? "Recreates it on a newer build of its tag, in the hours set in Settings." : "Deploys it again on a newer build of its tag, in the hours set in Settings.", Tip: "app.settings.updates.auto"),
         ]
         :
         [
             (UpdatePolicy.Off, "When I ask", "Nothing's checked until you ask, and no badge shows.", Tip: "app.settings.updates.off"),
             (UpdatePolicy.Notify, "Tell me", "A badge appears on the app when its registry has a newer image.", Tip: "app.settings.updates.notify"),
-            (UpdatePolicy.Auto, "Automatically", "Pulls and recreates it when the tag moves, in the hours set in Settings.", Tip: "app.settings.updates.auto"),
+            (UpdatePolicy.Auto, "Automatically", Server is null ? "Pulls and recreates it when the tag moves, in the hours set in Settings." : "Deploys it again when the tag moves, in the hours set in Settings.", Tip: "app.settings.updates.auto"),
         ];
 
     private bool ReadOnlyAll => Settings?.Access.ReadOnly.Count >= Enum.GetValues<SettingField>().Length;
 
-    // Every app gets databases of its own, but Gitberth itself, its tunnel, and a preview (whose follow its parent's).
+    // Every app gets databases of its own, but Gitberth itself, its tunnel and a preview (whose follow its parent's). An app
+    // on a server gets its own there, containers of their own beside it.
     private bool HasDatabases => !View.Summary.System && View.Summary.Role is not (ContainerRole.AppInternal or ContainerRole.Helper) && View.Row is not { IsPreview: true };
+
+    // The server an app on a server runs on, by its name; null for an app on this host.
+    private string? Server => View.Row is { OnServer: true } ? Settings?.Server ?? View.Summary.Engine?.Name ?? View.Row.EngineId : null;
+
+    // What this edit of the volumes would make the app's next deploy to its server refuse; null when nothing would.
+    private string? VolumesProblem => Server is { } on && Settings?.ServerVolumes is { } current && Draft is not null
+        ? ServerRules.VolumesChange(on, current, Draft.ToSettings().Mounts) : null;
 
     private bool RO(SettingField field) => Settings?.Access.ReadOnly.Contains(field) == true;
 
@@ -544,6 +593,8 @@ else
         { Recreate: { } why } => why,
         { ViaDeploy: true } when View.Row?.IsCompose == true =>
             "Its services are set in its Compose file. A change here (its variables, its ports) is saved, then made live by a deploy without a build.",
+        { ViaDeploy: true } when Server is { } on =>
+            $"A change here is saved, then made live by a deploy, which replaces its container on {on}.",
         { ViaDeploy: true } => "A change here is saved, then made live by a deploy without a build; restart policy, memory and CPU change at once.",
         _ => null,
     };
@@ -558,6 +609,7 @@ else
             : compose ? ("sec-source", "Compose", Icons.Material.Outlined.AccountTree, false)
             : ("sec-source", "Image", Icons.Material.Outlined.Layers, c.Contains(SettingField.Image) || o.Contains("updates"));
         if (compose && View.Summary.Source is AppSource.Git or AppSource.Upload && View.Row is { IsPreview: false }) yield return ("sec-compose", "Compose", Icons.Material.Outlined.AccountTree, false);
+        var onServer = Server is not null;
         if (View.Summary.Source == AppSource.Git && Git is not null && View.Row is { IsPreview: false })
             yield return ("sec-previews", "Previews", Icons.Material.Outlined.Preview, false);
         if (DeployHooks.KindOf(View.Summary, View.Row) is not null) yield return ("sec-hooks", "Deploy hooks", Icons.Material.Outlined.Webhook, false);
@@ -573,7 +625,7 @@ else
             yield return ("sec-resources", "Resources", Icons.Material.Outlined.Speed, c.Overlaps([SettingField.Memory, SettingField.Cpu, SettingField.PidsLimit, SettingField.ShmSize]));
             yield return ("sec-health", "Health check", Icons.Material.Outlined.HealthAndSafety, c.Contains(SettingField.Health));
             yield return ("sec-labels", "Labels", Icons.Material.Outlined.Label, c.Contains(SettingField.Labels));
-            yield return ("sec-logging", "Logging", Icons.Material.Outlined.Article, c.Contains(SettingField.Logging));
+            if (!onServer) yield return ("sec-logging", "Logging", Icons.Material.Outlined.Article, c.Contains(SettingField.Logging));
             yield return ("sec-advanced", "Advanced", Icons.Material.Outlined.Build, false);
         }
         if (View.Summary.Role != ContainerRole.Self) yield return ("sec-remove", "Remove", Icons.Material.Outlined.Delete, false);
@@ -638,6 +690,27 @@ else
     private bool CanChooseTag => Draft is not null && !RO(SettingField.Image)
         && ImageReference.Parse(Draft.Image) is { } image && !image.Name.StartsWith("gitberth/", StringComparison.Ordinal);
 
+    // Runs on, as General says it: the server's name, or this host when a server could take it; null when nothing's to say
+    // (no servers, and it's on this host), and for Gitberth itself, its helpers and previews (which follow their app).
+    private string? RunsOn => View.Row is not { } row || View.Summary.System || row.IsPreview
+        || View.Summary.Role is ContainerRole.AppInternal or ContainerRole.Helper ? null
+        : Server is { } on ? on
+        : ServiceProvider.GetService(typeof(ServerMove)) is ServerMove move && move.Servers().Count > 0 ? "this host" : null;
+
+    [Inject] private IServiceProvider ServiceProvider { get; set; } = default!;
+
+    // Move to a server: its dialog says what happens before anything does; the move's log is its deploy's.
+    private async Task MoveAsync()
+    {
+        if (View.Row is not { } row) return;
+        var dialog = await Dialogs.ShowAsync<MoveToServerDialog>(null, new DialogParameters<MoveToServerDialog>
+        {
+            { d => d.AppId, row.Id },
+            { d => d.AppTitle, View.Summary.Title },
+        }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true });
+        if (await dialog.Result is { Canceled: false, Data: int deployment }) Navigation.NavigateTo($"apps/{row.Id}/deployments/{deployment}");
+    }
+
     // The tag picker's dialog: Use <tag> puts the image and tag in the field, and the tab's own path does the rest (Pull it
     // when it isn't on this host, Review and apply, the change dialog's Recreate). Nothing is pulled on a pick.
     private async Task ChooseTagAsync()
@@ -650,7 +723,7 @@ else
             { d => d.RunningImage, Settings?.Image?.Id },
             { d => d.AppTitle, View.Summary.Title },
         }, new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseButton = true });
-        if (await dialog.Result is not { Canceled: false, Data: string reference } || reference == Draft.Image.Trim()) return;
+        if (await dialog.Result is not { Canceled: false, Data: string reference } || ImageReference.Same(reference, Draft.Image)) return;
         Draft.Image = reference;
         await Notify();
     }
@@ -710,9 +783,9 @@ else
         }
     }
 
-    private string HealthLine => View.Details?.Health is { } h
-        ? $"Docker runs this inside the container. It's {h} now."
-        : "Docker runs this inside the container and marks it healthy or not.";
+    private string HealthLine => (Server is null ? "Docker runs this inside the container" : "Gitberth's agent runs this inside its container") + (View.Details?.Health is { } h
+        ? $". It's {h} now."
+        : " and marks it healthy or not.");
 
     private static string RestartHelp(string policy) => policy switch
     {
@@ -730,6 +803,9 @@ else
             // A Compose app's volumes are its project's, all its services' (not only its web service's).
             if (View.Row is { IsCompose: true } row)
                 return $"Its named volumes ({row.ComposeProject}_…) and the folders its services write stay unless you tick them.";
+            // On a server its data is in its containers' volumes there, which go with them.
+            if (Server is { } on)
+                return View.Row?.Volumes.Count > 0 ? $"Its data on {on} is in its volumes there, which go with its containers." : $"It keeps no volumes on {on}.";
             var mounts = View.Details?.Mounts.Where(m => m.Type == "volume").Select(m => m.Name ?? m.Source).ToList() ?? [];
             return mounts.Count == 0 ? "It has no volumes to keep." : $"{AppFacts.Names(mounts)} {(mounts.Count == 1 ? "stays" : "stay")} unless you tick {(mounts.Count == 1 ? "it" : "them")}.";
         }

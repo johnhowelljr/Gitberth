@@ -251,7 +251,7 @@ public sealed class LogsLeftoversTests : IDisposable
     {
         settings ??= new LogSettings(_settings);
         var shipper = new LogShipper(settings, new Factory(new Handler(_ => new HttpResponseMessage(HttpStatusCode.NoContent))), NullLogger<LogShipper>.Instance);
-        return new LogCollector(new DockerApi("tcp://127.0.0.1:2375", new Engine(answer)), store, settings, shipper, logger ?? NullLogger<LogCollector>.Instance,
+        return new LogCollector(TestEngines.Of(api: new DockerApi("tcp://127.0.0.1:2375", new Engine(answer))), store, settings, shipper, logger ?? NullLogger<LogCollector>.Instance,
             images: images) { FirstTrimAfter = TimeSpan.Zero };
     }
 
@@ -389,7 +389,7 @@ public sealed class LogsLeftoversTests : IDisposable
     }
 
     private static ImageService Images(Func<DiskSpace> disk) =>
-        new(null!, new RegistryService(new ImageKit.Db(), ImageKit.Protector(), null!), new GitberthOptions { DataDir = Path.GetTempPath() }, new ImageKit.NoHttp(),
+        new((IImageEngine)null!, new RegistryService(new ImageKit.Db(), ImageKit.Protector(), (IImageEngine)null!), new GitberthOptions { DataDir = Path.GetTempPath() }, new ImageKit.NoHttp(),
             NullLogger<ImageService>.Instance, new ImageKit.Db()) { ReadDisk = disk };
 
     [Fact]

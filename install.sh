@@ -1,5 +1,6 @@
 #!/bin/sh
-# Gitberth's installer: Docker if it's missing, then Gitberth, started and answering, in one go.
+# Gitberth's installer: Docker if it's missing (or rootful Podman, when that's what this machine has), then Gitberth,
+# started and answering, in one go.
 #
 #   curl -fsSL https://raw.githubusercontent.com/johnhowelljr/Gitberth/main/install.sh | sh
 #
@@ -17,12 +18,24 @@
 #
 # Nothing is changed until every check has passed. Everything happens in main() at the bottom, which runs only once the
 # whole script has arrived, so a cut-off download does nothing.
+#
+# On a machine whose docker command is Podman's, or with rootful Podman 5 or later and Docker's CLI but no Docker Engine,
+# Gitberth runs on Podman: Podman's API socket is turned on, containers keep their output in files (k8s-file) where
+# journald doesn't run, Docker's CLI and Compose talk to Podman's socket, which the compose file mounts where Gitberth
+# looks for Docker's, and the machine's services start Podman's API and Gitberth again after a reboot. Any other machine
+# with Podman but no Docker Engine gets Docker, as one without either does.
 
 REPO="johnhowelljr/Gitberth"
 # Where the compose file comes from; GITBERTH_RAW points it elsewhere, to try a branch or a fork.
 RAW="${GITBERTH_RAW:-https://raw.githubusercontent.com/$REPO/main}"
 DOCS="https://github.com/$REPO/blob/main/docs"
 VOLUME="gitberth_gitberth-data"
+# Rootful Podman's API socket, and the compose file's socket line for Docker's and for Podman's.
+PODMAN_SOCK="/run/podman/podman.sock"
+DOCKER_SOCK_LINE="- /var/run/docker.sock:/var/run/docker.sock"
+PODMAN_SOCK_LINE="- $PODMAN_SOCK:/var/run/docker.sock"
+# Where the installer has an older Podman's podman-restart.service start the containers set to unless-stopped too.
+PODMAN_RESTART_DROPIN="/etc/systemd/system/podman-restart.service.d/90-gitberth.conf"
 # Every docker-compose.yml published before the current one (v1.0.0's, then 5c131d0's): an untouched copy of one of them
 # is replaced with the current one. A copy someone changed is kept as it is.
 OLD_COMPOSE="cbf5096b1fd6dee851dfcbf1376231000a8184104331f810a7523ef8ce46b63c f5616041a572cf9c69b531c1af89cb255a13aac6424805098b51a65abab03c3d"
@@ -60,6 +73,118 @@ probe() {
 
 docker_up() { docker info > /dev/null 2>&1; }
 dockerd_running() { pidof dockerd > /dev/null 2>&1 || pgrep -x dockerd > /dev/null 2>&1; }
+
+# Whether this machine's docker command is Podman's (podman-docker's, which runs podman), and whether Docker Engine is
+# installed here: its daemon, or a docker that answers as Docker (not as Podman, at a socket Podman serves).
+docker_is_podman() { command -v docker > /dev/null 2>&1 && docker --version 2> /dev/null | grep -qi podman; }
+docker_engine_here() {
+    command -v dockerd > /dev/null 2>&1 && return 0
+    docker_up && ! docker version 2> /dev/null | grep -qi podman
+}
+
+# Whether Podman's API service answers on its socket.
+podman_up() { [ -S "$PODMAN_SOCK" ] && podman --remote --url "unix://$PODMAN_SOCK" version > /dev/null 2>&1; }
+
+# Starts Podman's API service on its socket whichever way this machine starts services, and waits for it.
+start_podman() {
+    if command -v systemctl > /dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        systemctl enable --now podman.socket > /dev/null 2>&1 || true
+    elif command -v rc-service > /dev/null 2>&1 && [ -f /etc/init.d/podman ]; then
+        rc-update add podman default > /dev/null 2>&1 || true
+        rc-service podman start > /dev/null 2>&1 || true
+    fi
+    i=0
+    while [ "$i" -lt 30 ]; do podman_up && return 0; i=$((i + 1)); sleep 1; done
+    # Nothing could start it: the service itself, in the background, as a last resort.
+    mkdir -p "$(dirname "$PODMAN_SOCK")"
+    nohup podman system service --time=0 "unix://$PODMAN_SOCK" > /var/log/gitberth-podman.log 2>&1 &
+    i=0
+    while [ "$i" -lt 30 ]; do
+        if podman_up; then
+            note "Podman's API service runs in the background, started by the installer. Its log: /var/log/gitberth-podman.log"
+            return 0
+        fi
+        i=$((i + 1)); sleep 1
+    done
+    return 1
+}
+
+# Podman has no daemon to start containers again after a reboot: Gitberth's own (restart: unless-stopped) comes back only
+# when a service of the machine's starts it, and Gitberth then brings the apps back itself. This makes sure that, after a
+# reboot, Podman's API service starts (boot_api) and so do the containers with a restart policy (boot_containers), naming
+# what does each; each is left empty when nothing on this machine can.
+podman_at_boot() {
+    boot_api=""; boot_containers=""
+    if command -v systemctl > /dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        if systemctl enable podman.socket > /dev/null 2>&1; then boot_api=podman.socket; fi
+        unit="$(systemctl show -p FragmentPath --value podman-restart.service 2> /dev/null || true)"
+        [ -n "$unit" ] && [ -f "$unit" ] || return 0
+        both=yes
+        if grep -q -e should-start-on-boot -e unless-stopped "$unit"; then
+            # This Podman's own unit starts both kinds (a newer Podman's does): what an older one needed goes.
+            if [ -f "$PODMAN_RESTART_DROPIN" ]; then rm -f "$PODMAN_RESTART_DROPIN"; systemctl daemon-reload > /dev/null 2>&1 || true; fi
+        else
+            # An older one starts only the containers set to always: these lines start those, then the ones set to
+            # unless-stopped (Gitberth's own) that weren't stopped, as Docker does. Neither stops the other on a failure.
+            # Written under umask 022, readable as systemd's own files are.
+            podman_bin="$(command -v podman)"
+            if ( umask 022 && mkdir -p "$(dirname "$PODMAN_RESTART_DROPIN")" && cat > "$PODMAN_RESTART_DROPIN" ) << EOF
+# Written by Gitberth's installer: this Podman's podman-restart.service starts only the containers whose restart policy is
+# always after a reboot. These lines start those, then the ones with unless-stopped (Gitberth's own among them) that
+# weren't stopped, as Docker does. Once Podman's own unit starts both, the installer takes this file out.
+[Service]
+ExecStart=
+ExecStart=-$podman_bin \$LOGGING start --all --filter restart-policy=always
+ExecStart=-/bin/sh -c 'for c in \$\$($podman_bin container ls -aq --filter restart-policy=unless-stopped); do [ "\$\$($podman_bin container inspect -f {{.State.StoppedByUser}} \$\$c)" = true ] || $podman_bin start \$\$c; done'
+EOF
+            then
+                chmod 644 "$PODMAN_RESTART_DROPIN" || true
+                systemctl daemon-reload > /dev/null 2>&1 || true
+                note "After a reboot, Podman starts the containers set to unless-stopped too, as Docker does: $PODMAN_RESTART_DROPIN"
+            else
+                both=no
+            fi
+        fi
+        # Without both, it doesn't start Gitberth's own.
+        if systemctl enable podman-restart.service > /dev/null 2>&1 && [ "$both" = yes ]; then boot_containers=podman-restart.service; fi
+    elif command -v rc-update > /dev/null 2>&1 && [ -f /etc/init.d/podman ]; then
+        rc-update add podman default > /dev/null 2>&1 || true
+        if rc-update show default 2> /dev/null | grep -q '^ *podman *|'; then
+            boot_api="OpenRC's podman service"
+            # Alpine's starts the containers set to always or unless-stopped once its API service is up.
+            if grep -q 'unless-stopped' /etc/init.d/podman; then boot_containers="$boot_api"; fi
+        fi
+    fi
+    return 0
+}
+
+# On Podman, what brings Gitberth back after a reboot (podman_at_boot); where nothing does, that plainly, and how to.
+after_reboot() {
+    [ "$engine" = podman ] || return 0
+    if [ -n "$boot_api" ] && [ "$boot_api" = "$boot_containers" ]; then
+        printf '  After a reboot, %s starts Podman'"'"'s API service and Gitberth again.\n' "$boot_api"
+        return 0
+    elif [ -n "$boot_api" ] && [ -n "$boot_containers" ]; then
+        printf '  After a reboot, %s starts Podman'"'"'s API service again, and %s starts Gitberth.\n' "$boot_api" "$boot_containers"
+        return 0
+    fi
+    if [ -z "$boot_api" ] && [ -z "$boot_containers" ]; then gone="Podman's API service or Gitberth"; them=them
+    elif [ -z "$boot_api" ]; then gone="Podman's API service (Gitberth needs it)"; them=it
+    else gone="Gitberth"; them=it; fi
+    warn "Nothing on this machine starts $gone again after a reboot. After one, start $them yourself:"
+    if [ -z "$boot_api" ]; then
+        printf '        nohup podman system service --time=0 unix://%s > /var/log/gitberth-podman.log 2>&1 &\n' "$PODMAN_SOCK"
+    fi
+    if [ -z "$boot_containers" ]; then printf '        podman start gitberth      (Gitberth then starts your apps again itself)\n'; fi
+}
+
+# What goes before docker compose for this machine's engine: Podman's socket, or nothing for Docker's.
+compose_host() { if [ "$engine" = podman ]; then printf 'DOCKER_HOST=unix://%s ' "$PODMAN_SOCK"; fi; }
+
+# The compose file with its socket line for this machine's engine: Podman's socket where Gitberth looks for Docker's.
+for_engine() {
+    if [ "$engine" = podman ]; then sed "s#$DOCKER_SOCK_LINE#$PODMAN_SOCK_LINE#" "$1"; else cat "$1"; fi
+}
 
 # Starts Docker's daemon whichever way this machine starts services, and waits for it.
 start_docker() {
@@ -251,7 +376,7 @@ on_exit() {
         printf '  If the disk is full or read-only, fix that and run this again: nothing it checked was lost.\n' >&2
         put_back_stray
     fi
-    if [ -n "${dir:-}" ]; then rm -f "$dir/.env.new" "$dir/.env.new.tmp" "$dir/docker-compose.yml.new" "$dir/.gitberth-write-test"; fi
+    if [ -n "${dir:-}" ]; then rm -f "$dir/.env.new" "$dir/.env.new.tmp" "$dir/docker-compose.yml.new" "$dir/docker-compose.yml.fetched" "$dir/.gitberth-write-test"; fi
     if [ -n "${aptconf:-}" ]; then rm -f "$aptconf"; fi
 }
 
@@ -325,8 +450,62 @@ main() {
     esac
     [ -n "${DOCKER_HOST:-}" ] || export DOCKER_CONTEXT=default
 
+    # ---- Docker, or Podman ----
+    # Podman when this machine's docker command is Podman's, or when it has rootful Podman 5 or later and Docker's CLI to
+    # talk to it with (on Alpine the installer adds that) but no Docker Engine. Docker otherwise, installed when it isn't
+    # here, as it always was: next to a Podman that's older, or that has no docker command to talk to it with.
+    engine=docker
+    podman_version=""
+    if command -v podman > /dev/null 2>&1; then podman_version="$(podman version --format '{{.Client.Version}}' 2> /dev/null || true)"; fi
+    podman_major="${podman_version%%.*}"
+    case "$podman_major" in '' | *[!0-9]*) podman_major=0 ;; esac
+    podman_too_old="Podman ${podman_version:-of an unknown version} is too old: Gitberth needs Podman 5 or later."
+    podman_passed=""
+    if docker_is_podman; then
+        engine=podman
+    elif command -v podman > /dev/null 2>&1 && ! docker_engine_here; then
+        if [ "$podman_major" -lt 5 ]; then
+            podman_passed="Podman ${podman_version:-of an unknown version} is here, and Gitberth runs on Podman 5 or later: it runs on Docker."
+        elif ! command -v docker > /dev/null 2>&1 && [ ! -f /etc/alpine-release ]; then
+            podman_passed="Podman is here without Docker's command line, which Gitberth's installer talks to it with: Gitberth runs on Docker."
+        else
+            engine=podman
+        fi
+    fi
+    if [ "$engine" = podman ]; then
+        say "Using Podman, which this machine has rather than Docker"
+        [ "$podman_major" -ge 5 ] || fail "$podman_too_old" "Update Podman, then run this again."
+        # Only on Alpine: anywhere else, a machine without a docker command runs Gitberth on Docker.
+        if ! command -v docker > /dev/null 2>&1; then
+            apk add --no-cache docker-cli docker-cli-compose > /dev/null || fail "Docker's CLI and Compose couldn't be installed with apk."
+        fi
+        # Containers keep their output, which Gitberth's Logs tab reads: journald does where journald runs, k8s-file anywhere.
+        log_driver="$(podman info --format '{{.Host.LogDriver}}' 2> /dev/null || true)"
+        keeps_logs=yes
+        case "$log_driver" in
+            k8s-file | json-file) ;;
+            journald) [ -S /run/systemd/journal/socket ] || keeps_logs=no ;;
+            *) keeps_logs=no ;;
+        esac
+        if [ "$keeps_logs" = no ]; then
+            mkdir -p /etc/containers/containers.conf.d
+            printf '%s\n' "# Written by Gitberth's installer: containers keep their output in files, which Gitberth's Logs tab reads." \
+                '[containers]' 'log_driver = "k8s-file"' > /etc/containers/containers.conf.d/90-gitberth-logs.conf
+            note "Podman keeps containers' output in files now (k8s-file): /etc/containers/containers.conf.d/90-gitberth-logs.conf"
+            # A service that runs already started with the old setting: systemd's starts again with the new one.
+            if podman_up && command -v systemctl > /dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl try-restart podman.service > /dev/null 2>&1 || true; fi
+        fi
+        podman_up || start_podman || fail "Podman is installed, but its API service isn't running and couldn't be started." \
+            "Start it with:  systemctl enable --now podman.socket    (it listens on $PODMAN_SOCK)"
+        # Every docker command from here on, Compose's too, talks to Podman's socket.
+        export DOCKER_HOST="unix://$PODMAN_SOCK"
+        unset DOCKER_CONTEXT
+        note "Podman $podman_version, its API on $PODMAN_SOCK"
+    fi
+
     # ---- Docker ----
-    if ! command -v docker > /dev/null 2>&1; then
+    if [ -n "$podman_passed" ]; then note "$podman_passed"; fi
+    if [ "$engine" = docker ] && ! command -v docker > /dev/null 2>&1; then
         say "Installing Docker"
         if [ -f /etc/alpine-release ]; then
             apk add --no-cache docker docker-cli-compose > /dev/null || fail "Docker couldn't be installed with apk."
@@ -347,36 +526,52 @@ main() {
         fi
     fi
     # Ubuntu's snap of Docker can't open most folders, /opt among them, and isn't Docker's own build.
-    if case "$(command -v docker)" in /snap/*) true ;; *) false ;; esac || { command -v snap > /dev/null 2>&1 && snap list docker > /dev/null 2>&1; }; then
+    if [ "$engine" = docker ] && { case "$(command -v docker)" in /snap/*) true ;; *) false ;; esac || { command -v snap > /dev/null 2>&1 && snap list docker > /dev/null 2>&1; }; }; then
         fail "Docker on this machine is the snap package, which can't use the folders Gitberth needs (/opt among them)." \
             "Remove it, then run this again and the installer puts in Docker's own packages:" \
             "    snap remove --purge docker      (this deletes the snap's containers, images and volumes)"
     fi
-    docker_up || start_docker || fail "Docker is installed but isn't running, and couldn't be started." \
-        "See why with:  systemctl status docker   or   journalctl -u docker"
-    if docker version 2> /dev/null | grep -qi podman; then
-        fail "this machine's docker command is Podman's." "Gitberth needs Docker Engine: https://docs.docker.com/engine/install/"
+    if [ "$engine" = docker ]; then
+        docker_up || start_docker || fail "Docker is installed but isn't running, and couldn't be started." \
+            "See why with:  systemctl status docker   or   journalctl -u docker"
+        if docker version 2> /dev/null | grep -qi podman; then
+            # Podman's own command is here, but too old to run Gitberth on.
+            if command -v podman > /dev/null 2>&1 && [ "$podman_major" -lt 5 ]; then fail "$podman_too_old" "Update Podman, then run this again."; fi
+            fail "this machine's Docker socket is Podman's, and Podman's own command isn't here." \
+                "Install Podman (rootful), or Docker Engine (https://docs.docker.com/engine/install/), then run this again."
+        fi
     fi
-    engine_arch="$(docker version --format '{{.Server.Arch}}' 2> /dev/null || true)"
+    # The engine's architecture, and where it keeps its data: Podman's own say so on Podman (its docker command, when it's
+    # podman-docker's, doesn't know Docker's fields for them).
+    if [ "$engine" = podman ]; then
+        engine_name=Podman; engine_cmd=podman; store_default=/var/lib/containers/storage
+        engine_arch="$(podman info --format '{{.Host.Arch}}' 2> /dev/null || true)"
+        docker_root="$(podman info --format '{{.Store.GraphRoot}}' 2> /dev/null || true)"
+    else
+        engine_name=Docker; engine_cmd=docker; store_default=/var/lib/docker
+        engine_arch="$(docker version --format '{{.Server.Arch}}' 2> /dev/null || true)"
+        docker_root="$(docker info --format '{{.DockerRootDir}}' 2> /dev/null || true)"
+    fi
     case "$engine_arch" in
         '' | amd64 | arm64) ;;
-        *) fail "Docker on this machine runs $engine_arch containers, and Gitberth's image is for amd64 and arm64." \
-            "Install the 64-bit version of the operating system and Docker, then run this again." ;;
+        *) fail "$engine_name on this machine runs $engine_arch containers, and Gitberth's image is for amd64 and arm64." \
+            "Install the 64-bit version of the operating system and $engine_name, then run this again." ;;
     esac
-    # Room for Gitberth's image (about 400 MB) and its first data, where Docker keeps them.
-    docker_root="$(docker info --format '{{.DockerRootDir}}' 2> /dev/null || true)"
-    free_kb="$(df -Pk "${docker_root:-/var/lib/docker}" 2> /dev/null | awk 'NR == 2 {print $4}')"
+    # Room for Gitberth's image (about 400 MB) and its first data, where the engine keeps them.
+    free_kb="$(df -Pk "${docker_root:-$store_default}" 2> /dev/null | awk 'NR == 2 {print $4}')"
     case "$free_kb" in '' | *[!0-9]*) free_kb="" ;; esac
     if [ -n "$free_kb" ] && [ "$free_kb" -lt 1048576 ]; then
-        fail "there's only $((free_kb / 1024)) MB free where Docker keeps its data (${docker_root:-/var/lib/docker}); Gitberth needs about 1 GB." \
-            "Free some space (docker system df shows what Docker uses), then run this again."
+        fail "there's only $((free_kb / 1024)) MB free where $engine_name keeps its data (${docker_root:-$store_default}); Gitberth needs about 1 GB." \
+            "Free some space ($engine_cmd system df shows what $engine_name uses), then run this again."
     fi
-    version="$(docker version --format '{{.Server.Version}}' 2> /dev/null || echo 0)"
-    major="${version%%.*}"
-    case "$major" in '' | *[!0-9]*) major=0 ;; esac
-    [ "$major" -ge 25 ] || fail "Docker $version is too old: Gitberth needs Docker 25 or later." \
-        "Update Docker from Docker's own packages (https://docs.docker.com/engine/install/), then run this again."
-    note "Docker $version"
+    if [ "$engine" = docker ]; then
+        version="$(docker version --format '{{.Server.Version}}' 2> /dev/null || echo 0)"
+        major="${version%%.*}"
+        case "$major" in '' | *[!0-9]*) major=0 ;; esac
+        [ "$major" -ge 25 ] || fail "Docker $version is too old: Gitberth needs Docker 25 or later." \
+            "Update Docker from Docker's own packages (https://docs.docker.com/engine/install/), then run this again."
+        note "Docker $version"
+    fi
 
     if ! docker compose version > /dev/null 2>&1; then
         say "Installing Docker Compose"
@@ -488,17 +683,29 @@ main() {
     # The compose file: kept as it is, or the current one when there's none or it's an untouched published copy.
     composefile="$dir/docker-compose.yml"
     new_compose=no
+    # Kept, but for its socket line (on Podman): the file is still the one someone wrote.
+    socket_line=no
     published_copy=no
     if [ -f docker-compose.yml ]; then
-        current="$(sha256sum docker-compose.yml | awk '{print $1}')"
+        # A published copy pointed at Podman's socket (by this installer, or by hand as the guide says) is still one.
+        current="$(sed "s#$PODMAN_SOCK_LINE#$DOCKER_SOCK_LINE#" docker-compose.yml | sha256sum | awk '{print $1}')"
         for known in $OLD_COMPOSE; do if [ "$current" = "$known" ]; then published_copy=yes; fi; done
     fi
     if [ ! -f docker-compose.yml ] || [ "$published_copy" = yes ]; then
-        fetch "$RAW/docker-compose.yml" > docker-compose.yml.new 2> /dev/null || fail "Gitberth's compose file couldn't be downloaded from GitHub." \
-            "Check that this machine reaches it:  curl -sI $RAW/docker-compose.yml" "$(net_hint)"
+        fetch "$RAW/docker-compose.yml" > docker-compose.yml.fetched 2> /dev/null || { rm -f docker-compose.yml.fetched; fail "Gitberth's compose file couldn't be downloaded from GitHub." \
+            "Check that this machine reaches it:  curl -sI $RAW/docker-compose.yml" "$(net_hint)"; }
+        for_engine docker-compose.yml.fetched > docker-compose.yml.new
+        rm -f docker-compose.yml.fetched
         chmod 644 docker-compose.yml.new
         composefile="$dir/docker-compose.yml.new"
         new_compose=yes
+    elif [ "$engine" = podman ] && grep -qF -- "$DOCKER_SOCK_LINE" docker-compose.yml; then
+        # Kept as it is, but for its socket line: Gitberth finds Podman's socket where it looks for Docker's.
+        for_engine docker-compose.yml > docker-compose.yml.new
+        chmod 644 docker-compose.yml.new
+        composefile="$dir/docker-compose.yml.new"
+        new_compose=yes
+        socket_line=yes
     fi
     # The settings: the .env there is kept, with any setting given here written into it; a new one is made otherwise.
     envfile="$dir/.env.new"
@@ -531,7 +738,7 @@ main() {
         case "$want_password" in *"$nl"*) fail "GITBERTH_ADMIN_PASSWORD can't span lines." ;; esac
     fi
     if [ -n "$want_port" ] || [ -n "$want_image" ]; then
-        if [ "$new_compose" = no ] && ! grep -q 'GITBERTH_PORT\|GITBERTH_IMAGE' docker-compose.yml; then
+        if { [ "$new_compose" = no ] || [ "$socket_line" = yes ]; } && ! grep -q 'GITBERTH_PORT\|GITBERTH_IMAGE' docker-compose.yml; then
             fail "$dir/docker-compose.yml sets the port and image itself, so GITBERTH_PORT and GITBERTH_IMAGE can't." \
                 "Change its lines to  image: \${GITBERTH_IMAGE:-ghcr.io/johnhowelljr/gitberth:latest}  and  - \"\${GITBERTH_PORT:-8080}:8080\"" \
                 "or edit them to what you want, then run this again without those settings."
@@ -658,7 +865,8 @@ main() {
     # ---- Every check passed: the changes ----
     # Each file is replaced in one step (a rename), so a full disk can never leave half of one.
     if [ "$new_compose" = yes ]; then
-        if [ -f docker-compose.yml ]; then note "Updating docker-compose.yml to the current published one"; fi
+        if [ "$socket_line" = yes ]; then note "Pointing docker-compose.yml's socket line at Podman's socket ($PODMAN_SOCK)"
+        elif [ -f docker-compose.yml ]; then note "Updating docker-compose.yml to the current published one"; fi
         mv docker-compose.yml.new docker-compose.yml || fail "docker-compose.yml couldn't be written in $dir."
         composefile="$dir/docker-compose.yml"
     fi
@@ -667,6 +875,8 @@ main() {
     envfile="$dir/.env"
     if [ -n "$saved" ]; then note "Saved in .env:$saved"; fi
     if [ -n "$made_env" ]; then note "Made $dir/.env: $made_env"; fi
+    # Podman starts nothing after a reboot by itself: the machine's services start its API service and Gitberth.
+    if [ "$engine" = podman ]; then podman_at_boot; fi
 
     # A Gitberth run by hand gives way: stopped, renamed, kept from starting again, and its data copied to the new one.
     if [ -n "$stray" ]; then
@@ -710,7 +920,7 @@ main() {
     if [ "$start" = no ]; then
         dc create gitberth > /dev/null 2>&1 || fail "Gitberth's container couldn't be created."
         printf '\n%sGitberth is set up, not started%s (GITBERTH_START=no).\n' "$G" "$N"
-        printf '  Its data volume is %s. Start it with:  cd %s && docker compose up -d\n\n' "$VOLUME" "$dir"
+        printf '  Its data volume is %s. Start it with:  cd %s && %sdocker compose up -d\n\n' "$VOLUME" "$dir" "$(compose_host)"
         finished=yes
         return 0
     fi
@@ -792,6 +1002,10 @@ main() {
     if [ -n "$stray_aside_done" ]; then
         printf '\n  The old gitberth container is kept, stopped, as %s.\n' "$stray_aside_done"
         printf '  Remove it, with its data, once you'"'"'re happy:  docker rm -v %s\n' "$stray_aside_done"
+    fi
+    if [ "$engine" = podman ]; then
+        printf '\n  It runs on Podman. Compose talks to it with  %sdocker compose ...  in %s\n' "$(compose_host)" "$dir"
+        after_reboot
     fi
     printf '\n  To update it later, run this installer again.\n'
     printf '  Docs: %s/README.md\n\n' "$DOCS"

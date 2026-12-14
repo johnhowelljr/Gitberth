@@ -73,6 +73,12 @@ public sealed record NewAppDraft
     /// called what apps expect it to be. The slug is free as a container's name too (AppService.ChooseSlugAsync).
     /// </summary>
     public bool ContainerIsSlug { get; init; }
+
+    /// <summary>
+    /// The server it runs on (New app's Runs on): the ID of a server in Settings › Engines that runs Gitberth's apps. Null
+    /// for this host. On a server it's a deployed app: its first deploy pulls the image here and ships it there.
+    /// </summary>
+    public string? EngineId { get; init; }
 }
 
 public sealed record CreatePlan(NewAppDraft Draft, string Slug, string Container, string? NameTaken, string DockerRun, bool NeedsPull, DiskSpace Disk,

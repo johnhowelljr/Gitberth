@@ -158,8 +158,8 @@ public sealed class Round2BackendTests
             ? new EngineException(500, "OCI runtime create failed") : null;
         var locks = new ContainerLocks();
         PortChanger? changer = null;
-        var updater = new ContainerUpdater(engine, locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
-        changer = new PortChanger(engine, new MemoryJournal(), locks, host, host, host, host, host, new GitberthOptions { DataDir = Path.GetTempPath() },
+        var updater = new ContainerUpdater(TestEngines.Home(recreate: engine), locks, new Lazy<PortChanger>(() => changer!), null!, NullLogger<ContainerUpdater>.Instance);
+        changer = new PortChanger(TestEngines.Home(recreate: engine), new MemoryJournal(), locks, host, host, host, host, host, new GitberthOptions { DataDir = Path.GetTempPath() },
             NullLogger<PortChanger>.Instance, clock, updater);
         var ended = new List<ContainerChange>();
         changer.Ended += c => ended.Add(c);

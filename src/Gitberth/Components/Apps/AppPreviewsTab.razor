@@ -147,7 +147,8 @@ else
         </ChildContent>
         <Foot>
             <p class="gb-help">
-                Each preview is an app of its own, built with @View.Summary.Title's settings and its variables for previews (see Environment). Host folders aren't mounted,
+                Each preview is an app of its own, built with @View.Summary.Title's settings and its variables for previews (see Environment)@(View.Summary.Engine is { } engine && View.Row?.OnServer == true
+                    ? $", and runs on {engine.Name} in a container of its own, at its own address there, with volumes of its own" : ""). Host folders aren't mounted,
                 and host devices and privileged mode aren't passed in, so a preview never writes into production's files or takes its devices.
                 @(parent.PreviewForks ? parent.PreviewForkSecrets ? "A pull request from a fork also runs without added capabilities, security options or GPUs. "
                     : "A pull request from a fork also runs without added capabilities, security options or GPUs, and without the app's secrets. " : "")@(parent.ProtectPreviews ? "Their domains are behind Cloudflare Access when it's set up in Settings › Domains." : "")

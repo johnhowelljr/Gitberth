@@ -789,7 +789,7 @@ public sealed class DiskCleanupTests : IAsyncLifetime
     [Fact]
     public async Task Clear_build_cache_and_clean_up_now_say_which_of_them_holds_builds_off()
     {
-        var cache = new Gitberth.Deploy.BuildCache(_d.Api, _d.Apps.Pipeline, NullLogger<Gitberth.Deploy.BuildCache>.Instance);
+        var cache = new Gitberth.Deploy.BuildCache(TestEngines.Home(api: _d.Api), _d.Apps.Pipeline, NullLogger<Gitberth.Deploy.BuildCache>.Instance);
         using (_d.Apps.Pipeline.TryHoldBuilds("the disk cleanup to finish", DiskText.Holding))
             Assert.Equal("The disk cleanup is running, so the cache wasn't cleared. Clear it once that's done.", (await cache.ClearAsync()).Message);
         using (_d.Apps.Pipeline.TryHoldBuilds("the build cache to be cleared", Gitberth.Deploy.BuildCache.Clearing))
@@ -817,7 +817,7 @@ public sealed class DiskCleanupTests : IAsyncLifetime
                     : new ProcessResult(0, "", ""));
             },
         };
-        using var buildKit = new Gitberth.Railpack.RailpackBuildKit(docker, _d.Apps.Options, NullLogger<Gitberth.Railpack.RailpackBuildKit>.Instance, _d.Api);
+        using var buildKit = new Gitberth.Railpack.RailpackBuildKit(TestEngines.Home(api: _d.Api, cli: docker), _d.Apps.Options, NullLogger<Gitberth.Railpack.RailpackBuildKit>.Instance);
         _d.Cleanup = _d.New(buildKit);
         string[] Removals() => commands.Where(c => c.StartsWith("rm ", StringComparison.Ordinal) || c.StartsWith("volume ", StringComparison.Ordinal)).ToArray();
 
@@ -858,6 +858,34 @@ public sealed class DiskCleanupTests : IAsyncLifetime
 
     private static string Prune(string until) => $"POST /v1.56/build/prune?filters=%7B%22until%22%3A%5B%22{until}%22%5D%7D";
 
+    [Fact]
+    public async Task The_servers_templates_are_tidied_once_this_hosts_builds_are_let_go()
+    {
+        // A server's part frees nothing here: a slow server must never hold this host's builds off.
+        await _d.Apps.AddServerAsync();
+        var install = await Gitberth.Deploy.InstallIds.GetAsync(_d.Apps.Db);
+        var mine = install.Replace("-", "", StringComparison.Ordinal)[..8];
+        _d.Apps.Proxmox.Templates[$"local:vztmpl/gitberth-gone-{mine}-cccccccccccc.tar"] = 1000;
+        bool? held = null;
+        _d.Apps.Proxmox.Answer = (_, call) =>
+        {
+            if (call.StartsWith("GET nodes/pve/storage/local/content", StringComparison.Ordinal))
+            {
+                using var build = _d.Apps.Pipeline.TryHoldBuilds();
+                held ??= build is null;
+            }
+            return null;
+        };
+        _d.Cleanup = _d.New(serverTemplates: new ServerTemplates(_d.Apps.Db, _d.Apps.Engines, _d.Apps.Servers, _d.Apps.AppLocks, NullLogger<ServerTemplates>.Instance,
+            _d.Apps.Actions));
+
+        var answer = await _d.Cleanup.CleanNowAsync();
+
+        Assert.False(held);
+        Assert.Equal([$"Rack: gitberth-gone-{mine}-cccccccccccc.tar"], answer.Result!.ServerTemplates!);
+        Assert.Contains("1 template no app keeps", answer.Message);
+    }
+
     // As the words say a time: in Gitberth's time zone.
     private static string Clock(DateTime utc) => utc.ToLocalTime().ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
 
@@ -896,9 +924,13 @@ internal sealed class DiskRig : IDisposable
     public DiskSpace Disk { get; set; } = new(40L << 30, 64L << 30);
     public DiskCleanup Cleanup { get; set; }
 
-    /// <summary>Another cleanup on the same database: Gitberth after a restart; with gitberth-buildkit when a test gives one.</summary>
-    public DiskCleanup New(Gitberth.Railpack.RailpackBuildKit? buildKit = null) => new(Api, null, Apps.Pipeline, Apps.Db, Apps.Settings, Choices, Apps.AppLocks, Notifier, Board,
-        NullLogger<DiskCleanup>.Instance, Audit, time: _clock, engine: Images, actions: Apps.Actions, buildKit: buildKit) { ReadDisk = () => Disk };
+    /// <summary>
+    /// Another cleanup on the same database: Gitberth after a restart; with gitberth-buildkit, or the servers' templates (on
+    /// AppsRig's Proxmox stand-in), when a test gives one.
+    /// </summary>
+    public DiskCleanup New(Gitberth.Railpack.RailpackBuildKit? buildKit = null, ServerTemplates? serverTemplates = null) => new(TestEngines.Home(api: Api), null, Apps.Pipeline, Apps.Db,
+        Apps.Settings, Choices, Apps.AppLocks, Notifier, Board, NullLogger<DiskCleanup>.Instance, Audit, time: _clock, actions: Apps.Actions, buildKit: buildKit,
+        serverTemplates: serverTemplates) { Images = Images, ReadDisk = () => Disk };
 
     /// <summary>A destination, so notices are queued rather than dropped as unwanted.</summary>
     public Task TellAsync() => Notify.SaveDestinationAsync(new Destination { Id = "d1", Kind = DestinationKind.Webhook, Name = "Ops", Url = "https://hooks.example.com/gitberth" });

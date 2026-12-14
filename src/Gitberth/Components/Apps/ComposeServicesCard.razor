@@ -37,7 +37,7 @@
                             }
                             <span class="@($"gb-pill gb-pill--{tone}")" data-tip="@StateTip(m)" data-tip-detail="@m.Status"><span class="gb-pill-dot"></span>@label</span>
                         </span>
-                        <span class="gb-t3 gb-mono gb-svcrow-image" data-tip-text="@m.Image">@m.Image</span>
+                        <span class="gb-t3 gb-mono gb-svcrow-image" data-tip-text="@ImageReference.FamiliarOf(m.Image)">@ImageReference.FamiliarOf(m.Image)</span>
                         <span class="gb-t3 gb-svcrow-facts">
                             @if (m.Container is { } container)
                             {

@@ -161,7 +161,7 @@ public sealed class DiskSectionComponentTests
     {
         var disk = new FixedDisk();
         reads = () => Volatile.Read(ref disk.Reads);
-        page.Services.AddSingleton(sp => new DiskCleanup(page.Rig.Api, null, sp.GetRequiredService<DeployPipeline>(), page.Rig.Db, page.Rig.Settings,
+        page.Services.AddSingleton(sp => new DiskCleanup(page.Rig.Home, null, sp.GetRequiredService<DeployPipeline>(), page.Rig.Db, page.Rig.Settings,
             sp.GetRequiredService<DiskSettings>(), page.Rig.AppLocks, sp.GetRequiredService<Notifier>(), sp.GetRequiredService<AttentionBoard>(),
             NullLogger<DiskCleanup>.Instance, page.Audit) { ReadDisk = disk.Read });
         return disk;

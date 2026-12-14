@@ -67,8 +67,8 @@
         }
         @if (forks)
         {
-            <Banner Tone="serious" Title="Anyone's code, built and run on this server">
-                Whoever opens a pull request from a fork decides what its preview builds and runs here, on your network. Turn this on only if you trust everyone who can open one.
+            <Banner Tone="serious" Title="@(Server is null ? "Anyone's code, built and run on this server" : $"Anyone's code, built here and run on {Server}")">
+                Whoever opens a pull request from a fork decides what its preview builds and runs@(Server is null ? " here" : $" on {Server}"), on your network. Turn this on only if you trust everyone who can open one.
             </Banner>
             @if (forkSecrets)
             {
@@ -89,6 +89,8 @@
 
 @code {
     [Parameter, EditorRequired] public AppDefinition App { get; set; } = default!;
+    /// <summary>The server the app runs on, by its name; null for an app on this host. Its previews run there too, each a container of its own.</summary>
+    [Parameter] public string? Server { get; set; }
     /// <summary>Raised after a save, so the page reads the app again.</summary>
     [Parameter] public EventCallback Saved { get; set; }
 
@@ -113,6 +115,7 @@
         new(PreviewDatabaseMode.CopyOfProduction, "A copy of production's", Tip: "app.settings.previews.database.copy"),
     ];
 
+
     // Forks off takes their secrets with them.
     private PreviewSettings Wanted => new(mode, limit, days, forks, protect, databases, forks && forkSecrets);
 
@@ -120,7 +123,13 @@
     private string ForkSecretsSub => "Off: a fork's preview gets the app's plain variables only, never a secret one (its own, shared or the repo's)"
         + (databases == PreviewDatabaseMode.CopyOfProduction ? ", and an empty database, never a copy of production's." : ".");
 
-    private string DatabasesHelp => databases switch
+    private string DatabasesHelp => Server is { } on ? databases switch
+    {
+        PreviewDatabaseMode.Off => "Previews get no database of their own. A variable that would give them production's database stops their deploys, unless it has a value for previews on the Environment tab.",
+        PreviewDatabaseMode.CopyOfProduction => $"Each preview gets a Postgres or a Redis of its own on {on}, in a container of its own beside it, for each one {App.Name} has (Settings › Databases): its Postgres with production's data copied in when it's made; a Redis of its own starts empty."
+            + (forks && !forkSecrets ? " A preview of a pull request from a fork gets an empty one, as it gets none of the app's secrets." : ""),
+        _ => $"Each preview gets a Postgres or a Redis of its own on {on}, in a container of its own beside it, empty, for each one {App.Name} has (Settings › Databases).",
+    } : databases switch
     {
         PreviewDatabaseMode.Off => "Previews get no database of their own. A variable that would give them production's database stops their deploys, unless it has a value for previews on the Environment tab.",
         PreviewDatabaseMode.CopyOfProduction => "Each preview gets a database of its own on the same Postgres server, with production's data copied in when it's made; a Redis of its own starts empty."
@@ -129,8 +138,8 @@
     };
 
     // "database for DATABASE_URL (on postgres) and Redis for REDIS_URL".
-    private static string Own(IReadOnlyList<PreviewDatabaseOf> own) => AppFacts.Names(own.Select(o => o.Kind == DatabaseKind.Redis
-        ? $"Redis for {o.Variable}" : $"database for {o.Variable} (on {o.Server})").ToList());
+    private string Own(IReadOnlyList<PreviewDatabaseOf> own) => AppFacts.Names(own.Select(o => o.Kind == DatabaseKind.Redis
+        ? $"Redis for {o.Variable}" : Server is { } on ? $"Postgres for {o.Variable} (on {on})" : $"database for {o.Variable} (on {o.Server})").ToList());
 
     private bool Dirty => Wanted != loaded;
 

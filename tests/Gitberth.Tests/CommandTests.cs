@@ -194,7 +194,7 @@ public sealed class OneOffRunnerTests
                 return answer(args, options, ct);
             },
         };
-        return (new OneOffRunner(cli, Options, NullLogger<OneOffRunner>.Instance), calls);
+        return (new OneOffRunner(TestEngines.Home(cli: cli), Options, NullLogger<OneOffRunner>.Instance), calls);
     }
 
     [Fact]
@@ -288,7 +288,7 @@ public sealed class ReleaseCommandTests : IDisposable
                 return Task.FromResult(new ProcessResult(_exit, "", ""));
             },
         };
-        _release = new ReleaseCommands(_rig.Db, new OneOffRunner(cli, _rig.Options, NullLogger<OneOffRunner>.Instance, _rig.Api),
+        _release = new ReleaseCommands(_rig.Db, new OneOffRunner(TestEngines.Home(api: _rig.Api, cli: cli), _rig.Options, NullLogger<OneOffRunner>.Instance),
             NullLogger<ReleaseCommands>.Instance, new Lazy<AppCatalog>(() => _rig.Catalog), _audit);
     }
 
@@ -418,8 +418,8 @@ public sealed class CommandJobsTests : IDisposable
                 return args[0] == "exec" ? await _exec(args, options) : await _rig.Engine.RunAsync(args, options, ct);
             },
         };
-        var runner = new OneOffRunner(cli, _rig.Options, NullLogger<OneOffRunner>.Instance, _rig.Api);
-        _jobs = new CommandJobs(_rig.Db, runner, _rig.Api, _rig.Activity, _notifier, NullLogger<CommandJobs>.Instance, new Lazy<AppCatalog>(() => _rig.Catalog), _audit);
+        var runner = new OneOffRunner(TestEngines.Home(api: _rig.Api, cli: cli), _rig.Options, NullLogger<OneOffRunner>.Instance);
+        _jobs = new CommandJobs(_rig.Db, runner, _rig.Home, _rig.Activity, _notifier, NullLogger<CommandJobs>.Instance, new Lazy<AppCatalog>(() => _rig.Catalog), _audit);
     }
 
     public void Dispose()

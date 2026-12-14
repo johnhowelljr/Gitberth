@@ -304,6 +304,23 @@ public sealed class ContainerPortsDraft
         return problems;
     }
 
+    /// <summary>
+    /// What's wrong with the rows of an app on a server, whose ports are reached at its own address on the LAN: a container
+    /// port out of range, or listed twice. Nothing is published, so no row needs a host port.
+    /// </summary>
+    public List<PortProblem> ServerProblems()
+    {
+        var problems = new List<PortProblem>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < Rows.Count; i++)
+        {
+            if (Rows[i].ContainerPort is not int port || port is < 1 or > 65535)
+                problems.Add(new(i, PortField.ContainerPort, "Each port needs a container port between 1 and 65535."));
+            else if (!seen.Add(Rows[i].Key!)) problems.Add(new(i, PortField.ContainerPort, $"{Rows[i].Key} is listed twice."));
+        }
+        return problems;
+    }
+
     private static string WebKey(ContainerPortRow? row) => row?.Key ?? "";
 
     private static string RulesKey(IEnumerable<ContainerPortRow> rows) =>
