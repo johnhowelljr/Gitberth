@@ -775,10 +775,10 @@ file. Each needs the sites to have a domain (chosen on the **Sites** page); with
 |---|---|---|
 | `GET /api/v1/sites` | Read | The sites, newest change first, 50 a page: `?search=` for names that contain it, `?page=`, `?page_size=` (up to 500). The answer is `{"domain", "total", "page", "page_size", "sites": [...]}`. |
 | `GET /api/v1/sites/<name>` | Read | One site, and every version Gitberth keeps of it: `{"site", "versions": [{"id", "sha", "file", "size", "files", "by", "at", "current"}]}`. |
-| `POST /api/v1/sites` | Operate | A new site from the archive in `file`, named after the file (with a short tag when that name is taken), or `?name=my-site`. |
+| `POST /api/v1/sites` | Operate | A new site from the archive in `file`, named after the file (with a short tag when that name is taken) or with a random name of 4 hex digits, as the Sites page's **New sites' names** says, or `?name=my-site`. |
 | `POST /api/v1/sites/<name>` | Operate | That site's new version; a new site with that name when there's none. |
 | `POST /api/v1/sites/<name>/rollback?version=<id>` | Operate | The site serves that version again. |
-| `DELETE /api/v1/sites/<name>` | Operate | A site of files goes with its versions; an app's site name comes off (the app stays). |
+| `DELETE /api/v1/sites/<name>` | Operate | A site of files goes with its versions; an app's site name comes off (the app stays). Sites of files also go by themselves at the end of their [time to live](../guides/sites.md#time-to-live). |
 
 ```bash
 curl -X POST -H "Authorization: Bearer $GITBERTH_TOKEN" -F file=@site.zip \
@@ -786,9 +786,11 @@ curl -X POST -H "Authorization: Bearer $GITBERTH_TOKEN" -F file=@site.zip \
 ```
 
 An upload's answer is `{"site", "created", "unchanged", "deployment_id", "message"}`. Its `site` is
-`{"name", "address", "kind", "app", "version", "versions", "created_at", "updated_at"}`: `kind` is `files` or `app`,
-`address` is `https://my-site.example.net`, and `version` is the one it serves. `unchanged` is true when the upload held
-what the site serves already.
+`{"name", "address", "kind", "app", "version", "versions", "created_at", "updated_at", "visited_at", "expires_at"}`:
+`kind` is `files` or `app`, `address` is `https://my-site.example.net`, and `version` is the one it serves.
+`visited_at` is its last visit, as Gitberth's edge noted it (left out before the first), and `expires_at` is when it
+goes at the end of the sites' [time to live](../guides/sites.md#time-to-live) (left out for an app's site name, or with
+no limit). `unchanged` is true when the upload held what the site serves already.
 
 An upload that's a project (a `package.json`, a `Dockerfile`…) becomes an app with the site's name, as an upload to
 `/api/v1/apps/<name>/upload` does: that needs **Admin**, and is refused with 400 for a token without it. `?wait=true` waits

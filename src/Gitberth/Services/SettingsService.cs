@@ -161,6 +161,21 @@ public static class SettingKeys
     /// catch-all route and DNS record; none when unset. Set on the Sites page.
     /// </summary>
     public const string SitesDomain = "sites.domain";
+    /// <summary>
+    /// How a new site nobody named is called: "random" for a random name of 4 hex digits (3fa9.example.net); after the
+    /// folder or file that was uploaded (my-site) when unset. Set on the Sites page.
+    /// </summary>
+    public const string SitesNames = "sites.names";
+    /// <summary>
+    /// The sites' time to live, the most a site of files lasts: hours after it's put up, "0" for no limit; 24 when unset.
+    /// Set on the Sites page, with <see cref="SitesIdle"/>.
+    /// </summary>
+    public const string SitesLifetime = "sites.lifetime";
+    /// <summary>
+    /// The sites' time to live without a visit: hours after a site of files' last visit (or change) that it goes, "0" for
+    /// no limit; 6 when unset. Set on the Sites page.
+    /// </summary>
+    public const string SitesIdle = "sites.idle";
 
     // ---- Databases (1.3) ----
     /// <summary>

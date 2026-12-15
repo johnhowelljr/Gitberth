@@ -60,6 +60,19 @@ public sealed class SitesTests
         Assert.NotEqual(SiteNames.Tagged("site"), SiteNames.Tagged("site") + "x");
     }
 
+    [Fact]
+    public void A_random_name_is_four_hex_digits_and_the_last_free_one_is_found_too()
+    {
+        var name = SiteNames.RandomName(new HashSet<string>());
+        Assert.Matches("^[0-9a-f]{4}$", name);
+        Assert.Null(SiteNames.Problem(name));
+        // With one digit there are 16 names: with 15 taken, the last is found; with all of them, there's none.
+        var taken = Enumerable.Range(0, 16).Select(n => n.ToString("x")).Where(n => n != "b").ToHashSet();
+        Assert.Equal("b", SiteNames.RandomName(taken, digits: 1));
+        taken.Add("b");
+        Assert.Null(SiteNames.RandomName(taken, digits: 1));
+    }
+
     [Theory]
     [InlineData(" My-Site ", null, "my-site")]
     [InlineData("https://my-site.example.net/", "example.net", "my-site")]
@@ -281,6 +294,7 @@ public sealed class SitesTests
         {
             Calls.Add($"rename {from} {to}");
             if (Links.Remove(from, out var link)) Links[to] = link;
+            Visits?.Remove(from);
             return Task.FromResult<string?>(null);
         }
 
@@ -288,10 +302,17 @@ public sealed class SitesTests
         {
             Calls.Add($"remove {name}");
             Links.Remove(name);
+            Visits?.Remove(name);
             return Task.FromResult<string?>(null);
         }
 
         public Task<Dictionary<string, string>?> ListAsync(CancellationToken ct = default) => Task.FromResult<Dictionary<string, string>?>(new(Links));
+
+        /// <summary>The last visit the edge noted of each site; null when they can't be read.</summary>
+        public Dictionary<string, DateTime>? Visits { get; set; } = new(StringComparer.Ordinal);
+
+        public Task<Dictionary<string, DateTime>?> VisitsAsync(CancellationToken ct = default) =>
+            Task.FromResult(Visits is null ? null : new Dictionary<string, DateTime>(Visits, StringComparer.Ordinal));
     }
 
     private sealed class Rig : IDisposable
@@ -366,6 +387,60 @@ public sealed class SitesTests
         Assert.Matches("^my-site-[a-z0-9]{4}$", other.Site.Name);
         Assert.Equal(2, (await rig.Sites.ListAsync(null)).Total);
         Assert.Equal(other.Site.Name, Assert.Single((await rig.Sites.ListAsync("site-")).Sites).Name);
+    }
+
+    [Fact]
+    public async Task With_random_names_a_drop_gets_four_hex_digits_a_name_given_is_kept_and_switching_back_keeps_them()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        Assert.False(await rig.Sites.RandomNamesAsync());
+        await rig.Sites.SetRandomNamesAsync(true);
+        Assert.Equal(SiteService.RandomNames, await rig.Apps.Settings.GetAsync(SettingKeys.SitesNames));
+        Assert.True(await rig.Sites.RandomNamesAsync());
+
+        var put = await rig.Sites.PutAsync(await rig.UploadAsync("my-site.zip", ("index.html", "hi")), null, mayMakeApp: false);
+        Assert.Matches("^[0-9a-f]{4}$", put.Site.Name);
+        Assert.Equal($"{put.Site.Name} is up at https://{put.Site.Name}.example.net.", put.Message);
+        Assert.Equal(["index.html"], rig.Edge.Files[put.Site.Name]);
+        var named = await rig.Sites.PutAsync(await rig.UploadAsync("x.zip", ("index.html", "hi")), "docs", mayMakeApp: false);
+        Assert.Equal("docs", named.Site.Name);
+
+        // Names after the folder again: the sites keep theirs.
+        await rig.Sites.SetRandomNamesAsync(false);
+        Assert.Null(await rig.Apps.Settings.GetAsync(SettingKeys.SitesNames));
+        Assert.Equal("my-site", (await rig.Sites.PutAsync(await rig.UploadAsync("my-site.zip", ("index.html", "again")), null, mayMakeApp: false)).Site.Name);
+        Assert.NotNull(await rig.Sites.GetAsync(put.Site.Name));
+        Assert.Equal(3, (await rig.Sites.ListAsync(null)).Total);
+    }
+
+    [Fact]
+    public async Task A_random_name_is_never_an_apps_own_domain_and_none_left_is_said()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        await rig.Sites.SetRandomNamesAsync(true);
+        // Every random name a site's but abcd.
+        await using (var db = await rig.Apps.Db.CreateDbContextAsync())
+            await db.Database.ExecuteSqlRawAsync("""
+                WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 65535)
+                INSERT INTO Sites (Name, CreatedAt, UpdatedAt) SELECT printf('%04x', i), '2026-12-15 00:00:00', '2026-12-15 00:00:00' FROM n WHERE i <> 43981
+                """);
+        Assert.Equal("abcd", await rig.Sites.FreeRandomNameAsync());
+
+        // abcd.example.net is an app's own domain, so there's none left.
+        await using (var db = await rig.Apps.Db.CreateDbContextAsync())
+        {
+            db.Domains.Add(new CustomDomain { AppId = rig.Apps.OrbId, Hostname = "abcd.example.net" });
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal("Every random name of 4 hex digits is taken. Give the site a name, or have new sites named after their folders on the Sites page.",
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Sites.FreeRandomNameAsync())).Message);
+        Assert.Equal("Every random name of 4 hex digits is taken. Give the site a name, or have new sites named after their folders on the Sites page.",
+            (await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await rig.Sites.PutAsync(await rig.UploadAsync("my-site.zip", ("index.html", "hi")), null, mayMakeApp: false))).Message);
+        // A name given still works.
+        Assert.Equal("docs", (await rig.Sites.PutAsync(await rig.UploadAsync("x.zip", ("index.html", "hi")), "docs", mayMakeApp: false)).Site.Name);
     }
 
     [Fact]
@@ -489,5 +564,248 @@ public sealed class SitesTests
         Assert.Empty(rig.Edge.Calls);
         rig.Edge.Ready = true;
         Assert.Equal((1, 0), await rig.Sites.KeepAsync());
+    }
+
+    // ---- Time to live ----
+
+    [Fact]
+    public void A_sites_time_to_live_is_the_earlier_of_its_age_and_its_time_without_a_visit()
+    {
+        var put = new DateTime(2026, 12, 15, 10, 0, 0, DateTimeKind.Utc);
+        var limits = SiteLifetime.Default;
+        Assert.Equal(new SiteLifetime(24, 6), limits);
+        // Never visited: 6 hours after it was put up (its first version a moment after it).
+        Assert.Equal(new SiteExpiry(put.AddHours(6).AddSeconds(2), Idle: true, "6 hours after it was put up"), limits.Of(put, put.AddSeconds(2), null));
+        // Visited at 20:00: 6 hours on would be past its 24 hours, so it goes at 10:00 the next day.
+        Assert.Equal(new SiteExpiry(put.AddHours(24), Idle: false, "24 hours after it was put up"), limits.Of(put, put, put.AddHours(20)));
+        // A new version at 12:00 counts as a visit, the later of the two.
+        Assert.Equal(new SiteExpiry(put.AddHours(18), Idle: true, "6 hours after its last change"), limits.Of(put, put.AddHours(12), put.AddHours(3)));
+        Assert.Equal(new SiteExpiry(put.AddHours(19), Idle: true, "6 hours after its last visit"), limits.Of(put, put.AddHours(12), put.AddHours(13)));
+        // 0 is no limit.
+        Assert.Equal(new SiteExpiry(put.AddHours(48), Idle: false, "2 days after it was put up"), new SiteLifetime(48, 0).Of(put, put, put.AddHours(40)));
+        Assert.Equal(new SiteExpiry(put.AddHours(41), Idle: true, "1 hour after its last visit"), new SiteLifetime(0, 1).Of(put, put, put.AddHours(40)));
+        Assert.Null(new SiteLifetime(0, 0).Of(put, put, null));
+        Assert.False(new SiteLifetime(0, 0).Limited);
+        Assert.True(new SiteLifetime(0, 1).Limited);
+
+        // Due: for its age always; for its time without a visit only when the edge's visits could be read.
+        Assert.Equal("24 hours since it was put up", limits.Due(put, put, put.AddHours(23), put.AddHours(24), visitsKnown: false));
+        Assert.Equal("6 hours without a visit", limits.Due(put, put, put.AddHours(1), put.AddHours(7), visitsKnown: true));
+        Assert.Null(limits.Due(put, put, put.AddHours(1), put.AddHours(7), visitsKnown: false));
+        Assert.Null(limits.Due(put, put, put.AddHours(1), put.AddHours(6.9), visitsKnown: true));
+        Assert.Null(new SiteLifetime(0, 0).Due(put, put, null, put.AddYears(1), visitsKnown: true));
+
+        Assert.Null(SiteLifetime.Problem(0));
+        Assert.Null(SiteLifetime.Problem(8760));
+        Assert.Equal("A time to live is 0 (no limit) to 8,760 hours.", SiteLifetime.Problem(8761));
+        Assert.Equal("A time to live is 0 (no limit) to 8,760 hours.", SiteLifetime.Problem(-1));
+        Assert.Equal("A site goes 24 hours after it's put up, or once it's had no visit for 6 hours.", limits.Sentence);
+        Assert.Equal("A site goes 7 days after it's put up, visited or not.", new SiteLifetime(168, 0).Sentence);
+        Assert.Equal("A site goes once it's had no visit for 1 hour.", new SiteLifetime(0, 1).Sentence);
+        Assert.Equal("Sites stay until they're deleted.", new SiteLifetime(0, 0).Sentence);
+        Assert.Equal("24 hours at most, 6 hours without a visit", limits.Short);
+        Assert.Equal("36 hours at most", new SiteLifetime(36, 0).Short);
+        Assert.Equal("No limit", new SiteLifetime(0, 0).Short);
+        Assert.Equal("in 5 h 12 min", SiteExpiry.In(TimeSpan.FromMinutes(312.5)));
+        Assert.Equal("in 6 h", SiteExpiry.In(TimeSpan.FromHours(6)));
+        Assert.Equal("in 42 min", SiteExpiry.In(TimeSpan.FromMinutes(42.2)));
+        Assert.Equal("in 2 d 3 h", SiteExpiry.In(TimeSpan.FromHours(51)));
+        Assert.Equal("in 7 d", SiteExpiry.In(TimeSpan.FromDays(7)));
+        Assert.Equal("in under a minute", SiteExpiry.In(TimeSpan.FromSeconds(20)));
+        Assert.Equal("any moment now", SiteExpiry.In(TimeSpan.FromSeconds(-5)));
+    }
+
+    [Fact]
+    public async Task The_time_to_live_is_24_hours_and_6_without_a_visit_until_its_set_and_0_is_no_limit()
+    {
+        using var rig = new Rig();
+        Assert.Equal(SiteLifetime.Default, await rig.Sites.LifetimeAsync());
+        Assert.Null(await rig.Sites.SetLifetimeAsync(48, 0));
+        Assert.Equal("48", await rig.Apps.Settings.GetAsync(SettingKeys.SitesLifetime));
+        Assert.Equal("0", await rig.Apps.Settings.GetAsync(SettingKeys.SitesIdle));
+        Assert.Equal(new SiteLifetime(48, 0), await rig.Sites.LifetimeAsync());
+        Assert.Equal("A time to live is 0 (no limit) to 8,760 hours.", await rig.Sites.SetLifetimeAsync(-1, 6));
+        Assert.Equal("A time to live is 0 (no limit) to 8,760 hours.", await rig.Sites.SetLifetimeAsync(24, 9000));
+        Assert.Equal(new SiteLifetime(48, 0), await rig.Sites.LifetimeAsync());
+        // Back to 24 and 6: nothing is kept for them.
+        Assert.Null(await rig.Sites.SetLifetimeAsync(24, 6));
+        Assert.Null(await rig.Apps.Settings.GetAsync(SettingKeys.SitesLifetime));
+        Assert.Null(await rig.Apps.Settings.GetAsync(SettingKeys.SitesIdle));
+        // What isn't whole hours reads as the default.
+        await rig.Apps.Settings.SetAsync(SettingKeys.SitesLifetime, "soon");
+        await rig.Apps.Settings.SetAsync(SettingKeys.SitesIdle, "-3");
+        Assert.Equal(SiteLifetime.Default, await rig.Sites.LifetimeAsync());
+    }
+
+    private static async Task TimesAsync(Rig rig, string name, DateTime created, DateTime updated, DateTime? visited = null)
+    {
+        await using var db = await rig.Apps.Db.CreateDbContextAsync();
+        var site = await db.Sites.SingleAsync(s => s.Name == name);
+        (site.CreatedAt, site.UpdatedAt, site.VisitedAt) = (created, updated, visited);
+        await db.SaveChangesAsync();
+    }
+
+    private static async Task PutSiteAsync(Rig rig, string name) =>
+        await rig.Sites.PutAsync(await rig.UploadAsync($"{name}.zip", ("index.html", name)), name, mayMakeApp: false);
+
+    [Fact]
+    public async Task Sites_go_at_the_end_of_their_time_to_live_with_the_edges_visits_and_an_apps_name_stays()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        foreach (var name in new[] { "old", "idle", "visited", "changed" }) await PutSiteAsync(rig, name);
+        Assert.Null(await rig.Sites.SetAppNameAsync(rig.Apps.OrbId, "orb"));
+        var now = DateTime.UtcNow;
+        // Put up 25 hours ago; 7 hours ago and never visited; 7 hours ago and visited an hour ago (the edge noted it);
+        // 7 hours ago with a new version 2 hours ago. The app's name is a month old.
+        await TimesAsync(rig, "old", now.AddHours(-25), now.AddHours(-25), now.AddMinutes(-10));
+        await TimesAsync(rig, "idle", now.AddHours(-7), now.AddHours(-7));
+        await TimesAsync(rig, "visited", now.AddHours(-7), now.AddHours(-7));
+        await TimesAsync(rig, "changed", now.AddHours(-7), now.AddHours(-2));
+        await TimesAsync(rig, "orb", now.AddDays(-30), now.AddDays(-30));
+        rig.Edge.Visits!["visited"] = now.AddHours(-1);
+        rig.Edge.Visits["gone-before"] = now;
+        rig.Edge.Calls.Clear();
+
+        // What saving the time to live would delete, by the visits noted so far: visited's isn't yet.
+        Assert.Equal(3, await rig.Sites.DueCountAsync(SiteLifetime.Default, now));
+        Assert.Equal(1, await rig.Sites.DueCountAsync(new SiteLifetime(24, 0), now));
+        Assert.Equal(0, await rig.Sites.DueCountAsync(new SiteLifetime(0, 0), now));
+
+        Assert.Equal(2, await rig.Sites.ExpireAsync(now));
+        Assert.Null(await rig.Sites.GetAsync("old"));
+        Assert.Null(await rig.Sites.GetAsync("idle"));
+        Assert.Equal(["remove idle", "remove old"], rig.Edge.Calls.Order().ToList());
+        var visited = (await rig.Sites.GetAsync("visited"))!.Summary;
+        Assert.Equal(now.AddHours(-1), visited.VisitedAt!.Value, TimeSpan.FromMilliseconds(1));
+        Assert.Equal(new SiteExpiry(visited.VisitedAt.Value.AddHours(6), Idle: true, "6 hours after its last visit"), visited.Expires);
+        Assert.Equal(now.AddHours(4), (await rig.Sites.GetAsync("changed"))!.Summary.Expires!.At, TimeSpan.FromMilliseconds(1));
+        var orb = (await rig.Sites.ForAppAsync(rig.Apps.OrbId))!;
+        Assert.Null(orb.Expires);
+        Assert.Equal(1, (await rig.Sites.CountAsync()).Apps);
+        Assert.False(Directory.Exists(Path.Combine(rig.Sites.Root, "1")));
+
+        // Four hours on, changed goes (its new version was 6 hours before); visited an hour after that.
+        Assert.Equal(1, await rig.Sites.ExpireAsync(now.AddHours(4).AddMinutes(1)));
+        Assert.Null(await rig.Sites.GetAsync("changed"));
+        Assert.NotNull(await rig.Sites.GetAsync("visited"));
+        Assert.Equal(1, await rig.Sites.ExpireAsync(now.AddHours(5).AddMinutes(1)));
+        Assert.Equal(0, await rig.Sites.ExpireAsync(now.AddHours(5).AddMinutes(1)));
+        Assert.Equal((0, 1), await rig.Sites.CountAsync());
+        Assert.NotNull(await rig.Sites.ForAppAsync(rig.Apps.OrbId));
+    }
+
+    [Fact]
+    public async Task Without_the_edges_visits_only_a_sites_age_counts_and_with_no_limit_none_goes()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        await PutSiteAsync(rig, "old");
+        await PutSiteAsync(rig, "idle");
+        var now = DateTime.UtcNow;
+        await TimesAsync(rig, "old", now.AddHours(-25), now.AddHours(-25));
+        await TimesAsync(rig, "idle", now.AddHours(-7), now.AddHours(-7));
+
+        // The edge's visits can't be read: a visit may be missing, so idle stays; old goes for its age.
+        rig.Edge.Visits = null;
+        Assert.Equal(1, await rig.Sites.ExpireAsync(now));
+        Assert.NotNull(await rig.Sites.GetAsync("idle"));
+        // The edge isn't running with the sites, or the sites have no domain: the same.
+        rig.Edge.Visits = new(StringComparer.Ordinal);
+        rig.Edge.Ready = false;
+        Assert.Equal(0, await rig.Sites.ExpireAsync(now));
+        rig.Edge.Ready = true;
+        await rig.Apps.Settings.SetAsync(SettingKeys.SitesDomain, null);
+        Assert.Equal(0, await rig.Sites.ExpireAsync(now));
+        await rig.DomainAsync();
+
+        // No limit: nothing goes, and the visits are still noted.
+        Assert.Null(await rig.Sites.SetLifetimeAsync(0, 0));
+        rig.Edge.Visits["idle"] = now.AddMinutes(-5);
+        Assert.Equal(0, await rig.Sites.ExpireAsync(now.AddDays(30)));
+        var idle = (await rig.Sites.GetAsync("idle"))!.Summary;
+        Assert.Equal(now.AddMinutes(-5), idle.VisitedAt!.Value, TimeSpan.FromMilliseconds(1));
+        Assert.Null(idle.Expires);
+        // An older visit than the one noted doesn't move it back.
+        rig.Edge.Visits["idle"] = now.AddHours(-3);
+        await rig.Sites.ExpireAsync(now);
+        Assert.Equal(now.AddMinutes(-5), (await rig.Sites.GetAsync("idle"))!.Summary.VisitedAt!.Value, TimeSpan.FromMilliseconds(1));
+    }
+
+    [Fact]
+    public void The_edge_notes_each_visit_in_the_sites_own_file_and_reads_their_times()
+    {
+        var server = NginxRouting.SitesServer("example.net");
+        Assert.StartsWith("log_format gb_visit '';\n", server);
+        Assert.Contains("access_log /srv/sites/.visits/$gb_site gb_visit;", server);
+        // Not a 404 or "Nothing here": nginx would test the root there and log an error for each one.
+        Assert.Contains("location @gb_sites_404 {\n        access_log off;\n        try_files /404.html @gb_sites_none;", server);
+        Assert.Contains("location @gb_sites_none {\n        access_log off;\n", server);
+        var config = NginxRouting.EdgeConfig([new EdgeSite("todo.example.net", null, "http://gb-todo:3000")], NginxRouting.DockerDns, "example.net");
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(config, "log_format gb_visit"));
+        Assert.DoesNotContain("gb_visit", NginxRouting.EdgeConfig([new EdgeSite("todo.example.net", null, "http://gb-todo:3000")]));
+
+        var visits = SitesEdge.ParseVisits("1797357829 ./a\n1797328800 ./my-site\n12 ./a.t\nx ./b\n1797357829 ./Bad_Name\n99999999999999 ./far\n\n");
+        Assert.Equal(new Dictionary<string, DateTime>
+        {
+            ["a"] = new(2026, 12, 15, 18, 3, 49, DateTimeKind.Utc),
+            ["my-site"] = new(2026, 12, 15, 10, 0, 0, DateTimeKind.Utc),
+        }, visits);
+    }
+
+    private static (int Exit, string Out) Sh(string script)
+    {
+        using var sh = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("sh")
+        {
+            ArgumentList = { "-c", script }, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+        })!;
+        var output = sh.StandardOutput.ReadToEnd();
+        sh.StandardError.ReadToEnd();
+        sh.WaitForExit();
+        return (sh.ExitCode, output);
+    }
+
+    [Fact]
+    public void The_edges_scripts_read_the_visits_empty_a_big_file_keeping_its_time_and_forget_a_site_gone_or_renamed()
+    {
+        var root = Directory.CreateTempSubdirectory("gb-sites-").FullName;
+        try
+        {
+            string Here(string script) => script.Replace(NginxRouting.SitesRoot, root);
+            var visits = Path.Combine(root, ".visits");
+            // A new volume: the folder is made, with no visits in it.
+            Assert.Equal((0, ""), Sh(Here(SitesEdge.VisitsScript)));
+            Assert.True(Directory.Exists(visits));
+
+            Directory.CreateDirectory(Path.Combine(root, "a"));
+            File.WriteAllText(Path.Combine(visits, "a"), "\n\n");
+            File.WriteAllBytes(Path.Combine(visits, "big"), new byte[1536 * 1024]);
+            File.WriteAllText(Path.Combine(visits, "big.t"), "");
+            var at = new DateTime(2026, 12, 15, 10, 0, 0, DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(Path.Combine(visits, "a"), at);
+            File.SetLastWriteTimeUtc(Path.Combine(visits, "big"), at.AddHours(-1));
+            var (exit, output) = Sh(Here(SitesEdge.VisitsScript));
+            Assert.Equal(0, exit);
+            Assert.Equal(new Dictionary<string, DateTime> { ["a"] = at, ["big"] = at.AddHours(-1) }, SitesEdge.ParseVisits(output));
+            Assert.Equal(0, new FileInfo(Path.Combine(visits, "big")).Length);
+            Assert.Equal(at.AddHours(-1), File.GetLastWriteTimeUtc(Path.Combine(visits, "big")));
+            Assert.Equal(2, new FileInfo(Path.Combine(visits, "a")).Length);
+
+            // Renamed: the old name's visits go (the rename counts as one). Removed: its visits go with its folder.
+            Assert.Equal(0, Sh(Here(SitesEdge.RenameScript).Replace("$1", "a").Replace("$2", "b")).Exit);
+            Assert.False(File.Exists(Path.Combine(visits, "a")));
+            Assert.True(Directory.Exists(Path.Combine(root, "b")));
+            Assert.Equal(0, Sh(Here(SitesEdge.RemoveScript).Replace("$1", "big")).Exit);
+            Assert.False(File.Exists(Path.Combine(visits, "big")));
+
+            // A visits folder that can't be read is said, not taken for no visits.
+            Directory.Delete(visits, recursive: true);
+            File.WriteAllText(visits, "");
+            Assert.Equal(3, Sh(Here(SitesEdge.VisitsScript)).Exit);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 }

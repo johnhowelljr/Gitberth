@@ -49,7 +49,7 @@ demo server, `homelab` at `192.168.50.10`; yours show your own host's name and a
 |---|---|
 | [Networking](guides/networking.md) | Ports, who can reach them, own LAN addresses and the Network page. |
 | [Domains](guides/domains.md) | Public domains through a Cloudflare Tunnel, and protecting them with a sign-in. |
-| [Sites](guides/sites.md) | Drop a folder, get an address: as many sites as you like under one domain, with nothing to set up in Cloudflare for each. |
+| [Sites](guides/sites.md) | Drop a folder, get an address: as many sites as you like under one domain, with nothing to set up in Cloudflare for each. Each lasts as long as its time to live: a day, to begin with. |
 
 ## Watch your apps
 

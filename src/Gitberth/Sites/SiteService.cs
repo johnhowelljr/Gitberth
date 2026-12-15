@@ -8,9 +8,12 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Gitberth.Sites;
 
-/// <summary>A site in the list: its name and address, and what it serves (a version of its files, or an app).</summary>
+/// <summary>
+/// A site in the list: its name and address, what it serves (a version of its files, or an app), its last visit, and when
+/// it goes on its own (its time to live; null for an app's name, or with no limit).
+/// </summary>
 public sealed record SiteSummary(int Id, string Name, string? Address, int? AppId, string? AppName, string? AppKey, SiteVersion? Current, int Versions,
-    DateTime CreatedAt, DateTime UpdatedAt)
+    DateTime CreatedAt, DateTime UpdatedAt, DateTime? VisitedAt = null, SiteExpiry? Expires = null)
 {
     public bool IsApp => AppId is not null;
 }
@@ -30,7 +33,8 @@ public sealed record SitePut(SiteSummary Site, bool Created, bool Unchanged, int
 /// nothing in Cloudflare and there can be thousands. A site of files serves a version of an uploaded folder as it is
 /// (kept as /data/sites/&lt;id&gt;/&lt;sha&gt;.tar, the newest <see cref="Kept"/> of them, unpacked into the edge's own volume);
 /// an app's site name sends its visitors to the app's web port. An upload that's a project (a package.json, a
-/// Dockerfile…) becomes an app, with the name.
+/// Dockerfile…) becomes an app, with the name. A site of files goes at the end of its time to live (<see cref="SiteLifetime"/>:
+/// 24 hours, or 6 without a visit, unless the Sites page says otherwise).
 /// </summary>
 public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, SettingsService settings, DomainService domains, ISitesEdge files,
     UploadStore uploads, UploadApps uploadApps, ProjectAnalyzer analyzer, GitberthOptions options, ILogger<SiteService> logger, Audit.AuditLog? audit = null)
@@ -111,7 +115,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         var pages = Math.Max(1, (total + pageSize - 1) / pageSize);
         page = Math.Clamp(page, 1, pages);
         var rows = await query.OrderByDescending(s => s.UpdatedAt).ThenBy(s => s.Name).Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
-        return new SiteListPage(await SummariesAsync(db, rows, domain, ct), total, page, pageSize);
+        return new SiteListPage(await SummariesAsync(db, rows, domain, await LifetimeAsync(ct), ct), total, page, pageSize);
     }
 
     /// <summary>How many sites there are, of files and of apps.</summary>
@@ -130,7 +134,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         var row = await db.Sites.AsNoTracking().FirstOrDefaultAsync(s => s.Name == name, ct);
         if (row is null) return null;
         var versions = await db.SiteVersions.AsNoTracking().Where(v => v.SiteId == row.Id).OrderByDescending(v => v.Id).ToListAsync(ct);
-        return new SiteDetail((await SummariesAsync(db, [row], domain, ct))[0], versions);
+        return new SiteDetail((await SummariesAsync(db, [row], domain, await LifetimeAsync(ct), ct))[0], versions);
     }
 
     /// <summary>The site name an app has, or null.</summary>
@@ -139,10 +143,10 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         var domain = await DomainAsync(ct);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var row = await db.Sites.AsNoTracking().FirstOrDefaultAsync(s => s.AppId == appId, ct);
-        return row is null ? null : (await SummariesAsync(db, [row], domain, ct))[0];
+        return row is null ? null : (await SummariesAsync(db, [row], domain, SiteLifetime.Default, ct))[0];
     }
 
-    private static async Task<List<SiteSummary>> SummariesAsync(GitberthDb db, List<SiteDefinition> rows, string? domain, CancellationToken ct)
+    private static async Task<List<SiteSummary>> SummariesAsync(GitberthDb db, List<SiteDefinition> rows, string? domain, SiteLifetime limits, CancellationToken ct)
     {
         var ids = rows.Select(r => r.Id).ToList();
         var currentIds = rows.Where(r => r.CurrentVersionId is not null).Select(r => r.CurrentVersionId!.Value).ToList();
@@ -154,7 +158,8 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             .ToDictionaryAsync(a => a.Id, ct);
         return rows.Select(r => new SiteSummary(r.Id, r.Name, domain is null ? null : SiteNames.Address(r.Name, domain), r.AppId,
             r.AppId is int a && apps.TryGetValue(a, out var app) ? app.Name : null, r.AppId is int k && apps.TryGetValue(k, out var keyed) ? keyed.Key : null,
-            r.CurrentVersionId is int c && current.TryGetValue(c, out var v) ? v : null, counts.GetValueOrDefault(r.Id), r.CreatedAt, r.UpdatedAt)).ToList();
+            r.CurrentVersionId is int c && current.TryGetValue(c, out var v) ? v : null, counts.GetValueOrDefault(r.Id), r.CreatedAt, r.UpdatedAt,
+            r.VisitedAt, r.AppId is null ? limits.Of(r.CreatedAt, r.UpdatedAt, r.VisitedAt) : null)).ToList();
     }
 
     // ---- Names ----
@@ -189,6 +194,146 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             if (await NameProblemAsync(tagged, ct: ct) is null) return tagged;
         }
         throw new InvalidOperationException($"Gitberth couldn't find a free name like {wanted}. Choose one.");
+    }
+
+    /// <summary>The value of <see cref="SettingKeys.SitesNames"/> that gives new sites random names.</summary>
+    public const string RandomNames = "random";
+
+    /// <summary>Whether a new site nobody named gets a random name (3fa9) rather than one after what was uploaded.</summary>
+    public async Task<bool> RandomNamesAsync(CancellationToken ct = default) => await settings.GetAsync(SettingKeys.SitesNames, ct) == RandomNames;
+
+    /// <summary>New sites nobody names get random names, or names after what was uploaded. The sites there are keep theirs.</summary>
+    public async Task SetRandomNamesAsync(bool random, CancellationToken ct = default)
+    {
+        var before = await RandomNamesAsync(ct);
+        if (before == random) return;
+        await settings.SetAsync(SettingKeys.SitesNames, random ? RandomNames : null, ct);
+        static string Said(bool r) => r ? "Random" : "After the folder";
+        audit?.Record(new Audit.AuditEntry("sites.names", random
+            ? $"New sites get random names of {SiteNames.RandomDigits} hex digits, like {SiteNames.RandomExample}."
+            : "New sites are named after the folder or file uploaded.")
+        {
+            Changes = [new("New sites' names", Said(before), Said(random))],
+        });
+    }
+
+    /// <summary>
+    /// The name of a new site nobody named: a free random one of 4 hex digits when the Sites page says so, otherwise the
+    /// one after what was uploaded (with a short tag when that's taken).
+    /// </summary>
+    public async Task<string> NewNameAsync(string? uploaded, CancellationToken ct = default) =>
+        await RandomNamesAsync(ct) ? await FreeRandomNameAsync(ct) : await FreeNameAsync(SiteNames.Suggest(uploaded), ct);
+
+    /// <summary>A free random name of 4 hex digits (3fa9): no site's, and none a site can't have (an app's own domain, say).</summary>
+    /// <exception cref="InvalidOperationException">Every one of them is taken.</exception>
+    public async Task<string> FreeRandomNameAsync(CancellationToken ct = default)
+    {
+        HashSet<string> taken;
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+            taken = (await db.Sites.AsNoTracking().Where(s => s.Name.Length == SiteNames.RandomDigits).Select(s => s.Name).ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
+        while (SiteNames.RandomName(taken) is { } name)
+        {
+            if (await NameProblemAsync(name, ct: ct) is null) return name;
+            taken.Add(name);
+        }
+        throw new InvalidOperationException($"Every random name of {SiteNames.RandomDigits} hex digits is taken. Give the site a name, or have new sites named after their folders on the Sites page.");
+    }
+
+    // ---- Time to live ----
+
+    /// <summary>The sites' time to live, as the Sites page sets it: 24 hours at most and 6 without a visit unless set otherwise.</summary>
+    public async Task<SiteLifetime> LifetimeAsync(CancellationToken ct = default) =>
+        new(HoursOf(await settings.GetAsync(SettingKeys.SitesLifetime, ct), SiteLifetime.Default.MaxHours),
+            HoursOf(await settings.GetAsync(SettingKeys.SitesIdle, ct), SiteLifetime.Default.IdleHours));
+
+    private static int HoursOf(string? value, int unset) =>
+        int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var hours) && SiteLifetime.Problem(hours) is null ? hours : unset;
+
+    /// <summary>
+    /// The sites' time to live: hours at most, and hours without a visit (0: no limit). A site past it goes within a minute.
+    /// Returns why it can't be set, or null.
+    /// </summary>
+    public async Task<string?> SetLifetimeAsync(int maxHours, int idleHours, CancellationToken ct = default)
+    {
+        if ((SiteLifetime.Problem(maxHours) ?? SiteLifetime.Problem(idleHours)) is { } problem) return problem;
+        var before = await LifetimeAsync(ct);
+        var after = new SiteLifetime(maxHours, idleHours);
+        if (before == after) return null;
+        static string? Stored(int hours, int unset) => hours == unset ? null : hours.ToString(CultureInfo.InvariantCulture);
+        await settings.SetAsync(SettingKeys.SitesLifetime, Stored(maxHours, SiteLifetime.Default.MaxHours), ct);
+        await settings.SetAsync(SettingKeys.SitesIdle, Stored(idleHours, SiteLifetime.Default.IdleHours), ct);
+        audit?.Record(new Audit.AuditEntry("sites.lifetime", $"Set the sites' time to live: {after.Sentence}")
+        {
+            Changes = [new("Time to live", before.Short, after.Short)],
+        });
+        return null;
+    }
+
+    /// <summary>How many sites of files are past a time to live (by the visits noted so far): what saving it would delete.</summary>
+    public async Task<int> DueCountAsync(SiteLifetime limits, DateTime? now = null, CancellationToken ct = default)
+    {
+        if (!limits.Limited) return 0;
+        var at = now ?? DateTime.UtcNow;
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var rows = await db.Sites.AsNoTracking().Where(s => s.AppId == null).Select(s => new { s.CreatedAt, s.UpdatedAt, s.VisitedAt }).ToListAsync(ct);
+        return rows.Count(r => limits.Due(r.CreatedAt, r.UpdatedAt, r.VisitedAt, at, visitsKnown: true) is not null);
+    }
+
+    // One pass of ExpireAsync at a time (the keeper's, Check again's).
+    private readonly SemaphoreSlim _expiring = new(1, 1);
+
+    /// <summary>
+    /// The edge's visits noted (each site's <see cref="SiteDefinition.VisitedAt"/>), then every site of files past its time to
+    /// live deleted, as Delete does, with an audit entry by Gitberth that says why. Without the edge's visits (no domain,
+    /// or the edge not running with the sites) a recent visit may be missing, so only a site's age counts then. The keeper
+    /// runs it every minute; Check again too. Returns how many sites went.
+    /// </summary>
+    public async Task<int> ExpireAsync(DateTime? now = null, CancellationToken ct = default)
+    {
+        if (!await _expiring.WaitAsync(0, ct)) return 0;
+        try
+        {
+            List<SiteDefinition> rows;
+            await using (var db = await dbFactory.CreateDbContextAsync(ct))
+                rows = await db.Sites.AsNoTracking().Where(s => s.AppId == null).ToListAsync(ct);
+            if (rows.Count == 0) return 0;
+            var visits = await DomainAsync(ct) is not null && await EdgeAsync(ct) is null ? await files.VisitsAsync(ct) : null;
+            if (visits is { Count: > 0 }) await NoteVisitsAsync(rows, visits, ct);
+            var limits = await LifetimeAsync(ct);
+            if (!limits.Limited) return 0;
+            var at = now ?? DateTime.UtcNow;
+            var known = visits is not null;
+            var gone = 0;
+            foreach (var row in rows.Where(r => limits.Due(r.CreatedAt, r.UpdatedAt, r.VisitedAt, at, known) is not null).ToList())
+            {
+                // Asked again of the row as it is now: a new version meanwhile keeps the site, and so does a new one with the name.
+                var (removed, _) = await DeleteSiteAsync(row.Name, s => s.Id == row.Id ? limits.Due(s.CreatedAt, s.UpdatedAt, s.VisitedAt, at, known) : null, ct);
+                if (removed) gone++;
+            }
+            if (gone > 0) logger.LogInformation("{Count} site(s) went at the end of their time to live", gone);
+            return gone;
+        }
+        finally
+        {
+            _expiring.Release();
+        }
+    }
+
+    // The edge's visits into the sites' rows where they're newer (the rows given too); a site renamed meanwhile isn't touched.
+    private async Task NoteVisitsAsync(List<SiteDefinition> rows, Dictionary<string, DateTime> visits, CancellationToken ct)
+    {
+        var newer = rows.Where(r => visits.TryGetValue(r.Name, out var seen) && (r.VisitedAt is null || seen > r.VisitedAt)).ToList();
+        if (newer.Count == 0) return;
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        foreach (var row in newer)
+        {
+            var seen = visits[row.Name];
+            await db.Sites.Where(s => s.Id == row.Id && s.Name == row.Name && (s.VisitedAt == null || s.VisitedAt < seen))
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.VisitedAt, seen), ct);
+            row.VisitedAt = seen;
+        }
+        await tx.CommitAsync(ct);
     }
 
     // ---- Uploads ----
@@ -229,7 +374,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             {
                 var packed = await SiteFiles.PackAsync(content.Root, packing, ct);
                 if (packed.Files == 0) throw new UploadRefusedException("There are no files in it to serve.");
-                return await PlaceAsync(existing, name ?? await FreeNameAsync(SiteNames.Suggest(staged.Name), ct), staged.Name, packing, packed, domain, ct);
+                return await PlaceAsync(existing, name ?? await NewNameAsync(staged.Name, ct), staged.Name, packing, packed, domain, ct);
             }
             finally
             {
@@ -242,11 +387,13 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         }
     }
 
-    // A project in the upload: made into an app as the API's upload makes one, and given the name.
+    // A project in the upload: made into an app as the API's upload makes one, and given the name. With random names, the
+    // app is named after the upload (todo-api) and its site name is the random one.
     private async Task<SitePut> MakeAppAsync(StagedUpload staged, string? name, string domain, CancellationToken ct)
     {
-        var siteName = name ?? await FreeNameAsync(SiteNames.Suggest(staged.Name), ct);
-        var made = await uploadApps.CreateDetectedAsync(staged, siteName, ct);
+        var siteName = name ?? await NewNameAsync(staged.Name, ct);
+        var appName = name is null && await RandomNamesAsync(ct) ? SiteNames.Suggest(staged.Name) : siteName;
+        var made = await uploadApps.CreateDetectedAsync(staged, appName, ct);
         await _gate.WaitAsync(ct);
         try
         {
@@ -258,9 +405,9 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         {
             _gate.Release();
         }
-        audit?.Record(new Audit.AuditEntry("site.app", $"Gave the app {siteName} the site name {siteName}: {SiteNames.Address(siteName, domain)}.")
+        audit?.Record(new Audit.AuditEntry("site.app", $"Gave the app {appName} the site name {siteName}: {SiteNames.Address(siteName, domain)}.")
         {
-            AppId = made.AppId, AppName = siteName, Target = siteName,
+            AppId = made.AppId, AppName = appName, Target = siteName,
         });
         await domains.SyncAsync(ct);
         var site = await ForAppAsync(made.AppId, ct) ?? throw new InvalidOperationException("The site went missing.");
@@ -289,7 +436,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             else if ((site = found).CurrentVersionId is int currentId && await db.SiteVersions.AsNoTracking().FirstOrDefaultAsync(v => v.Id == currentId, ct) is { } current
                 && current.Sha == packed.Sha && File.Exists(TarOf(site.Id, current.Sha)))
             {
-                var same = (await SummariesAsync(db, [site], domain, ct))[0];
+                var same = (await SummariesAsync(db, [site], domain, await LifetimeAsync(ct), ct))[0];
                 return new SitePut(same, Created: false, Unchanged: true, null, $"{fileName} holds what {name} serves already: nothing changed.");
             }
             Directory.CreateDirectory(DirOf(site.Id));
@@ -315,7 +462,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
                 Target = site.Name,
                 Changes = [new("Version", before?.ToString(CultureInfo.InvariantCulture), UploadArchives.Short(packed.Sha)), new("File", null, fileName)],
             });
-            var summary = (await SummariesAsync(db, [site], domain, ct))[0];
+            var summary = (await SummariesAsync(db, [site], domain, await LifetimeAsync(ct), ct))[0];
             var where = SiteNames.Address(site.Name, domain);
             var message = created ? $"{site.Name} is up at {where}." : $"{site.Name} serves the new version at {where}.";
             if (placed is not null) message += " Gitberth's edge doesn't have it yet: " + placed;
@@ -412,7 +559,11 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     /// A site goes: a site of files with every version Gitberth kept of it; an app's site name only (the app stays). Its
     /// address stops answering at once. Returns why it can't, or null.
     /// </summary>
-    public async Task<string?> DeleteAsync(string name, CancellationToken ct = default)
+    public async Task<string?> DeleteAsync(string name, CancellationToken ct = default) => (await DeleteSiteAsync(name, null, ct)).Error;
+
+    // A site goes, as DeleteAsync says. With expired: only when it says why for the row as it is now (null: it stays), and
+    // the audit entry, by Gitberth, says its time to live was up.
+    private async Task<(bool Gone, string? Error)> DeleteSiteAsync(string name, Func<SiteDefinition, string?>? expired, CancellationToken ct)
     {
         int? appId;
         int siteId;
@@ -421,27 +572,31 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         {
             await using var db = await dbFactory.CreateDbContextAsync(ct);
             var site = await db.Sites.FirstOrDefaultAsync(s => s.Name == name, ct);
-            if (site is null) return $"There's no site called {name}.";
+            if (site is null) return (false, $"There's no site called {name}.");
+            string? why = null;
+            if (expired is not null && (why = expired(site)) is null) return (false, null);
             (appId, siteId) = (site.AppId, site.Id);
             db.Sites.Remove(site);
             await db.SaveChangesAsync(ct);
             if (appId is null)
             {
-                if (await EdgeAsync(ct) is null && await files.RemoveAsync(name, ct) is { } why)
-                    logger.LogWarning("Couldn't remove {Site} from Gitberth's edge: {Why}", name, why);
+                if (await EdgeAsync(ct) is null && await files.RemoveAsync(name, ct) is { } failed)
+                    logger.LogWarning("Couldn't remove {Site} from Gitberth's edge: {Why}", name, failed);
                 TryDeleteDir(DirOf(siteId));
             }
-            audit?.Record(new Audit.AuditEntry("site.delete", appId is null ? $"Deleted the site {name} and the versions Gitberth kept of it." : $"Took the site name {name} off its app.")
-            {
-                AppId = appId, Target = name,
-            });
+            audit?.Record(why is not null
+                ? new Audit.AuditEntry("site.expire", $"Deleted the site {name}: its time to live was up ({why}).") { Target = name, Actor = Audit.AuditActor.Gitberth }
+                : new Audit.AuditEntry("site.delete", appId is null ? $"Deleted the site {name} and the versions Gitberth kept of it." : $"Took the site name {name} off its app.")
+                {
+                    AppId = appId, Target = name,
+                });
         }
         finally
         {
             _gate.Release();
         }
         if (appId is not null) await domains.SyncAsync(ct);
-        return null;
+        return (true, null);
     }
 
     /// <summary>Gives an app a site name (or a new one), so it's at name.example.net too. Returns why it can't, or null.</summary>

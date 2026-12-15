@@ -214,22 +214,33 @@ public static class NginxRouting
     public const string SitesRoot = "/srv/sites";
 
     /// <summary>
+    /// Where the edge notes the sites' visits: a file per site, a byte a request (an empty log line), whose time is the
+    /// site's last visit. nginx's workers (the user nginx) write them; a name with no site writes none, as nginx logs only
+    /// where the request's root is there.
+    /// </summary>
+    public const string SitesVisits = SitesRoot + "/.visits";
+
+    /// <summary>
     /// The sites of files, at the edge: one server for every name under the domain (a regular expression, so an app's site
     /// or a domain of its own, which have their names written out, come first), serving the site's current version from
     /// <see cref="SitesRoot"/>. A file is served at its own address, or without .html; a folder by its index.html, after a
     /// redirect that adds the slash. Names that start with a dot aren't served (.well-known is). A missing address gets the
     /// site's own 404.html, else a short page; a name with no site gets that page too. Every answer says to check back
     /// (max-age=0, must-revalidate), so a new version shows at once behind Cloudflare. Links inside a site aren't followed.
+    /// Each request a site answers with its own files is noted in the site's file under <see cref="SitesVisits"/> (an empty
+    /// line), for its time to live. Its 404s and "Nothing here" aren't: there nginx would test the root again with the
+    /// symlink rule (a "current" link fails it) or find none (a name with no site), and log an error for each request.
     /// </summary>
     public static string SitesServer(string domain)
     {
         const string i = "    ";
         var sb = new StringBuilder();
+        sb.Append("log_format gb_visit '';\n");
         sb.Append("server {\n");
         sb.Append(i).Append("listen 80;\n");
         sb.Append(i).Append("server_name \"~^(?<gb_site>[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\\.")
             .Append(System.Text.RegularExpressions.Regex.Escape(domain.ToLowerInvariant()).Replace("\"", "")).Append("$\";\n");
-        sb.Append(i).Append("access_log off;\n");
+        sb.Append(i).Append("access_log ").Append(SitesVisits).Append("/$gb_site gb_visit;\n");
         sb.Append(i).Append("absolute_redirect off;\n");
         sb.Append(i).Append("server_tokens off;\n");
         sb.Append(i).Append("root ").Append(SitesRoot).Append("/$gb_site/current;\n");
@@ -240,8 +251,10 @@ public static class NginxRouting
         sb.Append(i).Append("error_page 404 @gb_sites_404;\n");
         sb.Append(i).Append("location ~ \"(^|/)\\.(?!well-known(/|$))\" {\n").Append(i).Append(i).Append("return 404;\n").Append(i).Append("}\n");
         sb.Append(i).Append("location / {\n").Append(i).Append(i).Append("try_files $uri $uri.html $uri/ =404;\n").Append(i).Append("}\n");
-        sb.Append(i).Append("location @gb_sites_404 {\n").Append(i).Append(i).Append("try_files /404.html @gb_sites_none;\n").Append(i).Append("}\n");
+        sb.Append(i).Append("location @gb_sites_404 {\n").Append(i).Append(i).Append("access_log off;\n")
+            .Append(i).Append(i).Append("try_files /404.html @gb_sites_none;\n").Append(i).Append("}\n");
         sb.Append(i).Append("location @gb_sites_none {\n");
+        sb.Append(i).Append(i).Append("access_log off;\n");
         sb.Append(i).Append(i).Append("default_type text/html;\n");
         sb.Append(i).Append(i).Append("add_header Cache-Control \"no-store\" always;\n");
         sb.Append(i).Append(i).Append("return 404 '").Append(NothingHere).Append("';\n");

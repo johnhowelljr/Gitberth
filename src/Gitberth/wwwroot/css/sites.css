@@ -2,10 +2,24 @@
    the list of names a page at a time, a site's versions. */
 
 /* The domain line: "Sites live at *.example.net", whether it's routed, the count and Change. */
-.gb-sites-domain {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-    padding: 14px 18px; margin-bottom: 14px;
+.gb-sites-domain { display: flex; flex-direction: column; padding: 0; margin-bottom: 14px; }
+.gb-sites-domain-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px 18px;
 }
+/* What a new site nobody named is called: after its folder, or random. */
+.gb-sites-names {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 18px;
+    border-top: 1px solid var(--gb-line-1);
+}
+/* The sites' time to live: hours at most, hours without a visit, Save, and what that means. */
+.gb-sites-ttl {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 18px;
+    border-top: 1px solid var(--gb-line-1);
+}
+.gb-sites-ttl-input { width: 158px; flex: none; }
+.gb-sites-ttl-input--idle { width: 204px; }
+.gb-sites-ttl-input > input { font-variant-numeric: tabular-nums; }
+.gb-sites-ttl-error { font-size: 12.5px; color: var(--gb-critical); }
 .gb-sites-domain-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
 .gb-sites-domain-label { font-size: 13px; color: var(--gb-text-2); }
 .gb-sites-domain-value {
@@ -49,6 +63,10 @@
 .gb-sites-what { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--gb-text-2); }
 .gb-sites-what svg { width: 15px; height: 15px; flex: none; color: var(--gb-text-3); }
 .gb-sites-when { text-align: right; white-space: nowrap; }
+/* With a time to live: when each site goes, between what it serves and when it changed. */
+.gb-sites-list--ttl .gb-sites-row { grid-template-columns: minmax(0, 2.1fr) minmax(0, 1.3fr) minmax(104px, .6fr) minmax(84px, .5fr); }
+.gb-sites-goes { white-space: nowrap; font-size: 13px; color: var(--gb-text-2); font-variant-numeric: tabular-nums; }
+.gb-sites-goes--soon { color: var(--gb-warn); }
 .gb-sites-pager { justify-content: center; gap: 12px; margin: 12px 0 4px; }
 .gb-sites-script { margin-top: 22px; }
 
@@ -74,6 +92,9 @@
     .gb-sites-row { grid-template-columns: minmax(0, 1fr) auto; }
     .gb-sites-row .gb-sites-what { grid-column: 1 / -1; grid-row: 2; }
     .gb-sites-row--head span:nth-child(2) { display: none; }
+    .gb-sites-list--ttl .gb-sites-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .gb-sites-list--ttl .gb-sites-row--head span:nth-child(3) { display: none; }
+    .gb-sites-list--ttl .gb-sites-row .gb-sites-goes { grid-column: 1 / -1; grid-row: 3; }
     .gb-sites-vrow { grid-template-columns: minmax(0, 1fr) auto; }
     .gb-sites-vrow > :nth-child(2), .gb-sites-vrow > :nth-child(3), .gb-sites-vrow > :nth-child(4) { grid-column: 1 / -1; }
     .gb-sites-vact { grid-column: 1 / -1; justify-content: flex-start; min-width: 0; }

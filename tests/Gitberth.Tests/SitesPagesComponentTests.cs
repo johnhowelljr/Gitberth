@@ -72,6 +72,130 @@ public sealed class SitesPagesComponentTests
     }
 
     [Fact]
+    public async Task New_sites_names_switch_between_after_the_folder_and_random()
+    {
+        await using var page = new PageRig();
+        await page.Rig.Settings.SetAsync(SettingKeys.SitesDomain, "example.net");
+        var cut = page.Show<SitesList>();
+        cut.WaitForAssertion(() => Assert.Contains("A new site is named after the folder: my-site.example.net", cut.Markup), Wait);
+        Assert.Contains("It's named after the folder", cut.Find(".gb-dropzone-s").TextContent);
+        Assert.Equal(["After the folder", "Random"], cut.FindAll("#gb-sites-names .gb-seg-btn").Select(b => b.TextContent.Trim()).ToList());
+
+        await cut.FindAll("#gb-sites-names .gb-seg-btn")[1].ClickAsync(new());
+        cut.WaitForAssertion(() => Assert.Contains("A new site is at 4 random hex digits: 3fa9.example.net", cut.Markup), Wait);
+        Assert.Equal("true", cut.FindAll("#gb-sites-names .gb-seg-btn")[1].GetAttribute("aria-checked"));
+        Assert.Contains("It gets a random name, like 3fa9", cut.Find(".gb-dropzone-s").TextContent);
+        Assert.Contains("<code>3fa9.example.net</code>", cut.Markup);
+        Assert.Equal("random", await page.Rig.Settings.GetAsync(SettingKeys.SitesNames));
+
+        await cut.FindAll("#gb-sites-names .gb-seg-btn")[0].ClickAsync(new());
+        cut.WaitForAssertion(() => Assert.Contains("A new site is named after the folder: my-site.example.net", cut.Markup), Wait);
+        Assert.Null(await page.Rig.Settings.GetAsync(SettingKeys.SitesNames));
+    }
+
+    [Fact]
+    public async Task The_time_to_live_says_when_each_site_goes_saves_new_hours_and_asks_before_a_site_goes()
+    {
+        await using var page = new PageRig();
+        await page.Rig.Settings.SetAsync(SettingKeys.SitesDomain, "example.net");
+        await SiteAsync(page, "docs");
+        await SiteAsync(page, "orb", appId: page.Rig.OrbId);
+        var cut = page.Show<SitesList>();
+        cut.WaitForAssertion(() => Assert.Contains("A site goes 24 hours after it's put up, or once it's had no visit for 6 hours. 0 is no limit.", cut.Markup), Wait);
+        Assert.Equal("24", cut.Find("#gb-sites-ttl-max").GetAttribute("value"));
+        Assert.Equal("6", cut.Find("#gb-sites-ttl-idle").GetAttribute("value"));
+        Assert.True(PageRig.Button(cut.Find("#gb-sites-ttl"), "Save").HasAttribute("disabled"));
+        // Each site of files says when it goes; an app's name goes with the app.
+        Assert.Equal(4, cut.FindAll(".gb-sites-row--head > span").Count);
+        var goes = cut.FindAll(".gb-sites-goes").Select(e => e.TextContent.Trim()).ToList();
+        Assert.Contains("With the app", goes);
+        Assert.Contains(goes, g => g.StartsWith("in 5 h", StringComparison.Ordinal));
+        Assert.Contains("6 hours after it was put up. No visit yet.", cut.Markup);
+
+        // 48 hours at most, and no limit without a visit.
+        await page.TypeAsync(() => cut.Find("#gb-sites-ttl-max"), "48");
+        await page.TypeAsync(() => cut.Find("#gb-sites-ttl-idle"), "0");
+        await PageRig.Button(cut.Find("#gb-sites-ttl"), "Save").PressAsync();
+        cut.WaitForAssertion(() => Assert.Contains("A site goes 2 days after it's put up, visited or not.", cut.Markup), Wait);
+        Assert.Equal("48", await page.Rig.Settings.GetAsync(SettingKeys.SitesLifetime));
+        Assert.Equal("0", await page.Rig.Settings.GetAsync(SettingKeys.SitesIdle));
+        Assert.Contains(cut.FindAll(".gb-sites-goes"), e => e.TextContent.Trim().StartsWith("in 1 d 23 h", StringComparison.Ordinal));
+        Assert.Contains(page.Snacks, s => s.StartsWith("Saved. A site goes 2 days after it's put up", StringComparison.Ordinal));
+
+        // Not whole hours: said, and nothing saved.
+        await page.TypeAsync(() => cut.Find("#gb-sites-ttl-max"), "1.5");
+        await PageRig.Button(cut.Find("#gb-sites-ttl"), "Save").PressAsync();
+        cut.WaitForAssertion(() => Assert.Equal("Whole hours, from 0 (no limit) to 8,760.", cut.Find(".gb-sites-ttl-error").TextContent), Wait);
+        Assert.Equal("48", await page.Rig.Settings.GetAsync(SettingKeys.SitesLifetime));
+
+        // A time to live docs is past (it was put up 3 hours ago): asked first, and Cancel keeps it as it was.
+        await using (var db = page.Rig.Db.CreateDbContext())
+        {
+            var row = await db.Sites.SingleAsync(s => s.Name == "docs");
+            row.CreatedAt = row.UpdatedAt = DateTime.UtcNow.AddHours(-3);
+            await db.SaveChangesAsync();
+        }
+        await page.TypeAsync(() => cut.Find("#gb-sites-ttl-max"), "2");
+        var save = PageRig.Button(cut.Find("#gb-sites-ttl"), "Save").PressAsync();
+        page.Layer.WaitForAssertion(() => Assert.Contains("A site is past this time to live", PageRig.Text(page.Layer.Find(".mud-dialog"))), Wait);
+        Assert.Contains("So one site goes within a minute, with every version Gitberth kept of it.", PageRig.Text(page.Layer.Find(".mud-dialog")));
+        await PageRig.Button(page.Layer, "Cancel").PressAsync();
+        await save.WaitAsync(Wait);
+        Assert.Equal("48", await page.Rig.Settings.GetAsync(SettingKeys.SitesLifetime));
+        Assert.Equal(2, cut.FindAll(".gb-sites-row:not(.gb-sites-row--head)").Count);
+
+        // Saved all the same: docs goes at once.
+        save = PageRig.Button(cut.Find("#gb-sites-ttl"), "Save").PressAsync();
+        page.Layer.WaitForAssertion(() => Assert.Contains("A site is past this time to live", PageRig.Text(page.Layer.Find(".mud-dialog"))), Wait);
+        await PageRig.Button(page.Layer, "Save").PressAsync();
+        await save.WaitAsync(Wait);
+        Assert.Equal("2", await page.Rig.Settings.GetAsync(SettingKeys.SitesLifetime));
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll(".gb-sites-row:not(.gb-sites-row--head)")), Wait);
+        Assert.DoesNotContain("https://docs.example.net", cut.Markup);
+    }
+
+    [Fact]
+    public async Task A_sites_page_says_its_last_visit_and_when_it_goes()
+    {
+        await using var page = new PageRig();
+        await page.Rig.Settings.SetAsync(SettingKeys.SitesDomain, "example.net");
+        var site = await SiteAsync(page, "docs");
+        var cut = page.Show<SitePage>(p => p.Add(x => x.Name, "docs"));
+        cut.WaitForAssertion(() => Assert.Contains("None yet", cut.Find("#gb-site-visited").TextContent), Wait);
+        Assert.StartsWith("in 5 h", cut.Find("#gb-site-goes").TextContent.Trim());
+        Assert.Contains("6 hours after it was put up", cut.Find("#gb-site-goes").TextContent);
+
+        // Put up 10 hours ago, visited 2 hours ago: it goes 6 hours after that visit.
+        await using (var db = page.Rig.Db.CreateDbContext())
+        {
+            var row = await db.Sites.SingleAsync(s => s.Id == site.Id);
+            row.CreatedAt = row.UpdatedAt = DateTime.UtcNow.AddHours(-10);
+            row.VisitedAt = DateTime.UtcNow.AddHours(-2);
+            await db.SaveChangesAsync();
+        }
+        var visited = page.Show<SitePage>(p => p.Add(x => x.Name, "docs"));
+        visited.WaitForAssertion(() => Assert.Equal("2 h ago", visited.Find("#gb-site-visited").TextContent.Trim()), Wait);
+        Assert.StartsWith("in 3 h 5", visited.Find("#gb-site-goes").TextContent.Trim());
+        Assert.Contains("6 hours after its last visit", visited.Find("#gb-site-goes").TextContent);
+
+        // No limit: it doesn't go on its own.
+        await page.Rig.Settings.SetAsync(SettingKeys.SitesLifetime, "0");
+        await page.Rig.Settings.SetAsync(SettingKeys.SitesIdle, "0");
+        var kept = page.Show<SitePage>(p => p.Add(x => x.Name, "docs"));
+        kept.WaitForAssertion(() => Assert.Contains("Not on its own", kept.Find("#gb-site-goes").TextContent), Wait);
+    }
+
+    [Fact]
+    public async Task With_random_names_an_apps_site_name_is_a_random_one_to_begin_with()
+    {
+        await using var page = new PageRig();
+        await page.Rig.Settings.SetAsync(SettingKeys.SitesDomain, "example.net");
+        await page.Rig.Settings.SetAsync(SettingKeys.SitesNames, "random");
+        var cut = page.Show<SiteNameCard>(p => p.Add(x => x.AppId, page.Rig.OrbId).Add(x => x.AppName, "Orb Shop").Add(x => x.HasWebPort, true));
+        cut.WaitForAssertion(() => Assert.Matches("^[0-9a-f]{4}$", cut.Find("#app-site-name").GetAttribute("value")), Wait);
+    }
+
+    [Fact]
     public async Task A_sites_page_shows_its_versions_and_rolls_back_to_one()
     {
         await using var page = new PageRig();

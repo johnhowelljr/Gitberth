@@ -78,6 +78,29 @@ else
                                 <span class="gb-t3">Nothing yet</span>
                             }
                         </dd>
+                        <dt><Tip Key="sites.visited">Last visit</Tip></dt>
+                        <dd id="gb-site-visited">
+                            @if (s.VisitedAt is { } seen)
+                            {
+                                <span data-tip-text="@seen.ToString("yyyy-MM-dd HH:mm 'UTC'")">@Format.Ago(seen)</span>
+                            }
+                            else
+                            {
+                                <span class="gb-t3">None yet</span>
+                            }
+                        </dd>
+                        <dt><Tip Key="sites.goes">Goes</Tip></dt>
+                        <dd id="gb-site-goes">
+                            @if (s.Expires is { } goes)
+                            {
+                                <span class="@(goes.At - DateTime.UtcNow < TimeSpan.FromHours(1) ? "gb-sites-goes--soon" : null)">@SiteExpiry.In(goes.At - DateTime.UtcNow)</span>
+                                <span class="gb-t3"> · @goes.At.ToString("yyyy-MM-dd HH:mm 'UTC'") · @goes.Why</span>
+                            }
+                            else
+                            {
+                                <span class="gb-t3">Not on its own: the sites' time to live has no limit (Sites page).</span>
+                            }
+                        </dd>
                     </dl>
 
                     <div id="gb-site-zone" class="gb-dropzone gb-dropzone--small @(sending ? "gb-dropzone--busy" : null)" data-tip="sites.new-version">

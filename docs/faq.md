@@ -97,6 +97,9 @@ No. It doesn't terminate TLS itself; apps on a domain get HTTPS from Cloudflare.
 **Can I put Gitberth's own page on a domain?**
 Yes, with Cloudflare Access in front of it first. See [Putting a domain in front of Gitberth](concepts/security.md#putting-a-domain-in-front-of-gitberth).
 
+**Can I put a folder of files on the web without making an app?**
+Yes: drop it on the **Sites** page, and it's at its own name under a domain of yours a moment later, with nothing to add in Cloudflare. A site lasts a day to begin with, or 6 hours without a visit, and you can change both. See [Sites](guides/sites.md).
+
 ## Monitoring
 
 **Can Gitberth tell me when something breaks?**
