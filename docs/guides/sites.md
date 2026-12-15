@@ -50,6 +50,8 @@ the list below.
 The list shows each site's name and address, what it serves, and when it last changed, newest first, a page of 50 at a
 time. **Search** finds sites by name.
 
+![The Sites page: the sites' domain, Routed, the box to drop a folder on, and the sites under example.net, newest first](../images/sites.webp)
+
 ## What a site serves
 
 A site is served as its files are: nothing is built.
@@ -71,6 +73,8 @@ With no `index.html` anywhere, Gitberth says so and makes nothing.
 
 Click a site's name in the list. Its page has its address (**Open** opens it, the copy button copies it), the version it
 serves, its versions, and its name.
+
+![A site's page: its address, the box for a new version, its two versions with Roll back to this on the earlier one, and its name](../images/site-page.webp)
 
 ### A new version
 
