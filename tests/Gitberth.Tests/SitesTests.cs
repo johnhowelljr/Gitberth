@@ -738,7 +738,9 @@ public sealed class SitesTests
         var server = NginxRouting.SitesServer("example.net");
         Assert.StartsWith("log_format gb_visit '';\n", server);
         Assert.Contains("access_log /srv/sites/.visits/$gb_site gb_visit;", server);
-        Assert.DoesNotContain("access_log off;", server);
+        // Not a 404 or "Nothing here": nginx would test the root there and log an error for each one.
+        Assert.Contains("location @gb_sites_404 {\n        access_log off;\n        try_files /404.html @gb_sites_none;", server);
+        Assert.Contains("location @gb_sites_none {\n        access_log off;\n", server);
         var config = NginxRouting.EdgeConfig([new EdgeSite("todo.example.net", null, "http://gb-todo:3000")], NginxRouting.DockerDns, "example.net");
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(config, "log_format gb_visit"));
         Assert.DoesNotContain("gb_visit", NginxRouting.EdgeConfig([new EdgeSite("todo.example.net", null, "http://gb-todo:3000")]));

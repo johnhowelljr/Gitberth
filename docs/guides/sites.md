@@ -69,8 +69,9 @@ Gitberth.
 An app's site name has no time to live: it stays until you take it off or delete the app. A project dropped on the page
 is an app too, so it stays.
 
-Gitberth's edge notes every request to a site, and Gitberth reads those notes every minute. While it can't read them
-(the sites have no domain, or the edge isn't running), a site goes only for its age, never for want of a visit.
+Gitberth's edge notes every page a site serves (its 404s don't count), and Gitberth reads those notes every minute.
+While it can't read them (the sites have no domain, or the edge isn't running), a site goes only for its age, never for
+want of a visit.
 
 ## Put up a site
 
@@ -207,8 +208,8 @@ flowchart TD
   its own every 10 minutes, whenever the edge is made again, and on **Check again**, and puts back whatever is missing.
 - **No site has a route or a DNS record of its own**, so making one is quick, and the size of your Cloudflare plan
   doesn't limit how many there are.
-- **Visits**: the edge notes each request to a site of files in a small file of the site's own, in the same volume (a
-  byte a request; its time is the last visit). Gitberth reads them every minute, for the [time to live](#time-to-live).
+- **Visits**: the edge notes each page a site of files serves in a small file of the site's own, in the same volume (a
+  byte a page; its time is the last visit). Gitberth reads them every minute, for the [time to live](#time-to-live).
 
 ## When the sites aren't reachable
 

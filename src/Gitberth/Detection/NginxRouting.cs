@@ -227,7 +227,9 @@ public static class NginxRouting
     /// redirect that adds the slash. Names that start with a dot aren't served (.well-known is). A missing address gets the
     /// site's own 404.html, else a short page; a name with no site gets that page too. Every answer says to check back
     /// (max-age=0, must-revalidate), so a new version shows at once behind Cloudflare. Links inside a site aren't followed.
-    /// Each request is noted in the site's file under <see cref="SitesVisits"/> (an empty line), for its time to live.
+    /// Each request a site answers with its own files is noted in the site's file under <see cref="SitesVisits"/> (an empty
+    /// line), for its time to live. Its 404s and "Nothing here" aren't: there nginx would test the root again with the
+    /// symlink rule (a "current" link fails it) or find none (a name with no site), and log an error for each request.
     /// </summary>
     public static string SitesServer(string domain)
     {
@@ -249,8 +251,10 @@ public static class NginxRouting
         sb.Append(i).Append("error_page 404 @gb_sites_404;\n");
         sb.Append(i).Append("location ~ \"(^|/)\\.(?!well-known(/|$))\" {\n").Append(i).Append(i).Append("return 404;\n").Append(i).Append("}\n");
         sb.Append(i).Append("location / {\n").Append(i).Append(i).Append("try_files $uri $uri.html $uri/ =404;\n").Append(i).Append("}\n");
-        sb.Append(i).Append("location @gb_sites_404 {\n").Append(i).Append(i).Append("try_files /404.html @gb_sites_none;\n").Append(i).Append("}\n");
+        sb.Append(i).Append("location @gb_sites_404 {\n").Append(i).Append(i).Append("access_log off;\n")
+            .Append(i).Append(i).Append("try_files /404.html @gb_sites_none;\n").Append(i).Append("}\n");
         sb.Append(i).Append("location @gb_sites_none {\n");
+        sb.Append(i).Append(i).Append("access_log off;\n");
         sb.Append(i).Append(i).Append("default_type text/html;\n");
         sb.Append(i).Append(i).Append("add_header Cache-Control \"no-store\" always;\n");
         sb.Append(i).Append(i).Append("return 404 '").Append(NothingHere).Append("';\n");
