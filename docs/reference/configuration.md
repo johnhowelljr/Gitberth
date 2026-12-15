@@ -93,6 +93,7 @@ Gitberth's own container isn't recreated from its page: its **Network** tab show
 | `stats.db` | The Health page's readings and Docker's events for the last few hours, so the charts carry on after a restart. Nothing in it is needed to run. |
 | `uptime.db` | The [uptime checks'](../guides/uptime-and-status-page.md) history: every check for 7 days, an hourly summary and the incidents for 400 days, and what each domain's certificate said. The status page and the Uptime cards read it. |
 | `audit.db` | The [audit log](../guides/audit-log.md): every change, who made it and how it ended, each entry hashed with the one before it. While Gitberth runs, `audit.db-wal` and `audit.db-shm` sit next to it. |
+| `logs.db` | The apps' kept [logs](../guides/logs.md): every container's output, 14 days and 2 GB at most by default. |
 | `compose/<app>/` | A [Compose app](../guides/compose-apps.md)'s releases (the file each deploy ran, and its `.env`), the last three and the one that runs, and the folders its services write to. Only Gitberth can open them: they hold the app's variables. |
 | `sites/<id>/<sha>.tar` | The [sites](../guides/sites.md)' files: the newest five versions of each site, and the one it serves. The edge's own copy is made again from them. |
 | `work/` | Clones and build folders while a deploy runs. Emptied when Gitberth starts. |

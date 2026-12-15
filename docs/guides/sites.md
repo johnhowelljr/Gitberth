@@ -73,6 +73,10 @@ Gitberth's edge notes every page a site serves (its 404s don't count), and Gitbe
 While it can't read them (the sites have no domain, or the edge isn't running), a site goes only for its age, never for
 want of a visit.
 
+A site restored from a [backup](backups-and-restore.md) keeps its age, so one already past its time to live goes within
+a minute. A Gitberth updated from 1.14.0 that had sites of files then starts with 0 for both, so the update deletes none
+of them: choose a time to live when you want one.
+
 ## Put up a site
 
 1. Drop a folder on the box at the top of the **Sites** page, or a `.zip`, `.tar` or `.tar.gz` of one. **Choose a
@@ -87,7 +91,7 @@ instead, like `3fa9`. The page says **my-site is up**, with **Open it**, and the
 The list shows each site's name and address, what it serves, when it goes (its [time to live](#time-to-live)), and when it
 last changed, newest first, a page of 50 at a time. **Search** finds sites by name.
 
-![The Sites page: the sites' domain, Routed, the box to drop a folder on, and the sites under example.net, newest first](../images/sites.webp)
+![The Sites page: the sites' domain, Routed, New sites' names, Time to live, the box to drop a folder on, and the sites under example.net, newest first, with when each goes](../images/sites.webp)
 
 ## What a site serves
 
@@ -111,7 +115,7 @@ With no `index.html` anywhere, Gitberth says so and makes nothing.
 Click a site's name in the list. Its page has its address (**Open** opens it, the copy button copies it), the version it
 serves, its versions, and its name.
 
-![A site's page: its address, the box for a new version, its two versions with Roll back to this on the earlier one, and its name](../images/site-page.webp)
+![A site's page: its address, the version it serves, its last visit and when it goes, the box for a new version, its two versions with Roll back to this on the earlier one, and its name](../images/site-page.webp)
 
 ### A new version
 
@@ -208,8 +212,8 @@ flowchart TD
   its own every 10 minutes, whenever the edge is made again, and on **Check again**, and puts back whatever is missing.
 - **No site has a route or a DNS record of its own**, so making one is quick, and the size of your Cloudflare plan
   doesn't limit how many there are.
-- **Visits**: the edge notes each page a site of files serves in a small file of the site's own, in the same volume (a
-  byte a page; its time is the last visit). Gitberth reads them every minute, for the [time to live](#time-to-live).
+- **Visits**: the edge notes each page a site of files serves (not its 404s) in a small file of the site's own, in the
+  same volume (a byte a page; its time is the last visit). It notes nothing else: no address, page or browser. Gitberth reads them every minute, for the [time to live](#time-to-live).
 
 ## When the sites aren't reachable
 

@@ -278,8 +278,9 @@ its container, so its domains show the down page for the few seconds that takes.
 ## Sites under one domain
 
 To put many folders on the web, each at its own name under one domain (`my-site.example.net`), use [Sites](sites.md):
-one catch-all route and DNS record for the whole domain, made once, so a new site needs nothing in Cloudflare. Any app
-can have a site name there too.
+one catch-all route and DNS record for the whole domain, made once, so a new site needs nothing in Cloudflare. A site
+lasts as long as its [time to live](sites.md#time-to-live), a day to begin with. Any app can have a site name there too,
+for as long as the app is there.
 
 ## Related
 

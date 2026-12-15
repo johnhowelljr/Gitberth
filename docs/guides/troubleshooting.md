@@ -275,6 +275,20 @@ image's full name, or the tag, always works. See [Run a registry image](run-a-re
 
 A domain marked **Not working** says why under its name; [When a domain isn't working](domains.md#when-a-domain-isnt-working) lists those lines and their fixes.
 
+## Sites
+
+| Message | Cause | Fix |
+|---|---|---|
+| A site is gone from the **Sites** list, and its address says **Nothing here** | Its [time to live](sites.md#time-to-live) was up: it went that many hours after it was put up, or after that many hours without a visit. The [audit log](audit-log.md) says which, done by Gitberth (`site.expire`). | Put it up again. To keep sites longer, change **Time to live** on the **Sites** page: 0 is no limit. |
+| **Nothing here** at a site's address | No site has that name (a typo, or the site was renamed or deleted), or the site has no page at that address and no `404.html` of its own. | Find the site in the **Sites** list: its address there is the right one. |
+| "Sites have no domain yet: choose one on the Sites page first." | Sites need a domain before the first upload. | See [Choose the sites' domain](sites.md#choose-the-sites-domain). |
+| "There's no index.html in it: a site is served as its files are, from an index.html at its top (or in public/, dist/, build/ and the like)." | The upload is neither a site's files nor a project Gitberth builds. | Drop the folder that holds the `index.html`, or its built files (`dist/`, `build/`). |
+| "This upload is a project (…) that Gitberth builds and runs as an app, which takes Admin access." | A script's token with **Operate** access sent a project, which becomes an app. | Use a token with **Admin** access, or send the folder its files are built into. |
+| "Every random name of 4 hex digits is taken. Give the site a name, or have new sites named after their folders on the Sites page." | All 65,536 random names are in use. | Name the site (`?name=` from a script), or choose **After the folder** under **New sites' names**. |
+| "It's set to that version, but Gitberth's edge doesn't have it yet: …" | The roll back was saved, but the edge couldn't be given that version's files; the rest says why. | Click **Check again** on the **Sites** page. Gitberth also puts back what the edge is missing every 10 minutes. |
+
+The banner at the top of the **Sites** page says why the sites can't be reached at all; [When the sites aren't reachable](sites.md#when-the-sites-arent-reachable) lists its lines and their fixes.
+
 ## Networking and own LAN addresses
 
 | Message | Cause | Fix |
@@ -384,4 +398,5 @@ For a server in **Settings › Engines**, and apps deployed there. See [Proxmox 
 - [Health and monitoring](health-and-monitoring.md)
 - [Deploys and rollbacks](deploys-and-rollbacks.md)
 - [Domains](domains.md)
+- [Sites](sites.md)
 - [FAQ](../faq.md)

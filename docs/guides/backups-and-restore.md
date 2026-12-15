@@ -200,7 +200,7 @@ Everything Gitberth knows lives in the `gitberth-data` volume, which Docker name
 | `uptime.db` | The uptime checks' history and incidents, for the Uptime cards and the status page |
 | `audit.db` | The [audit log](audit-log.md) |
 | `compose/` | Compose apps' releases, and the folders their services write to |
-| `sites/` | Every version of the [sites](sites.md)' files Gitberth keeps; the edge gets them back from here |
+| `sites/` | Every version of the [sites](sites.md)' files Gitberth keeps; the edge gets them back from here. A site keeps its age: one restored past its [time to live](sites.md#time-to-live) goes within a minute |
 | `work/` | Clones and build folders while a deploy runs. Emptied when Gitberth starts; no need to keep it. |
 
 [Configuration](../reference/configuration.md#the-data-volume) has the details. The keys sit next to the database, so anyone with a copy of the volume can read every secret in it: keep copies private, and keep the keys with the database.

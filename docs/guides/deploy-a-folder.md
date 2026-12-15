@@ -4,6 +4,9 @@ Deploy an app straight from a folder on your computer, without a Git repository:
 or `.tar.gz` of it, and Gitberth works out what it is, as it does for a repository, and brings it up. Each new upload is
 a new version: it's deployed at once, and the version that runs keeps running until the new one works.
 
+To put a folder of plain files on the web at an address of its own, with no app to run, drop it on the
+[Sites](sites.md) page instead.
+
 The examples use `site.zip`, a static website, and `todo-api`, a folder with a small Node.js server.
 
 ## Upload it
@@ -108,6 +111,7 @@ with the app and used on every deploy.
 ## Related
 
 - [Add an app](add-an-app.md)
+- [Sites](sites.md)
 - [Deploy an app from GitHub or GitLab](deploy-from-github.md)
 - [How Gitberth builds each kind of project](../reference/build-detection.md)
 - [Deploys and rollbacks](deploys-and-rollbacks.md)
