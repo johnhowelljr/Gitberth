@@ -9,6 +9,8 @@
 - A site dropped in the browser (Choose a file on the Sites page) is named after its file, and served; renamed on its
   page, the new name answers and the old one doesn't.
 - A project (a Dockerfile) put up with an Admin token becomes an app with the name, and its name reaches the app.
+- The edge notes a site's visits: Gitberth reads them (every minute), and the API says the site's last visit and when it
+  goes at the end of its time to live; an app's site name has none.
 - Deleted, a site's address stops answering. Taken off the domain, the catch-all route and its record go.
 
 Left to the unit tests (SitesTests, SitesPagesComponentTests): names, what an upload is, packing, the route's place, the
@@ -104,6 +106,14 @@ def test_a_folder_gets_its_own_address_under_the_sites_domain(page, new_page, gi
             nobody = cloudflare.visit(f"https://nobody-here.{zone}/")
             assert nobody["status"] == 404 and "Nothing here" in nobody["body"], nobody
 
+            # The edge noted those visits, and Gitberth reads them every minute: the site's last visit, and when it goes.
+            def visited():
+                status, detail = site_api(gitberth, token, "/api/v1/sites/hello", method="GET")
+                return detail["site"] if status == 200 and detail["site"].get("visited_at") else None
+            seen = until(visited, 100, "the site's visits to be read", interval=3,
+                         seen=lambda: site_api(gitberth, token, "/api/v1/sites/hello", method="GET"))
+            assert seen["expires_at"], seen
+
             # The same files again change nothing; a new version is served at once.
             status, same = site_api(gitberth, token, "/api/v1/sites/hello", filename="hello.zip", data=zip_bytes(files))
             assert status == 200 and same["unchanged"] is True, same
@@ -147,6 +157,8 @@ def test_a_folder_gets_its_own_address_under_the_sites_domain(page, new_page, gi
             assert status == 200 and made["site"]["kind"] == "app" and made["deploy"]["status"] == "Succeeded", made
             made_app = gitberth.app("boxed")
             visit_until(cloudflare, f"https://boxed.{zone}/", lambda r: "served by an app" in (r["body"] or ""), "the app's site name", timeout=120)
+            status, boxed = site_api(gitberth, token, "/api/v1/sites/boxed", method="GET")
+            assert status == 200 and "expires_at" not in boxed["site"], boxed  # an app's site name has no time to live
 
             # ---- Deleted, its address stops answering ----
             status, gone = site_api(gitberth, token, "/api/v1/sites/hello", method="DELETE")

@@ -179,6 +179,8 @@ public static class SiteEndpoints
         versions = s.Versions,
         created_at = s.CreatedAt,
         updated_at = s.UpdatedAt,
+        visited_at = s.VisitedAt,
+        expires_at = s.Expires?.At,
     };
 
     private static object VersionJson(SiteVersion v, bool current) => new

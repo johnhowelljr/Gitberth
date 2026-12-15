@@ -23,6 +23,12 @@ public class SiteDefinition
     /// <summary>When it last changed: a new version, a roll back, a new name.</summary>
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
+    /// <summary>
+    /// When a site of files was last visited, as Gitberth's edge saw it (read every minute); null before its first visit,
+    /// and for an app's name. With its last change, it's what its time to live counts idle time from.
+    /// </summary>
+    public DateTime? VisitedAt { get; set; }
+
     public List<SiteVersion> Versions { get; set; } = [];
 }
 

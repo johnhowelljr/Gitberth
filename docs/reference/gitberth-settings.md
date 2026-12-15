@@ -187,7 +187,8 @@ While domains are on, Gitberth checks the token with Cloudflare every 6 hours, a
 **Protection** is tagged **Ready** (with where visitors sign in, like **Visitors sign in at homelab.cloudflareaccess.com.**, and how many domains are protected) or **Not set up**, with a **Protection isn't ready** banner saying what's missing. A domain is protected with its **Protected** switch on the app's Network tab; see [Protect a domain](../guides/domains.md#protect-a-domain).
 
 The domain the [sites](../guides/sites.md) live under isn't set here, but on the **Sites** page: it uses this section's token
-and tunnel, so domains have to be on first.
+and tunnel, so domains have to be on first. So are the sites' names and their
+[time to live](../guides/sites.md#time-to-live).
 
 ## Uptime and status page
 

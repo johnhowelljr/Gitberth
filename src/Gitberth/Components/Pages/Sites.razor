@@ -7,6 +7,7 @@
 @inject IJSRuntime JS
 @inject NavigationManager Nav
 @inject ISnackbar Snackbar
+@inject IDialogService Dialogs
 
 <PageTitle>Sites · Gitberth</PageTitle>
 
@@ -87,6 +88,28 @@ else
             <Seg T="bool" Options="NameOptions" Value="randomNames" ValueChanged="SetNamesAsync" Label="New sites' names" Disabled="savingNames" />
             <span class="gb-t3">@NamesLine</span>
         </div>
+        <div class="gb-sites-ttl" id="gb-sites-ttl">
+            <span class="gb-sites-domain-label"><Tip Key="sites.ttl">Time to live</Tip></span>
+            <label class="gb-input gb-input--sm gb-sites-ttl-input" data-tip="sites.ttl-max">
+                <input id="gb-sites-ttl-max" type="number" min="0" max="@SiteLifetime.MostHours" step="1" value="@maxText" aria-label="Hours at most"
+                       @oninput="e => { maxText = e.Value?.ToString() ?? string.Empty; lifetimeError = null; }" />
+                <span class="gb-input-suffix">hours at most</span>
+            </label>
+            <label class="gb-input gb-input--sm gb-sites-ttl-input gb-sites-ttl-input--idle" data-tip="sites.ttl-idle">
+                <input id="gb-sites-ttl-idle" type="number" min="0" max="@SiteLifetime.MostHours" step="1" value="@idleText" aria-label="Hours without a visit"
+                       @oninput="e => { idleText = e.Value?.ToString() ?? string.Empty; lifetimeError = null; }" />
+                <span class="gb-input-suffix">hours without a visit</span>
+            </label>
+            <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Save" OnClick="SaveLifetimeAsync" Busy="savingLifetime" Disabled="@(!LifetimeChanged)" Tip="sites.ttl-save">Save</Btn>
+            @if (lifetimeError is not null)
+            {
+                <span class="gb-sites-ttl-error" role="alert">@lifetimeError</span>
+            }
+            else
+            {
+                <span class="gb-t3">@LifetimeLine</span>
+            }
+        </div>
     </section>
     @if (route is { Working: false } r)
     {
@@ -161,10 +184,14 @@ else
     }
     else
     {
-        <div class="gb-card gb-sites-list" role="table" aria-label="Sites">
+        <div class="gb-card gb-sites-list @(lifetime.Limited ? "gb-sites-list--ttl" : null)" role="table" aria-label="Sites">
             <div class="gb-sites-row gb-sites-row--head" role="row">
                 <span role="columnheader">Site</span>
                 <span role="columnheader">Serves</span>
+                @if (lifetime.Limited)
+                {
+                    <span role="columnheader"><Tip Key="sites.goes">Goes</Tip></span>
+                }
                 <span role="columnheader">Changed</span>
             </div>
             @foreach (var s in listed.Sites)
@@ -191,6 +218,18 @@ else
                             <span class="gb-t3">Nothing yet</span>
                         }
                     </span>
+                    @if (lifetime.Limited)
+                    {
+                        @if (s.Expires is { } goes)
+                        {
+                            <span class="gb-sites-goes @(goes.At - DateTime.UtcNow < TimeSpan.FromHours(1) ? "gb-sites-goes--soon" : null)" role="cell"
+                                  data-tip-text="@GoesTip(s, goes)">@SiteExpiry.In(goes.At - DateTime.UtcNow)</span>
+                        }
+                        else
+                        {
+                            <span class="gb-sites-goes gb-t3" role="cell" data-tip-text="An app's site name stays until it's taken off, or the app is deleted.">With the app</span>
+                        }
+                    }
                     <span class="gb-sites-when gb-t3" role="cell" data-tip-text="@s.UpdatedAt.ToString("yyyy-MM-dd HH:mm 'UTC'")">@Format.Ago(s.UpdatedAt)</span>
                 </div>
             }
@@ -216,8 +255,10 @@ else
 }
 
 @code {
-    private string? domain, domainInput, domainError, uploadError, sendingName;
-    private bool loaded, changing, saving, checking, sending, bound, disposed, randomNames, savingNames;
+    private string? domain, domainInput, domainError, uploadError, sendingName, lifetimeError;
+    private bool loaded, changing, saving, checking, sending, bound, disposed, randomNames, savingNames, savingLifetime;
+    private SiteLifetime lifetime = SiteLifetime.Default;
+    private string maxText = "", idleText = "";
     private SitesRouteState? route;
     private SiteListPage listed = new([], 0, 1, SiteService.PageSize);
     private (int Files, int Apps) counts;
@@ -262,11 +303,22 @@ else
         ? $"A folder with an index.html, or a .zip, .tar or .tar.gz of one. It gets a random name, like {SiteNames.RandomExample}, and is up in a moment. A project (a package.json, a Dockerfile) becomes an app, at a random name too."
         : "A folder with an index.html, or a .zip, .tar or .tar.gz of one. It's named after the folder and up in a moment. A project (a package.json, a Dockerfile) becomes an app with the name.";
 
+    private bool LifetimeChanged => maxText.Trim() != HoursText(lifetime.MaxHours) || idleText.Trim() != HoursText(lifetime.IdleHours);
+
+    private string LifetimeLine => lifetime.Sentence + " 0 is no limit.";
+
+    private static string HoursText(int hours) => hours.ToString(CultureInfo.InvariantCulture);
+
+    private string GoesTip(SiteSummary s, SiteExpiry goes) =>
+        $"Goes at {goes.At:yyyy-MM-dd HH:mm} UTC, {goes.Why}. " + (s.VisitedAt is { } v ? $"Last visit {Format.Ago(v)}." : "No visit yet.");
+
     protected override async Task OnInitializedAsync()
     {
         domain = await SiteList.DomainAsync();
         randomNames = await SiteList.RandomNamesAsync();
         domainInput = domain;
+        lifetime = await SiteList.LifetimeAsync();
+        (maxText, idleText) = (HoursText(lifetime.MaxHours), HoursText(lifetime.IdleHours));
         await LoadAsync();
         loaded = true;
         if (domain is not null) _ = ReadRouteAsync();
@@ -277,6 +329,54 @@ else
         listed = await SiteList.ListAsync(query, listed.Page);
         counts = await SiteList.CountAsync();
     }
+
+    private async Task SaveLifetimeAsync()
+    {
+        lifetimeError = null;
+        if (!TryHours(maxText, out var max) || !TryHours(idleText, out var idle) || (SiteLifetime.Problem(max) ?? SiteLifetime.Problem(idle)) is not null)
+        {
+            lifetimeError = $"Whole hours, from 0 (no limit) to {SiteLifetime.MostHours:N0}.";
+            return;
+        }
+        var next = new SiteLifetime(max, idle);
+        var due = await SiteList.DueCountAsync(next);
+        if (due > 0 && await Dialogs.ShowMessageBoxAsync(due == 1 ? "A site is past this time to live" : $"{due:N0} sites are past this time to live",
+                $"{next.Sentence} So {(due == 1 ? "one site goes" : $"{due:N0} sites go")} within a minute, with every version Gitberth kept of {(due == 1 ? "it" : "them")}.",
+                yesText: "Save", cancelText: "Cancel") != true)
+            return;
+        savingLifetime = true;
+        try
+        {
+            if (await SiteList.SetLifetimeAsync(max, idle) is { } why)
+            {
+                lifetimeError = why;
+                return;
+            }
+            lifetime = await SiteList.LifetimeAsync();
+            (maxText, idleText) = (HoursText(lifetime.MaxHours), HoursText(lifetime.IdleHours));
+            Snackbar.Add($"Saved. {lifetime.Sentence}", Severity.Success);
+            if (due > 0)
+            {
+                try
+                {
+                    await SiteList.ExpireAsync();
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    // The keeper does it within a minute all the same.
+                }
+            }
+            await LoadAsync();
+        }
+        finally
+        {
+            savingLifetime = false;
+        }
+    }
+
+    // Whole hours as typed; empty is 0 (no limit).
+    private static bool TryHours(string text, out int hours) =>
+        int.TryParse(text.Trim().Length == 0 ? "0" : text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out hours);
 
     private async Task ReadRouteAsync()
     {
@@ -377,6 +477,7 @@ else
         {
             await Domains.SyncAsync();
             await SiteList.KeepAsync();
+            await SiteList.ExpireAsync();
             route = await Domains.SitesRouteAsync(domain!);
             await LoadAsync();
         }

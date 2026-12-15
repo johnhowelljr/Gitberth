@@ -214,22 +214,31 @@ public static class NginxRouting
     public const string SitesRoot = "/srv/sites";
 
     /// <summary>
+    /// Where the edge notes the sites' visits: a file per site, a byte a request (an empty log line), whose time is the
+    /// site's last visit. nginx's workers (the user nginx) write them; a name with no site writes none, as nginx logs only
+    /// where the request's root is there.
+    /// </summary>
+    public const string SitesVisits = SitesRoot + "/.visits";
+
+    /// <summary>
     /// The sites of files, at the edge: one server for every name under the domain (a regular expression, so an app's site
     /// or a domain of its own, which have their names written out, come first), serving the site's current version from
     /// <see cref="SitesRoot"/>. A file is served at its own address, or without .html; a folder by its index.html, after a
     /// redirect that adds the slash. Names that start with a dot aren't served (.well-known is). A missing address gets the
     /// site's own 404.html, else a short page; a name with no site gets that page too. Every answer says to check back
     /// (max-age=0, must-revalidate), so a new version shows at once behind Cloudflare. Links inside a site aren't followed.
+    /// Each request is noted in the site's file under <see cref="SitesVisits"/> (an empty line), for its time to live.
     /// </summary>
     public static string SitesServer(string domain)
     {
         const string i = "    ";
         var sb = new StringBuilder();
+        sb.Append("log_format gb_visit '';\n");
         sb.Append("server {\n");
         sb.Append(i).Append("listen 80;\n");
         sb.Append(i).Append("server_name \"~^(?<gb_site>[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\\.")
             .Append(System.Text.RegularExpressions.Regex.Escape(domain.ToLowerInvariant()).Replace("\"", "")).Append("$\";\n");
-        sb.Append(i).Append("access_log off;\n");
+        sb.Append(i).Append("access_log ").Append(SitesVisits).Append("/$gb_site gb_visit;\n");
         sb.Append(i).Append("absolute_redirect off;\n");
         sb.Append(i).Append("server_tokens off;\n");
         sb.Append(i).Append("root ").Append(SitesRoot).Append("/$gb_site/current;\n");

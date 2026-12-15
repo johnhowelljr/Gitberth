@@ -12,7 +12,7 @@ sites.check-again:
   title: Check again
   text: >-
     Routes the domains again (the sites' catch-all route and DNS record included), puts any site's files the edge is
-    missing back in place, and reads how the route stands.
+    missing back in place, reads the sites' visits (sites past their time to live go), and reads how the route stands.
   more: guides/sites#when-the-sites-arent-reachable
 
 sites.domain:
@@ -50,6 +50,48 @@ sites.names:
     that's taken), or a random name of 4 hex digits (3fa9), one of 65,536. A name given on purpose (Rename, ?name= from
     a script, an app's Site name) is kept as it's given, and the sites there are keep theirs when this changes.
   more: guides/sites#new-sites-names
+
+sites.ttl:
+  title: Time to live
+  text: >-
+    How long a site of files lasts: it goes a number of hours after it's put up, or once it has had no visit for a
+    number of hours, whichever comes first (24 and 6 unless you change them; 0 is no limit). A new version, a roll back
+    or a rename counts as a visit. An app's site name has no time to live.
+  more: guides/sites#time-to-live
+
+sites.ttl-max:
+  title: Hours at most
+  text: >-
+    A site goes this many hours after it was put up, visited or not; its new versions don't make it younger. 0: no
+    limit.
+  more: guides/sites#time-to-live
+
+sites.ttl-idle:
+  title: Hours without a visit
+  text: >-
+    A site goes once nobody has visited it for this many hours (a new version, a roll back or a rename counts as a
+    visit). Gitberth's edge notes every request to a site, and Gitberth reads that every minute. 0: no limit.
+  more: guides/sites#time-to-live
+
+sites.ttl-save:
+  title: Save
+  text: >-
+    Sets the sites' time to live. Sites already past it go within a minute, with every version Gitberth kept of them:
+    you're asked first.
+  more: guides/sites#time-to-live
+
+sites.goes:
+  title: Goes
+  text: >-
+    When the site goes on its own, at the end of its time to live: hours after it was put up, or after its last visit,
+    whichever comes first. A visit or a new version moves the second later.
+  more: guides/sites#time-to-live
+
+sites.visited:
+  title: Last visit
+  text: >-
+    The last request any visitor made to the site, as Gitberth's edge noted it. Gitberth reads it every minute.
+  more: guides/sites#time-to-live
 
 sites.route:
   title: The sites' route

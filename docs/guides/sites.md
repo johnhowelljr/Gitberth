@@ -3,7 +3,8 @@
 Put a folder on the web and get its address back: drop it on the **Sites** page, and it's at `my-site.example.net` a
 moment later. Every site is a name under one domain of yours, and Gitberth's edge answers them all through a single
 catch-all route in your Cloudflare Tunnel, so a new site needs nothing in Cloudflare and there can be as many as you
-like: hundreds, or thousands.
+like: hundreds, or thousands. A site lasts a day to begin with: it goes 24 hours after it's put up, or after 6 hours
+without a visit ([Time to live](#time-to-live)).
 
 The examples use `example.net` as the sites' domain, `my-site`, a folder with an `index.html`, and `todo-api`, a folder
 with a small Node.js server.
@@ -47,6 +48,30 @@ names; the old catch-all route and the DNS record Gitberth added go.
 A name given on purpose is kept as it's given, whichever you choose: **Rename** on a site's page, `?name=` from a
 script, an app's **Site name**. The sites there are keep their names when you switch.
 
+## Time to live
+
+**Time to live**, under the domain on the **Sites** page, says how long a site of files lasts. It goes at whichever of
+these comes first:
+
+- **Hours at most**, 24 to begin with: the site goes that long after it was put up, visited or not. A new version
+  doesn't make it younger.
+- **Hours without a visit**, 6 to begin with: the site goes once nobody has visited it for that long. A new version, a
+  roll back or a rename counts as a visit.
+
+0 is no limit, for either; with both at 0, sites stay until you delete them. Type the hours and click **Save**. When the
+new time to live would delete sites you have now, Gitberth says how many and asks first.
+
+The list's **Goes** column says when each site goes, like **in 5 h 12 min** (hover it for the time and why), and a
+site's page has its **Last visit** and when it **Goes**. A site that goes is deleted as **Delete** does it: its address
+stops answering and every version Gitberth kept of it goes. The [audit log](audit-log.md) says which and why, done by
+Gitberth.
+
+An app's site name has no time to live: it stays until you take it off or delete the app. A project dropped on the page
+is an app too, so it stays.
+
+Gitberth's edge notes every request to a site, and Gitberth reads those notes every minute. While it can't read them
+(the sites have no domain, or the edge isn't running), a site goes only for its age, never for want of a visit.
+
 ## Put up a site
 
 1. Drop a folder on the box at the top of the **Sites** page, or a `.zip`, `.tar` or `.tar.gz` of one. **Choose a
@@ -58,8 +83,8 @@ The site is named after the folder or the file (`my-site.zip` is `my-site`; `My 
 is taken, it gets a short random tag: `my-site-x7k2`. With [random names](#new-sites-names), it gets a random one
 instead, like `3fa9`. The page says **my-site is up**, with **Open it**, and the site is in the list below.
 
-The list shows each site's name and address, what it serves, and when it last changed, newest first, a page of 50 at a
-time. **Search** finds sites by name.
+The list shows each site's name and address, what it serves, when it goes (its [time to live](#time-to-live)), and when it
+last changed, newest first, a page of 50 at a time. **Search** finds sites by name.
 
 ![The Sites page: the sites' domain, Routed, the box to drop a folder on, and the sites under example.net, newest first](../images/sites.webp)
 
@@ -102,6 +127,7 @@ earlier one again, at once; the newer ones stay in the list. Older versions go a
 
 - **Name**: type the new one and click **Rename**. The address follows the name: the old one stops answering at once.
 - **Delete**: type the site's name to confirm. Its address stops answering, and every version Gitberth kept of it goes.
+  A site also goes by itself at the end of its [time to live](#time-to-live).
 
 ## Projects become apps
 
@@ -155,7 +181,8 @@ address:
 - **A project**: an upload that's a project becomes an app, which takes a token with **Admin** access, as making any app
   does. Add `?wait=true` to wait for its first deploy.
 - **The list**: `GET /api/v1/sites` (with `?search=` and `?page=`), and one site with its versions:
-  `GET /api/v1/sites/my-site`. **Read** access is enough.
+  `GET /api/v1/sites/my-site`. **Read** access is enough. Each site has `visited_at`, its last visit, and `expires_at`,
+  when it goes at the end of its [time to live](#time-to-live) (left out for an app's name, or with no limit).
 - **Roll back**: `POST /api/v1/sites/my-site/rollback?version=ID`, with a version's `id` from the list.
 - **Delete**: `DELETE /api/v1/sites/my-site`.
 
@@ -180,6 +207,8 @@ flowchart TD
   its own every 10 minutes, whenever the edge is made again, and on **Check again**, and puts back whatever is missing.
 - **No site has a route or a DNS record of its own**, so making one is quick, and the size of your Cloudflare plan
   doesn't limit how many there are.
+- **Visits**: the edge notes each request to a site of files in a small file of the site's own, in the same volume (a
+  byte a request; its time is the last visit). Gitberth reads them every minute, for the [time to live](#time-to-live).
 
 ## When the sites aren't reachable
 
