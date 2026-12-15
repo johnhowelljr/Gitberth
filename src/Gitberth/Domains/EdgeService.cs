@@ -28,6 +28,9 @@ public sealed partial class EdgeService(Engines.HomeEngine home, SettingsService
     /// <summary>Its gitberth.helper label: Gitberth's lists, counts and logs leave it out.</summary>
     public const string HelperKind = "edge";
 
+    /// <summary>The volume that holds the sites' files (<see cref="Detection.NginxRouting.SitesRoot"/>): it outlives the edge.</summary>
+    public const string SitesVolume = "gitberth-sites";
+
     private const string ConfigFile = "/etc/nginx/conf.d/gitberth-edge.conf";
 
     /// <summary>How a configuration nginx refused is said: the edge runs the one it had, and trying again won't change that.</summary>
@@ -81,7 +84,7 @@ public sealed partial class EdgeService(Engines.HomeEngine home, SettingsService
         tunnel.HostNetwork ? port is int p ? $"http://127.0.0.1:{p.ToString(CultureInfo.InvariantCulture)}" : null
         : tunnel.OnAppNetwork ? $"http://{Container}:80" : null;
 
-    private sealed record Found(string Id, bool Running);
+    private sealed record Found(string Id, bool Running, bool HasSites);
 
     /// <summary>
     /// Where the edge looks the apps' names up (<see cref="Detection.NginxRouting.EdgeConfig"/>'s DNS): Docker's own DNS
@@ -123,17 +126,31 @@ public sealed partial class EdgeService(Engines.HomeEngine home, SettingsService
     /// Makes the edge run this configuration: made when it's missing (its image pulled first, once), started when it's
     /// stopped, and the configuration written when it isn't the one it runs. Returns its port on 127.0.0.1, or why it can't.
     /// </summary>
-    public async Task<(int? Port, string? Error)> ApplyAsync(string config, CancellationToken ct = default)
+    /// <param name="sites">
+    /// Sites are on: an edge made before sites were (without <see cref="SitesVolume"/>) is made again, on its port, with it.
+    /// </param>
+    public async Task<(int? Port, string? Error)> ApplyAsync(string config, CancellationToken ct = default, bool sites = false)
     {
         await _gate.WaitAsync(ct);
         try
         {
             var found = await InspectAsync(ct);
+            if (found is { HasSites: false } && sites)
+            {
+                // Made before sites were: made again with their volume, on the port it had (the tunnel's routes go there).
+                logger.LogInformation("Making {Container} again with the sites' volume", Container);
+                var removed = await _docker.RemoveAsync(Container, ct);
+                if (!removed.Ok) return (null, $"{Container} couldn't be made again for the sites ({Words(removed)}).");
+                _written = null;
+                _refused = null;
+                found = null;
+            }
             if (found is null)
             {
                 if (await CreateAsync(ct) is { } failed) return (null, failed);
                 found = await InspectAsync(ct);
                 if (found is null) return (null, $"{Container} wasn't there after it was made.");
+                Made?.Invoke();
             }
             else if (!found.Running)
             {
@@ -298,7 +315,10 @@ public sealed partial class EdgeService(Engines.HomeEngine home, SettingsService
         return $"{Container} couldn't be made ({Words(run)}).";
     }
 
-    /// <summary>Its docker run: on Gitberth's network, published on 127.0.0.1 only, back after a reboot.</summary>
+    /// <summary>
+    /// Its docker run: on Gitberth's network, published on 127.0.0.1 only, back after a reboot, with the sites' files in
+    /// their own volume.
+    /// </summary>
     internal static List<string> RunArgs(string network, int? port, IReadOnlyList<string> logOptions)
     {
         List<string> args =
@@ -306,6 +326,7 @@ public sealed partial class EdgeService(Engines.HomeEngine home, SettingsService
             "run", "-d", "--name", Container, "--label", $"{HostScanHelper.Label}={HelperKind}",
             "--restart", "unless-stopped", "--network", network,
             "-p", port is int p ? $"127.0.0.1:{p.ToString(CultureInfo.InvariantCulture)}:80" : "127.0.0.1::80",
+            "-v", $"{SitesVolume}:{Detection.NginxRouting.SitesRoot}",
         ];
         foreach (var option in logOptions) args.AddRange(["--log-opt", option]);
         args.AddRange([Image, "sh", "-c", Boot]);
@@ -314,11 +335,26 @@ public sealed partial class EdgeService(Engines.HomeEngine home, SettingsService
 
     private async Task<Found?> InspectAsync(CancellationToken ct)
     {
-        var r = await _docker.ContainerInspectAsync([Container], "{{.Id}} {{.State.Running}}", ct: ct);
-        if (!r.Ok) return null;
-        var parts = r.StdOut.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return parts.Length == 2 ? new Found(parts[0], parts[1] == "true") : null;
+        var r = await _docker.ContainerInspectAsync([Container], InspectFormat, ct: ct);
+        return r.Ok ? ParseFound(r.StdOut) : null;
     }
+
+    // Its ID, whether it runs, and where its mounts are (the sites' volume among them, or not).
+    internal const string InspectFormat = "{{.Id}} {{.State.Running}} {{range .Mounts}}{{.Destination}};{{end}}";
+
+    private static Found? ParseFound(string output)
+    {
+        var parts = output.Trim().Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2) return null;
+        var mounts = parts.Length == 3 ? parts[2].Split(';', StringSplitOptions.RemoveEmptyEntries) : [];
+        return new Found(parts[0], parts[1] == "true", mounts.Contains(Detection.NginxRouting.SitesRoot));
+    }
+
+    /// <summary>Whether the edge is there and running with the sites' volume, so the sites' files can be written into it.</summary>
+    public async Task<bool> ServesSitesAsync(CancellationToken ct = default) => await InspectAsync(ct) is { Running: true, HasSites: true };
+
+    /// <summary>Raised when the edge is made (again): the sites' files are checked, since its volume may be new.</summary>
+    public event Action? Made;
 
     // `docker port gitberth-edge 80/tcp`: "127.0.0.1:49153".
     private async Task<int?> PortAsync(CancellationToken ct)

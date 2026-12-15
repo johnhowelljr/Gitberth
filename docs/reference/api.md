@@ -766,6 +766,35 @@ The answer is `{"app", "key", "created", "deployment_id", "upload": {"name", "sh
 in place of `deployment_id` when it waited. A refused upload is `{"error": "…"}` with 400, saying why (a path that leaves
 its folder, a link outside it, a file over the limits).
 
+## Sites
+
+[Sites](../guides/sites.md) have endpoints of their own under `/api/v1/sites`. They aren't tools, since an upload carries a
+file. Each needs the sites to have a domain (chosen on the **Sites** page); without one, an upload is refused with 409.
+
+| Request | Access | What it does |
+|---|---|---|
+| `GET /api/v1/sites` | Read | The sites, newest change first, 50 a page: `?search=` for names that contain it, `?page=`, `?page_size=` (up to 500). The answer is `{"domain", "total", "page", "page_size", "sites": [...]}`. |
+| `GET /api/v1/sites/<name>` | Read | One site, and every version Gitberth keeps of it: `{"site", "versions": [{"id", "sha", "file", "size", "files", "by", "at", "current"}]}`. |
+| `POST /api/v1/sites` | Operate | A new site from the archive in `file`, named after the file (with a short tag when that name is taken), or `?name=my-site`. |
+| `POST /api/v1/sites/<name>` | Operate | That site's new version; a new site with that name when there's none. |
+| `POST /api/v1/sites/<name>/rollback?version=<id>` | Operate | The site serves that version again. |
+| `DELETE /api/v1/sites/<name>` | Operate | A site of files goes with its versions; an app's site name comes off (the app stays). |
+
+```bash
+curl -X POST -H "Authorization: Bearer $GITBERTH_TOKEN" -F file=@site.zip \
+  http://192.168.50.10:8080/api/v1/sites/my-site
+```
+
+An upload's answer is `{"site", "created", "unchanged", "deployment_id", "message"}`. Its `site` is
+`{"name", "address", "kind", "app", "version", "versions", "created_at", "updated_at"}`: `kind` is `files` or `app`,
+`address` is `https://my-site.example.net`, and `version` is the one it serves. `unchanged` is true when the upload held
+what the site serves already.
+
+An upload that's a project (a `package.json`, a `Dockerfile`…) becomes an app with the site's name, as an upload to
+`/api/v1/apps/<name>/upload` does: that needs **Admin**, and is refused with 400 for a token without it. `?wait=true` waits
+for the app's first deploy, and the answer has `deploy` with how it ended. An upload with nothing to serve (no
+`index.html`) is refused with 400; a name that can't be a site's, or that's taken, with 400 or 409.
+
 ## Related
 
 - [AI agents and the API](../guides/ai-agents.md): making a token and connecting Claude Code, VS Code, Cursor, Claude Desktop or a script.

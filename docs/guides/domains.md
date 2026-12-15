@@ -136,10 +136,11 @@ The rules come with the image they were built with, so a rollback goes back to t
 
 ### Gitberth's edge
 
-The edge is one small container, `gitberth-edge` (nginx), that Gitberth makes when a domain first needs it and removes
-when none does. It's on the `gitberth` network, where it reaches each app by name, and it's published on `127.0.0.1`
-only, for cloudflared. Gitberth writes its configuration, checks it, and reloads it without dropping a request. It only
-ever answers the domains Gitberth sends it: any other name gets a 404, and it never serves Gitberth's own pages.
+The edge is one small container, `gitberth-edge` (nginx), that Gitberth makes when a domain first needs it, or the
+[sites](sites.md) have a domain, and removes when nothing does. It's on the `gitberth` network, where it reaches each app
+by name, and it's published on `127.0.0.1` only, for cloudflared. Gitberth writes its configuration, checks it, and
+reloads it without dropping a request. It only ever answers the domains Gitberth sends it and the sites' names: any other
+name gets a 404, and it never serves Gitberth's own pages.
 
 ### When nginx refuses an app's rules
 
@@ -274,8 +275,15 @@ its container, so its domains show the down page for the few seconds that takes.
 > **Note**
 > Gitberth's own page is an app too, so you could give it a domain. Whoever reaches Gitberth controls Docker on the host. Put Cloudflare Access in front of that domain before you add it. See [Security](../concepts/security.md#putting-a-domain-in-front-of-gitberth).
 
+## Sites under one domain
+
+To put many folders on the web, each at its own name under one domain (`my-site.example.net`), use [Sites](sites.md):
+one catch-all route and DNS record for the whole domain, made once, so a new site needs nothing in Cloudflare. Any app
+can have a site name there too.
+
 ## Related
 
+- [Sites](sites.md)
 - [Networking](networking.md)
 - [Uptime checks, the status page and the down page](uptime-and-status-page.md)
 - [GitHub integration](github-integration.md)

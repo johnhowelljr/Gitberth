@@ -34,6 +34,8 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
     public DbSet<SharedVariableApp> SharedVariableApps => Set<SharedVariableApp>();
     // Settings › Engines: the engines besides the home engine (Proxmox servers).
     public DbSet<EngineDefinition> Engines => Set<EngineDefinition>();
+    public DbSet<SiteDefinition> Sites => Set<SiteDefinition>();
+    public DbSet<SiteVersion> SiteVersions => Set<SiteVersion>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -127,6 +129,15 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
             e.ToTable("DomainRemovals");
             e.HasKey(r => r.Hostname);
         });
+        b.Entity<SiteDefinition>(e =>
+        {
+            e.ToTable("Sites");
+            e.HasIndex(s => s.Name).IsUnique();
+            // An app has one name at most, and it goes with the app. The table that has the key changes, not Apps.
+            e.HasOne<AppDefinition>().WithOne().HasForeignKey<SiteDefinition>(s => s.AppId).OnDelete(DeleteBehavior.Cascade);
+            e.HasMany(s => s.Versions).WithOne().HasForeignKey(v => v.SiteId).OnDelete(DeleteBehavior.Cascade);
+        });
+        b.Entity<SiteVersion>(e => e.ToTable("SiteVersions"));
         b.Entity<Deployment>(e =>
         {
             e.HasIndex(d => d.AppId);

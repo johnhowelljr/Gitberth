@@ -1,0 +1,121 @@
+@using Gitberth.Sites
+@inject SiteService SiteList
+@inject ISnackbar Snackbar
+
+@*
+    An app's site name, on its Network tab: a name under the sites' domain (my-app.example.net) that Gitberth's edge sends to
+    the app's web port, with nothing to set up in Cloudflare. Shown once the sites have a domain (the Sites page).
+*@
+@if (loaded && domain is not null && AppId is not null)
+{
+    <SectionCard Title="Site name" Icon="@Icons.Material.Outlined.Language" Tip="sites.app-name" Sub="@($"An address under {domain}, with nothing to set up in Cloudflare")" Id="gb-sitename">
+        @if (site is { } s && !editing)
+        {
+            <div class="gb-row gb-row--wrap" style="justify-content:space-between;gap:10px">
+                @if (s.Address is { } address)
+                {
+                    <a class="gb-sites-headaddr" style="margin-top:0" href="@address" target="_blank" rel="noopener">@address<SvgIcon Icon="@Icons.Material.Outlined.OpenInNew" Size="sm" /></a>
+                }
+                <div class="gb-row" style="gap:6px">
+                    <Btn Size="BtnSize.Sm" OnClick="StartEditing" Disabled="busy">Change</Btn>
+                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Danger" OnClick="RemoveAsync" Busy="busy">Remove</Btn>
+                </div>
+            </div>
+            @if (!HasWebPort)
+            {
+                <p class="gb-help" style="margin-top:8px">Mark a web port in Ports first: the name goes to the web port.</p>
+            }
+        }
+        else
+        {
+            <div class="gb-setrow">
+                <Field Label="Name" For="app-site-name" Error="@error" Help="@($"The app is at the-name.{domain} too.")">
+                    <input id="app-site-name" class="gb-input gb-input--mono" value="@input" autocomplete="off" spellcheck="false"
+                           @oninput="e => { input = e.Value?.ToString(); error = null; }" />
+                </Field>
+                <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
+                    <Btn Kind="BtnKind.Primary" OnClick="SaveAsync" Busy="busy" Disabled="@string.IsNullOrWhiteSpace(input)">@(site is null ? "Give it this name" : "Save")</Btn>
+                    @if (site is not null)
+                    {
+                        <Btn Kind="BtnKind.Ghost" OnClick="() => { editing = false; error = null; }" Disabled="busy">Cancel</Btn>
+                    }
+                </div>
+            </div>
+        }
+    </SectionCard>
+}
+
+@code {
+    [Parameter] public int? AppId { get; set; }
+    [Parameter] public string AppName { get; set; } = "";
+    /// <summary>The app has a web port: the name goes there.</summary>
+    [Parameter] public bool HasWebPort { get; set; }
+
+    private string? domain, input, error;
+    private SiteSummary? site;
+    private bool loaded, busy, editing;
+    private int? loadedFor;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (loadedFor == AppId && loaded) return;
+        loadedFor = AppId;
+        await LoadAsync();
+        loaded = true;
+    }
+
+    private async Task LoadAsync()
+    {
+        domain = await SiteList.DomainAsync();
+        site = AppId is int id && domain is not null ? await SiteList.ForAppAsync(id) : null;
+        input = site?.Name ?? SiteNames.Suggest(AppName);
+    }
+
+    private void StartEditing()
+    {
+        editing = true;
+        input = site?.Name;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (AppId is not int id) return;
+        busy = true;
+        try
+        {
+            if (await SiteList.SetAppNameAsync(id, input ?? "") is { } why)
+            {
+                error = why;
+                return;
+            }
+            editing = false;
+            await LoadAsync();
+            Snackbar.Add($"{AppName} is at {site?.Address} too.", Severity.Success);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task RemoveAsync()
+    {
+        if (AppId is not int id) return;
+        busy = true;
+        try
+        {
+            var before = site?.Address;
+            if (await SiteList.RemoveAppNameAsync(id) is { } why)
+            {
+                Snackbar.Add(why, Severity.Warning);
+                return;
+            }
+            await LoadAsync();
+            Snackbar.Add($"{before} doesn't answer any more.", Severity.Info);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

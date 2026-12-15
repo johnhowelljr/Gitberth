@@ -1,0 +1,493 @@
+using System.Formats.Tar;
+using System.IO.Compression;
+using System.Text.Json.Nodes;
+using Gitberth.Data;
+using Gitberth.Detection;
+using Gitberth.Domains;
+using Gitberth.Services;
+using Gitberth.Sites;
+using Gitberth.Sources;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Gitberth.Tests;
+
+/// <summary>
+/// Sites: names under one domain, each a version of an uploaded folder's files (or an app) served by Gitberth's edge
+/// through one catch-all route. The edge's own copy of the files is a stand-in here (<see cref="FakeEdge"/>); the scripts
+/// that write it run for real in the e2e group.
+/// </summary>
+public sealed class SitesTests
+{
+    // ---- Names ----
+
+    [Theory]
+    [InlineData("my-site", null)]
+    [InlineData("a", null)]
+    [InlineData("site-2", null)]
+    [InlineData("", "Enter a name, like my-site.")]
+    [InlineData("-site", "\"-site\" can't be a site's name: use lowercase letters, digits and hyphens, with a letter or digit at each end, like my-site.")]
+    [InlineData("site-", "\"site-\" can't be a site's name: use lowercase letters, digits and hyphens, with a letter or digit at each end, like my-site.")]
+    [InlineData("My-Site", "\"My-Site\" can't be a site's name: use lowercase letters, digits and hyphens, with a letter or digit at each end, like my-site.")]
+    [InlineData("a.b", "\"a.b\" can't be a site's name: use lowercase letters, digits and hyphens, with a letter or digit at each end, like my-site.")]
+    [InlineData("www", "www is kept for the domain itself, so a site can't have it.")]
+    public void A_name_is_one_label_of_a_host_name(string name, string? problem) => Assert.Equal(problem, SiteNames.Problem(name));
+
+    [Fact]
+    public void A_name_is_at_most_63_characters() =>
+        Assert.Equal("A site's name is 63 characters at most.", SiteNames.Problem(new string('a', 64)));
+
+    [Theory]
+    [InlineData("my-site.zip", "my-site")]
+    [InlineData("My Site.tar.gz", "my-site")]
+    [InlineData("docs_v2.tgz", "docs-v2")]
+    [InlineData("Café Menu", "cafe-menu")]
+    [InlineData("--weird__name!!", "weird-name")]
+    [InlineData("www.zip", "site")]
+    [InlineData("!!!", "site")]
+    [InlineData(null, "site")]
+    public void A_name_is_suggested_from_what_was_uploaded(string? uploaded, string name) => Assert.Equal(name, SiteNames.Suggest(uploaded));
+
+    [Fact]
+    public void A_suggestion_leaves_room_for_a_tag_and_a_tag_is_four_letters_or_digits()
+    {
+        var suggested = SiteNames.Suggest(new string('x', 100));
+        Assert.Equal(58, suggested.Length);
+        var tagged = SiteNames.Tagged(suggested);
+        Assert.Equal(63, tagged.Length);
+        Assert.Null(SiteNames.Problem(tagged));
+        Assert.Matches("^x{58}-[a-z0-9]{4}$", tagged);
+        Assert.NotEqual(SiteNames.Tagged("site"), SiteNames.Tagged("site") + "x");
+    }
+
+    [Theory]
+    [InlineData(" My-Site ", null, "my-site")]
+    [InlineData("https://my-site.example.net/", "example.net", "my-site")]
+    [InlineData("my-site.example.net", "example.net", "my-site")]
+    [InlineData("my-site.example.net", "other.net", "my-site.example.net")]
+    public void A_typed_name_is_lowercased_and_its_domain_taken_off(string typed, string? domain, string name) =>
+        Assert.Equal(name, SiteNames.Normalize(typed, domain));
+
+    [Fact]
+    public void A_sites_address_is_https_under_the_domain() => Assert.Equal("https://my-site.example.net", SiteNames.Address("my-site", "example.net"));
+
+    // ---- What an upload is ----
+
+    private static string Folder(params (string Path, string Text)[] files)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "gitberth-site-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        foreach (var (path, text) in files)
+        {
+            var full = Path.Combine(dir, path.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, text);
+        }
+        return dir;
+    }
+
+    [Fact]
+    public void A_folder_with_an_index_html_is_served_from_its_top()
+    {
+        var dir = Folder(("index.html", "<h1>hi</h1>"), ("css/site.css", "body{}"));
+        var found = SiteFiles.Find(dir, new ProjectAnalyzer());
+        Assert.Equal(dir, found.Root);
+        Assert.False(found.Project);
+        Assert.Null(found.Problem);
+    }
+
+    [Fact]
+    public void A_folder_whose_pages_are_in_dist_is_served_from_there()
+    {
+        var dir = Folder(("dist/index.html", "<h1>built</h1>"), ("README.md", "notes"));
+        Assert.Equal(Path.Combine(dir, "dist"), SiteFiles.Find(dir, new ProjectAnalyzer()).Root);
+    }
+
+    [Fact]
+    public void A_project_is_an_app_not_files()
+    {
+        var dir = Folder(("package.json", """{"name":"api","scripts":{"start":"node server.js"},"dependencies":{"express":"^4"}}"""), ("server.js", "require('express')"),
+            ("public/index.html", "<h1>hi</h1>"));
+        var found = SiteFiles.Find(dir, new ProjectAnalyzer());
+        Assert.True(found.Project);
+        Assert.Null(found.Root);
+        Assert.False(string.IsNullOrEmpty(found.Kind));
+    }
+
+    [Fact]
+    public void A_folder_with_no_page_is_refused_with_why()
+    {
+        var found = SiteFiles.Find(Folder(("notes.txt", "hello")), new ProjectAnalyzer());
+        Assert.Null(found.Root);
+        Assert.False(found.Project);
+        Assert.Equal(SiteFiles.NoIndex, found.Problem);
+    }
+
+    [Fact]
+    public async Task Packing_serves_files_and_folders_owned_by_root_leaves_out_dot_names_but_well_known_and_the_same_files_make_the_same_tar()
+    {
+        var dir = Folder(("index.html", "<h1>hi</h1>"), ("about.html", "about"), ("css/site.css", "body{}"), (".env", "SECRET=1"), (".git/config", "x"),
+            (".well-known/security.txt", "Contact: a@example.com"));
+        var tar = Path.Combine(dir, "..", Path.GetFileName(dir) + ".tar");
+        var packed = await SiteFiles.PackAsync(dir, tar, CancellationToken.None);
+        Assert.Equal(4, packed.Files);
+        Assert.Equal("<h1>hi</h1>".Length + "about".Length + "body{}".Length + "Contact: a@example.com".Length, packed.Bytes);
+
+        var entries = new List<(string Name, TarEntryType Type, UnixFileMode Mode, int Uid)>();
+        await using (var file = File.OpenRead(tar))
+        await using (var reader = new TarReader(file))
+            while (await reader.GetNextEntryAsync() is { } entry) entries.Add((entry.Name, entry.EntryType, entry.Mode, entry.Uid));
+        Assert.Equal([".well-known/", ".well-known/security.txt", "about.html", "css/", "css/site.css", "index.html"], entries.Select(e => e.Name).ToList());
+        Assert.All(entries.Where(e => e.Type == TarEntryType.Directory), e => Assert.Equal((UnixFileMode)0x1ED, e.Mode));
+        Assert.All(entries.Where(e => e.Type == TarEntryType.RegularFile), e => Assert.Equal((UnixFileMode)0x1A4, e.Mode));
+        Assert.All(entries, e => Assert.Equal(0, e.Uid));
+
+        File.SetLastWriteTimeUtc(Path.Combine(dir, "index.html"), DateTime.UtcNow.AddDays(-3));
+        var again = await SiteFiles.PackAsync(dir, tar + "2", CancellationToken.None);
+        Assert.Equal(packed.Sha, again.Sha);
+        File.WriteAllText(Path.Combine(dir, "index.html"), "<h1>changed</h1>");
+        Assert.NotEqual(packed.Sha, (await SiteFiles.PackAsync(dir, tar + "3", CancellationToken.None)).Sha);
+    }
+
+    [Fact]
+    public async Task Links_in_a_site_are_left_out()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var dir = Folder(("index.html", "hi"));
+        File.CreateSymbolicLink(Path.Combine(dir, "passwd"), "/etc/passwd");
+        Directory.CreateSymbolicLink(Path.Combine(dir, "etc"), "/etc");
+        var packed = await SiteFiles.PackAsync(dir, dir + ".tar", CancellationToken.None);
+        Assert.Equal(1, packed.Files);
+    }
+
+    // ---- The edge's configuration ----
+
+    [Fact]
+    public void The_sites_server_answers_every_name_under_the_domain_from_its_own_folder()
+    {
+        var server = NginxRouting.SitesServer("Example.net");
+        Assert.Contains("server_name \"~^(?<gb_site>[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\\.example\\.net$\";", server);
+        Assert.Contains("root /srv/sites/$gb_site/current;", server);
+        Assert.Contains("disable_symlinks on from=$document_root;", server);
+        Assert.Contains("try_files $uri $uri.html $uri/ =404;", server);
+        Assert.Contains("add_header Cache-Control \"public, max-age=0, must-revalidate\" always;", server);
+        Assert.Contains("location ~ \"(^|/)\\.(?!well-known(/|$))\"", server);
+        Assert.Contains("try_files /404.html @gb_sites_none;", server);
+        Assert.Contains("absolute_redirect off;", server);
+        Assert.DoesNotContain("$", NginxRouting.NothingHere);
+        Assert.DoesNotContain("'", NginxRouting.NothingHere);
+    }
+
+    [Fact]
+    public void The_edge_has_the_sites_server_only_when_sites_are_on()
+    {
+        var app = new EdgeSite("todo.example.net", null, "http://gb-todo:3000");
+        Assert.DoesNotContain("gb_site", NginxRouting.EdgeConfig([app]));
+        var on = NginxRouting.EdgeConfig([app], NginxRouting.DockerDns, "example.net");
+        Assert.Contains("(?<gb_site>", on);
+        Assert.Contains("server_name todo.example.net;", on);
+        Assert.Contains("listen 80 default_server;", on);
+        // With sites on and nothing else, the edge still has its default server and the sites'.
+        var alone = NginxRouting.EdgeConfig([], NginxRouting.DockerDns, "example.net");
+        Assert.Contains("listen 80 default_server;", alone);
+        Assert.Contains("(?<gb_site>", alone);
+    }
+
+    // ---- The catch-all route ----
+
+    private static JsonArray Ingress(string json) => (JsonArray)JsonNode.Parse(json)!;
+
+    [Fact]
+    public void The_catch_all_goes_after_every_other_rule_and_before_the_last_one()
+    {
+        var current = Ingress("""[{"hostname":"app.example.net","service":"http://localhost:3001"},{"hostname":"*.other.com","service":"http://localhost:9"},{"service":"http_status:404"}]""");
+        var plan = TunnelRoutes.PlanSites(current, "*.example.net", "http://127.0.0.1:41234", []);
+        Assert.True(plan.Changed);
+        Assert.Equal("""[{"hostname":"app.example.net","service":"http://localhost:3001"},{"hostname":"*.other.com","service":"http://localhost:9"},{"hostname":"*.example.net","service":"http://127.0.0.1:41234"},{"service":"http_status:404"}]""",
+            plan.Ingress.ToJsonString());
+        Assert.Equal("Routed *.example.net to Gitberth's edge, for the sites", Assert.Single(plan.Notes).Text);
+
+        // Already right: nothing changes, nothing is said.
+        var again = TunnelRoutes.PlanSites(plan.Ingress, "*.example.net", "http://127.0.0.1:41234", []);
+        Assert.False(again.Changed);
+        Assert.Empty(again.Notes);
+    }
+
+    [Fact]
+    public void A_catch_all_of_gitberths_moves_with_the_edge_and_one_of_someone_elses_is_kept_and_said()
+    {
+        var moved = TunnelRoutes.PlanSites(Ingress("""[{"hostname":"*.example.net","service":"http://localhost:40000"},{"hostname":"a.example.net","service":"http://localhost:3001"},{"service":"http_status:404"}]"""),
+            "*.example.net", "http://127.0.0.1:41234", ["http://127.0.0.1:40000"]);
+        Assert.Equal("""[{"hostname":"a.example.net","service":"http://localhost:3001"},{"hostname":"*.example.net","service":"http://127.0.0.1:41234"},{"service":"http_status:404"}]""",
+            moved.Ingress.ToJsonString());
+        Assert.Equal("Pointed *.example.net at Gitberth's edge (http://127.0.0.1:41234) again", Assert.Single(moved.Notes).Text);
+
+        var foreign = TunnelRoutes.PlanSites(Ingress("""[{"hostname":"*.example.net","service":"http://localhost:9000"},{"service":"http_status:404"}]"""),
+            "*.example.net", "http://127.0.0.1:41234", []);
+        Assert.Equal("""[{"hostname":"*.example.net","service":"http://localhost:9000"},{"hostname":"*.example.net","service":"http://127.0.0.1:41234"},{"service":"http_status:404"}]""",
+            foreign.Ingress.ToJsonString());
+        Assert.Contains(foreign.Notes, n => n.Problem && n.Text.StartsWith("The tunnel has a rule of its own for *.example.net (to http://localhost:9000)", StringComparison.Ordinal));
+        Assert.Equal("http://localhost:9000", TunnelRoutes.ForeignWildcard(foreign.Ingress, "*.example.net", ["http://127.0.0.1:41234"]));
+        Assert.Null(TunnelRoutes.ForeignWildcard(moved.Ingress, "*.example.net", ["http://localhost:41234"]));
+    }
+
+    [Fact]
+    public void Without_the_edge_or_a_domain_the_rules_stay_as_they_are()
+    {
+        var current = Ingress("""[{"hostname":"a.example.net","service":"http://localhost:3001"},{"service":"http_status:404"}]""");
+        Assert.False(TunnelRoutes.PlanSites(current, null, "http://127.0.0.1:41234", []).Changed);
+        Assert.False(TunnelRoutes.PlanSites(current, "*.example.net", null, []).Changed);
+    }
+
+    [Fact]
+    public void An_earlier_domains_catch_all_goes_but_only_where_it_went_to_the_edge()
+    {
+        var current = Ingress("""[{"hostname":"*.old.net","service":"http://localhost:41234"},{"hostname":"*.old.net","path":"^/x","service":"http://localhost:9"},{"hostname":"*.keep.net","service":"http://localhost:41234"},{"service":"http_status:404"}]""");
+        var plan = TunnelRoutes.DropSites(current, ["*.old.net"], ["http://127.0.0.1:41234"]);
+        Assert.Equal("""[{"hostname":"*.old.net","path":"^/x","service":"http://localhost:9"},{"hostname":"*.keep.net","service":"http://localhost:41234"},{"service":"http_status:404"}]""",
+            plan.Ingress.ToJsonString());
+        Assert.Equal("Removed the tunnel's route for *.old.net: the sites aren't under it any more", Assert.Single(plan.Notes).Text);
+    }
+
+    [Fact]
+    public void The_edges_listing_reads_each_sites_folder_and_its_link() =>
+        Assert.Equal(new Dictionary<string, string> { ["a"] = ".v-0123456789ab", ["b"] = "" }, SitesEdge.ParseListing("a .v-0123456789ab\nb \n\n"));
+
+    // ---- The service ----
+
+    /// <summary>The edge's copy of the files, as a dictionary: what each site's folder holds and the version its link names.</summary>
+    private sealed class FakeEdge : ISitesEdge
+    {
+        public bool Ready { get; set; } = true;
+        public Dictionary<string, string> Links { get; } = new(StringComparer.Ordinal);
+        public List<string> Calls { get; } = [];
+        public Dictionary<string, List<string>> Files { get; } = new(StringComparer.Ordinal);
+
+        public Task<bool> ReadyAsync(CancellationToken ct = default) => Task.FromResult(Ready);
+
+        public async Task<string?> PutAsync(string name, string sha, string tarPath, CancellationToken ct = default)
+        {
+            Calls.Add($"put {name} {SitesEdge.VersionDir(sha)}");
+            var names = new List<string>();
+            await using (var file = File.OpenRead(tarPath))
+            await using (var reader = new TarReader(file))
+                while (await reader.GetNextEntryAsync(cancellationToken: ct) is { } entry) names.Add(entry.Name);
+            Files[name] = names;
+            Links[name] = SitesEdge.VersionDir(sha);
+            return null;
+        }
+
+        public Task<string?> RenameAsync(string from, string to, CancellationToken ct = default)
+        {
+            Calls.Add($"rename {from} {to}");
+            if (Links.Remove(from, out var link)) Links[to] = link;
+            return Task.FromResult<string?>(null);
+        }
+
+        public Task<string?> RemoveAsync(string name, CancellationToken ct = default)
+        {
+            Calls.Add($"remove {name}");
+            Links.Remove(name);
+            return Task.FromResult<string?>(null);
+        }
+
+        public Task<Dictionary<string, string>?> ListAsync(CancellationToken ct = default) => Task.FromResult<Dictionary<string, string>?>(new(Links));
+    }
+
+    private sealed class Rig : IDisposable
+    {
+        public AppsRig Apps { get; } = new();
+        public FakeEdge Edge { get; } = new();
+        public UploadStore Store { get; }
+        public SiteService Sites { get; }
+
+        public Rig()
+        {
+            Store = new UploadStore(Apps.Options, NullLogger<UploadStore>.Instance);
+            Sites = new SiteService(Apps.Db, Apps.Settings, Apps.Domains, Edge, Store, null!, new ProjectAnalyzer(), Apps.Options, NullLogger<SiteService>.Instance);
+        }
+
+        public Task DomainAsync(string domain = "example.net") => Apps.Settings.SetAsync(SettingKeys.SitesDomain, domain);
+
+        public async Task<StagedUpload> UploadAsync(string fileName, params (string Path, string Text)[] files)
+        {
+            var zip = new MemoryStream();
+            using (var archive = new ZipArchive(zip, ZipArchiveMode.Create, leaveOpen: true))
+                foreach (var (path, text) in files)
+                {
+                    await using var entry = archive.CreateEntry(path).Open();
+                    await entry.WriteAsync(System.Text.Encoding.UTF8.GetBytes(text));
+                }
+            zip.Position = 0;
+            return await Store.ReceiveArchiveAsync(fileName, zip, CancellationToken.None);
+        }
+
+        public void Dispose() => Apps.Dispose();
+    }
+
+    [Fact]
+    public async Task Without_a_domain_an_upload_is_refused_and_one_can_only_be_set_with_domains_on()
+    {
+        using var rig = new Rig();
+        var staged = await rig.UploadAsync("my-site.zip", ("index.html", "hi"));
+        Assert.Equal("Sites have no domain yet: choose one on the Sites page first.",
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Sites.PutAsync(staged, null, mayMakeApp: false))).Message);
+        Assert.Equal("Sites need Gitberth's domains: turn them on in Settings › Domains (Cloudflare), with a token, first.", (await rig.Sites.SetDomainAsync("example.net")).Error);
+        Assert.Equal("\"localhost\" isn't a domain Gitberth can route. Use a name like example.net.", (await rig.Sites.SetDomainAsync("localhost")).Error);
+        Assert.Null(await rig.Sites.DomainAsync());
+    }
+
+    [Fact]
+    public async Task A_folder_becomes_a_site_named_after_it_with_its_files_in_the_edge_and_kept_here()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        var put = await rig.Sites.PutAsync(await rig.UploadAsync("my-site.zip", ("index.html", "hi"), ("css/a.css", "x"), (".env", "SECRET=1")), null, mayMakeApp: false);
+        Assert.True(put.Created);
+        Assert.False(put.Unchanged);
+        Assert.Equal("my-site is up at https://my-site.example.net.", put.Message);
+        Assert.Equal("https://my-site.example.net", put.Site.Address);
+        Assert.Equal(2, put.Site.Current!.Files);
+        Assert.Equal(["css/", "css/a.css", "index.html"], rig.Edge.Files["my-site"]);
+        Assert.True(File.Exists(Path.Combine(rig.Sites.Root, put.Site.Id.ToString(), put.Site.Current.Sha + ".tar")));
+        Assert.Equal($"put my-site {SitesEdge.VersionDir(put.Site.Current.Sha)}", Assert.Single(rig.Edge.Calls));
+
+        // The same files again change nothing; other files are its new version.
+        var same = await rig.Sites.PutAsync(await rig.UploadAsync("my-site.zip", ("index.html", "hi"), ("css/a.css", "x")), "my-site", mayMakeApp: false);
+        Assert.True(same.Unchanged);
+        Assert.Equal("my-site.zip holds what my-site serves already: nothing changed.", same.Message);
+        var next = await rig.Sites.PutAsync(await rig.UploadAsync("v2.zip", ("index.html", "hello")), "my-site", mayMakeApp: false);
+        Assert.False(next.Created);
+        Assert.Equal("my-site serves the new version at https://my-site.example.net.", next.Message);
+        Assert.Equal(2, next.Site.Versions);
+
+        // A new site with the same name gets a tag.
+        var other = await rig.Sites.PutAsync(await rig.UploadAsync("my-site.zip", ("index.html", "other")), null, mayMakeApp: false);
+        Assert.Matches("^my-site-[a-z0-9]{4}$", other.Site.Name);
+        Assert.Equal(2, (await rig.Sites.ListAsync(null)).Total);
+        Assert.Equal(other.Site.Name, Assert.Single((await rig.Sites.ListAsync("site-")).Sites).Name);
+    }
+
+    [Fact]
+    public async Task An_upload_with_nothing_to_serve_or_a_project_without_admin_is_refused()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        Assert.Equal(SiteFiles.NoIndex, (await Assert.ThrowsAsync<UploadRefusedException>(async () =>
+            await rig.Sites.PutAsync(await rig.UploadAsync("notes.zip", ("notes.txt", "hi")), null, mayMakeApp: false))).Message);
+        var project = await Assert.ThrowsAsync<UploadRefusedException>(async () =>
+            await rig.Sites.PutAsync(await rig.UploadAsync("api.zip", ("package.json", """{"name":"api","scripts":{"start":"node s.js"},"dependencies":{"express":"^4"}}"""), ("s.js", "x")), null, mayMakeApp: false));
+        Assert.EndsWith("that Gitberth builds and runs as an app, which takes Admin access.", project.Message);
+        Assert.Equal(0, (await rig.Sites.ListAsync(null)).Total);
+        Assert.Empty(rig.Edge.Calls);
+    }
+
+    [Fact]
+    public async Task A_site_rolls_back_renames_and_goes_and_keeps_five_versions()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        for (var i = 1; i <= 7; i++) await rig.Sites.PutAsync(await rig.UploadAsync($"v{i}.zip", ("index.html", $"version {i}")), "docs", mayMakeApp: false);
+        var site = (await rig.Sites.GetAsync("docs"))!;
+        Assert.Equal(5, site.Versions.Count);
+        Assert.Equal("v7.zip", site.Summary.Current!.FileName);
+        Assert.Equal(5, Directory.GetFiles(Path.Combine(rig.Sites.Root, site.Summary.Id.ToString()), "*.tar").Length);
+
+        var v4 = site.Versions.Single(v => v.FileName == "v4.zip");
+        Assert.Null(await rig.Sites.RollBackAsync("docs", v4.Id));
+        Assert.Equal("v4.zip", (await rig.Sites.GetAsync("docs"))!.Summary.Current!.FileName);
+        Assert.Equal(SitesEdge.VersionDir(v4.Sha), rig.Edge.Links["docs"]);
+        Assert.Equal("That version isn't kept any more.", await rig.Sites.RollBackAsync("docs", 999));
+
+        Assert.Null(await rig.Sites.RenameAsync("docs", "Handbook"));
+        Assert.Null(await rig.Sites.GetAsync("docs"));
+        Assert.NotNull(await rig.Sites.GetAsync("handbook"));
+        Assert.Contains("rename docs handbook", rig.Edge.Calls);
+
+        Assert.Null(await rig.Sites.DeleteAsync("handbook"));
+        Assert.Null(await rig.Sites.GetAsync("handbook"));
+        Assert.Contains("remove handbook", rig.Edge.Calls);
+        Assert.False(Directory.Exists(Path.Combine(rig.Sites.Root, site.Summary.Id.ToString())));
+        Assert.Equal("There's no site called handbook.", await rig.Sites.DeleteAsync("handbook"));
+    }
+
+    [Fact]
+    public async Task A_name_that_is_an_apps_domain_or_another_sites_is_refused()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        await rig.Apps.AddAsync(new CustomDomain { AppId = rig.Apps.OrbId, Hostname = "shop.example.net" });
+        Assert.Equal("shop.example.net is an app's own domain, so a site can't have it.", await rig.Sites.NameProblemAsync("shop"));
+        await rig.Sites.PutAsync(await rig.UploadAsync("a.zip", ("index.html", "a")), "a", mayMakeApp: false);
+        Assert.Equal("There's a site called a already.", await rig.Sites.NameProblemAsync("a"));
+        await rig.Sites.PutAsync(await rig.UploadAsync("b.zip", ("index.html", "b")), "b", mayMakeApp: false);
+        Assert.Equal("There's a site called a already.", await rig.Sites.RenameAsync("b", "a"));
+        Assert.Null(await rig.Sites.SetAppNameAsync(rig.Apps.OrbId, "orb"));
+        Assert.Equal("orb is an app's site name already.", await rig.Sites.NameProblemAsync("orb"));
+        Assert.Equal("orb is an app's site name: upload a new version on the app's page.",
+            (await Assert.ThrowsAsync<InvalidOperationException>(async () => await rig.Sites.PutAsync(await rig.UploadAsync("o.zip", ("index.html", "o")), "orb", mayMakeApp: false))).Message);
+    }
+
+    [Fact]
+    public async Task An_app_gets_a_site_name_changes_it_and_loses_it_and_it_goes_with_the_app()
+    {
+        using var rig = new Rig();
+        Assert.Equal("Sites have no domain yet: choose one on the Sites page first.", await rig.Sites.SetAppNameAsync(rig.Apps.OrbId, "orb"));
+        await rig.DomainAsync();
+        Assert.Null(await rig.Sites.SetAppNameAsync(rig.Apps.OrbId, "orb"));
+        var named = (await rig.Sites.ForAppAsync(rig.Apps.OrbId))!;
+        Assert.Equal("https://orb.example.net", named.Address);
+        Assert.True(named.IsApp);
+        Assert.Equal("orb", named.AppName);
+        Assert.Null(await rig.Sites.SetAppNameAsync(rig.Apps.OrbId, "orb-shop.example.net"));
+        Assert.Equal("orb-shop", (await rig.Sites.ForAppAsync(rig.Apps.OrbId))!.Name);
+        Assert.Equal((0, 1), await rig.Sites.CountAsync());
+
+        Assert.Null(await rig.Sites.RemoveAppNameAsync(rig.Apps.OrbId));
+        Assert.Null(await rig.Sites.ForAppAsync(rig.Apps.OrbId));
+
+        Assert.Null(await rig.Sites.SetAppNameAsync(rig.Apps.KanbanId, "kanban"));
+        await using (var db = rig.Apps.Db.CreateDbContext())
+        {
+            db.Apps.Remove(await db.Apps.SingleAsync(a => a.Id == rig.Apps.KanbanId));
+            await db.SaveChangesAsync();
+            Assert.False(await db.Sites.AnyAsync());
+        }
+        Assert.Empty(rig.Edge.Calls);
+    }
+
+    [Fact]
+    public async Task The_keeper_puts_back_what_the_edge_is_missing_and_removes_what_no_site_has()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        var a = await rig.Sites.PutAsync(await rig.UploadAsync("a.zip", ("index.html", "a")), "a", mayMakeApp: false);
+        await rig.Sites.PutAsync(await rig.UploadAsync("b.zip", ("index.html", "b")), "b", mayMakeApp: false);
+        // The edge's volume is new: it has neither, and something no site has.
+        rig.Edge.Links.Clear();
+        rig.Edge.Links["gone"] = ".v-000000000000";
+        rig.Edge.Calls.Clear();
+        Assert.Equal((2, 1), await rig.Sites.KeepAsync());
+        Assert.Equal(SitesEdge.VersionDir(a.Site.Current!.Sha), rig.Edge.Links["a"]);
+        Assert.False(rig.Edge.Links.ContainsKey("gone"));
+        // In step now: nothing to do.
+        Assert.Equal((0, 0), await rig.Sites.KeepAsync());
+        // The edge isn't there with the sites' volume: nothing is tried.
+        rig.Edge.Ready = false;
+        rig.Edge.Links.Clear();
+        Assert.Equal((0, 0), await rig.Sites.KeepAsync());
+    }
+
+    [Fact]
+    public async Task While_the_edge_isnt_ready_an_upload_is_kept_and_said_and_the_keeper_puts_it_in_place_later()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        rig.Edge.Ready = false;
+        var put = await rig.Sites.PutAsync(await rig.UploadAsync("a.zip", ("index.html", "a")), null, mayMakeApp: false);
+        Assert.StartsWith("a is up at https://a.example.net. Gitberth's edge doesn't have it yet: Gitberth's edge isn't running with the sites yet", put.Message);
+        Assert.Empty(rig.Edge.Calls);
+        rig.Edge.Ready = true;
+        Assert.Equal((1, 0), await rig.Sites.KeepAsync());
+    }
+}

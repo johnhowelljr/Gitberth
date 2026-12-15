@@ -298,6 +298,8 @@ builder.Services.AddSingleton<AppCreator>();
 // ---- Builder B: uploaded folders as apps (B6), release and scheduled commands (B2), terminal, files and config files (B3).
 builder.Services.AddSingleton<UploadStore>();
 builder.Services.AddSingleton<UploadApps>();
+builder.Services.AddSingleton<Gitberth.Sites.ISitesEdge, Gitberth.Sites.SitesEdge>();
+builder.Services.AddSingleton<Gitberth.Sites.SiteService>();
 // Release commands run before a new version takes over (the pipeline's, the change engine's); scheduled commands run on
 // their schedules. Both adopt a container Gitberth keeps nothing about yet, through the catalog, when first set.
 builder.Services.AddSingleton(sp => new Lazy<AppCatalog>(sp.GetRequiredService<AppCatalog>));
@@ -395,6 +397,7 @@ builder.Services.AddHostedService<RepoWatcher>();
 // What a sync couldn't finish (the tunnel, a removed domain's route or DNS record, a protected domain not behind
 // Cloudflare Access yet, an Access application Cloudflare couldn't remove for the moment): tried again every 15 minutes.
 builder.Services.AddHostedService<RemovalRetry>();
+builder.Services.AddHostedService<Gitberth.Sites.SiteKeeper>();
 // Before the event watcher, so it hears the watcher's first events.
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ContainerAlerts>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ContainerEventWatcher>());
@@ -542,6 +545,7 @@ Gitberth.Backup.BackupEndpoints.Map(app);
 Gitberth.Templates.TemplateEndpoints.Map(app);
 // ---- Builder B: an uploaded folder or archive (New app's, an app's new version; and the API's, with a token).
 UploadEndpoints.Map(app);
+Gitberth.Sites.SiteEndpoints.Map(app);
 // An app's terminal (a WebSocket) and its files' downloads and uploads: signed in, each with a one-time ticket.
 Gitberth.Workbench.TerminalEndpoint.Map(app);
 Gitberth.Workbench.FileEndpoints.Map(app);

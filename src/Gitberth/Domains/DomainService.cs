@@ -527,6 +527,11 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
         if (await db.Settings.AsNoTracking().AnyAsync(s => s.Key == SettingKeys.StatusHost && s.Value == hostname, ct))
             return $"{hostname} is the status page's (Settings › Uptime and status page), so it can't be an app's domain.";
         if (await RedirectingAsync(db, hostname, ct) is { } redirecting) return redirecting;
+        // A site's name under the sites domain is that site's: a domain of its own would take its visitors.
+        if (await db.Settings.AsNoTracking().Where(s => s.Key == SettingKeys.SitesDomain).Select(s => s.Value).FirstOrDefaultAsync(ct) is { Length: > 0 } sites
+            && hostname.EndsWith("." + sites, StringComparison.Ordinal) && hostname[..^(sites.Length + 1)] is var label && !label.Contains('.')
+            && await db.Sites.AsNoTracking().AnyAsync(s => s.Name == label, ct))
+            return $"{hostname} is the address of the site {label} (Sites), so it can't be an app's domain too.";
         if (await db.Domains.AsNoTracking().FirstOrDefaultAsync(d => d.Hostname == hostname, ct) is not { } owner) return null;
         var name = await db.Apps.AsNoTracking().Where(a => a.Id == owner.AppId).Select(a => a.Name).FirstOrDefaultAsync(ct);
         return owner.AppId == appId ? $"{hostname} is already one of this app's domains." : $"{hostname} already belongs to {name ?? "another app"}.";
@@ -592,16 +597,19 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
         try
         {
             List<string> hostnames;
+            bool named;
             await using (var db = await dbFactory.CreateDbContextAsync(ct))
             {
                 var app = await db.Apps.Include(a => a.Domains).FirstOrDefaultAsync(a => a.Id == appId, ct);
                 if (app is null) return SyncReport.Nothing;
                 hostnames = app.Domains.Select(d => d.Hostname).ToList();
+                // A site name goes with the app (its row's foreign key): the edge stops sending it there at the sync below.
+                named = await db.Sites.AnyAsync(s => s.AppId == appId, ct);
                 foreach (var domain in app.Domains) await AddRemovalAsync(db, domain, ct);
                 db.Apps.Remove(app);
                 await db.SaveChangesAsync(ct);
             }
-            return hostnames.Count == 0 || !await EnabledAsync(ct) ? SyncReport.Nothing : (await SyncCoreAsync(widen: null, ct)).For(hostnames);
+            return (hostnames.Count == 0 && !named) || !await EnabledAsync(ct) ? SyncReport.Nothing : (await SyncCoreAsync(widen: null, ct)).For(hostnames);
         }
         finally
         {
@@ -755,9 +763,16 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
             var picked = await ServicesAsync(apps, tunnel, ct);
             var services = picked.ToDictionary(p => p.Key, p => p.Value.Service);
             containers = picked.ToDictionary(p => p.Key, p => p.Value.Container);
+            // The sites: every name under their domain goes to the edge through one catch-all route (*.example.net), and the
+            // edge serves each (its files, or the app that has the name).
+            var sitesDomain = await SitesDomainAsync(ct);
+            var wildcard = sitesDomain is null ? null : "*." + sitesDomain;
+            var sitesPlan = sitesDomain is null ? null
+                : new SitesPlan(sitesDomain, (await db.Sites.AsNoTracking().Where(s => s.AppId != null).Select(s => new { s.AppId, s.Name }).ToListAsync(ct))
+                    .Select(s => (s.AppId!.Value, s.Name)).ToList());
             // Gitberth's edge, made ready before the tunnel sends anyone there: an app whose image carries vercel.json's
             // routing has its domains go through it (so its rules apply), and each www redirect's other name goes there.
-            var edgePlan = await PlanEdgeAsync(apps, picked, tunnel, notes, ct);
+            var edgePlan = await PlanEdgeAsync(apps, picked, tunnel, notes, ct, sitesPlan);
             // From now on, one waiting to remove the edge leaves it, however this sync ends.
             _edgeWanted = edgePlan.Wanted;
             string Effective(int appId, string service) => edgePlan.Service is { } through && edgePlan.Apps.Contains(appId) ? through : service;
@@ -927,7 +942,15 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
             var earlierHooks = await ForgetEarlierHostsAsync(db, apps.SelectMany(a => a.Domains).Select(d => d.Hostname), ct);
             var hooked = TunnelRoutes.PlanWebhook(guarded.Ingress, webhookHost, ownService, removals.Select(r => r.Hostname).ToList(), earlierHooks);
             var statused = TunnelRoutes.PlanStatus(hooked.Ingress, statusHost, ownService, removals.Select(r => r.Hostname).ToList());
-            var final = statused.Ingress;
+            // The sites' catch-all goes last, so every name with a rule of its own still goes there; an earlier sites domain's
+            // catch-all goes (its removal takes its DNS record too, below).
+            var edgeServices = await EdgeServicesAsync(edgePlan.Service, ct);
+            var oldWildcards = removals.Select(r => r.Hostname).Where(h => h.StartsWith("*.", StringComparison.Ordinal) && h != wildcard).ToList();
+            var unsited = TunnelRoutes.DropSites(statused.Ingress, oldWildcards, edgeServices);
+            var sited = TunnelRoutes.PlanSites(unsited.Ingress, wildcard, edgePlan.Service, edgeServices);
+            notes.AddRange(unsited.Notes);
+            notes.AddRange(sited.Notes);
+            var final = sited.Ingress;
             var planned = WithPlanned(checks, access);
             if (!JsonNode.DeepEquals(ingress, final))
             {
@@ -978,6 +1001,8 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
             // Each domain's DNS on its own: one Cloudflare refuses doesn't stop the rest.
             var served = apps.Where(a => PortRules.WebOf(a.Ports) is not null).SelectMany(a => a.Domains).Select(d => d.Hostname).ToHashSet();
             served.UnionWith(twinRoutes.Select(r => r.Hostname));
+            // The sites' catch-all record (*.example.net, proxied, to the tunnel), once its route is there.
+            if (wildcard is not null && edgePlan.Service is not null) served.Add(wildcard);
             if (webhookHost is not null && ownService is not null) served.Add(webhookHost);
             if (statusHost is not null && ownService is not null) served.Add(statusHost);
             foreach (var hostname in served.Order(StringComparer.Ordinal))
@@ -1555,11 +1580,12 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
     }
 
     // The most specific zone already found that contains the name, else the one Cloudflare finds for it in the tunnel's account.
+    // A wildcard (*.example.net) is in the zone of the name under it.
     private async Task<CloudflareZone?> ZoneAsync(string token, TunnelInfo tunnel, string hostname, List<CloudflareZone> zones, CancellationToken ct)
     {
         var known = zones.Where(z => hostname == z.Name || hostname.EndsWith("." + z.Name, StringComparison.Ordinal)).MaxBy(z => z.Name.Length);
         if (known is not null) return known;
-        var zone = await cloudflare.FindZoneAsync(token, tunnel.AccountId, hostname, ct);
+        var zone = await cloudflare.FindZoneAsync(token, tunnel.AccountId, hostname.StartsWith("*.", StringComparison.Ordinal) ? hostname[2..] : hostname, ct);
         if (zone is not null) zones.Add(zone);
         return zone;
     }

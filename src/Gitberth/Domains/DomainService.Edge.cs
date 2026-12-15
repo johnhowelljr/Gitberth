@@ -44,6 +44,9 @@ public sealed partial class DomainService
         public static EdgePlan None { get; } = new(null, new HashSet<int>(), [], false);
     }
 
+    /// <summary>The sites, for a sync: their domain, and the apps that have a name under it (each a server of its own at the edge).</summary>
+    internal sealed record SitesPlan(string Domain, IReadOnlyList<(int AppId, string Name)> Apps);
+
     /// <summary>
     /// The edge for this sync: each app whose container's image carries vercel.json's routing gets its domains there with
     /// its rules, and each domain whose www redirect is on gets its other name there. The edge is made and given its
@@ -51,16 +54,20 @@ public sealed partial class DomainService
     /// (without their rules) and the other names aren't routed; a note says so.
     /// </summary>
     internal async Task<EdgePlan> PlanEdgeAsync(List<AppDefinition> apps, IReadOnlyDictionary<int, (string Service, string Container)> picked, TunnelInfo tunnel,
-        List<DomainNote> notes, CancellationToken ct)
+        List<DomainNote> notes, CancellationToken ct, SitesPlan? sitesPlan = null)
     {
         _edgeBehind = false;
         var refusedBefore = _edgeRefused;
         _edgeRefused = new Dictionary<int, string>();
         if (edge is null) return EdgePlan.None;
+        var filesDomain = sitesPlan?.Domain;
         var served = apps.Where(a => a.Domains.Count > 0 && PortRules.WebOf(a.Ports) is not null).ToList();
-        if (served.Count == 0) return EdgePlan.None;
+        if (served.Count == 0 && filesDomain is null) return EdgePlan.None;
         string ContainerOf(AppDefinition app) => picked.TryGetValue(app.Id, out var p) ? p.Container : app.ContainerName;
-        var labels = await RoutesLabelsAsync(served.Where(a => !a.OnServer).Select(ContainerOf).Distinct(StringComparer.Ordinal).ToList(), ct);
+        // The apps with a site's name: their own server at the edge, to the app as its domains go (rules and all).
+        var named = (sitesPlan?.Apps ?? []).Select(n => (App: apps.FirstOrDefault(a => a.Id == n.AppId), n.Name))
+            .Where(n => n.App is not null && PortRules.WebOf(n.App.Ports) is not null).Select(n => (App: n.App!, n.Name)).ToList();
+        var labels = await RoutesLabelsAsync(served.Concat(named.Select(n => n.App)).Where(a => !a.OnServer).Select(ContainerOf).Distinct(StringComparer.Ordinal).ToList(), ct);
         var appSites = new Dictionary<int, List<EdgeSite>>();
         foreach (var app in served)
         {
@@ -85,25 +92,49 @@ public sealed partial class DomainService
         var edgeApps = appSites.Keys.ToHashSet();
         var twins = served.SelectMany(a => a.Domains).Where(d => d.RedirectTwin).ToList();
         var twinSites = twins.Select(d => new EdgeSite(TwinOf(d.Hostname), d.Hostname)).ToList();
-        var sites = appSites.Values.SelectMany(s => s).Concat(twinSites).ToList();
-        if (sites.Count == 0) return EdgePlan.None;
+        // An app's site name: its web port by its container's name (or at its own address on a server, while it runs there),
+        // with the rules its image carries. One that isn't running is a 502 until it is.
+        var siteApps = new List<EdgeSite>();
+        foreach (var (app, name) in named)
+        {
+            string? json = null;
+            string upstream;
+            if (app.OnServer)
+            {
+                if (!picked.TryGetValue(app.Id, out var there)) continue;
+                upstream = there.Service;
+                if (app.CurrentImage is { } image) json = await _docker.ImageLabelAsync(image, ImageLabels.Routes, ct);
+            }
+            else
+            {
+                labels.TryGetValue(ContainerOf(app), out json);
+                upstream = $"http://{ContainerOf(app)}:{PortRules.WebOf(app.Ports)!.ContainerPort}";
+            }
+            var rules = json is null ? null : VercelRouting.Parse(json) is { Any: true } parsed ? parsed : null;
+            siteApps.Add(new EdgeSite($"{name}.{filesDomain}", null, upstream, rules));
+        }
+        var sites = appSites.Values.SelectMany(s => s).Concat(twinSites).Concat(siteApps).ToList();
+        if (sites.Count == 0 && filesDomain is null) return EdgePlan.None;
+        var sitesOn = filesDomain is not null;
+        // When nginx refuses rules, the site names keep going to their apps, without them.
+        var siteAppsBare = siteApps.Select(s => s with { Rules = null }).ToList();
 
         // Where the edge looks the apps up: Docker's own DNS, or Gitberth's network's where the engine has none.
         var dns = await edge.DnsAsync(ct);
-        var (port, error) = await edge.ApplyAsync(NginxRouting.EdgeConfig(sites, dns), ct);
+        var (port, error) = await edge.ApplyAsync(NginxRouting.EdgeConfig(sites, dns, filesDomain), ct, sitesOn);
         if (error is not null && error.StartsWith(EdgeService.Refused, StringComparison.Ordinal) && edgeApps.Count > 0 && port is not null)
         {
             // nginx refused the file: each app's rules are checked on their own, and only the ones nginx refuses are left
             // out. Every other app keeps its rules, and the www redirects stay.
             var ids = edgeApps.Order().ToList();
-            var verdicts = await edge.CheckAsync(ids.Select(id => NginxRouting.EdgeConfig(appSites[id], dns)).ToList(), ct);
+            var verdicts = await edge.CheckAsync(ids.Select(id => NginxRouting.EdgeConfig(appSites[id], dns, filesDomain)).ToList(), ct);
             var refused = new Dictionary<int, string>();
             for (var n = 0; verdicts is not null && n < ids.Count; n++)
                 if (verdicts[n] is { } why) refused[ids[n]] = why;
             if (refused.Count > 0)
             {
-                var kept = appSites.Where(s => !refused.ContainsKey(s.Key)).SelectMany(s => s.Value).Concat(twinSites).ToList();
-                var (_, again) = kept.Count == 0 ? (port, (string?)null) : await edge.ApplyAsync(NginxRouting.EdgeConfig(kept, dns), ct);
+                var kept = appSites.Where(s => !refused.ContainsKey(s.Key)).SelectMany(s => s.Value).Concat(twinSites).Concat(siteAppsBare).ToList();
+                var (_, again) = kept.Count == 0 && !sitesOn ? (port, (string?)null) : await edge.ApplyAsync(NginxRouting.EdgeConfig(kept, dns, filesDomain), ct, sitesOn);
                 if (again is null)
                 {
                     edgeApps.ExceptWith(refused.Keys);
@@ -117,14 +148,14 @@ public sealed partial class DomainService
                             logger.LogWarning("nginx refused the vercel.json rules of {App}: {Why} Its domains go straight to it, without them; the other apps keep theirs", app.Name, why);
                     }
                     // Nothing else needs the edge: it goes, as when no app has rules.
-                    if (kept.Count == 0) return EdgePlan.None;
+                    if (kept.Count == 0 && !sitesOn) return EdgePlan.None;
                     return Wanted(EdgeService.ServiceFor(tunnel, port), edgeApps, twins, tunnel, notes);
                 }
             }
             // Each app's rules on their own are fine, or the check couldn't run: the redirects still work without them.
-            if (twinSites.Count > 0)
+            if (twinSites.Count > 0 || sitesOn)
             {
-                var (_, again) = await edge.ApplyAsync(NginxRouting.EdgeConfig(twinSites, dns), ct);
+                var (_, again) = await edge.ApplyAsync(NginxRouting.EdgeConfig([.. twinSites, .. siteAppsBare], dns, filesDomain), ct, sitesOn);
                 if (again is null)
                 {
                     notes.Add(new DomainNote(null, EdgeRulesNote(apps, edgeApps, error), Problem: true));
@@ -371,4 +402,94 @@ public sealed partial class DomainService
     }
 
     private static string? Text(JsonObject o, string name) => o[name] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+
+    /// <summary>The domain the sites live under (example.net), or null when sites are off.</summary>
+    public async Task<string?> SitesDomainAsync(CancellationToken ct = default) =>
+        await settings.GetAsync(SettingKeys.SitesDomain, ct) is { Length: > 0 } domain ? domain : null;
+
+    /// <summary>
+    /// Everywhere cloudflared may reach the edge, now or before: the service this sync found, its saved port on 127.0.0.1,
+    /// and its name on Gitberth's network. A rule to any of them is Gitberth's.
+    /// </summary>
+    private async Task<IReadOnlyCollection<string?>> EdgeServicesAsync(string? current, CancellationToken ct)
+    {
+        var port = int.TryParse(await settings.GetAsync(SettingKeys.EdgePort, ct), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var p)
+            && p is > 0 and < 65536 ? p : (int?)null;
+        return [current, port is int saved ? $"http://127.0.0.1:{saved}" : null, $"http://{EdgeService.Container}:80"];
+    }
+
+    /// <summary>
+    /// How the sites' catch-all stands in Cloudflare, for the Sites page: whether the tunnel's route and the DNS record send
+    /// every name under the domain to the edge, and what's wrong when they don't. Only reads.
+    /// </summary>
+    public async Task<SitesRouteState> SitesRouteAsync(string domain, CancellationToken ct = default)
+    {
+        var wildcard = "*." + domain;
+        try
+        {
+            if (!await EnabledAsync(ct)) return new SitesRouteState(false, "Domains are turned off in Settings › Domains (Cloudflare). Turn them on, with a token, and the sites are routed.");
+            if (await settings.GetSecretAsync(SettingKeys.CloudflareToken, ct) is not { } token)
+                return new SitesRouteState(false, "Gitberth has no Cloudflare token: add one in Settings › Domains (Cloudflare).");
+            var (tunnel, problem) = await ResolveTunnelAsync(connect: false, ct);
+            if (tunnel is null) return new SitesRouteState(false, problem ?? "Gitberth can't find the tunnel on this host.");
+            var config = await cloudflare.GetTunnelConfigAsync(token, tunnel.AccountId, tunnel.TunnelId, ct);
+            var ingress = config["ingress"] as JsonArray ?? [];
+            var (exists, port) = edge is null ? (false, null) : await edge.FindAsync(ct);
+            var service = exists ? EdgeService.ServiceFor(tunnel, port) : null;
+            var services = await EdgeServicesAsync(service, ct);
+            var problems = new List<string>();
+            if (edge is null || !exists) problems.Add("Gitberth's edge doesn't run yet. Check again makes it.");
+            else if (service is null) problems.Add($"cloudflared ({tunnel.ContainerName}) can't reach Gitberth's edge.");
+            if (TunnelRoutes.ForeignWildcard(ingress, wildcard, services) is { } foreign)
+                problems.Add($"The tunnel sends {wildcard} to {foreign}, which isn't Gitberth's: remove that rule in Cloudflare.");
+            else if (!ingress.OfType<JsonObject>().Any(r => string.Equals(Text(r, "hostname"), wildcard, StringComparison.OrdinalIgnoreCase)))
+                problems.Add($"The tunnel has no route for {wildcard} yet. Check again adds it.");
+            var zones = new List<CloudflareZone>();
+            var dns = await CheckDnsAsync(token, tunnel, wildcard, zones, null, ct);
+            if (!dns.Ok) problems.Add(dns.Fix == DomainFix.Sync ? $"{wildcard} has no DNS record yet. Check again adds it." : $"{wildcard}: {dns.Summary}");
+            if (dns.Zone is { } zone && DomainNames.CertificateWarning(wildcard, zone.Name) is { } warning) problems.Add(warning);
+            return problems.Count == 0 ? new SitesRouteState(true, $"Every name under {domain} goes to Gitberth's edge.") : new SitesRouteState(false, string.Join(" ", problems));
+        }
+        catch (CloudflareApiException ex)
+        {
+            return new SitesRouteState(false, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Why the sites can't live under this domain, or null when they can: domains are on with a token and a tunnel, the
+    /// token sees its zone, and neither the tunnel nor the DNS sends *.domain anywhere else.
+    /// </summary>
+    public async Task<string?> SitesDomainProblemAsync(string domain, CancellationToken ct = default)
+    {
+        var wildcard = "*." + domain;
+        if (!await EnabledAsync(ct)) return "Sites need Gitberth's domains: turn them on in Settings › Domains (Cloudflare), with a token, first.";
+        if (await settings.GetSecretAsync(SettingKeys.CloudflareToken, ct) is not { } token) return "Gitberth has no Cloudflare token: add one in Settings › Domains (Cloudflare) first.";
+        var (tunnel, problem) = await ResolveTunnelAsync(connect: false, ct);
+        if (tunnel is null) return problem ?? "Gitberth can't find the tunnel on this host.";
+        try
+        {
+            var zones = new List<CloudflareZone>();
+            if (await ZoneAsync(token, tunnel, wildcard, zones, ct) is not { } zone)
+                return $"Gitberth's token can't see a Cloudflare zone for {domain} in the tunnel's account. Add the domain there, or give the token access to its zone.";
+            var config = await cloudflare.GetTunnelConfigAsync(token, tunnel.AccountId, tunnel.TunnelId, ct);
+            var ingress = config["ingress"] as JsonArray ?? [];
+            var (exists, port) = edge is null ? (false, null) : await edge.FindAsync(ct);
+            var services = await EdgeServicesAsync(exists ? EdgeService.ServiceFor(tunnel, port) : null, ct);
+            if (TunnelRoutes.ForeignWildcard(ingress, wildcard, services) is { } foreign)
+                return $"The tunnel already sends {wildcard} to {foreign}. Remove that rule in Cloudflare first, or choose another domain.";
+            var records = await cloudflare.GetDnsRecordsAsync(token, zone.Id, wildcard, ct);
+            if (records.FirstOrDefault(r => !PointsAtTunnel(r, tunnel)) is { } other)
+                return $"{wildcard} already has a DNS record ({other.Type} {other.Content}). Remove it in Cloudflare first, or choose another domain.";
+            return null;
+        }
+        catch (CloudflareApiException ex)
+        {
+            return ex.Message;
+        }
+    }
 }
+
+/// <summary>How the sites' catch-all stands in Cloudflare.</summary>
+/// <param name="Working">The tunnel's route and the DNS record send every name under the domain to the edge.</param>
+public sealed record SitesRouteState(bool Working, string Summary);

@@ -497,6 +497,70 @@ public static class TunnelRoutes
     }
 
     /// <summary>
+    /// The sites' catch-all route: one rule for <paramref name="wildcard"/> (*.example.net) to Gitberth's edge, after every
+    /// other rule but the last catch-all, so a name with a rule of its own (an app's domain, the status page) still goes
+    /// there. Gitberth's earlier rules for it (to the edge somewhere else, in <paramref name="earlier"/>) are re-pointed; a
+    /// rule of anyone else's for it stays as it is, and the site's route goes after it, with a note. With no wildcard or no
+    /// service (the edge doesn't run), the rules stay as they are.
+    /// </summary>
+    public static IngressPlan PlanSites(JsonArray current, string? wildcard, string? service, IReadOnlyCollection<string?> earlier)
+    {
+        var rules = Rules(current).ToList();
+        var notes = new List<DomainNote>();
+        if (wildcard is null || service is null)
+        {
+            var same = new JsonArray([.. rules.Select(r => (JsonNode?)r.DeepClone())]);
+            return new IngressPlan(same, false, notes);
+        }
+        var catchAll = rules.Count > 0 && IsCatchAll(rules[^1]) ? rules[^1] : null;
+        var body = rules.Where(r => r != catchAll).ToList();
+        bool Ours(JsonObject r) => SameHost(r, wildcard) && Path(r) is null
+            && (SameService(Service(r), service) || earlier.Any(e => SameService(Service(r), e)));
+        var wanted = new JsonObject { ["hostname"] = wildcard, ["service"] = service };
+        if (body.FirstOrDefault(r => SameHost(r, wildcard) && !Ours(r)) is { } foreign)
+            notes.Add(new DomainNote(wildcard, $"The tunnel has a rule of its own for {wildcard} (to {Service(foreign)}), which comes first: remove it in Cloudflare so the sites get their visitors.", Problem: true));
+        var right = body.Count > 0 && JsonNode.DeepEquals(body[^1], wanted) && body.Count(Ours) == 1;
+        if (!right)
+        {
+            var had = body.Any(Ours);
+            body.RemoveAll(Ours);
+            body.Add(wanted);
+            notes.Add(new DomainNote(wildcard, had ? $"Pointed {wildcard} at Gitberth's edge ({service}) again" : $"Routed {wildcard} to Gitberth's edge, for the sites"));
+        }
+        var output = new List<JsonNode?>(body.Select(r => (JsonNode?)r.DeepClone()));
+        output.Add(catchAll?.DeepClone() ?? new JsonObject { ["service"] = NotFoundService });
+        var ingress = new JsonArray([.. output]);
+        return new IngressPlan(ingress, !JsonNode.DeepEquals(current, ingress), notes);
+    }
+
+    /// <summary>
+    /// An earlier sites domain's catch-all routes gone: the rules for each of <paramref name="wildcards"/> that go to
+    /// Gitberth's edge (anyone else's stay).
+    /// </summary>
+    public static IngressPlan DropSites(JsonArray current, IReadOnlyCollection<string> wildcards, IReadOnlyCollection<string?> edge)
+    {
+        var notes = new List<DomainNote>();
+        var output = new List<JsonNode?>();
+        foreach (var rule in Rules(current))
+        {
+            if (Host(rule) is { } host && wildcards.Contains(host, StringComparer.OrdinalIgnoreCase) && edge.Any(e => SameService(Service(rule), e)))
+            {
+                notes.Add(new DomainNote(host.ToLowerInvariant(), $"Removed the tunnel's route for {host}: the sites aren't under it any more"));
+                continue;
+            }
+            output.Add(rule.DeepClone());
+        }
+        var ingress = new JsonArray([.. output]);
+        return new IngressPlan(ingress, !JsonNode.DeepEquals(current, ingress), notes);
+    }
+
+    /// <summary>Whether the tunnel has a rule for the wildcard that isn't Gitberth's (to somewhere other than its edge).</summary>
+    public static string? ForeignWildcard(JsonArray ingress, string wildcard, IReadOnlyCollection<string?> edge) =>
+        Rules(ingress).FirstOrDefault(r => SameHost(r, wildcard) && !edge.Any(e => SameService(Service(r), e))) is { } rule
+            ? Service(rule) ?? "somewhere else"
+            : null;
+
+    /// <summary>
     /// Whether a domain's rules send it to the app, and what would fix it when they don't. Rules are read in the tunnel's
     /// order: the first one with no path decides where everything outside the path rules above it goes.
     /// </summary>

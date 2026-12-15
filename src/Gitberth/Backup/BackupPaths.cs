@@ -50,5 +50,6 @@ public sealed class BackupPaths(GitberthOptions options)
     public static readonly IReadOnlyList<string> AllDataFiles = [.. DataFiles, LogsFile];
 
     // [builder B] uploads: uploaded apps' archives (B6); configs: apps' config files (B3), mounted into their containers.
-    public static readonly IReadOnlyList<string> DataFolders = ["keys", "compose", "logs", "uploads", "configs"];
+    // sites: every version of the sites' files Gitberth keeps (/data/sites/<id>/<sha>.tar); the edge gets them back from there.
+    public static readonly IReadOnlyList<string> DataFolders = ["keys", "compose", "logs", "uploads", "configs", "sites"];
 }

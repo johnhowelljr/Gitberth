@@ -449,7 +449,7 @@ public sealed class DomainsLeftoversTests
         {
             Runner = (args, options, ct) => args switch
             {
-                ["container", "inspect", "--format", "{{.Id}} {{.State.Running}}", EdgeService.Container] => Task.FromResult(new Docker.ProcessResult(0, "e1 true\n", "")),
+                ["container", "inspect", "--format", EdgeService.InspectFormat, EdgeService.Container] => Task.FromResult(new Docker.ProcessResult(0, "e1 true\n", "")),
                 ["port", EdgeService.Container, ..] => Task.FromResult(new Docker.ProcessResult(0, "127.0.0.1:41234\n", "")),
                 ["logs", ..] => throw new InvalidOperationException(Fire(logsRead)),
                 _ => page.Rig.Engine.RunAsync(args, options, ct),
@@ -523,7 +523,7 @@ public sealed class DomainsLeftoversTests
             {
                 ["container", "inspect", "--format", var format, ..] when format == DomainService.RoutesFormat =>
                     new Docker.ProcessResult(0, string.Concat(args.Skip(4).Select(n => $"\"/{n}\"\t{System.Text.Json.JsonSerializer.Serialize(good)}\n")), ""),
-                ["container", "inspect", "--format", "{{.Id}} {{.State.Running}}", EdgeService.Container] => new Docker.ProcessResult(0, "e1 true\n", ""),
+                ["container", "inspect", "--format", EdgeService.InspectFormat, EdgeService.Container] => new Docker.ProcessResult(0, "e1 true\n", ""),
                 ["port", EdgeService.Container, "80/tcp"] => new Docker.ProcessResult(0, "127.0.0.1:41234\n", ""),
                 ["exec", _, EdgeService.Container, _, _, var script] when script == EdgeService.Push =>
                     refuse(options!.Stdin!) ? new Docker.ProcessResult(3, "", "nginx: [emerg] unknown directive in /etc/nginx/conf.d/gitberth-edge.conf:4\n") : new Docker.ProcessResult(0, "", ""),

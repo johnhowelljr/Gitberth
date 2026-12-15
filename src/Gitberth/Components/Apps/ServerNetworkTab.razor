@@ -76,6 +76,10 @@
     {
         <DomainsCard AppId="row.Id" Key="@App.Summary.Key" AppName="@App.Summary.Title" Ports="row.Ports" Running="@App.Summary.Running"
                      Deploying="@(App.Summary.State == AppState.Deploying)" FromRepo="row.FromRepo" OnServer="true" OnChanged="Changed" />
+        @if (!row.IsPreview)
+        {
+            <SiteNameCard AppId="row.Id" AppName="@App.Summary.Title" HasWebPort="@(PortRules.WebOf(row.Ports) is not null)" />
+        }
     }
 </div>
 

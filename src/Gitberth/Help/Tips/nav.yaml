@@ -28,6 +28,13 @@ nav.apps.running:
     all.
   more: guides/manage-apps#the-apps-list
 
+nav.sites:
+  title: Sites
+  text: >-
+    Folders served as websites, each at its own name under one domain: drop a folder and it's at
+    its-name.example.net in a moment.
+  more: guides/sites
+
 nav.network:
   title: Network
   text: >-

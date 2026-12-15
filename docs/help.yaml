@@ -36,6 +36,7 @@ sections:
     pages:
       - guides/networking
       - guides/domains
+      - guides/sites
 
   - title: Watch your apps
     pages:
@@ -125,6 +126,10 @@ routes:
     page: guides/manage-apps#the-apps-list
   - route: /network
     page: guides/networking#see-who-holds-a-host-port
+  - route: /sites
+    page: guides/sites
+  - route: /sites/*
+    page: guides/sites#a-sites-page
   - route: /health
     page: guides/health-and-monitoring#the-health-page
   - route: /audit
