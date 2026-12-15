@@ -60,6 +60,19 @@ public sealed class SitesTests
         Assert.NotEqual(SiteNames.Tagged("site"), SiteNames.Tagged("site") + "x");
     }
 
+    [Fact]
+    public void A_random_name_is_four_hex_digits_and_the_last_free_one_is_found_too()
+    {
+        var name = SiteNames.RandomName(new HashSet<string>());
+        Assert.Matches("^[0-9a-f]{4}$", name);
+        Assert.Null(SiteNames.Problem(name));
+        // With one digit there are 16 names: with 15 taken, the last is found; with all of them, there's none.
+        var taken = Enumerable.Range(0, 16).Select(n => n.ToString("x")).Where(n => n != "b").ToHashSet();
+        Assert.Equal("b", SiteNames.RandomName(taken, digits: 1));
+        taken.Add("b");
+        Assert.Null(SiteNames.RandomName(taken, digits: 1));
+    }
+
     [Theory]
     [InlineData(" My-Site ", null, "my-site")]
     [InlineData("https://my-site.example.net/", "example.net", "my-site")]
@@ -366,6 +379,60 @@ public sealed class SitesTests
         Assert.Matches("^my-site-[a-z0-9]{4}$", other.Site.Name);
         Assert.Equal(2, (await rig.Sites.ListAsync(null)).Total);
         Assert.Equal(other.Site.Name, Assert.Single((await rig.Sites.ListAsync("site-")).Sites).Name);
+    }
+
+    [Fact]
+    public async Task With_random_names_a_drop_gets_four_hex_digits_a_name_given_is_kept_and_switching_back_keeps_them()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        Assert.False(await rig.Sites.RandomNamesAsync());
+        await rig.Sites.SetRandomNamesAsync(true);
+        Assert.Equal(SiteService.RandomNames, await rig.Apps.Settings.GetAsync(SettingKeys.SitesNames));
+        Assert.True(await rig.Sites.RandomNamesAsync());
+
+        var put = await rig.Sites.PutAsync(await rig.UploadAsync("my-site.zip", ("index.html", "hi")), null, mayMakeApp: false);
+        Assert.Matches("^[0-9a-f]{4}$", put.Site.Name);
+        Assert.Equal($"{put.Site.Name} is up at https://{put.Site.Name}.example.net.", put.Message);
+        Assert.Equal(["index.html"], rig.Edge.Files[put.Site.Name]);
+        var named = await rig.Sites.PutAsync(await rig.UploadAsync("x.zip", ("index.html", "hi")), "docs", mayMakeApp: false);
+        Assert.Equal("docs", named.Site.Name);
+
+        // Names after the folder again: the sites keep theirs.
+        await rig.Sites.SetRandomNamesAsync(false);
+        Assert.Null(await rig.Apps.Settings.GetAsync(SettingKeys.SitesNames));
+        Assert.Equal("my-site", (await rig.Sites.PutAsync(await rig.UploadAsync("my-site.zip", ("index.html", "again")), null, mayMakeApp: false)).Site.Name);
+        Assert.NotNull(await rig.Sites.GetAsync(put.Site.Name));
+        Assert.Equal(3, (await rig.Sites.ListAsync(null)).Total);
+    }
+
+    [Fact]
+    public async Task A_random_name_is_never_an_apps_own_domain_and_none_left_is_said()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        await rig.Sites.SetRandomNamesAsync(true);
+        // Every random name a site's but abcd.
+        await using (var db = await rig.Apps.Db.CreateDbContextAsync())
+            await db.Database.ExecuteSqlRawAsync("""
+                WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 65535)
+                INSERT INTO Sites (Name, CreatedAt, UpdatedAt) SELECT printf('%04x', i), '2026-12-15 00:00:00', '2026-12-15 00:00:00' FROM n WHERE i <> 43981
+                """);
+        Assert.Equal("abcd", await rig.Sites.FreeRandomNameAsync());
+
+        // abcd.example.net is an app's own domain, so there's none left.
+        await using (var db = await rig.Apps.Db.CreateDbContextAsync())
+        {
+            db.Domains.Add(new CustomDomain { AppId = rig.Apps.OrbId, Hostname = "abcd.example.net" });
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal("Every random name of 4 hex digits is taken. Give the site a name, or have new sites named after their folders on the Sites page.",
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Sites.FreeRandomNameAsync())).Message);
+        Assert.Equal("Every random name of 4 hex digits is taken. Give the site a name, or have new sites named after their folders on the Sites page.",
+            (await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await rig.Sites.PutAsync(await rig.UploadAsync("my-site.zip", ("index.html", "hi")), null, mayMakeApp: false))).Message);
+        // A name given still works.
+        Assert.Equal("docs", (await rig.Sites.PutAsync(await rig.UploadAsync("x.zip", ("index.html", "hi")), "docs", mayMakeApp: false)).Site.Name);
     }
 
     [Fact]

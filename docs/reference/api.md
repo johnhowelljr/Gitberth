@@ -775,7 +775,7 @@ file. Each needs the sites to have a domain (chosen on the **Sites** page); with
 |---|---|---|
 | `GET /api/v1/sites` | Read | The sites, newest change first, 50 a page: `?search=` for names that contain it, `?page=`, `?page_size=` (up to 500). The answer is `{"domain", "total", "page", "page_size", "sites": [...]}`. |
 | `GET /api/v1/sites/<name>` | Read | One site, and every version Gitberth keeps of it: `{"site", "versions": [{"id", "sha", "file", "size", "files", "by", "at", "current"}]}`. |
-| `POST /api/v1/sites` | Operate | A new site from the archive in `file`, named after the file (with a short tag when that name is taken), or `?name=my-site`. |
+| `POST /api/v1/sites` | Operate | A new site from the archive in `file`, named after the file (with a short tag when that name is taken) or with a random name of 4 hex digits, as the Sites page's **New sites' names** says, or `?name=my-site`. |
 | `POST /api/v1/sites/<name>` | Operate | That site's new version; a new site with that name when there's none. |
 | `POST /api/v1/sites/<name>/rollback?version=<id>` | Operate | The site serves that version again. |
 | `DELETE /api/v1/sites/<name>` | Operate | A site of files goes with its versions; an app's site name comes off (the app stays). |

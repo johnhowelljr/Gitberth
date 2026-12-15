@@ -60,25 +60,32 @@ else if (domain is null || changing)
 else
 {
     <section class="gb-card gb-sites-domain" aria-label="The sites' domain">
-        <div class="gb-sites-domain-main">
-            <span class="gb-sites-domain-label"><Tip Key="sites.domain">Sites live at</Tip></span>
-            <code class="gb-sites-domain-value">*.@domain</code>
-            @if (route is null)
-            {
-                <span class="gb-pill2"><i class="gb-st-dot"></i>Checking…</span>
-            }
-            else if (route.Working)
-            {
-                <span class="gb-pill2 gb-tone-good" data-tip-text="@route.Summary"><i class="gb-st-dot gb-st-dot--running"></i>Routed</span>
-            }
-            else
-            {
-                <span class="gb-pill2 gb-tone-warn"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" />Not routed yet</span>
-            }
+        <div class="gb-sites-domain-row">
+            <div class="gb-sites-domain-main">
+                <span class="gb-sites-domain-label"><Tip Key="sites.domain">Sites live at</Tip></span>
+                <code class="gb-sites-domain-value">*.@domain</code>
+                @if (route is null)
+                {
+                    <span class="gb-pill2"><i class="gb-st-dot"></i>Checking…</span>
+                }
+                else if (route.Working)
+                {
+                    <span class="gb-pill2 gb-tone-good" data-tip-text="@route.Summary"><i class="gb-st-dot gb-st-dot--running"></i>Routed</span>
+                }
+                else
+                {
+                    <span class="gb-pill2 gb-tone-warn"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" />Not routed yet</span>
+                }
+            </div>
+            <div class="gb-row gb-row--wrap" style="gap:8px">
+                <span class="gb-t3">@CountLine</span>
+                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="() => { changing = true; domainInput = domain; }" Tip="sites.domain-change">Change</Btn>
+            </div>
         </div>
-        <div class="gb-row gb-row--wrap" style="gap:8px">
-            <span class="gb-t3">@CountLine</span>
-            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="() => { changing = true; domainInput = domain; }" Tip="sites.domain-change">Change</Btn>
+        <div class="gb-sites-names" id="gb-sites-names">
+            <span class="gb-sites-domain-label"><Tip Key="sites.names">New sites' names</Tip></span>
+            <Seg T="bool" Options="NameOptions" Value="randomNames" ValueChanged="SetNamesAsync" Label="New sites' names" Disabled="savingNames" />
+            <span class="gb-t3">@NamesLine</span>
         </div>
     </section>
     @if (route is { Working: false } r)
@@ -100,7 +107,7 @@ else
         {
             <span class="gb-dropzone-ic"><SvgIcon Icon="@Icons.Material.Outlined.DriveFolderUpload" /></span>
             <div class="gb-dropzone-t">Drop a folder to put up a new site</div>
-            <div class="gb-dropzone-s">A folder with an index.html, or a .zip, .tar or .tar.gz of one. It's named after the folder and up in a moment. A project (a package.json, a Dockerfile) becomes an app with the name.</div>
+            <div class="gb-dropzone-s">@DropLine</div>
             <div class="gb-dropzone-btns">
                 <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.FolderOpen" OnClick="@(() => PickAsync("gb-sites-folder"))" Disabled="sending" Tip="upload.choose-folder">Choose a folder</Btn>
                 <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.FolderZip" OnClick="@(() => PickAsync("gb-sites-file"))" Disabled="sending" Tip="upload.choose-file">Choose a file</Btn>
@@ -147,7 +154,7 @@ else
             else
             {
                 <EmptyState Icon="@Icons.Material.Outlined.Language" Title="No sites yet">
-                    <ChildContent>Drop a folder above: it's at <code>its-name.@domain</code> in a moment. Scripts can do the same with the curl line below.</ChildContent>
+                    <ChildContent>Drop a folder above: it's at <code>@(randomNames ? SiteNames.RandomExample : "its-name").@domain</code> in a moment. Scripts can do the same with the curl line below.</ChildContent>
                 </EmptyState>
             }
         </div>
@@ -210,7 +217,7 @@ else
 
 @code {
     private string? domain, domainInput, domainError, uploadError, sendingName;
-    private bool loaded, changing, saving, checking, sending, bound, disposed;
+    private bool loaded, changing, saving, checking, sending, bound, disposed, randomNames, savingNames;
     private SitesRouteState? route;
     private SiteListPage listed = new([], 0, 1, SiteService.PageSize);
     private (int Files, int Apps) counts;
@@ -241,9 +248,24 @@ else
 
     private static string Files(int n) => n == 1 ? "1 file" : $"{n:N0} files";
 
+    private static readonly IReadOnlyList<SegOption<bool>> NameOptions =
+    [
+        new(false, "After the folder", Title: "my-site.zip is my-site, with a short tag when that's taken"),
+        new(true, "Random", Title: $"{SiteNames.RandomDigits} hex digits, like {SiteNames.RandomExample}: one of 65,536 names"),
+    ];
+
+    private string NamesLine => randomNames
+        ? $"A new site is at {SiteNames.RandomDigits} random hex digits: {SiteNames.RandomExample}.{domain}"
+        : $"A new site is named after the folder: my-site.{domain}";
+
+    private string DropLine => randomNames
+        ? $"A folder with an index.html, or a .zip, .tar or .tar.gz of one. It gets a random name, like {SiteNames.RandomExample}, and is up in a moment. A project (a package.json, a Dockerfile) becomes an app, at a random name too."
+        : "A folder with an index.html, or a .zip, .tar or .tar.gz of one. It's named after the folder and up in a moment. A project (a package.json, a Dockerfile) becomes an app with the name.";
+
     protected override async Task OnInitializedAsync()
     {
         domain = await SiteList.DomainAsync();
+        randomNames = await SiteList.RandomNamesAsync();
         domainInput = domain;
         await LoadAsync();
         loaded = true;
@@ -325,6 +347,21 @@ else
         finally
         {
             saving = false;
+        }
+    }
+
+    private async Task SetNamesAsync(bool random)
+    {
+        savingNames = true;
+        try
+        {
+            await SiteList.SetRandomNamesAsync(random);
+            randomNames = await SiteList.RandomNamesAsync();
+            Snackbar.Add(randomNames ? $"New sites get random names, like {SiteNames.RandomExample}.{domain}." : "New sites are named after their folders.", Severity.Success);
+        }
+        finally
+        {
+            savingNames = false;
         }
     }
 

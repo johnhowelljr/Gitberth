@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -7,12 +8,44 @@ namespace Gitberth.Sites;
 /// <summary>
 /// A site's name: one label of a host name (my-site, for my-site.example.net), so lowercase letters, digits and hyphens, at
 /// most 63 of them, with a letter or digit at each end. Suggested from what was uploaded (My Site.zip is my-site), with a
-/// short random tag when that one is taken.
+/// short random tag when that one is taken; or, when the Sites page says so, a random one of <see cref="RandomDigits"/> hex
+/// digits (3fa9).
 /// </summary>
 public static partial class SiteNames
 {
     /// <summary>The most characters a name has: a DNS label's.</summary>
     public const int MaxLength = 63;
+
+    /// <summary>How many hex digits a random name has: 4, so there are 65,536 of them, 0000 to ffff.</summary>
+    public const int RandomDigits = 4;
+
+    /// <summary>A random name as the Sites page shows one.</summary>
+    public const string RandomExample = "3fa9";
+
+    // Random tries before every name is gone through in turn: nearly always the first one is free.
+    private const int RandomTries = 32;
+
+    /// <summary>
+    /// A random name of <paramref name="digits"/> hex digits (3fa9) that isn't in <paramref name="taken"/>, or null when
+    /// every one is. A few random tries first; then each name in turn from a random one on, so the last free one is found too.
+    /// </summary>
+    public static string? RandomName(IReadOnlySet<string> taken, int digits = RandomDigits)
+    {
+        var count = 1 << (4 * digits);
+        string Name(int n) => n.ToString("x" + digits.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+        for (var i = 0; i < RandomTries; i++)
+        {
+            var name = Name(RandomNumberGenerator.GetInt32(count));
+            if (!taken.Contains(name)) return name;
+        }
+        var start = RandomNumberGenerator.GetInt32(count);
+        for (var i = 0; i < count; i++)
+        {
+            var name = Name((start + i) % count);
+            if (!taken.Contains(name)) return name;
+        }
+        return null;
+    }
 
     /// <summary>Names a site never has: www is a domain's own other name.</summary>
     public static readonly IReadOnlySet<string> Reserved = new HashSet<string>(StringComparer.Ordinal) { "www" };

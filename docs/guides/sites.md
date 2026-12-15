@@ -36,6 +36,17 @@ certificate in Cloudflare, and the page says so.
 **Change** moves the sites to another domain, or **Take the sites off** the one they're under. The sites keep their
 names; the old catch-all route and the DNS record Gitberth added go.
 
+## New sites' names
+
+**New sites' names**, under the domain on the **Sites** page, says what a new site is called when nobody names it:
+
+- **After the folder**, to begin with: `my-site.zip` is `my-site.example.net`.
+- **Random**: 4 hex digits, like `3fa9.example.net`, one of 65,536 names. Good on a domain you use for other things too:
+  the sites' names stay out of the way of the ones you give its other hosts.
+
+A name given on purpose is kept as it's given, whichever you choose: **Rename** on a site's page, `?name=` from a
+script, an app's **Site name**. The sites there are keep their names when you switch.
+
 ## Put up a site
 
 1. Drop a folder on the box at the top of the **Sites** page, or a `.zip`, `.tar` or `.tar.gz` of one. **Choose a
@@ -44,8 +55,8 @@ names; the old catch-all route and the DNS record Gitberth added go.
    [an uploaded app](deploy-a-folder.md#what-an-upload-can-hold)), keeps the files and puts them in place.
 
 The site is named after the folder or the file (`my-site.zip` is `my-site`; `My Site` is `my-site` too). When that name
-is taken, it gets a short random tag: `my-site-x7k2`. The page says **my-site is up**, with **Open it**, and the site is in
-the list below.
+is taken, it gets a short random tag: `my-site-x7k2`. With [random names](#new-sites-names), it gets a random one
+instead, like `3fa9`. The page says **my-site is up**, with **Open it**, and the site is in the list below.
 
 The list shows each site's name and address, what it serves, and when it last changed, newest first, a page of 50 at a
 time. **Search** finds sites by name.
@@ -97,7 +108,8 @@ earlier one again, at once; the newer ones stay in the list. Older versions go a
 A folder that's a project Gitberth builds and runs (a `package.json`, a `Dockerfile`, a `requirements.txt`, anything
 [New app](deploy-a-folder.md) would build) isn't served as files: dropping `todo-api` on the **Sites** page makes it an app,
 as **New app › Upload a folder** does, and gives the app the name `todo-api`, so it's at `todo-api.example.net` once its
-first deploy works. Its page is an app's page, with its deploys, logs and settings.
+first deploy works. With [random names](#new-sites-names), the app is still called `todo-api`, and it's at a random name,
+like `3fa9.example.net`. Its page is an app's page, with its deploys, logs and settings.
 
 To serve a front end's built files instead (a Vite or React app, say), drop the folder they're built into: `dist/` or
 `build/`.
@@ -107,7 +119,8 @@ To serve a front end's built files instead (a Vite or React app, say), drop the 
 Any app can have a name under the sites' domain, on top of its own domains:
 
 1. Open the app's page and click the **Network** tab.
-2. In the **Site name** card, check the name (it's the app's, to begin with) and click **Give it this name**.
+2. In the **Site name** card, check the name (it's the app's to begin with, or a random one with
+   [random names](#new-sites-names)) and click **Give it this name**.
 
 The app is at `my-app.example.net` at once, with nothing added in Cloudflare. The name goes to the app's web port,
 through Gitberth's edge, with the app's `vercel.json` rules if it has any; an app on a
@@ -136,7 +149,8 @@ address:
 }
 ```
 
-- **A name of your choosing**: `/api/v1/sites?name=my-site`.
+- **A name of your choosing**: `/api/v1/sites?name=my-site`. Without one, the site is named as
+  [New sites' names](#new-sites-names) says: after the file, or random.
 - **A new version of a site**: POST to `/api/v1/sites/my-site`. It makes the site when there's none of that name.
 - **A project**: an upload that's a project becomes an app, which takes a token with **Admin** access, as making any app
   does. Add `?wait=true` to wait for its first deploy.

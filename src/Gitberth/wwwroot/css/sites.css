@@ -2,9 +2,14 @@
    the list of names a page at a time, a site's versions. */
 
 /* The domain line: "Sites live at *.example.net", whether it's routed, the count and Change. */
-.gb-sites-domain {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-    padding: 14px 18px; margin-bottom: 14px;
+.gb-sites-domain { display: flex; flex-direction: column; padding: 0; margin-bottom: 14px; }
+.gb-sites-domain-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px 18px;
+}
+/* What a new site nobody named is called: after its folder, or random. */
+.gb-sites-names {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 18px;
+    border-top: 1px solid var(--gb-line-1);
 }
 .gb-sites-domain-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
 .gb-sites-domain-label { font-size: 13px; color: var(--gb-text-2); }

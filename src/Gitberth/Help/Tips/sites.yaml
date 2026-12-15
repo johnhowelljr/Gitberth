@@ -43,6 +43,14 @@ sites.domain-remove:
     sites themselves and their versions stay.
   more: guides/sites#choose-the-sites-domain
 
+sites.names:
+  title: New sites' names
+  text: >-
+    What a new site is called when nobody names it: after the folder or file uploaded (my-site, with a short tag when
+    that's taken), or a random name of 4 hex digits (3fa9), one of 65,536. A name given on purpose (Rename, ?name= from
+    a script, an app's Site name) is kept as it's given, and the sites there are keep theirs when this changes.
+  more: guides/sites#new-sites-names
+
 sites.route:
   title: The sites' route
   text: >-
@@ -54,8 +62,8 @@ sites.drop:
   title: Put up a site
   text: >-
     Drop a folder with an index.html, or a .zip, .tar or .tar.gz of one. It's named after the folder (with a short tag
-    when that name is taken) and served as its files are. A project, like one with a package.json or a Dockerfile,
-    becomes an app with the name.
+    when that name is taken), or gets a random name when New sites' names says so, and is served as its files are. A
+    project, like one with a package.json or a Dockerfile, becomes an app.
   more: guides/sites#put-up-a-site
 
 sites.curl:

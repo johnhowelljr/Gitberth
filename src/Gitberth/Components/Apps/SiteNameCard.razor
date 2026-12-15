@@ -68,7 +68,20 @@
     {
         domain = await SiteList.DomainAsync();
         site = AppId is int id && domain is not null ? await SiteList.ForAppAsync(id) : null;
-        input = site?.Name ?? SiteNames.Suggest(AppName);
+        input = site?.Name ?? (domain is not null ? await SuggestAsync() : SiteNames.Suggest(AppName));
+    }
+
+    // The app's name to begin with; a free random one when new sites get random names.
+    private async Task<string> SuggestAsync()
+    {
+        try
+        {
+            return await SiteList.RandomNamesAsync() ? await SiteList.FreeRandomNameAsync() : SiteNames.Suggest(AppName);
+        }
+        catch (InvalidOperationException)
+        {
+            return SiteNames.Suggest(AppName);
+        }
     }
 
     private void StartEditing()

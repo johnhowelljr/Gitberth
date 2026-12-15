@@ -72,6 +72,38 @@ public sealed class SitesPagesComponentTests
     }
 
     [Fact]
+    public async Task New_sites_names_switch_between_after_the_folder_and_random()
+    {
+        await using var page = new PageRig();
+        await page.Rig.Settings.SetAsync(SettingKeys.SitesDomain, "example.net");
+        var cut = page.Show<SitesList>();
+        cut.WaitForAssertion(() => Assert.Contains("A new site is named after the folder: my-site.example.net", cut.Markup), Wait);
+        Assert.Contains("It's named after the folder", cut.Find(".gb-dropzone-s").TextContent);
+        Assert.Equal(["After the folder", "Random"], cut.FindAll("#gb-sites-names .gb-seg-btn").Select(b => b.TextContent.Trim()).ToList());
+
+        await cut.FindAll("#gb-sites-names .gb-seg-btn")[1].ClickAsync(new());
+        cut.WaitForAssertion(() => Assert.Contains("A new site is at 4 random hex digits: 3fa9.example.net", cut.Markup), Wait);
+        Assert.Equal("true", cut.FindAll("#gb-sites-names .gb-seg-btn")[1].GetAttribute("aria-checked"));
+        Assert.Contains("It gets a random name, like 3fa9", cut.Find(".gb-dropzone-s").TextContent);
+        Assert.Contains("<code>3fa9.example.net</code>", cut.Markup);
+        Assert.Equal("random", await page.Rig.Settings.GetAsync(SettingKeys.SitesNames));
+
+        await cut.FindAll("#gb-sites-names .gb-seg-btn")[0].ClickAsync(new());
+        cut.WaitForAssertion(() => Assert.Contains("A new site is named after the folder: my-site.example.net", cut.Markup), Wait);
+        Assert.Null(await page.Rig.Settings.GetAsync(SettingKeys.SitesNames));
+    }
+
+    [Fact]
+    public async Task With_random_names_an_apps_site_name_is_a_random_one_to_begin_with()
+    {
+        await using var page = new PageRig();
+        await page.Rig.Settings.SetAsync(SettingKeys.SitesDomain, "example.net");
+        await page.Rig.Settings.SetAsync(SettingKeys.SitesNames, "random");
+        var cut = page.Show<SiteNameCard>(p => p.Add(x => x.AppId, page.Rig.OrbId).Add(x => x.AppName, "Orb Shop").Add(x => x.HasWebPort, true));
+        cut.WaitForAssertion(() => Assert.Matches("^[0-9a-f]{4}$", cut.Find("#app-site-name").GetAttribute("value")), Wait);
+    }
+
+    [Fact]
     public async Task A_sites_page_shows_its_versions_and_rolls_back_to_one()
     {
         await using var page = new PageRig();

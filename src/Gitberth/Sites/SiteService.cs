@@ -191,6 +191,49 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         throw new InvalidOperationException($"Gitberth couldn't find a free name like {wanted}. Choose one.");
     }
 
+    /// <summary>The value of <see cref="SettingKeys.SitesNames"/> that gives new sites random names.</summary>
+    public const string RandomNames = "random";
+
+    /// <summary>Whether a new site nobody named gets a random name (3fa9) rather than one after what was uploaded.</summary>
+    public async Task<bool> RandomNamesAsync(CancellationToken ct = default) => await settings.GetAsync(SettingKeys.SitesNames, ct) == RandomNames;
+
+    /// <summary>New sites nobody names get random names, or names after what was uploaded. The sites there are keep theirs.</summary>
+    public async Task SetRandomNamesAsync(bool random, CancellationToken ct = default)
+    {
+        var before = await RandomNamesAsync(ct);
+        if (before == random) return;
+        await settings.SetAsync(SettingKeys.SitesNames, random ? RandomNames : null, ct);
+        static string Said(bool r) => r ? "Random" : "After the folder";
+        audit?.Record(new Audit.AuditEntry("sites.names", random
+            ? $"New sites get random names of {SiteNames.RandomDigits} hex digits, like {SiteNames.RandomExample}."
+            : "New sites are named after the folder or file uploaded.")
+        {
+            Changes = [new("New sites' names", Said(before), Said(random))],
+        });
+    }
+
+    /// <summary>
+    /// The name of a new site nobody named: a free random one of 4 hex digits when the Sites page says so, otherwise the
+    /// one after what was uploaded (with a short tag when that's taken).
+    /// </summary>
+    public async Task<string> NewNameAsync(string? uploaded, CancellationToken ct = default) =>
+        await RandomNamesAsync(ct) ? await FreeRandomNameAsync(ct) : await FreeNameAsync(SiteNames.Suggest(uploaded), ct);
+
+    /// <summary>A free random name of 4 hex digits (3fa9): no site's, and none a site can't have (an app's own domain, say).</summary>
+    /// <exception cref="InvalidOperationException">Every one of them is taken.</exception>
+    public async Task<string> FreeRandomNameAsync(CancellationToken ct = default)
+    {
+        HashSet<string> taken;
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+            taken = (await db.Sites.AsNoTracking().Where(s => s.Name.Length == SiteNames.RandomDigits).Select(s => s.Name).ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
+        while (SiteNames.RandomName(taken) is { } name)
+        {
+            if (await NameProblemAsync(name, ct: ct) is null) return name;
+            taken.Add(name);
+        }
+        throw new InvalidOperationException($"Every random name of {SiteNames.RandomDigits} hex digits is taken. Give the site a name, or have new sites named after their folders on the Sites page.");
+    }
+
     // ---- Uploads ----
 
     /// <summary>
@@ -229,7 +272,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             {
                 var packed = await SiteFiles.PackAsync(content.Root, packing, ct);
                 if (packed.Files == 0) throw new UploadRefusedException("There are no files in it to serve.");
-                return await PlaceAsync(existing, name ?? await FreeNameAsync(SiteNames.Suggest(staged.Name), ct), staged.Name, packing, packed, domain, ct);
+                return await PlaceAsync(existing, name ?? await NewNameAsync(staged.Name, ct), staged.Name, packing, packed, domain, ct);
             }
             finally
             {
@@ -242,11 +285,13 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         }
     }
 
-    // A project in the upload: made into an app as the API's upload makes one, and given the name.
+    // A project in the upload: made into an app as the API's upload makes one, and given the name. With random names, the
+    // app is named after the upload (todo-api) and its site name is the random one.
     private async Task<SitePut> MakeAppAsync(StagedUpload staged, string? name, string domain, CancellationToken ct)
     {
-        var siteName = name ?? await FreeNameAsync(SiteNames.Suggest(staged.Name), ct);
-        var made = await uploadApps.CreateDetectedAsync(staged, siteName, ct);
+        var siteName = name ?? await NewNameAsync(staged.Name, ct);
+        var appName = name is null && await RandomNamesAsync(ct) ? SiteNames.Suggest(staged.Name) : siteName;
+        var made = await uploadApps.CreateDetectedAsync(staged, appName, ct);
         await _gate.WaitAsync(ct);
         try
         {
@@ -258,9 +303,9 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         {
             _gate.Release();
         }
-        audit?.Record(new Audit.AuditEntry("site.app", $"Gave the app {siteName} the site name {siteName}: {SiteNames.Address(siteName, domain)}.")
+        audit?.Record(new Audit.AuditEntry("site.app", $"Gave the app {appName} the site name {siteName}: {SiteNames.Address(siteName, domain)}.")
         {
-            AppId = made.AppId, AppName = siteName, Target = siteName,
+            AppId = made.AppId, AppName = appName, Target = siteName,
         });
         await domains.SyncAsync(ct);
         var site = await ForAppAsync(made.AppId, ct) ?? throw new InvalidOperationException("The site went missing.");
