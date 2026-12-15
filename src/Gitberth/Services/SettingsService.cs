@@ -156,6 +156,11 @@ public static class SettingKeys
     /// tunnel's routes to it stay as they are. Unset: Docker picks a free one the first time.
     /// </summary>
     public const string EdgePort = "domains.edgePort";
+    /// <summary>
+    /// The domain sites live under (example.net: a site is my-site.example.net), routed to Gitberth's edge through one
+    /// catch-all route and DNS record; none when unset. Set on the Sites page.
+    /// </summary>
+    public const string SitesDomain = "sites.domain";
 
     // ---- Databases (1.3) ----
     /// <summary>

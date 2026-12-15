@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
 
 import pytest
@@ -32,12 +33,14 @@ from test_26_uptime_status import save_interval
 from test_27_databases import add_database, create_server
 from test_30_templates import delete_everything, install, open_template
 from test_33_gitlab import save_gitlab
+from test_46_uploads import choose_files, zip_bytes
 from test_14_instant_deploys import set_hook_host
 
 ZONE = "example.com"
 DOMAIN = "app.example.com"
 HOOKS = "hooks.example.com"
 STATUS = "status.example.com"
+SITES = "example.net"
 ACTIVE = ("Queued", "Cloning", "Building", "Starting")
 KUMA = "louislam/uptime-kuma:1"
 
@@ -721,6 +724,70 @@ def test_step_30_api_token(gitberth, shooter):
     shooter.detail(page, s, "settings-agents")
 
 
+# ======================================================================== sites
+
+# The sites the demo puts up, oldest first (the list shows the newest at its top): each a folder's archive named after
+# it, with its pages besides index.html. my-site is the guide's example, and gets a second version on its page.
+SITE_PAGES = [("recipes", ["Breakfast", "Dinner", "Desserts"]), ("launch-party", ["Schedule", "Directions"]),
+              ("portfolio", ["Work", "About", "Contact"]), ("my-site", ["About"])]
+
+
+def site_files(title, pages):
+    """A small static site as its folder holds it: index.html and its other pages, a 404.html, a style sheet, a script
+    and a logo, with enough in them to weigh what such a site does."""
+    words = " ".join(["Plain words about the page, long enough to read like a page of the site's own."] * 5)
+
+    def html(heading):
+        return ("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
+                f"<title>{heading} · {title}</title>\n<link rel=\"stylesheet\" href=\"/css/site.css\">\n</head>\n<body>\n"
+                f"<header><img src=\"/img/logo.svg\" alt=\"\"> {title}</header>\n<main>\n<h1>{heading}</h1>\n"
+                + f"<p>{words}</p>\n" * 6 + "</main>\n<script src=\"/js/site.js\"></script>\n</body>\n</html>\n")
+
+    files = [("index.html", html(title))] + [(f"{p.lower()}.html", html(p)) for p in pages]
+    return files + [("404.html", html("Not found")),
+                    ("css/site.css", "body { font: 16px/1.6 system-ui, sans-serif; margin: 0 auto; max-width: 46rem; padding: 2rem; }\n" * 30),
+                    ("js/site.js", "document.querySelectorAll('a[href^=\"http\"]').forEach(a => { a.rel = 'noopener'; });\n" * 12),
+                    ("img/logo.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" fill="#4c8dff"/></svg>\n')]
+
+
+def test_step_30b_sites(gitberth, shooter, cloudflare):
+    """The sites under example.net, a domain of the stand-in's account beside example.com: the domain saved on the Sites
+    page (its catch-all route and DNS record made, and the page says Routed), four sites dropped there as archives named
+    after them, my-site last, then my-site's second version dropped on its page."""
+    cloudflare.zone(SITES)
+    page = shooter.page()
+    shooter.open(page, "/sites")
+    page.locator("#sites-domain-input").fill(SITES)
+    page.locator("#sites-domain").get_by_role("button", name="Save").click()
+    said = gitberth.snackbar(page, "The sites live under|Gitberth")
+    assert said.startswith(f"The sites live under {SITES}"), said
+    until(lambda: cloudflare.rules_for(f"*.{SITES}"), 60, "the catch-all route", seen=cloudflare.ingress)
+    until(lambda: cloudflare.dns_records(f"*.{SITES}"), 60, "the catch-all DNS record", seen=cloudflare.dns_records)
+
+    def routed():
+        if "Routed" in page.locator(".gb-sites-domain").inner_text():
+            return True
+        page.get_by_role("button", name="Check again").first.click()
+        return False
+
+    until(routed, 90, "the Sites page to say Routed", interval=3, seen=lambda: flat(page.locator("main").inner_text())[:600])
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, pages in SITE_PAGES:
+            path = os.path.join(tmp, f"{name}.zip")
+            with open(path, "wb") as f:
+                f.write(zip_bytes(site_files(name.replace("-", " ").title(), pages)))
+            choose_files(page, page.locator("#gb-sites-zone").get_by_role("button", name="Choose a file"), [path])
+            page.locator(".gb-banner", has_text=f"{name} is up").wait_for(timeout=60_000)
+        shooter.open(page, "/sites/my-site", wait_for=".gb-sites-vrow")
+        path = os.path.join(tmp, "my-site.zip")
+        with open(path, "wb") as f:
+            f.write(zip_bytes(site_files("My Site", ["About", "Blog"])))
+        choose_files(page, page.locator("#gb-site-zone").get_by_role("button", name="Choose a file"), [path])
+        until(lambda: page.locator(".gb-sites-vrow").count() == 2, 60, "my-site's second version",
+              seen=lambda: flat(page.locator("main").inner_text())[:600])
+    assert [r["Name"] for r in gitberth.db.query("SELECT Name FROM Sites ORDER BY Id")] == [n for n, _ in SITE_PAGES]
+
+
 # ======================================================================== pages
 
 def test_dashboard(shooter):
@@ -967,6 +1034,18 @@ def test_network_check_port(shooter):
     page.wait_for_timeout(2500)
     card = page.locator("section, .gb-card").filter(has=page.locator("input[aria-label='Check a port']")).last
     shooter.detail(page, card, "network-check-port")
+
+
+def test_sites(shooter):
+    page = shooter.page()
+    shooter.open(page, "/sites", wait_for=".gb-sites-row:not(.gb-sites-row--head)")
+    shooter.window(page, "sites")
+
+
+def test_site_page(shooter):
+    page = shooter.page()
+    shooter.open(page, "/sites/my-site", wait_for=".gb-sites-vrow")
+    shooter.window(page, "site-page")
 
 
 def test_settings(shooter):

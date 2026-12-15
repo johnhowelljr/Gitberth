@@ -8,7 +8,7 @@ To save one on a schedule, to a folder, a network share or an S3 bucket, see [Au
 
 | What | How it's saved |
 |---|---|
-| Gitberth's data (always) | Its database (settings, apps, ports, domains, variables, deploy history), the keys its secrets are encrypted with, the Health, uptime and audit history, and Compose apps' releases. Copied from a consistent snapshot while Gitberth runs. |
+| Gitberth's data (always) | Its database (settings, apps, ports, domains, variables, deploy history), the keys its secrets are encrypted with, the Health, uptime and audit history, Compose apps' releases, and the sites' files. Copied from a consistent snapshot while Gitberth runs. |
 | App logs (when ticked) | The apps' kept output ([App logs](logs.md)), under **Gitberth's data**. Left out unless you tick it, since it can be large. Restored with the whole backup, it replaces this Gitberth's logs; a restore of picked apps leaves the logs here as they are. |
 | Apps | Their settings come with Gitberth's data. A Git or Compose app is built again from its repo, at the commit it ran; an app from an image is made again from its image. |
 | Volumes | Their files. The containers that use a volume are paused for the moment its copy takes, then go on. |
@@ -200,6 +200,7 @@ Everything Gitberth knows lives in the `gitberth-data` volume, which Docker name
 | `uptime.db` | The uptime checks' history and incidents, for the Uptime cards and the status page |
 | `audit.db` | The [audit log](audit-log.md) |
 | `compose/` | Compose apps' releases, and the folders their services write to |
+| `sites/` | Every version of the [sites](sites.md)' files Gitberth keeps; the edge gets them back from here |
 | `work/` | Clones and build folders while a deploy runs. Emptied when Gitberth starts; no need to keep it. |
 
 [Configuration](../reference/configuration.md#the-data-volume) has the details. The keys sit next to the database, so anyone with a copy of the volume can read every secret in it: keep copies private, and keep the keys with the database.

@@ -227,7 +227,9 @@ public sealed class EngineSafetyTests
         using var engine = server.Engine();
         var engines = new EngineSet(TestEngines.Docker().Home, engine);
         var log = new ListLogger<EngineFollower>();
-        var follower = new EngineFollower(engines, log) { Backoff = TimeSpan.FromMilliseconds(5), BackoffMax = TimeSpan.FromMilliseconds(20) };
+        // BackoffMax is also how long a stream must have run for its failure to be a new one (said again): far longer than a
+        // refused call takes, even on a busy machine, so every try here is the same failure. The tries still start 5 ms apart.
+        var follower = new EngineFollower(engines, log) { Backoff = TimeSpan.FromMilliseconds(5), BackoffMax = TimeSpan.FromSeconds(5) };
         await follower.StartAsync(CancellationToken.None);
         try
         {

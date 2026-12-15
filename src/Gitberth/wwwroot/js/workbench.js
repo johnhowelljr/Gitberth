@@ -96,7 +96,12 @@
             const zone = document.getElementById(zoneId);
             const fileInput = document.getElementById(fileId);
             const folderInput = document.getElementById(folderId);
-            if (!zone || zone.gbUpload) return;
+            if (!zone) return;
+            // Bound already (the page went to another site, the same zone kept): the uploads go to the new address.
+            if (zone.gbUpload) {
+                zone.gbUpload.url = url;
+                return;
+            }
             zone.gbUpload = { url, dotnet };
             const busy = () => sending !== null;
             fileInput?.addEventListener('change', () => {

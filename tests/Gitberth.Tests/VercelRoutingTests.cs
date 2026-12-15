@@ -569,7 +569,7 @@ public sealed class VercelRoutingTests
     {
         var args = EdgeService.RunArgs("gitberth", 41234, ["max-size=10m"]);
         Assert.Equal(["run", "-d", "--name", "gitberth-edge", "--label", "gitberth.helper=edge", "--restart", "unless-stopped", "--network", "gitberth",
-            "-p", "127.0.0.1:41234:80", "--log-opt", "max-size=10m", "nginx:stable-alpine", "sh", "-c", EdgeService.Boot], args);
+            "-p", "127.0.0.1:41234:80", "-v", "gitberth-sites:/srv/sites", "--log-opt", "max-size=10m", "nginx:stable-alpine", "sh", "-c", EdgeService.Boot], args);
         Assert.Contains("-p", EdgeService.RunArgs("gitberth", null, []));
         Assert.Contains("127.0.0.1::80", EdgeService.RunArgs("gitberth", null, []));
         Assert.Contains("rm -f /etc/nginx/conf.d/default.conf", EdgeService.Boot);
@@ -1005,7 +1005,7 @@ public sealed class VercelRoutingTests
             {
                 if (args.Count > 4 && args[0] == "container" && args[1] == "inspect" && args[3] == DomainService.RoutesFormat)
                     return Answer(0, string.Concat(args.Skip(4).Select(n => $"\"/{n}\"\t{System.Text.Json.JsonSerializer.Serialize(labels[n])}\n")));
-                if (args is ["container", "inspect", "--format", "{{.Id}} {{.State.Running}}", EdgeService.Container]) return Answer(0, "e1 true\n");
+                if (args is ["container", "inspect", "--format", EdgeService.InspectFormat, EdgeService.Container]) return Answer(0, "e1 true\n");
                 if (args is ["port", EdgeService.Container, "80/tcp"]) return Answer(0, "127.0.0.1:41234\n");
                 if (args.Count == 6 && args[0] == "exec" && args[2] == EdgeService.Container && args[5] == EdgeService.Push)
                 {

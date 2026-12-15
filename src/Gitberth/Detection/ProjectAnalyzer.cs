@@ -20,7 +20,7 @@ public sealed partial class ProjectAnalyzer
         "@strapi/strapi", "@feathersjs/feathers", "sails", "@loopback/core",
     ];
 
-    private static readonly string[] StaticDirs = ["", "public", "www", "site", "docs", "html", "src", "dist", "build"];
+    internal static readonly string[] StaticDirs = ["", "public", "www", "site", "docs", "html", "src", "dist", "build"];
 
     /// <param name="repoRoot">The checked-out repo. With <see cref="AnalyzeOptions.AppDir"/> set, the app in that folder is analyzed.</param>
     /// <summary>The hint that picks the Node app at a folder that also has a Dockerfile or a .NET project.</summary>

@@ -142,7 +142,7 @@ Each saved sign-in shows its registry, user name, when it was added, and **signe
 
 Gitberth's own new versions, how often images are checked for a newer version, and when apps may update on their own. See [Updating Gitberth](../guides/updating-gitberth.md) and [Image updates](../guides/updates.md).
 
-**Gitberth** comes first: the version this Gitberth runs (and its commit), the newest release and when it came out, **What's new in …** with the release's notes, and how the last update of Gitberth ended (**Updated to 1.13.0.**, or why it went back).
+**Gitberth** comes first: the version this Gitberth runs (and its commit), the newest release and when it came out, **What's new in …** with the release's notes, and how the last update of Gitberth ended (**Updated to 1.14.0.**, or why it went back).
 
 | Field or button | What it does | Default |
 |---|---|---|
@@ -185,6 +185,9 @@ With domains on, the section shows **Token saved** or **No token**, when a token
 While domains are on, Gitberth checks the token with Cloudflare every 6 hours, and at once when Cloudflare turns it away. A banner at the top of the section (and on the dashboard) says when the token expires within 3 weeks, a week or a day, when it has expired, and **Cloudflare refused Gitberth's API token** when it did: domains can't be added, moved or removed until a new token is saved, though the routes already in the tunnel keep working. See [Tokens and sign-ins](../guides/troubleshooting.md#tokens-and-sign-ins).
 
 **Protection** is tagged **Ready** (with where visitors sign in, like **Visitors sign in at homelab.cloudflareaccess.com.**, and how many domains are protected) or **Not set up**, with a **Protection isn't ready** banner saying what's missing. A domain is protected with its **Protected** switch on the app's Network tab; see [Protect a domain](../guides/domains.md#protect-a-domain).
+
+The domain the [sites](../guides/sites.md) live under isn't set here, but on the **Sites** page: it uses this section's token
+and tunnel, so domains have to be on first.
 
 ## Uptime and status page
 
@@ -498,7 +501,7 @@ What this Gitberth installation is talking to. Nothing here can be changed.
 | **git** | The version of git Gitberth uses, or **Not found**. |
 | **Railpack** | The version of Railpack in this image, and the state of gitberth-buildkit, where its builds run: `0.43.0 · builds in gitberth-buildkit (running)`, `(stopped until a build needs it)` or `(made on the first Railpack build)`. **Not in this image** for an image built without it. See [Railpack builds](railpack.md#which-builder-runs-it). |
 | **Data folder** | Where Gitberth keeps its data inside its container, `/data` in the published image. |
-| **Version** | Gitberth's version, and the commit a published image was built from, like `1.13.0 (3f9c2ab)`. |
+| **Version** | Gitberth's version, and the commit a published image was built from, like `1.14.0 (3f9c2ab)`. |
 
 ## Related
 

@@ -1149,6 +1149,75 @@ namespace Gitberth.Data.Migrations
                     b.ToTable("SharedVariableApps", (string)null);
                 });
 
+            modelBuilder.Entity("Gitberth.Data.SiteDefinition", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("AppId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("CurrentVersionId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AppId")
+                        .IsUnique();
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("Sites", (string)null);
+                });
+
+            modelBuilder.Entity("Gitberth.Data.SiteVersion", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("By")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Files")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Sha")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("SiteId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("Size")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SiteId");
+
+                    b.ToTable("SiteVersions", (string)null);
+                });
+
             modelBuilder.Entity("Gitberth.Data.VolumeMount", b =>
                 {
                     b.Property<int>("Id")
@@ -1298,6 +1367,23 @@ namespace Gitberth.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Gitberth.Data.SiteDefinition", b =>
+                {
+                    b.HasOne("Gitberth.Data.AppDefinition", null)
+                        .WithOne()
+                        .HasForeignKey("Gitberth.Data.SiteDefinition", "AppId")
+                        .OnDelete(DeleteBehavior.Cascade);
+                });
+
+            modelBuilder.Entity("Gitberth.Data.SiteVersion", b =>
+                {
+                    b.HasOne("Gitberth.Data.SiteDefinition", null)
+                        .WithMany("Versions")
+                        .HasForeignKey("SiteId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Gitberth.Data.VolumeMount", b =>
                 {
                     b.HasOne("Gitberth.Data.AppDefinition", null)
@@ -1323,6 +1409,11 @@ namespace Gitberth.Data.Migrations
             modelBuilder.Entity("Gitberth.Data.SharedVariable", b =>
                 {
                     b.Navigation("Apps");
+                });
+
+            modelBuilder.Entity("Gitberth.Data.SiteDefinition", b =>
+                {
+                    b.Navigation("Versions");
                 });
 #pragma warning restore 612, 618
         }

@@ -1,0 +1,340 @@
+@page "/sites/{Name}"
+@using Gitberth.Sites
+@using Gitberth.Sources
+@implements IAsyncDisposable
+@inject SiteService SiteList
+@inject IJSRuntime JS
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+@inject IDialogService Dialogs
+
+<PageTitle>@Name · Sites · Gitberth</PageTitle>
+
+@if (!loaded)
+{
+    <div class="gb-card"><div class="gb-skel" style="height:160px"></div></div>
+}
+else if (site is null)
+{
+    <div class="gb-card">
+        <EmptyState Icon="@Icons.Material.Outlined.SearchOff" Title="@($"There's no site called {Name}")">
+            <ChildContent>It may have been renamed or deleted.</ChildContent>
+            <Actions><Btn Href="sites">Every site</Btn></Actions>
+        </EmptyState>
+    </div>
+}
+else
+{
+    var s = site.Summary;
+    <PageHead Title="@s.Name" Tip="sites.site">
+        <Crumbs><a href="sites">Sites</a></Crumbs>
+        <ChildContent>
+            @if (s.Address is { } address)
+            {
+                <a class="gb-sites-headaddr" href="@address" target="_blank" rel="noopener">@address<SvgIcon Icon="@Icons.Material.Outlined.OpenInNew" Size="sm" /></a>
+                <CopyButton Value="@address" Label="Copy the address" />
+            }
+            else
+            {
+                <span class="gb-t3">No address while the sites have no domain (Sites page).</span>
+            }
+        </ChildContent>
+        <Actions>
+            @if (s.Address is { } open)
+            {
+                <Btn Kind="BtnKind.Primary" Href="@open" Target="_blank" EndIcon="@Icons.Material.Outlined.OpenInNew" Tip="sites.open">Open</Btn>
+            }
+        </Actions>
+    </PageHead>
+
+    @if (s.IsApp)
+    {
+        <SectionCard Title="Goes to an app" Icon="@Icons.Material.Outlined.GridView" Tip="sites.app" Sub="This name sends its visitors to the app's web port">
+            <p style="margin:0">
+                <strong>@s.Name</strong> is the site name of the app <a href="@($"apps/{s.AppKey}")">@(s.AppName ?? s.Name)</a>: its visitors reach the app,
+                with its vercel.json rules if it has any. New versions are the app's deploys; its page has them.
+            </p>
+            <div class="gb-row gb-row--wrap" style="margin-top:12px">
+                <Btn Href="@($"apps/{s.AppKey}")" Icon="@Icons.Material.Outlined.GridView">The app's page</Btn>
+            </div>
+        </SectionCard>
+    }
+    else
+    {
+        <SectionCard Title="Files" Icon="@Icons.Material.Outlined.DriveFolderUpload" Tip="sites.files" Sub="Served as they are: each upload is a new version">
+            <ChildContent>
+                <div class="gb-stack" style="gap:12px">
+                    <dl class="gb-upl-facts">
+                        <dt><Tip Key="sites.serves">Serves</Tip></dt>
+                        <dd>
+                            @if (s.Current is { } v)
+                            {
+                                <span class="gb-mono">@v.FileName</span>
+                                <span class="gb-t3"> · @FilesWord(v.Files) · @UploadArchives.Size(v.Size) · @Format.Ago(v.CreatedAt)@(v.By is { Length: > 0 } by ? $" · {by}" : "")</span>
+                                <span class="gb-mono gb-t3" data-tip-text="@v.Sha"> · @UploadArchives.Short(v.Sha)</span>
+                            }
+                            else
+                            {
+                                <span class="gb-t3">Nothing yet</span>
+                            }
+                        </dd>
+                    </dl>
+
+                    <div id="gb-site-zone" class="gb-dropzone gb-dropzone--small @(sending ? "gb-dropzone--busy" : null)" data-tip="sites.new-version">
+                        @if (sending)
+                        {
+                            <div class="gb-dropzone-t">Uploading @sendingName…</div>
+                            <div class="gb-progress"><i style="width:@(Math.Clamp(Percent, 3, 100))%"></i></div>
+                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="CancelAsync">Cancel</Btn>
+                        }
+                        else
+                        {
+                            <div class="gb-dropzone-t">Upload a new version</div>
+                            <div class="gb-dropzone-s">Drop a folder or an archive here. The site serves it as soon as it's unpacked; the version before stays below, to roll back to.</div>
+                            <div class="gb-dropzone-btns">
+                                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.FolderOpen" OnClick="@(() => PickAsync("gb-site-folder"))" Disabled="sending" Tip="upload.choose-folder">Choose a folder</Btn>
+                                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.FolderZip" OnClick="@(() => PickAsync("gb-site-file"))" Disabled="sending" Tip="upload.choose-file">Choose a file</Btn>
+                            </div>
+                        }
+                        <input type="file" id="gb-site-file" accept=".zip,.tar,.tgz,.gz,application/zip,application/x-tar,application/gzip" hidden />
+                        <input type="file" id="gb-site-folder" webkitdirectory directory multiple hidden />
+                    </div>
+                    @if (error is not null)
+                    {
+                        <Banner Tone="critical" Title="Gitberth didn't take it" OnDismiss="() => error = null">@error</Banner>
+                    }
+
+                    <div>
+                        <div class="gb-label" style="margin-bottom:6px"><SvgIcon Icon="@Icons.Material.Outlined.Terminal" Size="sm" /><Tip Key="sites.curl">From a script</Tip></div>
+                        <CodeBlock Title="curl" Code="@SiteEndpoints.CurlLine(Nav.BaseUri, s.Name)" Icon="@Icons.Material.Outlined.Terminal" />
+                        <p class="gb-help" style="margin-top:6px">Set GITBERTH_TOKEN to a token with Operate access (Settings › AI agents and API).</p>
+                    </div>
+                </div>
+            </ChildContent>
+        </SectionCard>
+
+        <SectionCard Title="Versions" Icon="@Icons.Material.Outlined.History" Tip="sites.versions" Sub="@($"The newest {SiteService.Kept} Gitberth keeps, and the one it serves")" Flush="true">
+            <div class="gb-sites-versions" role="table" aria-label="Versions">
+                @foreach (var v in site.Versions)
+                {
+                    var current = v.Id == s.Current?.Id;
+                    <div class="gb-sites-vrow @(current ? "gb-sites-vrow--current" : null)" role="row" @key="v.Id">
+                        <span role="cell" class="gb-sites-vname">
+                            <span class="gb-mono">@v.FileName</span>
+                            @if (current)
+                            {
+                                <span class="gb-tag gb-tag--good">Serves</span>
+                            }
+                        </span>
+                        <span role="cell" class="gb-t3">@FilesWord(v.Files) · @UploadArchives.Size(v.Size)</span>
+                        <span role="cell" class="gb-t3" data-tip-text="@v.CreatedAt.ToString("yyyy-MM-dd HH:mm 'UTC'")">@Format.Ago(v.CreatedAt)@(v.By is { Length: > 0 } by ? $" · {by}" : "")</span>
+                        <span role="cell" class="gb-mono gb-t3" data-tip-text="@v.Sha">@UploadArchives.Short(v.Sha)</span>
+                        <span role="cell" class="gb-sites-vact">
+                            @if (!current)
+                            {
+                                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Undo" OnClick="() => RollBackAsync(v)" Disabled="busy" Tip="sites.rollback">Roll back to this</Btn>
+                            }
+                        </span>
+                    </div>
+                }
+            </div>
+        </SectionCard>
+    }
+
+    <SectionCard Title="Name" Icon="@Icons.Material.Outlined.DriveFileRenameOutline" Tip="sites.rename" Sub="Its address follows its name: the old one stops answering at once">
+        <div class="gb-setrow">
+            <Field Label="Name" For="site-name" Error="@nameError" Help="Lowercase letters, digits and hyphens.">
+                <input id="site-name" class="gb-input gb-input--mono" value="@newName" autocomplete="off" spellcheck="false"
+                       @oninput="e => { newName = e.Value?.ToString(); nameError = null; }" />
+            </Field>
+            <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
+                <Btn Kind="BtnKind.Primary" OnClick="RenameAsync" Disabled="@(busy || string.IsNullOrWhiteSpace(newName) || newName == s.Name)" Busy="busy">Rename</Btn>
+            </div>
+        </div>
+    </SectionCard>
+
+    <SectionCard Title="@(s.IsApp ? "Take the name off" : "Delete the site")" Icon="@Icons.Material.Outlined.Delete" Tip="sites.delete">
+        <div class="gb-row gb-row--wrap" style="justify-content:space-between;gap:12px">
+            <span class="gb-t2">@(s.IsApp ? "The app keeps running; it's only reached at its other addresses." : "Its address stops answering, and every version Gitberth kept of it goes.")</span>
+            <Btn Kind="BtnKind.Danger" Icon="@Icons.Material.Outlined.Delete" OnClick="DeleteAsync" Disabled="busy">@(s.IsApp ? "Take the name off" : "Delete")</Btn>
+        </div>
+    </SectionCard>
+}
+
+@code {
+    [Parameter] public string Name { get; set; } = "";
+
+    private SiteDetail? site;
+    private bool loaded, busy, sending, disposed;
+    private string? bound, error, nameError, newName, sendingName;
+    private DotNetObjectReference<SitePage>? self;
+    private long sent, total;
+
+    private int Percent => total > 0 ? (int)(100.0 * sent / total) : 5;
+
+    private static string FilesWord(int n) => n == 1 ? "1 file" : $"{n:N0} files";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await LoadAsync();
+        newName = site?.Summary.Name;
+        loaded = true;
+    }
+
+    private async Task LoadAsync() => site = await SiteList.GetAsync(Name);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (disposed || site is not { Summary.IsApp: false } || bound == Name) return;
+        bound = Name;
+        self ??= DotNetObjectReference.Create(this);
+        try
+        {
+            await JS.InvokeVoidAsync("gitberthUploads.bind", "gb-site-zone", "gb-site-file", "gb-site-folder",
+                $"{UploadEndpoints.BrowserPath.TrimStart('/')}?site={Uri.EscapeDataString(Name)}", self);
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+
+    private async Task RollBackAsync(SiteVersion v)
+    {
+        busy = true;
+        try
+        {
+            if (await SiteList.RollBackAsync(Name, v.Id) is { } why) Snackbar.Add(why, Severity.Warning);
+            else Snackbar.Add($"{Name} serves {v.FileName} ({UploadArchives.Short(v.Sha)}) again.", Severity.Success);
+            await LoadAsync();
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task RenameAsync()
+    {
+        busy = true;
+        try
+        {
+            var target = SiteNames.Normalize(newName, await SiteList.DomainAsync());
+            if (await SiteList.RenameAsync(Name, target) is { } why)
+            {
+                nameError = why;
+                return;
+            }
+            Snackbar.Add($"{Name} is {target} now.", Severity.Success);
+            Nav.NavigateTo($"sites/{target}", replace: true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task DeleteAsync()
+    {
+        var app = site!.Summary.IsApp;
+        var parameters = new DialogParameters<ConfirmNameDialog>
+        {
+            { d => d.Title, app ? $"Take the name {Name} off its app?" : $"Delete the site {Name}?" },
+            { d => d.Lines, app
+                ? (IReadOnlyList<string>)[$"{site.Summary.Address ?? Name} stops answering. The app keeps running."]
+                : [$"{site.Summary.Address ?? Name} stops answering at once.", "Every version Gitberth kept of it goes too."] },
+            { d => d.Name, Name },
+            { d => d.ConfirmText, app ? "Take it off" : "Delete" },
+        };
+        var dialog = await Dialogs.ShowAsync<ConfirmNameDialog>(app ? "Take the name off" : "Delete the site", parameters);
+        if ((await dialog.Result) is not { Canceled: false }) return;
+        busy = true;
+        try
+        {
+            if (await SiteList.DeleteAsync(Name) is { } why)
+            {
+                Snackbar.Add(why, Severity.Warning);
+                return;
+            }
+            Snackbar.Add(app ? $"{Name} is off its app." : $"{Name} is gone.", Severity.Success);
+            Nav.NavigateTo("sites");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task PickAsync(string input)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("gitberthUploads.pick", input);
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+
+    private async Task CancelAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("gitberthUploads.cancel");
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+
+    [JSInvokable]
+    public Task Starting(string name, long size) => InvokeAsync(() =>
+    {
+        (sending, sendingName, sent, total, error) = (true, name, 0, size, null);
+        StateHasChanged();
+    });
+
+    [JSInvokable]
+    public Task Uploading(long done, long of) => InvokeAsync(() =>
+    {
+        (sent, total) = (done, of > 0 ? of : total);
+        StateHasChanged();
+    });
+
+    [JSInvokable]
+    public Task Refused(string sentence) => InvokeAsync(() =>
+    {
+        error = sentence;
+        StateHasChanged();
+    });
+
+    [JSInvokable]
+    public Task Uploaded(bool ok, bool aborted, int status, string answer) => InvokeAsync(async () =>
+    {
+        sending = false;
+        if (!ok)
+        {
+            error = aborted ? null : status == 0 ? "The upload didn't reach Gitberth. Check the connection and try again." : answer.Length > 0 ? answer : $"Gitberth answered {status}.";
+            StateHasChanged();
+            return;
+        }
+        var message = "Uploaded.";
+        try
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(answer);
+            message = json.RootElement.GetProperty("message").GetString() ?? message;
+        }
+        catch (Exception)
+        {
+        }
+        Snackbar.Add(message, Severity.Success);
+        await LoadAsync();
+        StateHasChanged();
+    });
+
+    public ValueTask DisposeAsync()
+    {
+        disposed = true;
+        self?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

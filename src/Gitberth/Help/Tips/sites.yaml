@@ -1,0 +1,137 @@
+# Tips for sites: the Sites page (Components/Pages/Sites.razor), a site's page (Components/Pages/SitePage.razor) and an
+# app's site name on its Network tab (Components/Apps/SiteNameCard.razor). See Help/TipCatalog.cs.
+
+sites.title:
+  title: Sites
+  text: >-
+    Folders served as websites, each at a name of its own under one domain of yours: my-site.example.net. A new one is up
+    as soon as it's unpacked, with nothing to set up in Cloudflare, so there can be as many as you like.
+  more: guides/sites
+
+sites.check-again:
+  title: Check again
+  text: >-
+    Routes the domains again (the sites' catch-all route and DNS record included), puts any site's files the edge is
+    missing back in place, and reads how the route stands.
+  more: guides/sites#when-the-sites-arent-reachable
+
+sites.domain:
+  title: The sites' domain
+  text: >-
+    Every name under it is a site: my-site.example.net. Gitberth sends the whole domain to its edge through your
+    Cloudflare Tunnel, with one catch-all route (*.example.net) and one DNS record, so a new site needs nothing there.
+  more: guides/sites#choose-the-sites-domain
+
+sites.domain-save:
+  title: Save
+  text: >-
+    Checks the domain first (Gitberth's domains on, its zone on your Cloudflare account, *.domain nobody else's), then
+    adds the catch-all route and DNS record.
+  more: guides/sites#choose-the-sites-domain
+
+sites.domain-change:
+  title: Change
+  text: >-
+    Moves the sites to another domain, or takes them off this one. They keep their names; the old catch-all route and
+    the DNS record Gitberth added go.
+  more: guides/sites#choose-the-sites-domain
+
+sites.domain-remove:
+  title: Take the sites off the domain
+  text: >-
+    The catch-all route and the DNS record Gitberth added go, so no site answers until they have a domain again. The
+    sites themselves and their versions stay.
+  more: guides/sites#choose-the-sites-domain
+
+sites.route:
+  title: The sites' route
+  text: >-
+    Visitors reach a site when the tunnel sends *.domain to Gitberth's edge and the DNS record sends it to the tunnel.
+    This says what's missing.
+  more: guides/sites#when-the-sites-arent-reachable
+
+sites.drop:
+  title: Put up a site
+  text: >-
+    Drop a folder with an index.html, or a .zip, .tar or .tar.gz of one. It's named after the folder (with a short tag
+    when that name is taken) and served as its files are. A project, like one with a package.json or a Dockerfile,
+    becomes an app with the name.
+  more: guides/sites#put-up-a-site
+
+sites.curl:
+  title: From a script
+  text: >-
+    The same upload with an API token: POST the archive to /api/v1/sites, or to /api/v1/sites/my-site for that site's
+    next version. The answer has the site's address.
+  more: guides/sites#from-a-script
+
+sites.site:
+  title: A site
+  text: >-
+    A name under the sites' domain, and what it serves: a version of an uploaded folder, or an app.
+  more: guides/sites#a-sites-page
+
+sites.open:
+  title: Open
+  text: >-
+    Opens the site's address in a new tab, as its visitors see it.
+  more: guides/sites#a-sites-page
+
+sites.app:
+  title: An app's site name
+  text: >-
+    This name sends its visitors to the app's web port, with its vercel.json rules if it has any. The app's deploys are
+    its new versions.
+  more: guides/sites#give-an-app-a-site-name
+
+sites.files:
+  title: Files
+  text: >-
+    The site serves its files as they are, nothing built: a file at its own address or without .html, a folder by its
+    index.html. Names that start with a dot aren't served, .well-known aside.
+  more: guides/sites#what-a-site-serves
+
+sites.serves:
+  title: Serves
+  text: >-
+    The version visitors get now: what was uploaded, its size, and when and by whom.
+  more: guides/sites#a-new-version
+
+sites.new-version:
+  title: Upload a new version
+  text: >-
+    Drop the folder again, or an archive of it. The site serves the new version as soon as it's unpacked, in one step,
+    so nobody gets half of each.
+  more: guides/sites#a-new-version
+
+sites.versions:
+  title: Versions
+  text: >-
+    The newest five versions Gitberth keeps of the site, and the one it serves. Older ones go.
+  more: guides/sites#roll-back
+
+sites.rollback:
+  title: Roll back to this
+  text: >-
+    The site serves this version again, at once. The newer ones stay in the list.
+  more: guides/sites#roll-back
+
+sites.rename:
+  title: The site's name
+  text: >-
+    Its address follows it: my-site.example.net becomes the new name's, and the old one stops answering at once.
+  more: guides/sites#rename-or-delete-a-site
+
+sites.delete:
+  title: Delete
+  text: >-
+    A site of files goes with every version Gitberth kept of it. An app's site name only comes off: the app keeps
+    running.
+  more: guides/sites#rename-or-delete-a-site
+
+sites.app-name:
+  title: Site name
+  text: >-
+    A name under the sites' domain for this app: it's at my-app.example.net too, with nothing to set up in Cloudflare.
+    It goes with the app.
+  more: guides/sites#give-an-app-a-site-name

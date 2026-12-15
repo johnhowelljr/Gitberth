@@ -41,6 +41,9 @@ public static class UploadEndpoints
 
     // ---- The browser's ----
 
+    /// <summary>The site query that asks for a new site (named after the upload): no site can have it as its name.</summary>
+    public const string NewSite = "*";
+
     private static async Task BrowserAsync(HttpContext context, IAntiforgery antiforgery, IOptions<AntiforgeryOptions> antiforgeryOptions, UploadStore store,
         UploadApps uploads, Apps.AppCatalog catalog, ILoggerFactory loggers)
     {
@@ -89,6 +92,9 @@ public static class UploadEndpoints
             appId = row.Id;
         }
 
+        // A site (the Sites page): ?site=* for a new one, named after the upload; ?site=<name> for that site's new version.
+        var site = context.Request.Query["site"].ToString();
+
         section = await reader.ReadNextSectionAsync(ct);
         var kind = section is not null && FieldName(section) == "kind" ? await ReadSmallAsync(section.Body, 64, ct) : null;
         if (kind is not ("archive" or "folder"))
@@ -120,6 +126,17 @@ public static class UploadEndpoints
                     await folder.AddAsync(path, section.Body, ct);
                 }
                 staged = await folder.FinishAsync(ct);
+            }
+            if (site.Length > 0 && appId is null)
+            {
+                var sites = context.RequestServices.GetRequiredService<Sites.SiteService>();
+                var put = await sites.PutAsync(staged, site == NewSite ? null : site, mayMakeApp: true, ct);
+                await Results.Json(new
+                {
+                    site = put.Site.Name, address = put.Site.Address, app = put.Site.AppKey, created = put.Created, unchanged = put.Unchanged,
+                    deployment_id = put.DeploymentId, message = put.Message,
+                }).ExecuteAsync(context);
+                return;
             }
             if (appId is int id)
             {
@@ -287,16 +304,16 @@ public static class UploadEndpoints
 
     // ---- Multipart ----
 
-    private static string? Boundary(HttpRequest request) =>
+    internal static string? Boundary(HttpRequest request) =>
         MediaTypeHeaderValue.TryParse(request.ContentType, out var type) && type.MediaType.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase)
             && HeaderUtilities.RemoveQuotes(type.Boundary).Value is { Length: > 0 } boundary
             ? boundary : null;
 
-    private static string? FieldName(MultipartSection section) =>
+    internal static string? FieldName(MultipartSection section) =>
         ContentDispositionHeaderValue.TryParse(section.ContentDisposition, out var disposition) ? HeaderUtilities.RemoveQuotes(disposition.Name).Value : null;
 
     // A file part's name: its filename* (UTF-8) when it has one, else its filename; a folder's file carries its path in it.
-    private static string? FileName(MultipartSection section)
+    internal static string? FileName(MultipartSection section)
     {
         if (!ContentDispositionHeaderValue.TryParse(section.ContentDisposition, out var disposition)) return null;
         var name = HeaderUtilities.RemoveQuotes(disposition.FileNameStar).Value is { Length: > 0 } star ? star : HeaderUtilities.RemoveQuotes(disposition.FileName).Value;

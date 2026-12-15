@@ -1,0 +1,459 @@
+@page "/sites"
+@using Gitberth.Sites
+@using Gitberth.Sources
+@implements IAsyncDisposable
+@inject SiteService SiteList
+@inject DomainService Domains
+@inject IJSRuntime JS
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+
+<PageTitle>Sites · Gitberth</PageTitle>
+
+<PageHead Title="Sites" Tip="sites.title" Lead="@Lead">
+    <Actions>
+        @if (domain is not null)
+        {
+            <Btn Icon="@Icons.Material.Outlined.Refresh" OnClick="CheckAgainAsync" Busy="checking" Tip="sites.check-again">Check again</Btn>
+        }
+    </Actions>
+</PageHead>
+
+@if (!loaded)
+{
+    <div class="gb-card"><div class="gb-skel" style="height:120px"></div></div>
+}
+else if (domain is null || changing)
+{
+    <section class="gb-card gb-sites-setup" id="sites-domain">
+        <div class="gb-sites-setup-head">
+            <span class="gb-sites-setup-ic"><SvgIcon Icon="@Icons.Material.Outlined.Language" /></span>
+            <div>
+                <div class="gb-h3">@(domain is null ? "Choose the sites' domain" : "Change the sites' domain")<Tip Key="sites.domain" /></div>
+                <p class="gb-help" style="margin:4px 0 0">
+                    Every name under it becomes a site: drop a folder here and it's at <code>its-name.@(DomainHint)</code> at once, with nothing to set up in
+                    Cloudflare for each one. Gitberth routes the whole domain to its edge through your Cloudflare Tunnel, with one catch-all route and one DNS record.
+                </p>
+            </div>
+        </div>
+        <div class="gb-setrow">
+            <Field Label="Domain" For="sites-domain-input" Tip="sites.domain" Error="@domainError"
+                   Help="A domain on your Cloudflare account, like example.net. A spare one just for sites is best; a site's name sits right under it.">
+                <input id="sites-domain-input" class="gb-input gb-input--mono" placeholder="example.net" value="@domainInput" autocomplete="off" spellcheck="false"
+                       @oninput="e => { domainInput = e.Value?.ToString(); domainError = null; }" @onkeydown="OnDomainKey" />
+            </Field>
+            <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
+                <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveDomainAsync" Busy="saving" Disabled="@string.IsNullOrWhiteSpace(domainInput)" Tip="sites.domain-save">Save</Btn>
+                @if (domain is not null)
+                {
+                    <Btn Kind="BtnKind.Ghost" OnClick="() => { changing = false; domainError = null; }" Disabled="saving">Cancel</Btn>
+                    <Btn Kind="BtnKind.Danger" OnClick="RemoveDomainAsync" Disabled="saving" Tip="sites.domain-remove">Take the sites off @domain</Btn>
+                }
+            </div>
+        </div>
+        <p class="gb-help">
+            It needs Gitberth's domains on, with a Cloudflare token (<a href="settings#domains">Settings › Domains (Cloudflare)</a>).
+            The sites keep their names when the domain changes.
+        </p>
+    </section>
+}
+else
+{
+    <section class="gb-card gb-sites-domain" aria-label="The sites' domain">
+        <div class="gb-sites-domain-main">
+            <span class="gb-sites-domain-label"><Tip Key="sites.domain">Sites live at</Tip></span>
+            <code class="gb-sites-domain-value">*.@domain</code>
+            @if (route is null)
+            {
+                <span class="gb-pill2"><i class="gb-st-dot"></i>Checking…</span>
+            }
+            else if (route.Working)
+            {
+                <span class="gb-pill2 gb-tone-good" data-tip-text="@route.Summary"><i class="gb-st-dot gb-st-dot--running"></i>Routed</span>
+            }
+            else
+            {
+                <span class="gb-pill2 gb-tone-warn"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" />Not routed yet</span>
+            }
+        </div>
+        <div class="gb-row gb-row--wrap" style="gap:8px">
+            <span class="gb-t3">@CountLine</span>
+            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="() => { changing = true; domainInput = domain; }" Tip="sites.domain-change">Change</Btn>
+        </div>
+    </section>
+    @if (route is { Working: false } r)
+    {
+        <Banner Tone="warn" Title="The sites aren't reachable yet" Tip="sites.route">
+            <ChildContent>@r.Summary</ChildContent>
+            <Actions><Btn Size="BtnSize.Sm" OnClick="CheckAgainAsync" Busy="checking">Check again</Btn></Actions>
+        </Banner>
+    }
+
+    <div id="gb-sites-zone" class="gb-dropzone gb-sites-zone @(sending ? "gb-dropzone--busy" : null)" data-tip="sites.drop">
+        @if (sending)
+        {
+            <div class="gb-dropzone-t">Uploading @sendingName…</div>
+            <div class="gb-progress"><i style="width:@(Math.Clamp(Percent, 3, 100))%"></i></div>
+            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="CancelAsync">Cancel</Btn>
+        }
+        else
+        {
+            <span class="gb-dropzone-ic"><SvgIcon Icon="@Icons.Material.Outlined.DriveFolderUpload" /></span>
+            <div class="gb-dropzone-t">Drop a folder to put up a new site</div>
+            <div class="gb-dropzone-s">A folder with an index.html, or a .zip, .tar or .tar.gz of one. It's named after the folder and up in a moment. A project (a package.json, a Dockerfile) becomes an app with the name.</div>
+            <div class="gb-dropzone-btns">
+                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.FolderOpen" OnClick="@(() => PickAsync("gb-sites-folder"))" Disabled="sending" Tip="upload.choose-folder">Choose a folder</Btn>
+                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.FolderZip" OnClick="@(() => PickAsync("gb-sites-file"))" Disabled="sending" Tip="upload.choose-file">Choose a file</Btn>
+            </div>
+        }
+        <input type="file" id="gb-sites-file" accept=".zip,.tar,.tgz,.gz,application/zip,application/x-tar,application/gzip" hidden />
+        <input type="file" id="gb-sites-folder" webkitdirectory directory multiple hidden />
+    </div>
+    @if (uploadError is not null)
+    {
+        <Banner Tone="critical" Title="Gitberth didn't take it" OnDismiss="() => uploadError = null">@uploadError</Banner>
+    }
+    @if (justPut is { } put)
+    {
+        <Banner Tone="good" Icon="@Icons.Material.Outlined.CheckCircle" Title="@(put.Created ? $"{put.Name} is up" : $"{put.Name} is updated")" OnDismiss="() => justPut = null">
+            <ChildContent>@put.Message</ChildContent>
+            <Actions>
+                @if (put.Address is { } address)
+                {
+                    <Btn Size="BtnSize.Sm" Href="@address" Target="_blank" EndIcon="@Icons.Material.Outlined.OpenInNew">Open it</Btn>
+                }
+                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Href="@($"sites/{put.Name}")">Its page</Btn>
+            </Actions>
+        </Banner>
+    }
+
+    <div class="gb-toolbar" role="search">
+        <label class="gb-input">
+            <SvgIcon Icon="@Icons.Material.Outlined.Search" />
+            <input id="gb-sites-search" type="search" placeholder="Search the sites' names" value="@query" @oninput="OnSearch" aria-label="Search sites" autocomplete="off" />
+        </label>
+        <div class="gb-toolbar-right gb-t3" style="font-size:12.5px">@PageLine</div>
+    </div>
+
+    @if (listed.Total == 0)
+    {
+        <div class="gb-card">
+            @if (query.Trim().Length > 0)
+            {
+                <EmptyState Icon="@Icons.Material.Outlined.SearchOff" Title="@($"No site's name has “{query.Trim()}” in it")">
+                    <Actions><Btn OnClick="ClearSearchAsync">Show every site</Btn></Actions>
+                </EmptyState>
+            }
+            else
+            {
+                <EmptyState Icon="@Icons.Material.Outlined.Language" Title="No sites yet">
+                    <ChildContent>Drop a folder above: it's at <code>its-name.@domain</code> in a moment. Scripts can do the same with the curl line below.</ChildContent>
+                </EmptyState>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="gb-card gb-sites-list" role="table" aria-label="Sites">
+            <div class="gb-sites-row gb-sites-row--head" role="row">
+                <span role="columnheader">Site</span>
+                <span role="columnheader">Serves</span>
+                <span role="columnheader">Changed</span>
+            </div>
+            @foreach (var s in listed.Sites)
+            {
+                <div class="gb-sites-row" role="row" @key="s.Id">
+                    <span class="gb-sites-name" role="cell">
+                        <a class="gb-sites-link" href="@($"sites/{s.Name}")">@s.Name</a>
+                        @if (s.Address is { } address)
+                        {
+                            <a class="gb-sites-addr" href="@address" target="_blank" rel="noopener" data-tip-text="Open @address">@address.Replace("https://", "")<SvgIcon Icon="@Icons.Material.Outlined.OpenInNew" Size="sm" /></a>
+                        }
+                    </span>
+                    <span class="gb-sites-what" role="cell">
+                        @if (s.IsApp)
+                        {
+                            <SvgIcon Icon="@Icons.Material.Outlined.GridView" Size="sm" /><span>The app <a href="@($"apps/{s.AppKey}")">@(s.AppName ?? s.Name)</a></span>
+                        }
+                        else if (s.Current is { } v)
+                        {
+                            <SvgIcon Icon="@Icons.Material.Outlined.Description" Size="sm" /><span>@Files(v.Files) · @UploadArchives.Size(v.Size)</span>
+                        }
+                        else
+                        {
+                            <span class="gb-t3">Nothing yet</span>
+                        }
+                    </span>
+                    <span class="gb-sites-when gb-t3" role="cell" data-tip-text="@s.UpdatedAt.ToString("yyyy-MM-dd HH:mm 'UTC'")">@Format.Ago(s.UpdatedAt)</span>
+                </div>
+            }
+        </div>
+        @if (listed.Total > listed.PageSize)
+        {
+            <div class="gb-row gb-sites-pager">
+                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.ChevronLeft" OnClick="() => GoAsync(listed.Page - 1)" Disabled="@(listed.Page <= 1)">Newer</Btn>
+                <span class="gb-t3">Page @listed.Page of @Pages</span>
+                <Btn Size="BtnSize.Sm" EndIcon="@Icons.Material.Outlined.ChevronRight" OnClick="() => GoAsync(listed.Page + 1)" Disabled="@(listed.Page >= Pages)">Older</Btn>
+            </div>
+        }
+    }
+
+    <div class="gb-sites-script">
+        <div class="gb-label" style="margin-bottom:6px"><SvgIcon Icon="@Icons.Material.Outlined.Terminal" Size="sm" /><Tip Key="sites.curl">From a script</Tip></div>
+        <CodeBlock Title="curl" Code="@SiteEndpoints.CurlLine(Nav.BaseUri, null)" Icon="@Icons.Material.Outlined.Terminal" />
+        <p class="gb-help" style="margin-top:6px">
+            Set GITBERTH_TOKEN to a token with Operate access (Settings › AI agents and API). Add ?name=my-site for a name of your choosing; the answer has the address.
+            POST to /api/v1/sites/my-site puts up that site's next version.
+        </p>
+    </div>
+}
+
+@code {
+    private string? domain, domainInput, domainError, uploadError, sendingName;
+    private bool loaded, changing, saving, checking, sending, bound, disposed;
+    private SitesRouteState? route;
+    private SiteListPage listed = new([], 0, 1, SiteService.PageSize);
+    private (int Files, int Apps) counts;
+    private string query = "";
+    private CancellationTokenSource? searchDelay;
+    private DotNetObjectReference<Sites>? self;
+    private long sent, total;
+    private JustPut? justPut;
+
+    private sealed record JustPut(string Name, string? Address, bool Created, string Message);
+
+    private int Percent => total > 0 ? (int)(100.0 * sent / total) : 5;
+
+    private int Pages => Math.Max(1, (listed.Total + listed.PageSize - 1) / listed.PageSize);
+
+    private string DomainHint => domainInput is { Length: > 0 } typed && DomainNames.Normalize(typed) is { } d ? d : domain ?? "example.net";
+
+    private string Lead => domain is null
+        ? "Drop a folder, get its own address: a name under one domain of yours for each site, as many as you like."
+        : $"Drop a folder, get its own address under {domain}. Each site is a name under it, as many as you like.";
+
+    private string CountLine => counts.Apps == 0 ? $"{Plural(counts.Files, "site")}" : $"{Plural(counts.Files, "site")} of files · {Plural(counts.Apps, "app")}";
+
+    private string PageLine => listed.Total == 0 ? "" : listed.Total <= listed.PageSize ? Plural(listed.Total, "site")
+        : $"{(listed.Page - 1) * listed.PageSize + 1}–{Math.Min(listed.Page * listed.PageSize, listed.Total)} of {listed.Total:N0}";
+
+    private static string Plural(int n, string word) => $"{n:N0} {word}{(n == 1 ? "" : "s")}";
+
+    private static string Files(int n) => n == 1 ? "1 file" : $"{n:N0} files";
+
+    protected override async Task OnInitializedAsync()
+    {
+        domain = await SiteList.DomainAsync();
+        domainInput = domain;
+        await LoadAsync();
+        loaded = true;
+        if (domain is not null) _ = ReadRouteAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        listed = await SiteList.ListAsync(query, listed.Page);
+        counts = await SiteList.CountAsync();
+    }
+
+    private async Task ReadRouteAsync()
+    {
+        if (domain is not { } d) return;
+        var state = await Domains.SitesRouteAsync(d);
+        await InvokeAsync(() =>
+        {
+            route = state;
+            StateHasChanged();
+        });
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (disposed || !loaded || domain is null || changing || bound) return;
+        bound = true;
+        self ??= DotNetObjectReference.Create(this);
+        try
+        {
+            await JS.InvokeVoidAsync("gitberthUploads.bind", "gb-sites-zone", "gb-sites-file", "gb-sites-folder",
+                $"{UploadEndpoints.BrowserPath.TrimStart('/')}?site={Uri.EscapeDataString(UploadEndpoints.NewSite)}", self);
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+
+    private async Task SaveDomainAsync()
+    {
+        saving = true;
+        domainError = null;
+        try
+        {
+            var (error, _) = await SiteList.SetDomainAsync(domainInput);
+            if (error is not null)
+            {
+                domainError = error;
+                return;
+            }
+            var before = domain;
+            domain = await SiteList.DomainAsync();
+            changing = false;
+            bound = false;
+            route = null;
+            Snackbar.Add(before is null ? $"The sites live under {domain} now." : $"The sites moved to {domain}.", Severity.Success);
+            await LoadAsync();
+            _ = ReadRouteAsync();
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task RemoveDomainAsync()
+    {
+        saving = true;
+        try
+        {
+            var before = domain;
+            await SiteList.SetDomainAsync(null);
+            domain = null;
+            domainInput = null;
+            changing = false;
+            bound = false;
+            Snackbar.Add($"The sites are off {before}: their addresses don't answer until they have a domain again.", Severity.Info);
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private void OnDomainKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !saving && !string.IsNullOrWhiteSpace(domainInput)) _ = InvokeAsync(SaveDomainAsync);
+    }
+
+    private async Task CheckAgainAsync()
+    {
+        checking = true;
+        try
+        {
+            await Domains.SyncAsync();
+            await SiteList.KeepAsync();
+            route = await Domains.SitesRouteAsync(domain!);
+            await LoadAsync();
+        }
+        finally
+        {
+            checking = false;
+        }
+    }
+
+    private async Task OnSearch(ChangeEventArgs e)
+    {
+        query = e.Value?.ToString() ?? "";
+        searchDelay?.Cancel();
+        searchDelay = new CancellationTokenSource();
+        var token = searchDelay.Token;
+        try
+        {
+            await Task.Delay(250, token);
+        }
+        catch (TaskCanceledException)
+        {
+            return;
+        }
+        listed = listed with { Page = 1 };
+        await LoadAsync();
+    }
+
+    private async Task ClearSearchAsync()
+    {
+        query = "";
+        listed = listed with { Page = 1 };
+        await LoadAsync();
+    }
+
+    private async Task GoAsync(int to)
+    {
+        listed = listed with { Page = to };
+        await LoadAsync();
+    }
+
+    private async Task PickAsync(string input)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("gitberthUploads.pick", input);
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+
+    private async Task CancelAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("gitberthUploads.cancel");
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+
+    [JSInvokable]
+    public Task Starting(string name, long size) => InvokeAsync(() =>
+    {
+        (sending, sendingName, sent, total, uploadError, justPut) = (true, name, 0, size, null, null);
+        StateHasChanged();
+    });
+
+    [JSInvokable]
+    public Task Uploading(long done, long of) => InvokeAsync(() =>
+    {
+        (sent, total) = (done, of > 0 ? of : total);
+        StateHasChanged();
+    });
+
+    [JSInvokable]
+    public Task Refused(string sentence) => InvokeAsync(() =>
+    {
+        uploadError = sentence;
+        StateHasChanged();
+    });
+
+    [JSInvokable]
+    public Task Uploaded(bool ok, bool aborted, int status, string answer) => InvokeAsync(async () =>
+    {
+        sending = false;
+        if (!ok)
+        {
+            uploadError = aborted ? null : status == 0 ? "The upload didn't reach Gitberth. Check the connection and try again." : answer.Length > 0 ? answer : $"Gitberth answered {status}.";
+            StateHasChanged();
+            return;
+        }
+        try
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(answer);
+            var root = json.RootElement;
+            justPut = new JustPut(root.GetProperty("site").GetString() ?? "", root.TryGetProperty("address", out var a) ? a.GetString() : null,
+                root.GetProperty("created").GetBoolean(), root.GetProperty("message").GetString() ?? "");
+        }
+        catch (Exception)
+        {
+            justPut = null;
+        }
+        listed = listed with { Page = 1 };
+        await LoadAsync();
+        StateHasChanged();
+    });
+
+    public ValueTask DisposeAsync()
+    {
+        disposed = true;
+        searchDelay?.Cancel();
+        self?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

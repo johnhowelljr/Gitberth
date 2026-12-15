@@ -94,6 +94,7 @@ Gitberth's own container isn't recreated from its page: its **Network** tab show
 | `uptime.db` | The [uptime checks'](../guides/uptime-and-status-page.md) history: every check for 7 days, an hourly summary and the incidents for 400 days, and what each domain's certificate said. The status page and the Uptime cards read it. |
 | `audit.db` | The [audit log](../guides/audit-log.md): every change, who made it and how it ended, each entry hashed with the one before it. While Gitberth runs, `audit.db-wal` and `audit.db-shm` sit next to it. |
 | `compose/<app>/` | A [Compose app](../guides/compose-apps.md)'s releases (the file each deploy ran, and its `.env`), the last three and the one that runs, and the folders its services write to. Only Gitberth can open them: they hold the app's variables. |
+| `sites/<id>/<sha>.tar` | The [sites](../guides/sites.md)' files: the newest five versions of each site, and the one it serves. The edge's own copy is made again from them. |
 | `work/` | Clones and build folders while a deploy runs. Emptied when Gitberth starts. |
 
 Gitberth upgrades its database when a new version starts. See [Back up and restore](../guides/backups-and-restore.md) for what to copy.
@@ -112,6 +113,8 @@ Gitberth upgrades its database when a new version starts. See [Back up and resto
 | Container | `<name>_new_<id>`, `<name>_old_<id>` | The new and old container while Gitberth recreates a container for a change or an update. |
 | Container | Labelled `gitberth.helper` | Short-lived helpers that read the host's network and test LAN addresses. They run Gitberth's own image, read-only, with no capabilities and 32 MiB of memory. Railpack plans a build in one too, `gitberth-helper-railpack-<id>`. |
 | Container | `gitberth-helper-stats-<id>` | The stats helper, which reads every container's counters from the host's cgroup files for [Health](../guides/health-and-monitoring.md#where-the-readings-come-from). It stays up, and Gitberth starts a new one every hour. |
+| Container | `gitberth-edge` | Gitberth's edge (nginx), for vercel.json's rules on domains, www redirects and the [sites](../guides/sites.md): published on `127.0.0.1` only, for cloudflared. Made when something needs it, removed when nothing does. |
+| Volume | `gitberth-sites` | The edge's copy of the sites' files, the version each one serves. Gitberth makes it again from `/data/sites` when it's missing. |
 | Container | `gitberth-buildkit` | The BuildKit container [Railpack builds](railpack.md#which-builder-runs-it) run in: privileged, on `gitberth`, started when a build needs it and stopped when idle. |
 | Image | `gitberth/<app>:<commit>` | A Git app's image, tagged with the first 7 characters of its commit. The last 3 good ones are kept for rollbacks. |
 | Volume | `gb-<app>-<name>` | A Git app's named volume: a volume called `data` on `website` is `gb-website-data`. |

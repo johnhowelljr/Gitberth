@@ -89,6 +89,11 @@
                           Refresh="@RefreshKey" Busy="@busy" OnChanged="ChildChangedAsync" OnLoaded="NetworksLoaded" />
         </div>
 
+        @if (App.Row is { IsPreview: false } row && App.Summary.Role != ContainerRole.Tunnel)
+        {
+            <SiteNameCard AppId="row.Id" AppName="@App.Summary.Title" HasWebPort="@(PortRules.WebOf(row.Ports) is not null)" />
+        }
+
         <LanAddressCard Id="gb-lanaddr" Container="@App.Summary.Container" Title="@App.Summary.Title" LanHost="@AddressBook.HostPart(publicHost)" IsApp="IsGit"
                         Domains="HasDomains" Refresh="@RefreshKey" Busy="@busy" OnChanged="ChildChangedAsync" OnLoaded="LanLoaded" />
     </div>

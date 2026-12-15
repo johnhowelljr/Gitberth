@@ -157,10 +157,15 @@ public static class NginxRouting
     /// Where the edge looks the apps' names (and a rewrite's other site) up: Docker's own DNS (<see cref="DockerDns"/>), or,
     /// on an engine without it, the DNS of Gitberth's network (Podman's aardvark-dns, at the network's gateway).
     /// </param>
-    public static string EdgeConfig(IReadOnlyList<EdgeSite> sites, string dns = DockerDns)
+    /// <param name="filesDomain">
+    /// The sites domain (example.net), when sites are on: any name under it that no site above has is a site of files,
+    /// served from the edge's own copy of them (<see cref="SitesServer"/>).
+    /// </param>
+    public static string EdgeConfig(IReadOnlyList<EdgeSite> sites, string dns = DockerDns, string? filesDomain = null)
     {
         var w = new Writer { Dns = dns };
         var servers = new StringBuilder();
+        if (filesDomain is { Length: > 0 }) servers.Append(SitesServer(filesDomain));
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var s = 0;
         foreach (var site in sites.OrderBy(x => x.Host, StringComparer.Ordinal))
@@ -204,6 +209,53 @@ public static class NginxRouting
         http.Append("server {\n    listen 80 default_server;\n    access_log off;\n    return 404;\n}\n");
         return http.ToString() + servers;
     }
+
+    /// <summary>Where the edge keeps the sites' files: a folder per site, its "current" link naming the version it serves.</summary>
+    public const string SitesRoot = "/srv/sites";
+
+    /// <summary>
+    /// The sites of files, at the edge: one server for every name under the domain (a regular expression, so an app's site
+    /// or a domain of its own, which have their names written out, come first), serving the site's current version from
+    /// <see cref="SitesRoot"/>. A file is served at its own address, or without .html; a folder by its index.html, after a
+    /// redirect that adds the slash. Names that start with a dot aren't served (.well-known is). A missing address gets the
+    /// site's own 404.html, else a short page; a name with no site gets that page too. Every answer says to check back
+    /// (max-age=0, must-revalidate), so a new version shows at once behind Cloudflare. Links inside a site aren't followed.
+    /// </summary>
+    public static string SitesServer(string domain)
+    {
+        const string i = "    ";
+        var sb = new StringBuilder();
+        sb.Append("server {\n");
+        sb.Append(i).Append("listen 80;\n");
+        sb.Append(i).Append("server_name \"~^(?<gb_site>[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\\.")
+            .Append(System.Text.RegularExpressions.Regex.Escape(domain.ToLowerInvariant()).Replace("\"", "")).Append("$\";\n");
+        sb.Append(i).Append("access_log off;\n");
+        sb.Append(i).Append("absolute_redirect off;\n");
+        sb.Append(i).Append("server_tokens off;\n");
+        sb.Append(i).Append("root ").Append(SitesRoot).Append("/$gb_site/current;\n");
+        sb.Append(i).Append("index index.html;\n");
+        sb.Append(i).Append("disable_symlinks on from=$document_root;\n");
+        sb.Append(i).Append("add_header Cache-Control \"public, max-age=0, must-revalidate\" always;\n");
+        sb.Append(i).Append("add_header X-Content-Type-Options nosniff always;\n");
+        sb.Append(i).Append("error_page 404 @gb_sites_404;\n");
+        sb.Append(i).Append("location ~ \"(^|/)\\.(?!well-known(/|$))\" {\n").Append(i).Append(i).Append("return 404;\n").Append(i).Append("}\n");
+        sb.Append(i).Append("location / {\n").Append(i).Append(i).Append("try_files $uri $uri.html $uri/ =404;\n").Append(i).Append("}\n");
+        sb.Append(i).Append("location @gb_sites_404 {\n").Append(i).Append(i).Append("try_files /404.html @gb_sites_none;\n").Append(i).Append("}\n");
+        sb.Append(i).Append("location @gb_sites_none {\n");
+        sb.Append(i).Append(i).Append("default_type text/html;\n");
+        sb.Append(i).Append(i).Append("add_header Cache-Control \"no-store\" always;\n");
+        sb.Append(i).Append(i).Append("return 404 '").Append(NothingHere).Append("';\n");
+        sb.Append(i).Append("}\n");
+        sb.Append("}\n");
+        return sb.ToString();
+    }
+
+    /// <summary>The page a name with no site (or an address a site doesn't have, without a 404.html of its own) gets.</summary>
+    internal const string NothingHere =
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        + "<title>Nothing here</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f141b;color:#e6edf3;"
+        + "font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}main{text-align:center;padding:24px}h1{font-size:22px;margin:0 0 8px}"
+        + "p{margin:0;color:#8b98a5}</style></head><body><main><h1>Nothing here</h1><p>There is no page at this address.</p></main></body></html>";
 
     /// <summary>
     /// An app's site at the edge: every request goes to the app, as it is. One that something applies to once the app has

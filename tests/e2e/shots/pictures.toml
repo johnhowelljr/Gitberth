@@ -129,6 +129,16 @@ network = [
   "src/Gitberth/Components/Shared/Network/**",
   "src/Gitberth/wwwroot/css/network-newapp.css",
 ]
+# The Sites pages: the list and a site's page, the drop zone's styles (workbench.css) and the words of their sizes and times.
+sites-pages = [
+  "src/Gitberth/Components/Pages/Sites.razor",
+  "src/Gitberth/Components/Pages/SitePage.razor",
+  "src/Gitberth/wwwroot/css/sites.css",
+  "src/Gitberth/wwwroot/css/workbench.css",
+  "src/Gitberth/Sites/SiteService.cs",
+  "src/Gitberth/Sites/SiteNames.cs",
+  "src/Gitberth/Sources/UploadArchives.cs",
+]
 # The tag picker (its styles are in network-newapp.css).
 tags = [
   "src/Gitberth/Components/Shared/TagPicker.razor",
@@ -175,7 +185,7 @@ app-environment = [
 app-logs = ["@app-page", "@log", "src/Gitberth/Components/Shared/ContainerLogs.razor"]
 # The menu open over website's Overview.
 app-more-menu = ["@app-page", "@overview", "src/Gitberth/Components/Apps/AppCommands.cs"]
-app-network = ["@app-page", "@network", "src/Gitberth/Components/Apps/NetworkTab.razor"]
+app-network = ["@app-page", "@network", "src/Gitberth/Components/Apps/NetworkTab.razor", "src/Gitberth/Components/Apps/SiteNameCard.razor"]
 app-overview = ["@app-page", "@overview"]
 app-previews = ["@app-page", "src/Gitberth/Components/Apps/AppPreviewsTab.razor"]
 app-settings = ["@app-page", "@app-settings", "src/Gitberth/Components/Apps/ResourceFields.razor", "src/Gitberth/Components/Apps/ComposeSourceSection.razor"]
@@ -267,6 +277,10 @@ settings-registries = ["@settings"]
 settings-restore-summary = ["@settings", "@backup"]
 settings-updates = ["@settings"]
 settings-uptime = ["@settings", "src/Gitberth/Components/Shared/UptimeSection.razor", "src/Gitberth/wwwroot/css/uptime.css"]
+# A site's page: its address, the drop zone for a new version, its versions, its name.
+site-page = ["@sites-pages"]
+# The Sites page: the domain line, the drop zone, the list.
+sites = ["@sites-pages"]
 status-page = ["@public"]
 # The deploy page a template's install lands on, with its First steps box.
 template-first-steps = ["@templates", "@log", "src/Gitberth/Components/Pages/DeploymentView.razor", "src/Gitberth/Components/Shared/DeploymentLog.razor"]

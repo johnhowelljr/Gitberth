@@ -124,6 +124,8 @@ public static partial class SaveProblem
             "ContainerPortNotes.ContainerName, ContainerPortNotes.Port, ContainerPortNotes.Protocol" => "That port has a note already.",
             "SharedVariableApps.SharedVariableId, SharedVariableApps.AppId" => "That app has it already.",
             "ApiTokens.TokenHash" or "DeployHooks.TokenHash" => "Its new token happened to match another one, so it wasn't saved. Try again.",
+            "Sites.Name" => $"There's a site called {Value("Name") ?? "that"} already.",
+            "Sites.AppId" => "That app has a site name already.",
             // Two servers added at once both took the next ID (Settings › Engines).
             "Settings.Key" or "ImageChecks.Reference" or "Previews.AppId" or "DomainRemovals.Hostname" or "Engines.Id" => Raced,
             _ => Duplicate,

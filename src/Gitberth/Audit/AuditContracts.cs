@@ -133,7 +133,7 @@ public static class AuditAreas
     {
         AuditArea.Apps => (["app.", "preview.", "image."], ["app.deploy.", "app.update.", "app.domain."]),
         AuditArea.Deploys => (["app.deploy.", "app.update."], []),
-        AuditArea.Domains => (["app.domain.", "domains.", "cloudflare."], []),
+        AuditArea.Domains => (["app.domain.", "domains.", "cloudflare.", "site.", "sites."], []),
         AuditArea.Settings => (["settings.", "audit.", "github.", "gitlab."], []),
         AuditArea.SignIns => (["auth."], []),
         _ => (["docker."], []),
