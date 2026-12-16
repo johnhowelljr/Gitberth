@@ -1055,7 +1055,7 @@ def test_settings(shooter):
 
 
 @pytest.mark.parametrize("sid,name", [
-    ("github", "settings-github"), ("github-integration", "settings-github-integration"), ("gitlab", "settings-gitlab"),
+    ("appearance", "settings-appearance"), ("github", "settings-github"), ("github-integration", "settings-github-integration"), ("gitlab", "settings-gitlab"),
     ("notifications", "settings-notifications"), ("registries", "settings-registries"), ("updates", "settings-updates"),
     ("domains", "settings-domains"), ("uptime", "settings-uptime"), ("network", "settings-network"),
     ("own-lan", "settings-own-lan"), ("deploys", "settings-deploys"), ("databases", "settings-databases"),
