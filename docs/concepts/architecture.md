@@ -24,14 +24,15 @@ Gitberth only webhooks, and visits to its status page and down page. The sites, 
 through Gitberth's edge, an nginx container of its own:
 
 ```mermaid
+%%{init: {"flowchart": {"nodeSpacing": 24}}}%%
 flowchart TB
     visitors["Visitors on<br/>your domains"] --> cfedge["Cloudflare"]
     cloudflared["cloudflared<br/>container"] -->|"tunnel"| cfedge
-    cloudflared -->|"host port, name,<br/>or own LAN address"| apps["Apps: containers<br/>here, or on a<br/>Proxmox server"]
-    cloudflared -->|"sites, and domains<br/>with routing rules"| edge["Gitberth's edge<br/>(gitberth-edge)"]
+    cloudflared -->|"host port, name,<br/>or own LAN<br/>address"| apps["Apps: containers<br/>here, or on a<br/>Proxmox server"]
+    cloudflared -->|"sites, and<br/>domains with<br/>routing rules"| edge["Gitberth's edge<br/>(gitberth-edge)"]
     edge -->|"an app's domain<br/>or site name"| apps
-    cloudflared -->|"webhooks, status<br/>page, down page"| gitberth["Gitberth container"]
-    lan["Devices on<br/>your LAN"] -->|"host address and port,<br/>or own LAN address"| apps
+    cloudflared -->|"webhooks,<br/>status page,<br/>down page"| gitberth["Gitberth<br/>container"]
+    lan["Devices on<br/>your LAN"] -->|"host address<br/>and port, or own<br/>LAN address"| apps
 ```
 
 - **Gitberth container.** An ASP.NET Core app with a Blazor Server UI. The page in your browser keeps a live connection to it, so pages update as things change. It signs you in with a cookie and runs its background work in the same process. AI agents and scripts reach the same app at `/mcp` and `/api/v1`, with tokens of their own (see [AI agents and the API](../guides/ai-agents.md)).

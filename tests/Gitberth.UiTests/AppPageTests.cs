@@ -46,6 +46,29 @@ public sealed class AppPageTests(GitberthBrowser gitberth)
     }
 
     [UiFact]
+    public async Task A_pinned_apps_address_stays_in_reach_with_the_pointer_on_its_row()
+    {
+        var (page, errors) = await gitberth.OpenAsync("/");
+        var pinned = page.Locator("section", new() { Has = page.Locator(".gb-card-title", new() { HasTextString = "Pinned" }) });
+        var row = pinned.Locator(".gb-arow", new() { Has = page.Locator("a.gb-addrv") }).First;
+        await row.WaitForAsync(Slow);
+
+        // The pointer on the row brings its buttons up, beside its address and never over it.
+        await row.Locator(".gb-arow-name").HoverAsync();
+        var bar = row.Locator(".gb-hoverbar");
+        await bar.WaitForAsync();
+        var buttons = (await bar.BoundingBoxAsync())!;
+        var address = (await row.Locator(".gb-c-addr").BoundingBoxAsync())!;
+        Assert.True(buttons.X + buttons.Width <= address.X || address.X + address.Width <= buttons.X,
+            $"The row's buttons ({buttons.X:0}-{buttons.X + buttons.Width:0}) cover its address ({address.X:0}-{address.X + address.Width:0}).");
+
+        // So the open button beside the address opens the app in a new window, the pointer still on the row.
+        var popup = await page.RunAndWaitForPopupAsync(() => row.Locator("a.gb-addrv .gb-i").ClickAsync());
+        await popup.CloseAsync();
+        Assert.Empty(errors);
+    }
+
+    [UiFact]
     public async Task The_dashboard_fits_a_phone()
     {
         var (page, errors) = await gitberth.OpenAsync("/", width: 390, height: 844);

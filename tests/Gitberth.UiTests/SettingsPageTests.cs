@@ -28,8 +28,9 @@ public sealed class SettingsPageTests(GitberthBrowser gitberth)
         var texts = (await links.AllInnerTextsAsync()).Select(t => t.Trim()).ToList();
         Assert.All(texts, t => Assert.False(string.IsNullOrEmpty(t)));
         Assert.Equal(texts.Count, texts.Distinct().Count());
-        // The sections it began with are still there, in their order.
-        string[] first = ["GitHub access", "Registries", "Updates", "Domains", "Network", "Own LAN addresses", "Deploys", "Admin password", "System"];
+        // In alphabetical order, the sections it began with among them.
+        Assert.Equal(texts.Order(StringComparer.OrdinalIgnoreCase), texts);
+        string[] first = ["Admin password", "Deploys", "Domains", "GitHub access", "Network", "Own LAN addresses", "Registries", "System", "Updates"];
         Assert.Equal(first, texts.Where(t => first.Contains(t)).ToList());
         foreach (var id in new[] { "github", "registries", "updates", "domains", "network", "own-lan", "deploys", "password", "system" })
             Assert.Equal(1, await page.Locator($"section#{id}").CountAsync());

@@ -69,7 +69,7 @@ Every pass made, revoked or ended, every sign-in with one and every wrong key, w
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TB
     guest["A guest opens<br/>https://3fa94c21.example.net"] --> cf["Cloudflare: the sites' catch-all<br/>DNS record, *.example.net"]
     cf --> tunnel["The tunnel's route for<br/>3fa94c21.example.net"]
     tunnel --> gate["Gitberth, as the pass's marker host:<br/>the key prompt, or Gitberth for a guest signed in with it"]

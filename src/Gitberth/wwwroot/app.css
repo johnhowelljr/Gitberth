@@ -4125,6 +4125,7 @@ a.gb-hs:hover { background: var(--gb-hover); }
 
 .gb-arow:hover { background: var(--gb-hover); }
 
+/* The hover bar's place on these rows (.gb-arow--compact .gb-hoverbar) counts on these columns. */
 .gb-arow.gb-arow--compact { grid-template-columns: minmax(0, 2fr) 128px minmax(0, 1.3fr) 36px; }
 
 .gb-arow--compact > .gb-c-ports, .gb-arow--compact > .gb-c-src, .gb-arow--compact > .gb-c-res { display: none; }
@@ -4194,6 +4195,12 @@ a.gb-arow-title:focus-visible::after { box-shadow: inset 0 0 0 2px var(--gb-acce
 
 /* The bar sits just left of the row's menu button (12 px padding, 28 px button, 6 px gap), which stays reachable. */
 .gb-arow .gb-hoverbar { right: 46px; }
+
+/* The dashboard's short rows have their address just left of the menu, where the bar would cover it and its open
+   button, so there the bar sits over the state instead, its right edge on the state column's. From the row's right:
+   12 px padding, the menu's 36 px column, a 14 px gap, the address's 1.3 of the 3.3 shares of what the fixed columns
+   (128 + 36), the gaps (3 x 14) and the padding (18 + 12) leave, and another 14 px gap. */
+.gb-arow.gb-arow--compact .gb-hoverbar { right: calc(76px + (100% - 236px) * 13 / 33); }
 
 .gb-grp { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-top: 1px solid var(--gb-line-2); background: linear-gradient(180deg, rgba(var(--gb-ink-rgb), .025), rgba(var(--gb-ink-rgb), .01)); }
 
@@ -4571,6 +4578,12 @@ a.gb-arow-title:focus-visible::after { box-shadow: inset 0 0 0 2px var(--gb-acce
 .gb-feed-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 11px 18px; border-top: 1px solid var(--gb-line-1); color: inherit !important; text-decoration: none !important; }
 
 .gb-feed-row:first-child { border-top: 0; }
+
+/* Health's Not gathering stats: only a container's name links to its page. Reaching over the card, every row's name
+   covered the rows before it, the last one's on top, so their switches and the words beside them opened that page. */
+.gb-hskip a.gb-arow-title::after { content: none; }
+
+.gb-hskip a.gb-arow-title:focus-visible { box-shadow: 0 0 0 2px var(--gb-accent-ring); border-radius: 4px; }
 
 .gb-feed-row:hover { background: var(--gb-hover); }
 
