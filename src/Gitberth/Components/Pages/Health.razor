@@ -161,7 +161,7 @@ else
                 <span class="gb-grp-icon"><SvgIcon Icon="@Icons.Material.Outlined.Dns" /></span>
                 <div class="gb-grow">
                     <div class="gb-grp-title">@engine.Name<Tip Key="health.engine" /></div>
-                    <div class="gb-grp-meta" style="@(engine.Error is null ? null : "color:#ffd98a")">@EngineLine(engine)</div>
+                    <div class="gb-grp-meta" style="@(engine.Error is null ? null : "color:var(--gb-warn-text)")">@EngineLine(engine)</div>
                 </div>
             </div>
             @foreach (var c in rows)

@@ -172,6 +172,9 @@ factor = 0.75
 # a roll back), one dropped in the browser and renamed, a project (a Dockerfile on nginx:stable-alpine) made an app with
 # the name, a site deleted, and the domain taken off. Estimates: one small nginx build, the edge's image once per rig volume.
 "56" = { file = "test_56_sites.py", minutes = 4, test_minutes = 3 }
+# Themes: a theme picked on Settings › Appearance and every page drawn in it from the first answer, the sign-in page too;
+# Match my device following the browser's own light or dark setting. No app, no build.
+"57" = { file = "test_57_themes.py", minutes = 1, test_minutes = 1 }
 
 [aliases]
 # The core smoke: sign in, and one app from GitHub deployed and answering. Always in an impact pass of a change outside
@@ -190,7 +193,7 @@ factor = 0.75
 # Every group, slow tests included, but the template smoke: ≈2 h 40-50 min serial.
 "@full" = ["00", "01", "02", "03", "04", "05", "06", "07", "09", "10", "11", "12+slow", "13", "14+slow", "15",
            "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "32", "33", "34",
-           "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "52", "56"]
+           "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "52", "56", "57"]
 "@release" = ["@full", "31"]  # and every template: + 35-60 min
 "@none" = []
 # Single tests the rules name.
@@ -833,6 +836,12 @@ groups = ["48"]                                # vercel.json's routing, the edge
 refine = [
     { match = '[Ss]ites?\b|SitesServer|SitesRoot|SitesVolume|SitesPlan|filesDomain|SitesDomain', groups = ["56"] },   # the sites at the edge
 ]
+
+# Themes (Settings › Appearance): the list, the setting, the picker and the themes' tokens.
+[[rule]]
+globs = ["src/Gitberth/Components/Themes.cs", "src/Gitberth/Services/ThemeService.cs",
+         "src/Gitberth/Components/Shared/AppearanceSection.razor", "src/Gitberth/wwwroot/css/themes.css"]
+groups = ["57"]
 
 # Sites (dynamic subdomains): their names, files, service, keeper, endpoints and edge copy, their pages, the app's Site
 # name card, their styles, tips and data.

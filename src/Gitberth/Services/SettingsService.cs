@@ -177,6 +177,17 @@ public static class SettingKeys
     /// </summary>
     public const string SitesIdle = "sites.idle";
 
+    // ---- Appearance ----
+    /// <summary>
+    /// The theme's id (Components/Themes.cs), or "auto" to match each device: <see cref="UiThemeDay"/> while it's set to
+    /// light, else <see cref="UiThemeNight"/>. Dark when unset. Set in Settings › Appearance (ThemeService).
+    /// </summary>
+    public const string UiTheme = "ui.theme";
+    /// <summary>The light theme "Match my device" uses by day; Light when unset.</summary>
+    public const string UiThemeDay = "ui.theme.day";
+    /// <summary>The dark theme "Match my device" uses by night; Dark when unset.</summary>
+    public const string UiThemeNight = "ui.theme.night";
+
     // ---- Databases (1.3) ----
     /// <summary>
     /// The Postgres server new databases go on (its container's name), as Settings › Databases chose it. Unset: the one

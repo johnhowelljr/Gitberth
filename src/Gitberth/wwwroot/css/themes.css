@@ -1,0 +1,569 @@
+/* ==========================================================================
+   Themes (Settings › Appearance; Components/Themes.cs lists them). Each gives the tokens of app.css's first block
+   other values, on <html data-theme="...">, or on any element for what's inside it (a theme's preview). A dark theme
+   starts from Dark's and changes what it changes; a light theme gives every colour (ThemeTests check that, the "-rgb"
+   ones against their colours, and the text's contrast). Terminals, logs, code and the editor stay dark in every theme.
+   ========================================================================== */
+
+/* ---------- Dim: a softer dark, slate grays ---------- */
+
+[data-theme="dim"] {
+    --gb-canvas: #181c24;
+    --gb-canvas-rgb: 24, 28, 36;
+    --gb-surface-1: #1e232c;
+    --gb-surface-1-rgb: 30, 35, 44;
+    --gb-surface-2: #242a34;
+    --gb-surface-3: #2b313c;
+    --gb-surface-4: #333a46;
+    --gb-inset: #14181f;
+    --gb-pop-top: #282e39;
+    --gb-pop-bottom: #222833;
+    --gb-shade-k: .8;
+    --gb-scroll: #3f4756;
+    --gb-text-1: #dfe5ee;
+    --gb-text-1-rgb: 223, 229, 238;
+    --gb-text-2: #a9b3c2;
+    --gb-text-3: #8d97a8;
+    --gb-text-4: #667083;
+    --gb-text-code: #d3dae5;
+    --gb-accent: #5c9bff;
+    --gb-accent-rgb: 92, 155, 255;
+    --gb-accent-strong: #3f80ea;
+    --gb-accent-strong-rgb: 63, 128, 234;
+    --gb-accent-text: #9cc1ff;
+    --gb-accent-hi: #dfeaff;
+    --gb-accent-ring: #8ab5ff;
+    --gb-accent-ring-rgb: 138, 181, 255;
+    --gb-brand: linear-gradient(135deg, #5c9bff 0%, #9370f8 100%);
+    --gb-btn-top: #3d7fe8;
+    --gb-btn-bottom: #326fd6;
+    --gb-btn-bottom-rgb: 50, 111, 214;
+    --gb-btn-hover-top: #4889f0;
+    --gb-btn-hover-bottom: #3b79e0;
+    --gb-btn-auth-top: #66a3ff;
+    --gb-btn-auth-bottom: #4a8bf5;
+    --gb-knob: #d2d9e3;
+    --gb-chart-cross: #5a6476;
+    --gb-series-1: #5c9bff;
+    --gb-series-2: #9370f8;
+    --gb-e1: inset 0 1px 0 rgba(255, 255, 255, .04), 0 1px 2px rgba(0, 0, 0, .25);
+    --gb-glow-1: rgba(var(--gb-accent-rgb), .07);
+    --gb-glow-2: rgba(var(--gb-violet-rgb), .05);
+}
+
+/* ---------- Graphite: plain grays, an indigo accent, no glow ---------- */
+
+[data-theme="graphite"] {
+    --gb-canvas: #0e0e10;
+    --gb-canvas-rgb: 14, 14, 16;
+    --gb-surface-1: #161618;
+    --gb-surface-1-rgb: 22, 22, 24;
+    --gb-surface-2: #1c1c1f;
+    --gb-surface-3: #232326;
+    --gb-surface-4: #2b2b2f;
+    --gb-inset: #0a0a0b;
+    --gb-pop-top: #202023;
+    --gb-pop-bottom: #19191b;
+    --gb-scroll: #38383d;
+    --gb-text-1: #ededef;
+    --gb-text-1-rgb: 237, 237, 239;
+    --gb-text-2: #ababb2;
+    --gb-text-3: #8c8c94;
+    --gb-text-4: #616168;
+    --gb-text-code: #dcdce0;
+    --gb-accent: #7c83fd;
+    --gb-accent-rgb: 124, 131, 253;
+    --gb-accent-strong: #5b63f0;
+    --gb-accent-strong-rgb: 91, 99, 240;
+    --gb-accent-text: #a9aeff;
+    --gb-accent-hi: #e4e6ff;
+    --gb-accent-ring: #9ea3ff;
+    --gb-accent-ring-rgb: 158, 163, 255;
+    --gb-violet: #a78bfa;
+    --gb-violet-rgb: 167, 139, 250;
+    --gb-violet-text: #d6cbfd;
+    --gb-brand: linear-gradient(135deg, #7c83fd 0%, #a78bfa 100%);
+    --gb-btn-top: #5b63f0;
+    --gb-btn-bottom: #4f56e2;
+    --gb-btn-bottom-rgb: 79, 86, 226;
+    --gb-btn-hover-top: #666ef5;
+    --gb-btn-hover-bottom: #5960ea;
+    --gb-btn-auth-top: #848bff;
+    --gb-btn-auth-bottom: #656cf6;
+    --gb-neutral: #9b9ba4;
+    --gb-neutral-rgb: 155, 155, 164;
+    --gb-acc-internal: #a3a3ac;
+    --gb-acc-internal-rgb: 163, 163, 172;
+    --gb-knob: #d6d6da;
+    --gb-meter-from: #5b63f0;
+    --gb-meter-to: #9ea3ff;
+    --gb-chart-cross: #4b4b52;
+    --gb-series-1: #7c83fd;
+    --gb-series-2: #34d6c0;
+    --gb-glow-1: transparent;
+    --gb-glow-2: transparent;
+}
+
+/* ---------- High contrast: black and white, strong lines, a yellow focus ring ---------- */
+
+[data-theme="contrast"] {
+    --gb-canvas: #000000;
+    --gb-canvas-rgb: 0, 0, 0;
+    --gb-surface-1: #0b0b0b;
+    --gb-surface-1-rgb: 11, 11, 11;
+    --gb-surface-2: #151515;
+    --gb-surface-3: #1e1e1e;
+    --gb-surface-4: #292929;
+    --gb-inset: #000000;
+    --gb-pop-top: #161616;
+    --gb-pop-bottom: #0e0e0e;
+    --gb-scroll: #8c8c8c;
+    --gb-text-1: #ffffff;
+    --gb-text-1-rgb: 255, 255, 255;
+    --gb-text-2: #e9e9e9;
+    --gb-text-3: #d0d0d0;
+    --gb-text-4: #a6a6a6;
+    --gb-text-code: #ffffff;
+    --gb-accent: #4da3ff;
+    --gb-accent-rgb: 77, 163, 255;
+    --gb-accent-strong: #0a66e0;
+    --gb-accent-strong-rgb: 10, 102, 224;
+    --gb-accent-text: #a6d0ff;
+    --gb-accent-hi: #ffffff;
+    --gb-accent-ring: #ffd400;
+    --gb-accent-ring-rgb: 255, 212, 0;
+    --gb-violet: #c084fc;
+    --gb-violet-rgb: 192, 132, 252;
+    --gb-violet-text: #e9d5ff;
+    --gb-brand: linear-gradient(135deg, #2f8cff 0%, #a855f7 100%);
+    --gb-btn-top: #1a73e8;
+    --gb-btn-bottom: #0a66e0;
+    --gb-btn-bottom-rgb: 10, 102, 224;
+    --gb-btn-hover-top: #2b80f0;
+    --gb-btn-hover-bottom: #1a73e8;
+    --gb-btn-auth-top: #1a73e8;
+    --gb-btn-auth-bottom: #0a66e0;
+    --gb-good: #4ade80;
+    --gb-good-rgb: 74, 222, 128;
+    --gb-good-text: #bbf7d0;
+    --gb-warn: #facc15;
+    --gb-warn-rgb: 250, 204, 21;
+    --gb-warn-text: #fef08a;
+    --gb-serious: #fb923c;
+    --gb-serious-rgb: 251, 146, 60;
+    --gb-serious-text: #fed7aa;
+    --gb-critical: #ff6b6b;
+    --gb-critical-rgb: 255, 107, 107;
+    --gb-critical-text: #fecaca;
+    --gb-neutral: #c4c4c4;
+    --gb-neutral-rgb: 196, 196, 196;
+    --gb-info: #60a5fa;
+    --gb-info-rgb: 96, 165, 250;
+    --gb-info-text: #bfdbfe;
+    --gb-acc-internal: #c4c4c4;
+    --gb-acc-internal-rgb: 196, 196, 196;
+    --gb-knob: #ffffff;
+    --gb-meter-from: #2f8cff;
+    --gb-meter-to: #7cc0ff;
+    --gb-chart-cross: #bdbdbd;
+    --gb-series-1: #4da3ff;
+    --gb-series-2: #ffa94d;
+    --gb-glow-1: transparent;
+    --gb-glow-2: transparent;
+    --gb-hover: rgba(255, 255, 255, .08);
+    --gb-press: rgba(255, 255, 255, .14);
+    --gb-line-1: rgba(255, 255, 255, .26);
+    --gb-line-2: rgba(255, 255, 255, .4);
+    --gb-line-3: rgba(255, 255, 255, .6);
+    --gb-accent-soft: rgba(77, 163, 255, .22);
+    --gb-accent-line: rgba(77, 163, 255, .85);
+    --gb-chart-grid: rgba(255, 255, 255, .16);
+    --gb-chart-axis: rgba(255, 255, 255, .45);
+}
+
+/* ---------- Uplink dark: a network console's look, neutral grays and a bright blue, flat ---------- */
+
+[data-theme="uplink-dark"] {
+    --gb-canvas: #121314;
+    --gb-canvas-rgb: 18, 19, 20;
+    --gb-surface-1: #1a1b1e;
+    --gb-surface-1-rgb: 26, 27, 30;
+    --gb-surface-2: #202125;
+    --gb-surface-3: #27282c;
+    --gb-surface-4: #2f3035;
+    --gb-inset: #0d0e0f;
+    --gb-pop-top: #232428;
+    --gb-pop-bottom: #1e1f22;
+    --gb-scroll: #3b3d42;
+    --gb-text-1: #f2f3f5;
+    --gb-text-1-rgb: 242, 243, 245;
+    --gb-text-2: #b6bac2;
+    --gb-text-3: #90959e;
+    --gb-text-4: #63676f;
+    --gb-text-code: #e1e4e8;
+    --gb-accent: #006fff;
+    --gb-accent-rgb: 0, 111, 255;
+    --gb-accent-strong: #0060e0;
+    --gb-accent-strong-rgb: 0, 96, 224;
+    --gb-accent-text: #5ca4ff;
+    --gb-accent-hi: #d6e7ff;
+    --gb-accent-ring: #4d9bff;
+    --gb-accent-ring-rgb: 77, 155, 255;
+    --gb-violet: #8f6bff;
+    --gb-violet-rgb: 143, 107, 255;
+    --gb-violet-text: #cdbfff;
+    --gb-teal: #1ec8b0;
+    --gb-teal-rgb: 30, 200, 176;
+    --gb-brand: linear-gradient(135deg, #006fff 0%, #1ab0ff 100%);
+    --gb-btn-top: #0f78ff;
+    --gb-btn-bottom: #0068f0;
+    --gb-btn-bottom-rgb: 0, 104, 240;
+    --gb-btn-hover-top: #1a80ff;
+    --gb-btn-hover-bottom: #0a6ff5;
+    --gb-btn-auth-top: #2a88ff;
+    --gb-btn-auth-bottom: #0068f0;
+    --gb-good: #38cc65;
+    --gb-good-rgb: 56, 204, 101;
+    --gb-good-text: #8fe3a9;
+    --gb-warn: #f5a524;
+    --gb-warn-rgb: 245, 165, 36;
+    --gb-warn-text: #ffd08a;
+    --gb-serious: #ff7f3f;
+    --gb-serious-rgb: 255, 127, 63;
+    --gb-serious-text: #ffbf9c;
+    --gb-critical: #f03a3e;
+    --gb-critical-rgb: 240, 58, 62;
+    --gb-critical-text: #ffa2a4;
+    --gb-info: #4d9bff;
+    --gb-info-rgb: 77, 155, 255;
+    --gb-info-text: #a8cdff;
+    --gb-neutral: #9a9fa8;
+    --gb-neutral-rgb: 154, 159, 168;
+    --gb-acc-lan: #3aa7ff;
+    --gb-acc-lan-rgb: 58, 167, 255;
+    --gb-acc-host: #1ec8b0;
+    --gb-acc-internal: #a2a7b0;
+    --gb-acc-internal-rgb: 162, 167, 176;
+    --gb-add: #38cc65;
+    --gb-del: #f03a3e;
+    --gb-knob: #d9dbdf;
+    --gb-meter-from: #006fff;
+    --gb-meter-to: #4d9bff;
+    --gb-chart-cross: #4d5057;
+    --gb-series-1: #2f86ff;
+    --gb-series-2: #8f6bff;
+    --gb-glow-1: transparent;
+    --gb-glow-2: transparent;
+}
+
+/* The Uplink themes' corners: tighter, as network consoles have them. */
+:is([data-theme="uplink-dark"], [data-theme="uplink-light"]) {
+    --gb-r-xs: 4px;
+    --gb-r-sm: 5px;
+    --gb-r-md: 6px;
+    --gb-r-lg: 8px;
+    --gb-r-xl: 10px;
+}
+html:is([data-theme="uplink-dark"], [data-theme="uplink-light"]) { --mud-default-borderradius: 5px; }
+
+/* ---------- The light themes: what they share ---------- */
+
+:is([data-theme="light"], [data-theme="uplink-light"]) {
+    color-scheme: light;
+    --gb-shade-k: .3;
+    --gb-scrim-k: .55;
+    --gb-knob: #ffffff;
+    --gb-good: #15803d;
+    --gb-good-rgb: 21, 128, 61;
+    --gb-good-text: #166534;
+    --gb-warn: #b45309;
+    --gb-warn-rgb: 180, 83, 9;
+    --gb-warn-text: #92400e;
+    --gb-serious: #c2410c;
+    --gb-serious-rgb: 194, 65, 12;
+    --gb-serious-text: #9a3412;
+    --gb-critical: #dc2626;
+    --gb-critical-rgb: 220, 38, 38;
+    --gb-critical-text: #b91c1c;
+    --gb-info: #0369a1;
+    --gb-info-rgb: 3, 105, 161;
+    --gb-info-text: #075985;
+    --gb-violet: #7c3aed;
+    --gb-violet-rgb: 124, 58, 237;
+    --gb-violet-text: #6d28d9;
+    --gb-teal: #0f766e;
+    --gb-teal-rgb: 15, 118, 110;
+    --gb-acc-public: #7c3aed;
+    --gb-acc-public-rgb: 124, 58, 237;
+    --gb-acc-lan: #0369a1;
+    --gb-acc-lan-rgb: 3, 105, 161;
+    --gb-acc-host: #0f766e;
+    --gb-add: #15803d;
+    --gb-del: #dc2626;
+    --gb-glow-1: rgba(var(--gb-accent-rgb), .06);
+    --gb-glow-2: rgba(var(--gb-violet-rgb), .04);
+    --gb-hover: rgba(var(--gb-ink-rgb), .035);
+    --gb-press: rgba(var(--gb-ink-rgb), .06);
+    --gb-line-1: rgba(var(--gb-ink-rgb), .07);
+    --gb-line-2: rgba(var(--gb-ink-rgb), .11);
+    --gb-line-3: rgba(var(--gb-ink-rgb), .18);
+    --gb-accent-soft: rgba(var(--gb-accent-rgb), .09);
+    --gb-accent-line: rgba(var(--gb-accent-rgb), .4);
+    --gb-chart-grid: rgba(var(--gb-ink-rgb), .06);
+    --gb-chart-axis: rgba(var(--gb-ink-rgb), .14);
+    --gb-chart-down: rgba(var(--gb-neutral-rgb), .18);
+}
+
+/* ---------- Light: white and soft grays, Gitberth's blue ---------- */
+
+[data-theme="light"] {
+    --gb-canvas: #f5f7fa;
+    --gb-canvas-rgb: 245, 247, 250;
+    --gb-surface-1: #ffffff;
+    --gb-surface-1-rgb: 255, 255, 255;
+    --gb-surface-2: #f8fafc;
+    --gb-surface-3: #f1f4f8;
+    --gb-surface-4: #e7ecf2;
+    --gb-inset: #eef1f5;
+    --gb-pop-top: #ffffff;
+    --gb-pop-bottom: #fbfcfd;
+    --gb-ink-rgb: 15, 23, 42;
+    --gb-shade-rgb: 15, 23, 42;
+    --gb-scrim-rgb: 15, 23, 42;
+    --gb-scroll: #c4cbd5;
+    --gb-text-1: #0f172a;
+    --gb-text-1-rgb: 15, 23, 42;
+    --gb-text-2: #475569;
+    --gb-text-3: #5f6b7d;
+    --gb-text-4: #94a3b8;
+    --gb-text-code: #1e293b;
+    --gb-accent: #2563eb;
+    --gb-accent-rgb: 37, 99, 235;
+    --gb-accent-strong: #1d4ed8;
+    --gb-accent-strong-rgb: 29, 78, 216;
+    --gb-accent-text: #1d4ed8;
+    --gb-accent-hi: #1e3a8a;
+    --gb-accent-ring: #3b82f6;
+    --gb-accent-ring-rgb: 59, 130, 246;
+    --gb-brand: linear-gradient(135deg, #2563eb 0%, #7c3aed 100%);
+    --gb-btn-top: #3574f0;
+    --gb-btn-bottom: #2563eb;
+    --gb-btn-bottom-rgb: 37, 99, 235;
+    --gb-btn-hover-top: #2c69e3;
+    --gb-btn-hover-bottom: #1d56d6;
+    --gb-btn-auth-top: #3b7cf5;
+    --gb-btn-auth-bottom: #2563eb;
+    --gb-neutral: #64748b;
+    --gb-neutral-rgb: 100, 116, 139;
+    --gb-acc-internal: #64748b;
+    --gb-acc-internal-rgb: 100, 116, 139;
+    --gb-meter-from: #2563eb;
+    --gb-meter-to: #60a5fa;
+    --gb-e1: 0 1px 2px rgba(15, 23, 42, .06), 0 1px 1px rgba(15, 23, 42, .03);
+    --gb-e2: 0 12px 32px -8px rgba(15, 23, 42, .18), 0 2px 6px rgba(15, 23, 42, .07);
+    --gb-e3: 0 32px 80px -12px rgba(15, 23, 42, .3), 0 4px 16px rgba(15, 23, 42, .1);
+    --gb-chart-cross: #94a3b8;
+    --gb-series-1: #2563eb;
+    --gb-series-2: #7c3aed;
+}
+
+/* ---------- Uplink light: the network console's look by day ---------- */
+
+[data-theme="uplink-light"] {
+    --gb-canvas: #f4f5f6;
+    --gb-canvas-rgb: 244, 245, 246;
+    --gb-surface-1: #ffffff;
+    --gb-surface-1-rgb: 255, 255, 255;
+    --gb-surface-2: #f8f9f9;
+    --gb-surface-3: #f2f3f4;
+    --gb-surface-4: #e8e9eb;
+    --gb-inset: #eeeff1;
+    --gb-pop-top: #ffffff;
+    --gb-pop-bottom: #ffffff;
+    --gb-ink-rgb: 33, 35, 39;
+    --gb-shade-rgb: 33, 35, 39;
+    --gb-scrim-rgb: 33, 35, 39;
+    --gb-scroll: #cbced3;
+    --gb-text-1: #212327;
+    --gb-text-1-rgb: 33, 35, 39;
+    --gb-text-2: #50565e;
+    --gb-text-3: #646a73;
+    --gb-text-4: #a2a7ae;
+    --gb-text-code: #2b2e33;
+    --gb-accent: #006fff;
+    --gb-accent-rgb: 0, 111, 255;
+    --gb-accent-strong: #005ad1;
+    --gb-accent-strong-rgb: 0, 90, 209;
+    --gb-accent-text: #0058d1;
+    --gb-accent-hi: #003f99;
+    --gb-accent-ring: #006fff;
+    --gb-accent-ring-rgb: 0, 111, 255;
+    --gb-brand: linear-gradient(135deg, #006fff 0%, #1ab0ff 100%);
+    --gb-btn-top: #0f78ff;
+    --gb-btn-bottom: #006be8;
+    --gb-btn-bottom-rgb: 0, 107, 232;
+    --gb-btn-hover-top: #0a6ff0;
+    --gb-btn-hover-bottom: #005fd6;
+    --gb-btn-auth-top: #0f78ff;
+    --gb-btn-auth-bottom: #006be8;
+    --gb-good: #18843f;
+    --gb-good-rgb: 24, 132, 63;
+    --gb-neutral: #646a73;
+    --gb-neutral-rgb: 100, 106, 115;
+    --gb-acc-internal: #646a73;
+    --gb-acc-internal-rgb: 100, 106, 115;
+    --gb-meter-from: #006fff;
+    --gb-meter-to: #5ca4ff;
+    --gb-e1: 0 1px 2px rgba(33, 35, 39, .06);
+    --gb-e2: 0 12px 32px -8px rgba(33, 35, 39, .16), 0 2px 6px rgba(33, 35, 39, .06);
+    --gb-e3: 0 32px 80px -12px rgba(33, 35, 39, .28), 0 4px 16px rgba(33, 35, 39, .08);
+    --gb-chart-cross: #a2a7ae;
+    --gb-series-1: #006fff;
+    --gb-series-2: #6e4cf0;
+    --gb-glow-1: transparent;
+    --gb-glow-2: transparent;
+}
+
+/* In a light theme: inputs are white and the chosen part of a switch rises white from its track, as light pages have
+   them; a logo's mark takes its own colour, darker, since its light glyph colour is for dark tiles. */
+:is([data-theme="light"], [data-theme="uplink-light"]) .gb-input { background-color: var(--gb-surface-1); }
+:is([data-theme="light"], [data-theme="uplink-light"]) :is(.gb-seg-btn.on, .gb-seg-btn--on) {
+    background: var(--gb-surface-1);
+    box-shadow: 0 0 0 1px var(--gb-line-2), 0 1px 2px rgba(var(--gb-shade-rgb), .12);
+}
+:is([data-theme="light"], [data-theme="uplink-light"]) .gb-switch { background: var(--gb-surface-4); }
+:is([data-theme="light"], [data-theme="uplink-light"]) .gb-switch::after { box-shadow: 0 1px 2px rgba(var(--gb-shade-rgb), .3); }
+:is([data-theme="light"], [data-theme="uplink-light"]) .gb-logo:not(.gb-logo--gb) svg { fill: color-mix(in srgb, var(--lc) 82%, #000); }
+:is([data-theme="light"], [data-theme="uplink-light"]) .gb-logo--mono { color: color-mix(in srgb, var(--lc) 78%, #000); }
+
+/* ---------- MudBlazor's own components (dialogs, menus, selects) in every theme but Dark, whose palette is
+   GitberthTheme.cs: its variables from the theme's tokens. ---------- */
+
+html[data-theme]:not([data-theme="dark"]) {
+    --mud-palette-black: var(--gb-canvas);
+    --mud-palette-white: #ffffff;
+    --mud-palette-primary: var(--gb-accent);
+    --mud-palette-primary-rgb: var(--gb-accent-rgb);
+    --mud-palette-primary-text: #ffffff;
+    --mud-palette-primary-darken: var(--gb-accent-strong);
+    --mud-palette-primary-lighten: var(--gb-accent-text);
+    --mud-palette-primary-hover: rgba(var(--gb-accent-rgb), .06);
+    --mud-palette-secondary: var(--gb-violet);
+    --mud-palette-secondary-rgb: var(--gb-violet-rgb);
+    --mud-palette-secondary-text: #ffffff;
+    --mud-palette-secondary-darken: var(--gb-violet);
+    --mud-palette-secondary-lighten: var(--gb-violet-text);
+    --mud-palette-secondary-hover: rgba(var(--gb-violet-rgb), .06);
+    --mud-palette-tertiary: var(--gb-teal);
+    --mud-palette-tertiary-rgb: var(--gb-teal-rgb);
+    --mud-palette-tertiary-text: #ffffff;
+    --mud-palette-tertiary-darken: var(--gb-teal);
+    --mud-palette-tertiary-lighten: var(--gb-teal);
+    --mud-palette-tertiary-hover: rgba(var(--gb-teal-rgb), .06);
+    --mud-palette-info: var(--gb-info);
+    --mud-palette-info-rgb: var(--gb-info-rgb);
+    --mud-palette-info-text: #ffffff;
+    --mud-palette-info-darken: var(--gb-info);
+    --mud-palette-info-lighten: var(--gb-info-text);
+    --mud-palette-info-hover: rgba(var(--gb-info-rgb), .06);
+    --mud-palette-success: var(--gb-good);
+    --mud-palette-success-rgb: var(--gb-good-rgb);
+    --mud-palette-success-text: #ffffff;
+    --mud-palette-success-darken: var(--gb-good);
+    --mud-palette-success-lighten: var(--gb-good-text);
+    --mud-palette-success-hover: rgba(var(--gb-good-rgb), .06);
+    --mud-palette-warning: var(--gb-warn);
+    --mud-palette-warning-rgb: var(--gb-warn-rgb);
+    --mud-palette-warning-text: #ffffff;
+    --mud-palette-warning-darken: var(--gb-warn);
+    --mud-palette-warning-lighten: var(--gb-warn-text);
+    --mud-palette-warning-hover: rgba(var(--gb-warn-rgb), .06);
+    --mud-palette-error: var(--gb-critical);
+    --mud-palette-error-rgb: var(--gb-critical-rgb);
+    --mud-palette-error-text: #ffffff;
+    --mud-palette-error-darken: var(--gb-critical);
+    --mud-palette-error-lighten: var(--gb-critical-text);
+    --mud-palette-error-hover: rgba(var(--gb-critical-rgb), .06);
+    --mud-palette-dark: var(--gb-text-1);
+    --mud-palette-dark-rgb: var(--gb-text-1-rgb);
+    --mud-palette-dark-text: var(--gb-canvas);
+    --mud-palette-dark-darken: var(--gb-text-1);
+    --mud-palette-dark-lighten: var(--gb-text-2);
+    --mud-palette-dark-hover: rgba(var(--gb-text-1-rgb), .06);
+    --mud-palette-text-primary: var(--gb-text-1);
+    --mud-palette-text-primary-rgb: var(--gb-text-1-rgb);
+    --mud-palette-text-secondary: var(--gb-text-2);
+    --mud-palette-text-disabled: var(--gb-text-4);
+    --mud-palette-action-default: var(--gb-text-2);
+    --mud-palette-action-default-hover: rgba(var(--gb-ink-rgb), .06);
+    --mud-palette-action-disabled: var(--gb-text-4);
+    --mud-palette-action-disabled-background: var(--gb-surface-3);
+    --mud-palette-surface: var(--gb-surface-1);
+    --mud-palette-background: var(--gb-canvas);
+    --mud-palette-background-gray: var(--gb-surface-2);
+    --mud-palette-drawer-background: var(--gb-surface-1);
+    --mud-palette-drawer-text: var(--gb-text-2);
+    --mud-palette-drawer-icon: var(--gb-text-3);
+    --mud-palette-appbar-background: rgba(var(--gb-canvas-rgb), .78);
+    --mud-palette-appbar-text: var(--gb-text-1);
+    --mud-palette-lines-default: var(--gb-line-2);
+    --mud-palette-lines-inputs: var(--gb-line-3);
+    --mud-palette-table-lines: var(--gb-line-1);
+    --mud-palette-table-hover: var(--gb-hover);
+    --mud-palette-table-striped: rgba(var(--gb-ink-rgb), .015);
+    --mud-palette-divider: var(--gb-line-1);
+    --mud-palette-divider-rgb: var(--gb-ink-rgb);
+    --mud-palette-divider-light: rgba(var(--gb-ink-rgb), .04);
+    --mud-palette-skeleton: rgba(var(--gb-ink-rgb), .05);
+    --mud-palette-gray-default: var(--gb-text-3);
+    --mud-palette-gray-light: var(--gb-surface-4);
+    --mud-palette-gray-lighter: var(--gb-surface-3);
+    --mud-palette-gray-dark: var(--gb-text-2);
+    --mud-palette-gray-darker: var(--gb-text-1);
+    --mud-palette-overlay-dark: rgba(var(--gb-scrim-rgb), calc(.72 * var(--gb-scrim-k)));
+    --mud-palette-overlay-light: rgba(var(--gb-canvas-rgb), .5);
+    --mud-palette-chip-default: rgba(var(--gb-ink-rgb), .08);
+    --mud-palette-chip-default-hover: rgba(var(--gb-ink-rgb), .12);
+}
+
+/* ---------- The picker (Settings › Appearance, Shared/AppearanceSection.razor) ---------- */
+
+.gb-themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(178px, 1fr)); gap: 12px; }
+
+/* A button, so MudBlazor's button rule (inline-flex, centred) is undone: the card's parts fill its width. */
+.gb-theme {
+    display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 8px; padding: 8px 8px 11px;
+    text-align: left; cursor: pointer; width: 100%; user-select: auto;
+    font: inherit; color: var(--gb-text-1); border-radius: var(--gb-r-lg); border: 1px solid var(--gb-line-2);
+    background: var(--gb-surface-1);
+    transition: border-color var(--gb-t-fast) var(--gb-ease), box-shadow var(--gb-t-fast) var(--gb-ease), transform var(--gb-t-fast) var(--gb-ease);
+}
+.gb-theme:hover { border-color: var(--gb-line-3); }
+.gb-theme:active { transform: translateY(1px); }
+.gb-theme:focus-visible { outline: none; box-shadow: var(--gb-focus); }
+.gb-theme--on { border-color: var(--gb-accent-line); box-shadow: 0 0 0 1px var(--gb-accent-line), 0 6px 18px -8px rgba(var(--gb-accent-rgb), .45); }
+.gb-theme--on:hover { border-color: var(--gb-accent-line); }
+
+/* A theme's preview is drawn in the theme itself: data-theme on it gives everything inside the theme's tokens. */
+.gb-theme-preview {
+    display: grid; grid-template-columns: 22% 1fr; height: 92px; overflow: hidden; border-radius: var(--gb-r-md);
+    background: var(--gb-canvas); box-shadow: inset 0 0 0 1px var(--gb-line-2);
+}
+.gb-theme-side { display: flex; flex-direction: column; gap: 5px; padding: 9px 7px; background: var(--gb-surface-1); border-right: 1px solid var(--gb-line-1); }
+.gb-theme-side i { display: block; height: 4px; border-radius: 2px; background: var(--gb-text-4); opacity: .55; }
+.gb-theme-side i:first-child { background: var(--gb-accent); opacity: 1; width: 70%; }
+.gb-theme-main { display: flex; flex-direction: column; gap: 6px; padding: 9px 9px 0; min-width: 0; }
+.gb-theme-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.gb-theme-title i { display: block; height: 5px; width: 46%; border-radius: 3px; background: var(--gb-text-1); opacity: .85; }
+.gb-theme-title b { display: block; height: 11px; width: 30px; border-radius: 3px; background: linear-gradient(180deg, var(--gb-btn-top), var(--gb-btn-bottom)); }
+.gb-theme-row { display: flex; align-items: center; gap: 6px; padding: 6px 7px; border-radius: 5px; background: var(--gb-surface-1); box-shadow: inset 0 0 0 1px var(--gb-line-2), var(--gb-e1); }
+.gb-theme-row u { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--gb-good); }
+.gb-theme-row:nth-child(3) u { background: var(--gb-warn); }
+.gb-theme-row:nth-child(4) u { background: var(--gb-critical); }
+.gb-theme-row i { display: block; height: 4px; border-radius: 2px; background: var(--gb-text-3); opacity: .6; flex: 1; }
+.gb-theme-row s { display: block; height: 4px; width: 22%; border-radius: 2px; background: var(--gb-accent-text); opacity: .8; }
+
+.gb-theme-name { display: flex; align-items: center; gap: 6px; padding: 0 3px; font-weight: 600; font-size: 13px; }
+.gb-theme-name .gb-i { width: 16px; height: 16px; margin-left: auto; color: var(--gb-accent-text); }
+.gb-theme-desc { padding: 0 3px; font-size: 12px; line-height: 1.4; color: var(--gb-text-3); }
+.gb-themes-sub { margin: 4px 0 10px; }

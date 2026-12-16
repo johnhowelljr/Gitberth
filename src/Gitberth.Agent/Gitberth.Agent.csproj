@@ -15,7 +15,7 @@
     <AssemblyName>gitberth-agent</AssemblyName>
     <RootNamespace>Gitberth.Agent</RootNamespace>
     <!-- Gitberth's own release number: the Dockerfile passes a release's tag over it, as it does for Gitberth. -->
-    <Version>1.15.0</Version>
+    <Version>1.16.0</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
     <InvariantTimezone>true</InvariantTimezone>
     <!-- Native AOT, trimmed, statically linked: no runtime, no ICU, no OpenSSL, nothing loaded at run time. -->

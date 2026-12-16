@@ -18,7 +18,7 @@
 
 .gb-np-sub { font-weight: 400; letter-spacing: 0; }
 
-.gb-np-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; padding: 12px 18px; border-bottom: 1px solid var(--gb-line-1); background: rgba(255, 255, 255, .012); }
+.gb-np-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; padding: 12px 18px; border-bottom: 1px solid var(--gb-line-1); background: rgba(var(--gb-ink-rgb), .012); }
 
 .gb-np-check { width: 320px; max-width: 100%; }
 
@@ -67,7 +67,7 @@
 .gb-np-c-act { grid-area: act; display: flex; justify-content: flex-end; }
 
 .gb-np-row--head {
-    min-height: 38px; padding-top: 0; padding-bottom: 0; border-top: 0; background: rgba(255, 255, 255, .012);
+    min-height: 38px; padding-top: 0; padding-bottom: 0; border-top: 0; background: rgba(var(--gb-ink-rgb), .012);
     font: 600 11px/1 var(--gb-sans); letter-spacing: .07em; text-transform: uppercase; color: var(--gb-text-3);
 }
 
@@ -144,9 +144,9 @@ a.gb-np-who:hover .gb-np-name { color: var(--gb-accent-text); }
 
 .gb-np-chev.open .gb-i { transform: none; }
 
-.gb-np-row--fold.open { background: rgba(76, 141, 255, .035); }
+.gb-np-row--fold.open { background: rgba(var(--gb-accent-rgb), .035); }
 
-.gb-np-sublist { background: rgba(0, 0, 0, .16); box-shadow: inset 2px 0 0 var(--gb-accent-line); }
+.gb-np-sublist { background: rgba(var(--gb-shade-rgb), calc(.16 * var(--gb-shade-k))); box-shadow: inset 2px 0 0 var(--gb-accent-line); }
 
 /* A run's members keep every column under its heading; only their port steps in. */
 .gb-np-row--sub { min-height: 48px; }
@@ -167,7 +167,7 @@ a.gb-np-who:hover .gb-np-name { color: var(--gb-accent-text); }
 .gb-np-net--head > span { font: inherit; color: inherit; }
 
 .gb-np-net--head {
-    min-height: 38px; padding-top: 0; padding-bottom: 0; border-top: 0; background: rgba(255, 255, 255, .012);
+    min-height: 38px; padding-top: 0; padding-bottom: 0; border-top: 0; background: rgba(var(--gb-ink-rgb), .012);
     font: 600 11px/1 var(--gb-sans); letter-spacing: .07em; text-transform: uppercase; color: var(--gb-text-3);
 }
 
@@ -178,9 +178,9 @@ button.gb-np-net:hover { background: var(--gb-hover); }
 button.gb-np-net:hover .gb-np-name { color: var(--gb-accent-text); }
 
 /* The row runs edge to edge in a card that clips: its focus ring goes inside. */
-button.gb-np-net:focus-visible { border-radius: 0; box-shadow: inset 0 0 0 2px #7aa9ff; }
+button.gb-np-net:focus-visible { border-radius: 0; box-shadow: inset 0 0 0 2px var(--gb-accent-ring); }
 
-.gb-np-netitem.open { background: rgba(255, 255, 255, .014); }
+.gb-np-netitem.open { background: rgba(var(--gb-ink-rgb), .014); }
 
 .gb-np-n-name { grid-area: name; display: flex; align-items: center; gap: 12px; min-width: 0; }
 

@@ -1,17 +1,22 @@
 @using Microsoft.AspNetCore.Http
 <!DOCTYPE html>
-<html lang="en">
+@* The theme (Settings › Appearance): data-theme is the one to draw in. "Match my device" also gives the day and night ones,
+   and the script below picks between them before anything is drawn; js/gitberth.js follows the device's changes. *@
+<html lang="en" data-theme="@theme.First.Id" data-theme-day="@(theme.FollowsDevice ? theme.Day : null)" data-theme-night="@(theme.FollowsDevice ? theme.Night : null)">
 
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#090b10" />
+    <script>(function () { var h = document.documentElement, day = h.getAttribute('data-theme-day'); if (day) h.setAttribute('data-theme', matchMedia('(prefers-color-scheme: light)').matches ? day : h.getAttribute('data-theme-night')); })();</script>
+    <meta name="color-scheme" content="@(theme.FollowsDevice ? "light dark" : theme.First.Light ? "light" : "dark")" />
+    <meta name="theme-color" content="@theme.First.Canvas" />
     <base href="/" />
     <ResourcePreloader />
     <link rel="stylesheet" href="@Assets["fonts/fonts.css"]" />
     <link rel="stylesheet" href="@Assets["_content/MudBlazor/MudBlazor.min.css"]" />
     <link rel="stylesheet" href="@Assets["app.css"]" />
+    @* The other themes: the same tokens as app.css's, other values (Components/Themes.cs lists them). *@
+    <link rel="stylesheet" href="@Assets["css/themes.css"]" />
     @* The Network tab's and New app's own styles (D2), on top of the design system. *@
     <link rel="stylesheet" href="css/network-newapp.css" />
     @* The Network page's own (host ports and Docker's networks). *@
@@ -73,6 +78,11 @@
 @code {
     [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
     [Inject] private Gitberth.Help.TipCatalog Tips { get; set; } = default!;
+    [Inject] private ThemeService Themes { get; set; } = default!;
+
+    private ThemeChoice theme = ThemeChoice.Default;
+
+    protected override async Task OnInitializedAsync() => theme = await Themes.GetAsync();
 
     // Every page is interactive except those marked [ExcludeFromInteractiveRouting] (sign-in, error).
     private IComponentRenderMode? PageRenderMode => HttpContext.AcceptsInteractiveRouting() ? RenderModes.Server : null;

@@ -380,7 +380,7 @@
                 <ul class="gb-dnotes" style="padding-left:18px" aria-label="@($"{h.Title}'s webhooks")">
                     @foreach (var hook in kept)
                     {
-                        <li style="@(hook.Ok ? null : "color:#ffd98a")"><code>@hook.Repo</code>: @hook.Text</li>
+                        <li style="@(hook.Ok ? null : "color:var(--gb-warn-text)")"><code>@hook.Repo</code>: @hook.Text</li>
                     }
                 </ul>
             }

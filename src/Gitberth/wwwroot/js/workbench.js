@@ -181,7 +181,8 @@
         const css = getComputedStyle(document.documentElement);
         const v = name => css.getPropertyValue(name).trim();
         return {
-            background: v('--gb-inset') || '#07090c', foreground: v('--gb-text-1') || '#eef1f6', cursor: v('--gb-accent-text') || '#8fb6ff',
+            // Dark in every theme, like the deploy log (the --gb-term-* tokens).
+            background: v('--gb-term-bg') || '#070a0f', foreground: v('--gb-term-bright') || '#e6edf3', cursor: v('--gb-term-stage') || '#9ecbff',
             selectionBackground: 'rgba(76, 141, 255, .35)',
         };
     }

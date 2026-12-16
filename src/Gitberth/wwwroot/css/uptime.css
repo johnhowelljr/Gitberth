@@ -41,9 +41,9 @@
 
 .gb-up-incident { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; }
 
-.gb-up-incident-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; flex: none; background: var(--gb-good); box-shadow: 0 0 0 3px rgba(61, 220, 151, .14); }
+.gb-up-incident-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; flex: none; background: var(--gb-good); box-shadow: 0 0 0 3px rgba(var(--gb-good-rgb), .14); }
 
-.gb-up-incident.open .gb-up-incident-dot { background: var(--gb-critical); box-shadow: 0 0 0 3px rgba(255, 107, 117, .16); }
+.gb-up-incident.open .gb-up-incident-dot { background: var(--gb-critical); box-shadow: 0 0 0 3px rgba(var(--gb-critical-rgb), .16); }
 
 .gb-up-incident-t { display: block; font-weight: 600; }
 

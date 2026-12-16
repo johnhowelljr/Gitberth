@@ -103,7 +103,7 @@
             </div>
         }
         @* Always there, so screen readers announce what the check after a change found, or why it can't change now. *@
-        <div role="status" class="gb-help" style="color:@(BusyLine is not null ? "#ffb3b9" : checkOk ? null : "#ffd98a")">@(BusyLine ?? check)</div>
+        <div role="status" class="gb-help" style="color:@(BusyLine is not null ? "var(--gb-critical-text)" : checkOk ? null : "var(--gb-warn-text)")">@(BusyLine ?? check)</div>
     </div>
 </section>
 

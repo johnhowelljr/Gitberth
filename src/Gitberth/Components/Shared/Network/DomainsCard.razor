@@ -72,7 +72,7 @@
                                 @d.Summary
                                 @if (d.Warning is not null)
                                 {
-                                    <span style="color:#ffd98a"> @d.Warning</span>
+                                    <span style="color:var(--gb-warn-text)"> @d.Warning</span>
                                 }
                             </div>
                             @if (d.Twin is { } twin)
@@ -184,7 +184,7 @@
             <ul class="gb-dnotes">
                 @foreach (var note in notes)
                 {
-                    <li style="@(note.Problem ? "color:#ffd98a" : null)">@note.Text</li>
+                    <li style="@(note.Problem ? "color:var(--gb-warn-text)" : null)">@note.Text</li>
                 }
             </ul>
         }

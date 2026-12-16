@@ -8,7 +8,42 @@
         if (status) status.textContent = 'Still connecting… check that Gitberth is running.';
     }, 12000);
 
+    // The theme (Settings › Appearance). With "Match my device" <html> has data-theme-day and data-theme-night, and the
+    // page is drawn in the one the device's own setting asks for (App.razor's script picks it first), following it as it
+    // changes. The browser's bar on phones takes the theme's page colour.
+    const lightDevice = window.matchMedia?.('(prefers-color-scheme: light)');
+    function showTheme() {
+        const html = document.documentElement;
+        const day = html.getAttribute('data-theme-day');
+        if (day) html.setAttribute('data-theme', lightDevice?.matches ? day : html.getAttribute('data-theme-night'));
+        const canvas = getComputedStyle(html).getPropertyValue('--gb-canvas').trim();
+        const bar = document.querySelector('meta[name="theme-color"]');
+        if (bar && canvas) bar.setAttribute('content', canvas);
+        const scheme = document.querySelector('meta[name="color-scheme"]');
+        if (scheme) scheme.setAttribute('content', day ? 'light dark' : getComputedStyle(html).colorScheme || 'dark');
+    }
+    lightDevice?.addEventListener?.('change', showTheme);
+
     window.gitberth = {
+        // Settings › Appearance saved a theme: draw the page in it now. theme is a theme's id, or "auto" with day and night.
+        setTheme(theme, day, night) {
+            const html = document.documentElement;
+            if (theme === 'auto') {
+                html.setAttribute('data-theme-day', day);
+                html.setAttribute('data-theme-night', night);
+            } else {
+                html.removeAttribute('data-theme-day');
+                html.removeAttribute('data-theme-night');
+                html.setAttribute('data-theme', theme);
+            }
+            showTheme();
+        },
+
+        // The theme the page is drawn in now (with "Match my device", the day or the night one).
+        shownTheme() {
+            return document.documentElement.getAttribute('data-theme');
+        },
+
         // Called by the layout after its first interactive render: fade the splash out.
         ready() {
             const splash = document.getElementById('gb-splash');

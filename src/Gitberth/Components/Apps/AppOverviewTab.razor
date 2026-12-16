@@ -261,7 +261,7 @@
                         </div>
                         @if (update.Error is { } error)
                         {
-                            <div class="gb-help" style="color:#ffd98a">@error</div>
+                            <div class="gb-help" style="color:var(--gb-warn-text)">@error</div>
                         }
                         else if (update.Origin == ImageOrigin.Local)
                         {

@@ -1,0 +1,101 @@
+@* Settings › Appearance: one theme for every device, or "Match my device", a light theme by day and a dark one by night as
+   each device's own setting has it. A pick is saved at once (ThemeService) and the page is drawn in it straight away
+   (gitberth.setTheme). Each theme's card shows a little of Gitberth in the theme itself. *@
+@inject ThemeService ThemeSettings
+@inject IJSRuntime JS
+
+<div class="gb-sec-body">
+    <Field Label="Theme" Tip="settings.appearance.mode">
+        <Seg T="bool" Options="Modes" Value="choice.FollowsDevice" ValueChanged="SetFollowAsync" Label="One theme, or the device's light or dark" Disabled="saving" />
+    </Field>
+    @if (!choice.FollowsDevice)
+    {
+        <div class="gb-themes" role="group" aria-label="Themes">
+            @foreach (var t in Themes.All)
+            {
+                @Card(t, choice.Theme == t.Id, choice with { Theme = t.Id })
+            }
+        </div>
+    }
+    else
+    {
+        <div class="gb-h3 gb-themes-sub">By day<Tip Key="settings.appearance.day" /></div>
+        <div class="gb-themes" role="group" aria-label="By day">
+            @foreach (var t in Themes.All.Where(t => t.Light))
+            {
+                @Card(t, choice.Day == t.Id, choice with { Day = t.Id })
+            }
+        </div>
+        <div class="gb-h3 gb-themes-sub">By night<Tip Key="settings.appearance.night" /></div>
+        <div class="gb-themes" role="group" aria-label="By night">
+            @foreach (var t in Themes.All.Where(t => !t.Light))
+            {
+                @Card(t, choice.Night == t.Id, choice with { Night = t.Id })
+            }
+        </div>
+    }
+    @if (problem is not null)
+    {
+        <p class="gb-field-error" role="alert">@problem</p>
+    }
+    <p class="gb-help">Saved in Gitberth, so every browser and device you sign in from gets it. Terminals, logs and code stay dark in every theme.</p>
+</div>
+
+@code {
+    private ThemeChoice choice = ThemeChoice.Default;
+    private string? problem;
+    private bool saving;
+
+    private static readonly List<SegOption<bool>> Modes =
+    [
+        new(false, "One theme", Icons.Material.Outlined.Palette, Tip: "settings.appearance.one"),
+        new(true, "Match my device", Icons.Material.Outlined.Contrast, Tip: "settings.appearance.device"),
+    ];
+
+    protected override async Task OnInitializedAsync() => choice = await ThemeSettings.GetAsync();
+
+    // Back to one theme: the one on the screen now (by day, the day theme), so nothing changes but the setting.
+    private async Task SetFollowAsync(bool follow)
+    {
+        if (follow) { await SaveAsync(choice with { Theme = Themes.Auto }); return; }
+        var shown = choice.Night;
+        try { shown = await JS.InvokeAsync<string?>("gitberth.shownTheme") ?? shown; }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException) { }
+        await SaveAsync(choice with { Theme = Themes.Find(shown)?.Id ?? choice.Night });
+    }
+
+    private async Task SaveAsync(ThemeChoice next)
+    {
+        if (saving || next == choice) return;
+        saving = true;
+        try
+        {
+            problem = await ThemeSettings.SetAsync(next);
+            if (problem is not null) return;
+            choice = next;
+            try { await JS.InvokeVoidAsync("gitberth.setTheme", next.Theme, next.Day, next.Night); }
+            catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException) { }
+        }
+        finally { saving = false; }
+    }
+
+    // A theme's card: a little of Gitberth drawn in the theme (data-theme on the preview gives what's inside its tokens).
+    private RenderFragment Card(ThemeInfo theme, bool on, ThemeChoice pick) =>
+        @<button type="button" class="gb-theme @(on ? "gb-theme--on" : null)" aria-pressed="@(on ? "true" : "false")" data-theme-id="@theme.Id"
+                 disabled="@saving" @onclick="() => SaveAsync(pick)">
+            <span class="gb-theme-preview" data-theme="@theme.Id" aria-hidden="true">
+                <span class="gb-theme-side"><i></i><i></i><i></i><i></i></span>
+                <span class="gb-theme-main">
+                    <span class="gb-theme-title"><i></i><b></b></span>
+                    <span class="gb-theme-row"><u></u><i></i><s></s></span>
+                    <span class="gb-theme-row"><u></u><i></i><s></s></span>
+                    <span class="gb-theme-row"><u></u><i></i><s></s></span>
+                </span>
+            </span>
+            <span class="gb-theme-name">@theme.Name@if (on)
+                {
+                    <SvgIcon Icon="@Icons.Material.Filled.CheckCircle" />
+                }</span>
+            <span class="gb-theme-desc">@theme.Description</span>
+        </button>;
+}
