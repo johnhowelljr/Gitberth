@@ -769,15 +769,18 @@ its folder, a link outside it, a file over the limits).
 ## Sites
 
 [Sites](../guides/sites.md) have endpoints of their own under `/api/v1/sites`. They aren't tools, since an upload carries a
-file. Each needs the sites to have a domain (chosen on the **Sites** page); without one, an upload is refused with 409.
+file. Each needs the sites to have a domain (chosen on the **Sites** page or in **Settings › Sites**); without one, an upload
+is refused with 409.
 
 | Request | Access | What it does |
 |---|---|---|
-| `GET /api/v1/sites` | Read | The sites, newest change first, 50 a page: `?search=` for names that contain it, `?page=`, `?page_size=` (up to 500). The answer is `{"domain", "total", "page", "page_size", "sites": [...]}`. |
+| `GET /api/v1/sites` | Read | The sites, newest change first, 50 a page: `?search=` for names that contain it, `?page=`, `?page_size=` (up to 500), `?sort=changed`, `name`, `serves` (by size, apps last) or `expires`, and `?dir=asc` or `desc`. The answer is `{"domain", "domains", "total", "page", "page_size", "sites": [...]}`: `domain` is the default, `domains` every one the sites live under, the default first. |
 | `GET /api/v1/sites/<name>` | Read | One site, and every version Gitberth keeps of it: `{"site", "versions": [{"id", "sha", "file", "size", "files", "by", "at", "current"}]}`. |
-| `POST /api/v1/sites` | Operate | A new site from the archive in `file`, named after the file (with a short tag when that name is taken) or with a random name of 4 hex digits, as the Sites page's **New sites' names** says, or `?name=my-site`. |
+| `POST /api/v1/sites` | Operate | A new site from the archive in `file`, named after the file (with a short tag when that name is taken) or with a random name of 4 hex digits, as the Sites page's **New sites' names** says, or `?name=my-site`. It goes under the default domain, or `?domain=example.org`, one of the sites' domains (a name given with one, `?name=blog.example.org`, says it too). |
 | `POST /api/v1/sites/<name>` | Operate | That site's new version; a new site with that name when there's none. |
+| `POST /api/v1/sites?replace=<address>` | Operate | A new version of the site at that address, as an earlier answer gave it (`3fa9.example.net`, or `https://3fa9.example.net`). Never a new site: `404` when it's gone (deleted, or at the end of its time to live). |
 | `POST /api/v1/sites/<name>/rollback?version=<id>` | Operate | The site serves that version again. |
+| `POST /api/v1/sites/<name>/move?domain=<domain>` | Operate | The site goes under another of the sites' domains, keeping its name: its address moves at once. |
 | `DELETE /api/v1/sites/<name>` | Operate | A site of files goes with its versions; an app's site name comes off (the app stays). Sites of files also go by themselves at the end of their [time to live](../guides/sites.md#time-to-live). |
 
 ```bash
@@ -786,8 +789,9 @@ curl -X POST -H "Authorization: Bearer $GITBERTH_TOKEN" -F file=@site.zip \
 ```
 
 An upload's answer is `{"site", "created", "unchanged", "deployment_id", "message"}`. Its `site` is
-`{"name", "address", "kind", "app", "version", "versions", "created_at", "updated_at", "visited_at", "expires_at"}`:
-`kind` is `files` or `app`, `address` is `https://my-site.example.net`, and `version` is the one it serves.
+`{"name", "domain", "address", "kind", "app", "version", "versions", "created_at", "updated_at", "visited_at", "expires_at"}`:
+`kind` is `files` or `app`, `domain` is the one it's under, `address` is `https://my-site.example.net`, and `version` is
+the one it serves.
 `visited_at` is its last visit, as Gitberth's edge noted it (left out before the first), and `expires_at` is when it
 goes at the end of the sites' [time to live](../guides/sites.md#time-to-live) (left out for an app's site name, or with
 no limit). `unchanged` is true when the upload held what the site serves already.

@@ -29,19 +29,79 @@ sites.domain-save:
     adds the catch-all route and DNS record.
   more: guides/sites#choose-the-sites-domain
 
-sites.domain-change:
-  title: Change
+sites.domains:
+  title: The sites' domains
   text: >-
-    Moves the sites to another domain, or takes them off this one. They keep their names; the old catch-all route and
-    the DNS record Gitberth added go.
-  more: guides/sites#choose-the-sites-domain
+    Each domain the sites live under, with its catch-all route and DNS record in Cloudflare (Routed once both work),
+    and how many sites are under it. New sites go under the default one unless another is chosen as they're put up.
+    A site's name is its own under every domain.
+  more: guides/sites#more-than-one-domain
+
+sites.domain-default:
+  title: Default
+  text: >-
+    New sites go under this domain unless another is chosen: above the Sites page's drop zone, ?domain= from a script,
+    or an app's Site name.
+  more: guides/sites#more-than-one-domain
+
+sites.domain-make-default:
+  title: Make default
+  text: >-
+    New sites go under this domain from now on. The sites there are stay where they are.
+  more: guides/sites#more-than-one-domain
+
+sites.domains-manage:
+  title: Domains
+  text: >-
+    Settings › Sites: add another domain for sites, choose the default one, or take one off.
+  more: reference/gitberth-settings#sites
+
+sites.upload-domain:
+  title: Under
+  text: >-
+    The domain a site put up here goes under: its address is its-name.this-domain. A site can move to another of them
+    later, on its page.
+  more: guides/sites#more-than-one-domain
+
+sites.move:
+  title: Domain
+  text: >-
+    Moves the site under another of the sites' domains. It keeps its name; its address changes at once, and the old one
+    stops answering.
+  more: guides/sites#more-than-one-domain
+
+sites.browse:
+  title: Browse
+  text: >-
+    The site's folders and files, as the version it serves has them (or another version Gitberth keeps), with their
+    sizes. Click a file for a look at its text, or open it at the site's address.
+  more: guides/sites#a-sites-page
+
+sites.column.site:
+  title: Site
+  text: >-
+    Each site's name and its address. Click the heading to sort by name.
+  more: guides/sites
+
+sites.column.serves:
+  title: Serves
+  text: >-
+    What the site serves: its files (how many, and their size) or an app. Click the heading to sort by size, apps last.
+  more: guides/sites
+
+sites.column.changed:
+  title: Changed
+  text: >-
+    When the site last changed: put up, a new version, a roll back, a rename or a move. Click the heading to sort by it.
+  more: guides/sites
 
 sites.domain-remove:
-  title: Take the sites off the domain
+  title: Remove
   text: >-
-    The catch-all route and the DNS record Gitberth added go, so no site answers until they have a domain again. The
-    sites themselves and their versions stay.
-  more: guides/sites#choose-the-sites-domain
+    Takes the sites off this domain: its catch-all route and the DNS record Gitberth added go, and its sites go under
+    the default domain, keeping their names. With no other domain, no site answers until there's one again; the sites
+    and their versions stay.
+  more: guides/sites#more-than-one-domain
 
 sites.names:
   title: New sites' names
@@ -81,11 +141,11 @@ sites.ttl-save:
     you're asked first.
   more: guides/sites#time-to-live
 
-sites.goes:
-  title: Goes
+sites.expires:
+  title: Expires
   text: >-
-    When the site goes on its own, at the end of its time to live: hours after it was put up, or after its last visit,
-    whichever comes first. A visit or a new version moves the second later.
+    When the site is deleted on its own, at the end of its time to live: hours after it was put up, or after its last
+    visit, whichever comes first. A visit or a new version moves the second later. An app's site name never expires.
   more: guides/sites#time-to-live
 
 sites.visited:

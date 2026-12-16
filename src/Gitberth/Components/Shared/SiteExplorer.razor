@@ -1,0 +1,207 @@
+@* A site's explorer, on its page: the folders and files of the version it serves (or another it keeps), read from the
+   tar Gitberth keeps of it, with sizes, a look at a text file (and an image of the version it serves), and each file at
+   the site's address. *@
+@using Gitberth.Sites
+@using Gitberth.Sources
+@inject SiteService SiteList
+
+<SectionCard Title="Browse" Icon="@Icons.Material.Outlined.FolderOpen" Tip="sites.browse" Sub="What the site's files are, folder by folder" Flush="true" Id="gb-site-browse">
+    <div class="gb-files-bar">
+        @if (Versions.Count > 1)
+        {
+            <label class="gb-row" style="gap:8px">
+                <span class="gb-t3">Version</span>
+                <select id="gb-site-browse-version" class="gb-input gb-input--sm" value="@versionId" @onchange="SetVersionAsync" aria-label="The version to browse">
+                    @foreach (var v in Versions)
+                    {
+                        <option value="@v.Id">@v.FileName · @UploadArchives.Short(v.Sha)@(v.Id == Current ? " · serves" : "")</option>
+                    }
+                </select>
+            </label>
+        }
+        @if (folder is not null)
+        {
+            <span class="gb-t3">@Summary</span>
+        }
+    </div>
+    <div class="gb-files-path">
+        <nav class="gb-crumbs" aria-label="Folder">
+            <button type="button" class="gb-crumb" @onclick="() => GoAsync(string.Empty)">@Name</button>
+            @foreach (var (part, at) in Crumbs)
+            {
+                <span class="gb-crumb-sep">/</span>
+                <button type="button" class="gb-crumb" @onclick="() => GoAsync(at)">@part</button>
+            }
+        </nav>
+    </div>
+    @if (folder is null)
+    {
+        <div class="gb-files-empty">@(loaded ? "Gitberth doesn't keep this version's files here any more." : "Reading the files…")</div>
+    }
+    else
+    {
+        <div class="gb-files gb-sitefiles" role="table" aria-label="Files">
+            <div class="gb-files-row gb-files-head" role="row">
+                <span role="columnheader">Name</span>
+                <span role="columnheader">Size</span>
+                <span role="columnheader"><span class="gb-sr-only">Open</span></span>
+            </div>
+            @if (folder.Entries.Count == 0)
+            {
+                <div class="gb-files-empty">This folder is empty.</div>
+            }
+            @foreach (var e in folder.Entries)
+            {
+                <div class="gb-files-row @(viewing?.Path == e.Path ? "gb-files-row--on" : null)" role="row" @key="e.Path" data-path="@e.Path">
+                    <span class="gb-files-name" role="cell">
+                        <SvgIcon Icon="@(e.Folder ? Icons.Material.Outlined.Folder : Icons.Material.Outlined.InsertDriveFile)" Size="sm" />
+                        @if (e.Folder)
+                        {
+                            <button type="button" class="gb-linkbtn" @onclick="() => GoAsync(e.Path)">@(e.Name)/</button>
+                        }
+                        else
+                        {
+                            <button type="button" class="gb-linkbtn" @onclick="() => ViewAsync(e)">@e.Name</button>
+                        }
+                    </span>
+                    <span role="cell" class="gb-t3">@(e.Folder ? $"{FilesWord(e.Files)} · {UploadArchives.Size(e.Size)}" : UploadArchives.Size(e.Size))</span>
+                    <span role="cell" class="gb-files-actions">
+                        @if (!e.Folder && Live(e.Path) is { } url)
+                        {
+                            <a class="gb-iconbtn" href="@url" target="_blank" rel="noopener" aria-label="@($"Open {e.Path}")" data-tip-text="Open it at the site's address">
+                                <SvgIcon Icon="@Icons.Material.Outlined.OpenInNew" />
+                            </a>
+                        }
+                    </span>
+                </div>
+            }
+            @if (folder.Cut)
+            {
+                <div class="gb-files-empty">Only the first @SiteBrowser.MaxEntries.ToString("N0") are shown.</div>
+            }
+        </div>
+    }
+    @if (viewing is { } f)
+    {
+        <div class="gb-files-editor" id="gb-site-view">
+            <div class="gb-row" style="justify-content:space-between;gap:8px">
+                <span class="gb-mono">@f.Path <span class="gb-t3">· @UploadArchives.Size(f.Size)</span></span>
+                <div class="gb-row" style="gap:6px">
+                    @if (Live(f.Path) is { } open)
+                    {
+                        <Btn Size="BtnSize.Sm" Href="@open" Target="_blank" EndIcon="@Icons.Material.Outlined.OpenInNew">Open</Btn>
+                    }
+                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="() => viewing = null">Close</Btn>
+                </div>
+            </div>
+            @if (IsImage(f.Path) && Live(f.Path) is { } image)
+            {
+                <img class="gb-site-view-img" src="@image" alt="@f.Path" />
+            }
+            else if (f.Text is { } text)
+            {
+                <pre class="gb-code gb-site-view-text">@text</pre>
+                @if (f.Cut)
+                {
+                    <p class="gb-help">Only its first @UploadArchives.Size(SiteBrowser.MaxText) is shown.</p>
+                }
+            }
+            else
+            {
+                <p class="gb-help">It isn't text, so there's nothing to show of it here.@(Live(f.Path) is not null ? " Open it to see it at the site's address." : "")</p>
+            }
+        </div>
+    }
+</SectionCard>
+
+@code {
+    /// <summary>The site's name.</summary>
+    [Parameter] public string Name { get; set; } = "";
+
+    /// <summary>The versions Gitberth keeps, newest first.</summary>
+    [Parameter] public IReadOnlyList<SiteVersion> Versions { get; set; } = [];
+
+    /// <summary>The version the site serves.</summary>
+    [Parameter] public int? Current { get; set; }
+
+    /// <summary>The site's address (https://name.example.net), for its files' links; null while the sites have no domain.</summary>
+    [Parameter] public string? Address { get; set; }
+
+    private int? versionId, shownCurrent;
+    private string path = "";
+    private bool loaded, following = true;
+    private SiteFolder? folder;
+    private SiteFile? viewing;
+    private string? shownFor;
+
+    private bool Serving => versionId == Current;
+
+    private string Summary => folder is null ? "" : $"{FilesWord(Versions.FirstOrDefault(v => v.Id == folder.Version.Id)?.Files ?? 0)} · {UploadArchives.Size(folder.Version.Size)}"
+        + (Serving ? " · the version it serves" : " · an earlier version");
+
+    private IEnumerable<(string Part, string At)> Crumbs
+    {
+        get
+        {
+            var parts = path.Length == 0 ? [] : path.Split('/');
+            for (var i = 0; i < parts.Length; i++) yield return (parts[i], string.Join('/', parts.Take(i + 1)));
+        }
+    }
+
+    private static string FilesWord(int n) => n == 1 ? "1 file" : $"{n:N0} files";
+
+    private static bool IsImage(string p) =>
+        p.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)
+        || p.EndsWith(".gif", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".webp", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".svg", StringComparison.OrdinalIgnoreCase)
+        || p.EndsWith(".ico", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".avif", StringComparison.OrdinalIgnoreCase);
+
+    // A file at the site's address: only of the version it serves (the address has no other).
+    private string? Live(string file) => Serving && Address is { } at
+        ? at.TrimEnd('/') + "/" + string.Join('/', file.Split('/').Select(Uri.EscapeDataString))
+        : null;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // The version it serves, followed as it changes (a new one put up, a roll back) unless another was picked.
+        if (shownFor != Name)
+        {
+            (shownFor, following, path, viewing) = (Name, true, "", null);
+        }
+        if (following && (versionId != Current || shownCurrent != Current))
+        {
+            versionId = Current;
+            shownCurrent = Current;
+            await LoadAsync();
+        }
+        else if (!loaded)
+        {
+            await LoadAsync();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        folder = versionId is null ? null : await SiteList.BrowseAsync(Name, versionId, path);
+        path = folder?.Path ?? "";
+        if (viewing is not null && folder?.Entries.All(e => e.Path != viewing.Path) == true) viewing = null;
+        loaded = true;
+    }
+
+    private async Task GoAsync(string to)
+    {
+        path = to;
+        viewing = null;
+        await LoadAsync();
+    }
+
+    private async Task ViewAsync(SiteEntry e) => viewing = await SiteList.ReadFileAsync(Name, versionId, e.Path);
+
+    private async Task SetVersionAsync(ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), out var id) || Versions.All(v => v.Id != id)) return;
+        versionId = id;
+        following = id == Current;
+        viewing = null;
+        await LoadAsync();
+    }
+}

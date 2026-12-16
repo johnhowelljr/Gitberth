@@ -9,7 +9,7 @@
 *@
 @if (loaded && domain is not null && AppId is not null)
 {
-    <SectionCard Title="Site name" Icon="@Icons.Material.Outlined.Language" Tip="sites.app-name" Sub="@($"An address under {domain}, with nothing to set up in Cloudflare")" Id="gb-sitename">
+    <SectionCard Title="Site name" Icon="@Icons.Material.Outlined.Language" Tip="sites.app-name" Sub="@($"An address under {(domains.Count > 1 ? "one of your sites' domains" : domain)}, with nothing to set up in Cloudflare")" Id="gb-sitename">
         @if (site is { } s && !editing)
         {
             <div class="gb-row gb-row--wrap" style="justify-content:space-between;gap:10px">
@@ -30,10 +30,21 @@
         else
         {
             <div class="gb-setrow">
-                <Field Label="Name" For="app-site-name" Error="@error" Help="@($"The app is at the-name.{domain} too.")">
+                <Field Label="Name" For="app-site-name" Error="@error" Help="@($"The app is at the-name.{under ?? domain} too.")">
                     <input id="app-site-name" class="gb-input gb-input--mono" value="@input" autocomplete="off" spellcheck="false"
                            @oninput="e => { input = e.Value?.ToString(); error = null; }" />
                 </Field>
+                @if (domains.Count > 1)
+                {
+                    <Field Label="Domain" For="app-site-domain">
+                        <select id="app-site-domain" class="gb-input gb-input--mono" value="@under" @onchange="e => { under = e.Value?.ToString(); error = null; }">
+                            @foreach (var d in domains)
+                            {
+                                <option value="@d">@d</option>
+                            }
+                        </select>
+                    </Field>
+                }
                 <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
                     <Btn Kind="BtnKind.Primary" OnClick="SaveAsync" Busy="busy" Disabled="@string.IsNullOrWhiteSpace(input)">@(site is null ? "Give it this name" : "Save")</Btn>
                     @if (site is not null)
@@ -52,7 +63,8 @@
     /// <summary>The app has a web port: the name goes there.</summary>
     [Parameter] public bool HasWebPort { get; set; }
 
-    private string? domain, input, error;
+    private string? domain, input, error, under;
+    private IReadOnlyList<string> domains = [];
     private SiteSummary? site;
     private bool loaded, busy, editing, disposed;
     private int? loadedFor;
@@ -72,8 +84,10 @@
             if (disposed || !loaded) return;
             try
             {
-                domain = await SiteList.DomainAsync();
+                domains = await SiteList.DomainsAsync();
+                domain = domains.Count > 0 ? domains[0] : null;
                 site = AppId is int id && domain is not null ? await SiteList.ForAppAsync(id) : null;
+                if (!editing) under = site?.Domain ?? domain;
                 StateHasChanged();
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -99,8 +113,10 @@
 
     private async Task LoadAsync()
     {
-        domain = await SiteList.DomainAsync();
+        domains = await SiteList.DomainsAsync();
+        domain = domains.Count > 0 ? domains[0] : null;
         site = AppId is int id && domain is not null ? await SiteList.ForAppAsync(id) : null;
+        under = site?.Domain ?? domain;
         input = site?.Name ?? (domain is not null ? await SuggestAsync() : SiteNames.Suggest(AppName));
     }
 
@@ -121,6 +137,7 @@
     {
         editing = true;
         input = site?.Name;
+        under = site?.Domain ?? domain;
     }
 
     private async Task SaveAsync()
@@ -129,7 +146,7 @@
         busy = true;
         try
         {
-            if (await SiteList.SetAppNameAsync(id, input ?? "") is { } why)
+            if (await SiteList.SetAppNameAsync(id, input ?? "", domains.Count > 1 ? under : null) is { } why)
             {
                 error = why;
                 return;

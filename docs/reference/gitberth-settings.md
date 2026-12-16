@@ -218,17 +218,19 @@ this section's token and tunnel, so domains have to be on first.
 
 ## Sites
 
-Sites of files, each at its own name under a domain of yours: drop a folder on the **Sites** page and it's at
+Sites of files, each at its own name under a domain of yours (one or several): drop a folder on the **Sites** page and it's at
 `my-site.example.net` at once. The **Sites** page has the same settings above the sites, and the two stay in step. See
 [Sites](../guides/sites.md).
 
 | Field or button | What it does | Default |
 |---|---|---|
-| **Sites live at** | The domain every site is a name under, tagged **Routed** once its catch-all route and DNS record work (**Not routed yet**, with why and **Check again**, until then). **Change** moves the sites to another domain, and they keep their names; **Take the sites off …** removes the route and the record, so no site answers until there's a domain again. It needs Gitberth's domains on, with a Cloudflare token ([Domains (Cloudflare)](#domains-cloudflare)). **Open the Sites page** goes to the sites. | None |
+| **Domains** | Each domain the sites live under, tagged **Routed** once its catch-all route and DNS record work (**Not routed yet**, with why and **Check again**, until then), with how many sites are under it. The first is tagged **Default**: new sites go under it. **Make default** makes another one the default (the sites there stay where they are); **Remove** takes the sites off a domain, and its sites go under the default, keeping their names (with none left, no site answers until there's a domain again). See [More than one domain](../guides/sites.md#more-than-one-domain). | None |
+| **The sites' domain** / **Add a domain** | A domain on your Cloudflare account for the sites: the first (**Save**), or another (**Add**). It's checked first, then gets its own catch-all route and DNS record. It needs Gitberth's domains on, with a Cloudflare token ([Domains (Cloudflare)](#domains-cloudflare)). **Open the Sites page** goes to the sites. | |
 | **New sites' names** | What a new site nobody named is called: **After the folder** (`my-site`, with a short tag when that's taken) or **Random**, 4 hex digits like `3fa9`. A name given on purpose is kept as it's given. See [New sites' names](../guides/sites.md#new-sites-names). | After the folder |
 | **Time to live** | **Hours at most** after a site is put up, and **hours without a visit**: at whichever comes first, the site goes, with every version Gitberth kept of it. 0 is no limit. **Save** asks first when sites there are past the new hours. An app's site name never goes by itself. See [Time to live](../guides/sites.md#time-to-live). | 24 and 6 |
 
-Each change is recorded in the [audit log](../guides/audit-log.md): `sites.domain`, `sites.names` and `sites.lifetime`.
+Each change is recorded in the [audit log](../guides/audit-log.md): `sites.domain` (a domain added, made the default or
+taken off), `sites.names` and `sites.lifetime`.
 
 ## Uptime and status page
 

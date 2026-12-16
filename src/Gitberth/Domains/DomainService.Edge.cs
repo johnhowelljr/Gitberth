@@ -44,8 +44,8 @@ public sealed partial class DomainService
         public static EdgePlan None { get; } = new(null, new HashSet<int>(), [], false);
     }
 
-    /// <summary>The sites, for a sync: their domain, and the apps that have a name under it (each a server of its own at the edge).</summary>
-    internal sealed record SitesPlan(string Domain, IReadOnlyList<(int AppId, string Name)> Apps);
+    /// <summary>The sites, for a sync: their domains, and the apps that have a name under one (each a server of its own at the edge).</summary>
+    internal sealed record SitesPlan(IReadOnlyList<string> Domains, IReadOnlyList<(int AppId, string Name, string Domain)> Apps);
 
     /// <summary>
     /// The edge for this sync: each app whose container's image carries vercel.json's routing gets its domains there with
@@ -60,13 +60,13 @@ public sealed partial class DomainService
         var refusedBefore = _edgeRefused;
         _edgeRefused = new Dictionary<int, string>();
         if (edge is null) return EdgePlan.None;
-        var filesDomain = sitesPlan?.Domain;
+        var filesDomains = sitesPlan?.Domains is { Count: > 0 } listed ? listed : null;
         var served = apps.Where(a => a.Domains.Count > 0 && PortRules.WebOf(a.Ports) is not null).ToList();
-        if (served.Count == 0 && filesDomain is null) return EdgePlan.None;
+        if (served.Count == 0 && filesDomains is null) return EdgePlan.None;
         string ContainerOf(AppDefinition app) => picked.TryGetValue(app.Id, out var p) ? p.Container : app.ContainerName;
         // The apps with a site's name: their own server at the edge, to the app as its domains go (rules and all).
-        var named = (sitesPlan?.Apps ?? []).Select(n => (App: apps.FirstOrDefault(a => a.Id == n.AppId), n.Name))
-            .Where(n => n.App is not null && PortRules.WebOf(n.App.Ports) is not null).Select(n => (App: n.App!, n.Name)).ToList();
+        var named = (sitesPlan?.Apps ?? []).Select(n => (App: apps.FirstOrDefault(a => a.Id == n.AppId), n.Name, n.Domain))
+            .Where(n => n.App is not null && PortRules.WebOf(n.App.Ports) is not null).Select(n => (App: n.App!, n.Name, n.Domain)).ToList();
         var labels = await RoutesLabelsAsync(served.Concat(named.Select(n => n.App)).Where(a => !a.OnServer).Select(ContainerOf).Distinct(StringComparer.Ordinal).ToList(), ct);
         var appSites = new Dictionary<int, List<EdgeSite>>();
         foreach (var app in served)
@@ -95,7 +95,7 @@ public sealed partial class DomainService
         // An app's site name: its web port by its container's name (or at its own address on a server, while it runs there),
         // with the rules its image carries. One that isn't running is a 502 until it is.
         var siteApps = new List<EdgeSite>();
-        foreach (var (app, name) in named)
+        foreach (var (app, name, under) in named)
         {
             string? json = null;
             string upstream;
@@ -111,30 +111,30 @@ public sealed partial class DomainService
                 upstream = $"http://{ContainerOf(app)}:{PortRules.WebOf(app.Ports)!.ContainerPort}";
             }
             var rules = json is null ? null : VercelRouting.Parse(json) is { Any: true } parsed ? parsed : null;
-            siteApps.Add(new EdgeSite($"{name}.{filesDomain}", null, upstream, rules));
+            siteApps.Add(new EdgeSite($"{name}.{under}", null, upstream, rules));
         }
         var sites = appSites.Values.SelectMany(s => s).Concat(twinSites).Concat(siteApps).ToList();
-        if (sites.Count == 0 && filesDomain is null) return EdgePlan.None;
-        var sitesOn = filesDomain is not null;
+        if (sites.Count == 0 && filesDomains is null) return EdgePlan.None;
+        var sitesOn = filesDomains is not null;
         // When nginx refuses rules, the site names keep going to their apps, without them.
         var siteAppsBare = siteApps.Select(s => s with { Rules = null }).ToList();
 
         // Where the edge looks the apps up: Docker's own DNS, or Gitberth's network's where the engine has none.
         var dns = await edge.DnsAsync(ct);
-        var (port, error) = await edge.ApplyAsync(NginxRouting.EdgeConfig(sites, dns, filesDomain), ct, sitesOn);
+        var (port, error) = await edge.ApplyAsync(NginxRouting.EdgeConfig(sites, dns, filesDomains), ct, sitesOn);
         if (error is not null && error.StartsWith(EdgeService.Refused, StringComparison.Ordinal) && edgeApps.Count > 0 && port is not null)
         {
             // nginx refused the file: each app's rules are checked on their own, and only the ones nginx refuses are left
             // out. Every other app keeps its rules, and the www redirects stay.
             var ids = edgeApps.Order().ToList();
-            var verdicts = await edge.CheckAsync(ids.Select(id => NginxRouting.EdgeConfig(appSites[id], dns, filesDomain)).ToList(), ct);
+            var verdicts = await edge.CheckAsync(ids.Select(id => NginxRouting.EdgeConfig(appSites[id], dns, filesDomains)).ToList(), ct);
             var refused = new Dictionary<int, string>();
             for (var n = 0; verdicts is not null && n < ids.Count; n++)
                 if (verdicts[n] is { } why) refused[ids[n]] = why;
             if (refused.Count > 0)
             {
                 var kept = appSites.Where(s => !refused.ContainsKey(s.Key)).SelectMany(s => s.Value).Concat(twinSites).Concat(siteAppsBare).ToList();
-                var (_, again) = kept.Count == 0 && !sitesOn ? (port, (string?)null) : await edge.ApplyAsync(NginxRouting.EdgeConfig(kept, dns, filesDomain), ct, sitesOn);
+                var (_, again) = kept.Count == 0 && !sitesOn ? (port, (string?)null) : await edge.ApplyAsync(NginxRouting.EdgeConfig(kept, dns, filesDomains), ct, sitesOn);
                 if (again is null)
                 {
                     edgeApps.ExceptWith(refused.Keys);
@@ -155,7 +155,7 @@ public sealed partial class DomainService
             // Each app's rules on their own are fine, or the check couldn't run: the redirects still work without them.
             if (twinSites.Count > 0 || sitesOn)
             {
-                var (_, again) = await edge.ApplyAsync(NginxRouting.EdgeConfig([.. twinSites, .. siteAppsBare], dns, filesDomain), ct, sitesOn);
+                var (_, again) = await edge.ApplyAsync(NginxRouting.EdgeConfig([.. twinSites, .. siteAppsBare], dns, filesDomains), ct, sitesOn);
                 if (again is null)
                 {
                     notes.Add(new DomainNote(null, EdgeRulesNote(apps, edgeApps, error), Problem: true));
@@ -403,9 +403,12 @@ public sealed partial class DomainService
 
     private static string? Text(JsonObject o, string name) => o[name] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 
-    /// <summary>The domain the sites live under (example.net), or null when sites are off.</summary>
-    public async Task<string?> SitesDomainAsync(CancellationToken ct = default) =>
-        await settings.GetAsync(SettingKeys.SitesDomain, ct) is { Length: > 0 } domain ? domain : null;
+    /// <summary>The domains the sites live under, the default for new sites first; none when sites are off.</summary>
+    public async Task<IReadOnlyList<string>> SitesDomainsAsync(CancellationToken ct = default) =>
+        Sites.SiteDomains.Parse(await settings.GetAsync(SettingKeys.SitesDomains, ct), await settings.GetAsync(SettingKeys.SitesDomain, ct));
+
+    /// <summary>The default domain the sites live under (example.net), where new ones go; null when sites are off.</summary>
+    public async Task<string?> SitesDomainAsync(CancellationToken ct = default) => (await SitesDomainsAsync(ct)) is [var first, ..] ? first : null;
 
     /// <summary>
     /// Everywhere cloudflared may reach the edge, now or before: the service this sync found, its saved port on 127.0.0.1,

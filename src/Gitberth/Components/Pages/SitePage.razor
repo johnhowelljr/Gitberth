@@ -89,16 +89,16 @@ else
                                 <span class="gb-t3">None yet</span>
                             }
                         </dd>
-                        <dt><Tip Key="sites.goes">Goes</Tip></dt>
-                        <dd id="gb-site-goes">
-                            @if (s.Expires is { } goes)
+                        <dt><Tip Key="sites.expires">Expires</Tip></dt>
+                        <dd id="gb-site-expires">
+                            @if (s.Expires is { } expires)
                             {
-                                <span class="@(goes.At - DateTime.UtcNow < TimeSpan.FromHours(1) ? "gb-sites-goes--soon" : null)">@SiteExpiry.In(goes.At - DateTime.UtcNow)</span>
-                                <span class="gb-t3"> · @goes.At.ToString("yyyy-MM-dd HH:mm 'UTC'") · @goes.Why</span>
+                                <span class="@(expires.At - DateTime.UtcNow < TimeSpan.FromHours(1) ? "gb-sites-expires--soon" : null)">@SiteExpiry.In(expires.At - DateTime.UtcNow)</span>
+                                <span class="gb-t3"> · @expires.At.ToString("yyyy-MM-dd HH:mm 'UTC'") · @expires.Why</span>
                             }
                             else
                             {
-                                <span class="gb-t3">Not on its own: the sites' time to live has no limit (Sites page).</span>
+                                <span class="gb-t3">Never: the sites' time to live has no limit (Settings › Sites).</span>
                             }
                         </dd>
                     </dl>
@@ -136,6 +136,8 @@ else
             </ChildContent>
         </SectionCard>
 
+        <SiteExplorer Name="@s.Name" Versions="@site.Versions" Current="@s.Current?.Id" Address="@s.Address" />
+
         <SectionCard Title="Versions" Icon="@Icons.Material.Outlined.History" Tip="sites.versions" Sub="@($"The newest {SiteService.Kept} Gitberth keeps, and the one it serves")" Flush="true">
             <div class="gb-sites-versions" role="table" aria-label="Versions">
                 @foreach (var v in site.Versions)
@@ -164,7 +166,7 @@ else
         </SectionCard>
     }
 
-    <SectionCard Title="Name" Icon="@Icons.Material.Outlined.DriveFileRenameOutline" Tip="sites.rename" Sub="Its address follows its name: the old one stops answering at once">
+    <SectionCard Title="@(domains.Count > 1 ? "Name and domain" : "Name")" Icon="@Icons.Material.Outlined.DriveFileRenameOutline" Tip="sites.rename" Sub="Its address follows its name and domain: the old one stops answering at once">
         <div class="gb-setrow">
             <Field Label="Name" For="site-name" Error="@nameError" Help="Lowercase letters, digits and hyphens.">
                 <input id="site-name" class="gb-input gb-input--mono" value="@newName" autocomplete="off" spellcheck="false"
@@ -174,6 +176,23 @@ else
                 <Btn Kind="BtnKind.Primary" OnClick="RenameAsync" Disabled="@(busy || string.IsNullOrWhiteSpace(newName) || newName == s.Name)" Busy="busy">Rename</Btn>
             </div>
         </div>
+        @if (domains.Count > 1)
+        {
+            <div class="gb-setrow" id="gb-site-move" style="margin-top:14px">
+                <Field Label="Domain" For="site-domain" Tip="sites.move"
+                       Help="@(moveTo is { } to && to != s.Domain ? $"It moves to {s.Name}.{to}, and {s.Name}.{s.Domain} stops answering at once." : $"It's at {s.Name}.{s.Domain}. Choose another to move it there, keeping its name.")">
+                    <select id="site-domain" class="gb-input gb-input--mono" value="@moveTo" @onchange="e => moveTo = e.Value?.ToString()">
+                        @foreach (var d in domains)
+                        {
+                            <option value="@d">@d</option>
+                        }
+                    </select>
+                </Field>
+                <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
+                    <Btn Kind="BtnKind.Primary" OnClick="MoveAsync" Disabled="@(busy || moveTo is null || moveTo == s.Domain)" Busy="busy">Move</Btn>
+                </div>
+            </div>
+        }
     </SectionCard>
 
     <SectionCard Title="@(s.IsApp ? "Take the name off" : "Delete the site")" Icon="@Icons.Material.Outlined.Delete" Tip="sites.delete">
@@ -191,7 +210,8 @@ else
     private bool loaded, busy, sending, disposed, listening;
     // A change to the sites asked for a load that hasn't started.
     private int changeWaiting;
-    private string? bound, error, nameError, newName, sendingName;
+    private string? bound, error, nameError, newName, sendingName, moveTo;
+    private IReadOnlyList<string> domains = [];
     private DotNetObjectReference<SitePage>? self;
     private long sent, total;
 
@@ -223,8 +243,10 @@ else
             try
             {
                 var typed = newName != site?.Summary.Name;
+                var picked = moveTo != site?.Summary.Domain;
                 await LoadAsync();
                 if (!typed) newName = site?.Summary.Name;
+                if (!picked) moveTo = site?.Summary.Domain;
                 StateHasChanged();
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -234,7 +256,32 @@ else
         });
     }
 
-    private async Task LoadAsync() => site = await SiteList.GetAsync(Name);
+    private async Task LoadAsync()
+    {
+        site = await SiteList.GetAsync(Name);
+        domains = await SiteList.DomainsAsync();
+        if (moveTo is null || !domains.Contains(moveTo)) moveTo = site?.Summary.Domain;
+    }
+
+    private async Task MoveAsync()
+    {
+        if (moveTo is not { } to) return;
+        busy = true;
+        try
+        {
+            if (await SiteList.MoveAsync(Name, to) is { } why)
+            {
+                Snackbar.Add(why, Severity.Warning);
+                return;
+            }
+            await LoadAsync();
+            Snackbar.Add($"{Name} is at {site?.Summary.Address ?? to} now.", Severity.Success);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -271,7 +318,7 @@ else
         busy = true;
         try
         {
-            var target = SiteNames.Normalize(newName, await SiteList.DomainAsync());
+            var target = SiteNames.Normalize(newName, site?.Summary.Domain);
             if (await SiteList.RenameAsync(Name, target) is { } why)
             {
                 nameError = why;

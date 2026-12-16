@@ -161,6 +161,8 @@ public static class SettingKeys
     /// catch-all route and DNS record; none when unset. Set on the Sites page.
     /// </summary>
     public const string SitesDomain = "sites.domain";
+    /// <summary>Every domain the sites live under, as a JSON array, the default first (<see cref="SitesDomain"/> has that one too, for older versions).</summary>
+    public const string SitesDomains = "sites.domains";
     /// <summary>
     /// How a new site nobody named is called: "random" for a random name of 4 hex digits (3fa9.example.net); after the
     /// folder or file that was uploaded (my-site) when unset. Set on the Sites page.

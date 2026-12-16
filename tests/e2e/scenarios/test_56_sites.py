@@ -12,6 +12,9 @@
 - The edge notes a site's visits: Gitberth reads them (every minute), and the API says the site's last visit and when it
   goes at the end of its time to live; an app's site name has none.
 - Deleted, a site's address stops answering. Taken off the domain, the catch-all route and its record go.
+- Under two domains (Settings › Sites): each has its catch-all route and record, and the real edge answers a site only
+  under its own domain (a name under the other is "Nothing here"). A site put up with ?domain= goes there; one moved
+  (POST .../move) answers under its new domain only; a domain taken off sends its sites to the default.
 
 Left to the unit tests (SitesTests, SitesPagesComponentTests): names, what an upload is, packing, the route's place, the
 keeper, the pages.
@@ -171,10 +174,89 @@ def test_a_folder_gets_its_own_address_under_the_sites_domain(page, new_page, gi
                 for name in ("hello", "renamed"):
                     site_api(gitberth, token, f"/api/v1/sites/{name}", method="DELETE")
             # Taken off the domain: the catch-all route and the DNS record Gitberth added go.
-            gitberth.open(page, "/sites")
-            if page.get_by_role("button", name="Change").count() > 0:
-                page.get_by_role("button", name="Change").click()
-                page.get_by_role("button", name=re.compile("^Take the sites off")).click()
-                gitberth.snackbar(page, "The sites are off")
+            remove_domain(gitberth, page, zone)
     until(lambda: not cloudflare.rules_for(wildcard), 60, "the catch-all route to go", seen=cloudflare.ingress)
     until(lambda: not cloudflare.dns_records(wildcard), 60, "the catch-all record to go", seen=cloudflare.dns_records)
+
+
+def remove_domain(gitberth, page, zone):
+    """Settings › Sites › Remove on the domain's row, and Remove in the question that follows (when it's still there)."""
+    gitberth.open(page, "/settings")
+    row = page.locator(f"#set-sites-domains .gb-sites-dom[data-domain='{zone}']")
+    if row.count() == 0:
+        return
+    row.get_by_role("button", name="Remove").click()
+    page.locator(".mud-dialog").get_by_role("button", name="Remove").click()
+    gitberth.snackbar(page, "The sites are off")
+
+
+def add_domain(gitberth, page, zone, button):
+    """Settings › Sites: a domain typed in, and Save (the first) or Add (another)."""
+    gitberth.open(page, "/settings")
+    page.locator("#set-sites-domain-input").fill(zone)
+    page.locator("#set-sites-domain").get_by_role("button", name=button).click()
+    said = gitberth.snackbar(page, "The sites live under|Sites can live under|Gitberth")
+    assert zone in said, said
+
+
+def test_sites_under_two_domains_answer_only_under_their_own(page, new_page, gitberth, cloudflare, uniq):
+    first, second = f"{uniq('sa')}.test", f"{uniq('sb')}.test"
+    cloudflare.zone(first)
+    cloudflare.zone(second)
+    token = None
+    with domains_turned_on(gitberth, new_page, cloudflare):
+        try:
+            add_domain(gitberth, page, first, "Save")
+            until(lambda: cloudflare.rules_for(f"*.{first}"), 60, "the first catch-all route", seen=cloudflare.ingress)
+            token, _ = make_token(gitberth, page, uniq("twodom"), "Operate")
+            # A site from before there's a second domain: the edge marks its folder when the second comes.
+            status, early = site_api(gitberth, token, "/api/v1/sites?name=early", filename="early.zip", data=zip_bytes([("index.html", "<p>early bird</p>")]))
+            assert status == 200 and early["site"]["address"] == f"https://early.{first}", early
+
+            add_domain(gitberth, page, second, "Add")
+            until(lambda: cloudflare.rules_for(f"*.{second}"), 60, "the second catch-all route", seen=cloudflare.ingress)
+            until(lambda: cloudflare.dns_records(f"*.{second}"), 60, "the second catch-all record", seen=cloudflare.dns_records)
+            hosts = [r.get("hostname") for r in cloudflare.ingress()]
+            assert hosts[-3:] == [f"*.{first}", f"*.{second}", None], hosts
+            status, listed = site_api(gitberth, token, "/api/v1/sites", method="GET")
+            assert status == 200 and listed["domains"] == [first, second] and listed["domain"] == first, listed
+
+            # Put up under the second: there, and "Nothing here" under the first.
+            status, one = site_api(gitberth, token, f"/api/v1/sites?name=one&domain={second}", filename="one.zip", data=zip_bytes([("index.html", "<p>site one</p>")]))
+            assert status == 200 and one["site"]["domain"] == second and one["site"]["address"] == f"https://one.{second}", one
+            cloudflare.wait_runs()
+            visit_until(cloudflare, f"https://one.{second}/", lambda r: r["status"] == 200 and "site one" in (r["body"] or ""), "one under the second domain")
+            wrong = cloudflare.visit(f"https://one.{first}/")
+            assert wrong["status"] == 404 and "Nothing here" in (wrong["body"] or "") and "site one" not in (wrong["body"] or ""), wrong
+            # Replaced by the address its answer had: a new version there; never a new site for one that's gone.
+            status, again = site_api(gitberth, token, f"/api/v1/sites?replace={one['site']['address']}/", filename="one.zip", data=zip_bytes([("index.html", "<p>site one, again</p>")]))
+            assert status == 200 and again["created"] is False and again["site"]["address"] == f"https://one.{second}", again
+            visit_until(cloudflare, f"https://one.{second}/", lambda r: "site one, again" in (r["body"] or ""), "the replaced site")
+            status, gone = site_api(gitberth, token, f"/api/v1/sites?replace=nobody.{second}", filename="x.zip", data=zip_bytes([("index.html", "x")]))
+            assert status == 404 and "no site at nobody" in json.dumps(gone), gone
+            status, other = site_api(gitberth, token, "/api/v1/sites?replace=one.elsewhere.test", filename="x.zip", data=zip_bytes([("index.html", "x")]))
+            assert status == 400, other
+            # The early one, marked when the second came: under the first only.
+            visit_until(cloudflare, f"https://early.{first}/", lambda r: r["status"] == 200 and "early bird" in (r["body"] or ""), "the early site")
+            assert cloudflare.visit(f"https://early.{second}/")["status"] == 404
+
+            # Moved to the second: the name stays, the address moves.
+            status, moved = site_api(gitberth, token, f"/api/v1/sites/early/move?domain={second}")
+            assert status == 200 and moved["site"]["address"] == f"https://early.{second}", moved
+            visit_until(cloudflare, f"https://early.{second}/", lambda r: r["status"] == 200 and "early bird" in (r["body"] or ""), "the moved site")
+            visit_until(cloudflare, f"https://early.{first}/", lambda r: r["status"] == 404, "the moved site to leave the first domain")
+
+            # The second taken off: its sites go under the first, and its route and record go.
+            remove_domain(gitberth, page, second)
+            until(lambda: not cloudflare.rules_for(f"*.{second}"), 60, "the second catch-all route to go", seen=cloudflare.ingress)
+            until(lambda: not cloudflare.dns_records(f"*.{second}"), 60, "the second catch-all record to go", seen=cloudflare.dns_records)
+            status, one_now = site_api(gitberth, token, "/api/v1/sites/one", method="GET")
+            assert status == 200 and one_now["site"]["address"] == f"https://one.{first}", one_now
+            visit_until(cloudflare, f"https://one.{first}/", lambda r: r["status"] == 200 and "site one" in (r["body"] or ""), "one under the first domain")
+        finally:
+            if token is not None:
+                for name in ("one", "early"):
+                    site_api(gitberth, token, f"/api/v1/sites/{name}", method="DELETE")
+            remove_domain(gitberth, page, second)
+            remove_domain(gitberth, page, first)
+    until(lambda: not cloudflare.rules_for(f"*.{first}"), 60, "the first catch-all route to go", seen=cloudflare.ingress)

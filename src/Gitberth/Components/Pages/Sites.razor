@@ -24,13 +24,13 @@
 {
     <div class="gb-card"><div class="gb-skel" style="height:120px"></div></div>
 }
-else if (domain is null || changing)
+else if (domain is null)
 {
     <section class="gb-card gb-sites-setup" id="sites-domain">
         <div class="gb-sites-setup-head">
             <span class="gb-sites-setup-ic"><SvgIcon Icon="@Icons.Material.Outlined.Language" /></span>
             <div>
-                <div class="gb-h3">@(domain is null ? "Choose the sites' domain" : "Change the sites' domain")<Tip Key="sites.domain" /></div>
+                <div class="gb-h3">Choose the sites' domain<Tip Key="sites.domain" /></div>
                 <p class="gb-help" style="margin:4px 0 0">
                     Every name under it becomes a site: drop a folder here and it's at <code>its-name.@(DomainHint)</code> at once, with nothing to set up in
                     Cloudflare for each one. Gitberth routes the whole domain to its edge through your Cloudflare Tunnel, with one catch-all route and one DNS record.
@@ -39,48 +39,49 @@ else if (domain is null || changing)
         </div>
         <div class="gb-setrow">
             <Field Label="Domain" For="sites-domain-input" Tip="sites.domain" Error="@domainError"
-                   Help="A domain on your Cloudflare account, like example.net. A spare one just for sites is best; a site's name sits right under it.">
+                   Help="A domain on your Cloudflare account, like example.net. A spare one just for sites is best; a site's name sits right under it. More can be added in Settings › Sites.">
                 <input id="sites-domain-input" class="gb-input gb-input--mono" placeholder="example.net" value="@domainInput" autocomplete="off" spellcheck="false"
                        @oninput="e => { domainInput = e.Value?.ToString(); domainError = null; }" @onkeydown="OnDomainKey" />
             </Field>
             <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
                 <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveDomainAsync" Busy="saving" Disabled="@string.IsNullOrWhiteSpace(domainInput)" Tip="sites.domain-save">Save</Btn>
-                @if (domain is not null)
-                {
-                    <Btn Kind="BtnKind.Ghost" OnClick="CancelChange" Disabled="saving">Cancel</Btn>
-                    <Btn Kind="BtnKind.Danger" OnClick="RemoveDomainAsync" Disabled="saving" Tip="sites.domain-remove">Take the sites off @domain</Btn>
-                }
             </div>
         </div>
-        <p class="gb-help">
-            It needs Gitberth's domains on, with a Cloudflare token (<a href="settings#domains">Settings › Domains (Cloudflare)</a>).
-            The sites keep their names when the domain changes.
-        </p>
+        <p class="gb-help">It needs Gitberth's domains on, with a Cloudflare token (<a href="settings#domains">Settings › Domains (Cloudflare)</a>).</p>
     </section>
 }
 else
 {
-    <section class="gb-card gb-sites-domain" aria-label="The sites' domain">
+    <section class="gb-card gb-sites-domain" aria-label="The sites' domains">
         <div class="gb-sites-domain-row">
             <div class="gb-sites-domain-main">
                 <span class="gb-sites-domain-label"><Tip Key="sites.domain">Sites live at</Tip></span>
-                <code class="gb-sites-domain-value">*.@domain</code>
-                @if (route is null)
+                @foreach (var d in domains)
                 {
-                    <span class="gb-pill2"><i class="gb-st-dot"></i>Checking…</span>
-                }
-                else if (route.Working)
-                {
-                    <span class="gb-pill2 gb-tone-good" data-tip-text="@route.Summary"><i class="gb-st-dot gb-st-dot--running"></i>Routed</span>
-                }
-                else
-                {
-                    <span class="gb-pill2 gb-tone-warn"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" />Not routed yet</span>
+                    <span class="gb-sites-domain-one" @key="d">
+                        <code class="gb-sites-domain-value">*.@d</code>
+                        @if (domains.Count > 1 && d == domain)
+                        {
+                            <span class="gb-tag gb-tag--accent" data-tip="sites.domain-default">Default</span>
+                        }
+                        @if (!routes.TryGetValue(d, out var state) || state is null)
+                        {
+                            <span class="gb-pill2"><i class="gb-st-dot"></i>Checking…</span>
+                        }
+                        else if (state.Working)
+                        {
+                            <span class="gb-pill2 gb-tone-good" data-tip-text="@state.Summary"><i class="gb-st-dot gb-st-dot--running"></i>Routed</span>
+                        }
+                        else
+                        {
+                            <span class="gb-pill2 gb-tone-warn"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" />Not routed yet</span>
+                        }
+                    </span>
                 }
             </div>
             <div class="gb-row gb-row--wrap" style="gap:8px">
                 <span class="gb-t3">@CountLine</span>
-                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="() => { changing = true; domainInput = domain; }" Tip="sites.domain-change">Change</Btn>
+                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Settings" Href="settings#sites" Tip="sites.domains-manage">Domains</Btn>
             </div>
         </div>
         <div class="gb-sites-names" id="gb-sites-names">
@@ -111,10 +112,10 @@ else
             }
         </div>
     </section>
-    @if (route is { Working: false } r)
+    @foreach (var (d, r) in routes.Where(x => x.Value is { Working: false }))
     {
-        <Banner Tone="warn" Title="The sites aren't reachable yet" Tip="sites.route">
-            <ChildContent>@r.Summary</ChildContent>
+        <Banner Tone="warn" Title="@(domains.Count > 1 ? $"The sites under {d} aren't reachable yet" : "The sites aren't reachable yet")" Tip="sites.route">
+            <ChildContent>@r!.Summary</ChildContent>
             <Actions><Btn Size="BtnSize.Sm" OnClick="CheckAgainAsync" Busy="checking">Check again</Btn></Actions>
         </Banner>
     }
@@ -130,6 +131,18 @@ else
         {
             <span class="gb-dropzone-ic"><SvgIcon Icon="@Icons.Material.Outlined.DriveFolderUpload" /></span>
             <div class="gb-dropzone-t">Drop a folder to put up a new site</div>
+            @if (domains.Count > 1)
+            {
+                <label class="gb-sites-under" data-tip="sites.upload-domain">
+                    <span>Under</span>
+                    <select id="gb-sites-under" class="gb-input gb-input--sm gb-input--mono" value="@uploadDomain" @onchange="SetUploadDomainAsync" aria-label="The domain new sites go under">
+                        @foreach (var d in domains)
+                        {
+                            <option value="@d">@d</option>
+                        }
+                    </select>
+                </label>
+            }
             <div class="gb-dropzone-s">@DropLine</div>
             <div class="gb-dropzone-btns">
                 <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.FolderOpen" OnClick="@(() => PickAsync("gb-sites-folder"))" Disabled="sending" Tip="upload.choose-folder">Choose a folder</Btn>
@@ -177,7 +190,7 @@ else
             else
             {
                 <EmptyState Icon="@Icons.Material.Outlined.Language" Title="No sites yet">
-                    <ChildContent>Drop a folder above: it's at <code>@(randomNames ? SiteNames.RandomExample : "its-name").@domain</code> in a moment. Scripts can do the same with the curl line below.</ChildContent>
+                    <ChildContent>Drop a folder above: it's at <code>@(randomNames ? SiteNames.RandomExample : "its-name").@(uploadDomain ?? domain)</code> in a moment. Scripts can do the same with the curl line below.</ChildContent>
                 </EmptyState>
             }
         </div>
@@ -186,17 +199,18 @@ else
     {
         <div class="gb-card gb-sites-list @(lifetime.Limited ? "gb-sites-list--ttl" : null)" role="table" aria-label="Sites">
             <div class="gb-sites-row gb-sites-row--head" role="row">
-                <span role="columnheader">Site</span>
-                <span role="columnheader">Serves</span>
+                <span role="columnheader" aria-sort="@AriaSort(SiteSort.Name)">@SortHead(SiteSort.Name, "Site", Tip: "sites.column.site")</span>
+                <span role="columnheader" aria-sort="@AriaSort(SiteSort.Serves)">@SortHead(SiteSort.Serves, "Serves", Tip: "sites.column.serves")</span>
                 @if (lifetime.Limited)
                 {
-                    <span role="columnheader"><Tip Key="sites.goes">Goes</Tip></span>
+                    <span role="columnheader" aria-sort="@AriaSort(SiteSort.Expires)">@SortHead(SiteSort.Expires, "Expires", Tip: "sites.expires")</span>
                 }
-                <span role="columnheader">Changed</span>
+                <span role="columnheader" aria-sort="@AriaSort(SiteSort.Changed)">@SortHead(SiteSort.Changed, "Changed", Tip: "sites.column.changed")</span>
+                <span role="columnheader"><span class="gb-sr-only">Delete</span></span>
             </div>
             @foreach (var s in listed.Sites)
             {
-                <div class="gb-sites-row" role="row" @key="s.Id">
+                <div class="gb-sites-row" role="row" @key="s.Id" data-site="@s.Name">
                     <span class="gb-sites-name" role="cell">
                         <a class="gb-sites-link" href="@($"sites/{s.Name}")">@s.Name</a>
                         @if (s.Address is { } address)
@@ -220,26 +234,32 @@ else
                     </span>
                     @if (lifetime.Limited)
                     {
-                        @if (s.Expires is { } goes)
+                        @if (s.Expires is { } expires)
                         {
-                            <span class="gb-sites-goes @(goes.At - DateTime.UtcNow < TimeSpan.FromHours(1) ? "gb-sites-goes--soon" : null)" role="cell"
-                                  data-tip-text="@GoesTip(s, goes)">@SiteExpiry.In(goes.At - DateTime.UtcNow)</span>
+                            <span class="gb-sites-expires @(expires.At - DateTime.UtcNow < TimeSpan.FromHours(1) ? "gb-sites-expires--soon" : null)" role="cell"
+                                  data-tip-text="@ExpiresTip(s, expires)">@SiteExpiry.In(expires.At - DateTime.UtcNow)</span>
                         }
                         else
                         {
-                            <span class="gb-sites-goes gb-t3" role="cell" data-tip-text="An app's site name stays until it's taken off, or the app is deleted.">With the app</span>
+                            <span class="gb-sites-expires gb-t3" role="cell" data-tip-text="An app's site name stays until it's taken off, or the app is deleted.">Never</span>
                         }
                     }
                     <span class="gb-sites-when gb-t3" role="cell" data-tip-text="@s.UpdatedAt.ToString("yyyy-MM-dd HH:mm 'UTC'")">@Format.Ago(s.UpdatedAt)</span>
+                    <span class="gb-sites-del" role="cell">
+                        <button type="button" class="gb-iconbtn gb-iconbtn--danger" aria-label="@(s.IsApp ? $"Take the site name {s.Name} off its app" : $"Delete {s.Name}")"
+                                data-tip-text="@(s.IsApp ? "Take the name off the app" : $"Delete {s.Name}")" disabled="@deleting.Contains(s.Name)" @onclick="() => DeleteAsync(s)">
+                            <SvgIcon Icon="@Icons.Material.Outlined.Delete" />
+                        </button>
+                    </span>
                 </div>
             }
         </div>
         @if (listed.Total > listed.PageSize)
         {
             <div class="gb-row gb-sites-pager">
-                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.ChevronLeft" OnClick="() => GoAsync(listed.Page - 1)" Disabled="@(listed.Page <= 1)">Newer</Btn>
+                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.ChevronLeft" OnClick="() => GoAsync(listed.Page - 1)" Disabled="@(listed.Page <= 1)">Previous</Btn>
                 <span class="gb-t3">Page @listed.Page of @Pages</span>
-                <Btn Size="BtnSize.Sm" EndIcon="@Icons.Material.Outlined.ChevronRight" OnClick="() => GoAsync(listed.Page + 1)" Disabled="@(listed.Page >= Pages)">Older</Btn>
+                <Btn Size="BtnSize.Sm" EndIcon="@Icons.Material.Outlined.ChevronRight" OnClick="() => GoAsync(listed.Page + 1)" Disabled="@(listed.Page >= Pages)">Next</Btn>
             </div>
         }
     }
@@ -248,21 +268,26 @@ else
         <div class="gb-label" style="margin-bottom:6px"><SvgIcon Icon="@Icons.Material.Outlined.Terminal" Size="sm" /><Tip Key="sites.curl">From a script</Tip></div>
         <CodeBlock Title="curl" Code="@SiteEndpoints.CurlLine(Nav.BaseUri, null)" Icon="@Icons.Material.Outlined.Terminal" />
         <p class="gb-help" style="margin-top:6px">
-            Set GITBERTH_TOKEN to a token with Operate access (Settings › AI agents and API). Add ?name=my-site for a name of your choosing; the answer has the address.
+            Set GITBERTH_TOKEN to a token with Operate access (Settings › AI agents and API). Add ?name=my-site for a name of your choosing@(domains.Count > 1 ? ", and ?domain= for one of the domains" : ""); the answer has the address.
+            To replace that site's files later, POST again with ?replace= and the address: <code>?replace=https://3fa9.@(domain)</code>.
             POST to /api/v1/sites/my-site puts up that site's next version.
         </p>
     </div>
 }
 
 @code {
-    private string? domain, domainInput, domainError, uploadError, sendingName, lifetimeError;
-    private bool loaded, changing, saving, checking, sending, bound, disposed, randomNames, savingNames, savingLifetime;
+    private IReadOnlyList<string> domains = [];
+    private string? domain, domainInput, domainError, uploadError, sendingName, lifetimeError, uploadDomain;
+    private bool loaded, saving, checking, sending, bound, disposed, randomNames, savingNames, savingLifetime;
     private SiteLifetime lifetime = SiteLifetime.Default;
     private string maxText = "", idleText = "";
-    private SitesRouteState? route;
+    private readonly Dictionary<string, SitesRouteState?> routes = new(StringComparer.Ordinal);
     private SiteListPage listed = new([], 0, 1, SiteService.PageSize);
     private (int Files, int Apps) counts;
     private string query = "";
+    private SiteSort sortBy = SiteSort.Changed;
+    private bool descending = true;
+    private readonly HashSet<string> deleting = new(StringComparer.Ordinal);
     private CancellationTokenSource? searchDelay;
     // A change to the sites asked for a load that hasn't started (1), and one came before the first load was done (1).
     private int changeWaiting, changedEarly;
@@ -276,11 +301,13 @@ else
 
     private int Pages => Math.Max(1, (listed.Total + listed.PageSize - 1) / listed.PageSize);
 
-    private string DomainHint => domainInput is { Length: > 0 } typed && DomainNames.Normalize(typed) is { } d ? d : domain ?? "example.net";
+    private string DomainHint => domainInput is { Length: > 0 } typed && DomainNames.Normalize(typed) is { } d ? d : "example.net";
 
     private string Lead => domain is null
-        ? "Drop a folder, get its own address: a name under one domain of yours for each site, as many as you like."
-        : $"Drop a folder, get its own address under {domain}. Each site is a name under it, as many as you like.";
+        ? "Drop a folder, get its own address: a name under a domain of yours for each site, as many as you like."
+        : domains.Count > 1
+            ? $"Drop a folder, get its own address under one of your {domains.Count} domains. Each site is a name under one, as many as you like."
+            : $"Drop a folder, get its own address under {domain}. Each site is a name under it, as many as you like.";
 
     private string CountLine => counts.Apps == 0 ? $"{Plural(counts.Files, "site")}" : $"{Plural(counts.Files, "site")} of files · {Plural(counts.Apps, "app")}";
 
@@ -298,8 +325,8 @@ else
     ];
 
     private string NamesLine => randomNames
-        ? $"A new site is at {SiteNames.RandomDigits} random hex digits: {SiteNames.RandomExample}.{domain}"
-        : $"A new site is named after the folder: my-site.{domain}";
+        ? $"A new site is at {SiteNames.RandomDigits} random hex digits: {SiteNames.RandomExample}.{uploadDomain ?? domain}"
+        : $"A new site is named after the folder: my-site.{uploadDomain ?? domain}";
 
     private string DropLine => randomNames
         ? $"A folder with an index.html, or a .zip, .tar or .tar.gz of one. It gets a random name, like {SiteNames.RandomExample}, and is up in a moment. A project (a package.json, a Dockerfile) becomes an app, at a random name too."
@@ -311,21 +338,50 @@ else
 
     private static string HoursText(int hours) => hours.ToString(CultureInfo.InvariantCulture);
 
-    private string GoesTip(SiteSummary s, SiteExpiry goes) =>
-        $"Goes at {goes.At:yyyy-MM-dd HH:mm} UTC, {goes.Why}. " + (s.VisitedAt is { } v ? $"Last visit {Format.Ago(v)}." : "No visit yet.");
+    private string ExpiresTip(SiteSummary s, SiteExpiry expires) =>
+        $"Expires at {expires.At:yyyy-MM-dd HH:mm} UTC, {expires.Why}. " + (s.VisitedAt is { } v ? $"Last visit {Format.Ago(v)}." : "No visit yet.");
+
+    // Where the page's uploads go: a new site, under the domain chosen above the drop zone (the default when there's one).
+    private string UploadUrl => $"{UploadEndpoints.BrowserPath.TrimStart('/')}?site={Uri.EscapeDataString(UploadEndpoints.NewSite)}"
+        + (domains.Count > 1 && uploadDomain is { } under ? $"&domain={Uri.EscapeDataString(under)}" : "");
+
+    private string? AriaSort(SiteSort by) => sortBy == by ? descending ? "descending" : "ascending" : null;
+
+    // A column's heading: a button that sorts by it, as the Apps list's do (named Tip: at each call, so the tips' test finds it).
+    private RenderFragment SortHead(SiteSort by, string label, string Tip) =>
+        @<button type="button" class="gb-sorth @(sortBy == by ? "on" : null)" @onclick="() => SortOnAsync(by)" data-tip="@Tip">
+            @label<SvgIcon Icon="@(sortBy != by ? Icons.Material.Outlined.UnfoldMore : descending ? Icons.Material.Outlined.ArrowDownward : Icons.Material.Outlined.ArrowUpward)" />
+        </button>;
+
+    private async Task SortOnAsync(SiteSort by)
+    {
+        (sortBy, descending) = (by, sortBy == by ? !descending : SiteService.StartsDescending(by));
+        listed = listed with { Page = 1 };
+        await LoadAsync();
+    }
 
     protected override async Task OnInitializedAsync()
     {
         SiteList.Changed += OnSitesChanged;
-        domain = await SiteList.DomainAsync();
-        randomNames = await SiteList.RandomNamesAsync();
-        domainInput = domain;
-        lifetime = await SiteList.LifetimeAsync();
-        (maxText, idleText) = (HoursText(lifetime.MaxHours), HoursText(lifetime.IdleHours));
+        await ReadSettingsAsync(keepTyped: false);
         await LoadAsync();
         loaded = true;
-        if (domain is not null) _ = ReadRouteAsync();
+        ReadRoutes();
         if (Interlocked.Exchange(ref changedEarly, 0) == 1) OnSitesChanged();
+    }
+
+    // The domains, names and hours; hours being typed stay as typed when keepTyped.
+    private async Task ReadSettingsAsync(bool keepTyped)
+    {
+        var was = lifetime;
+        domains = await SiteList.DomainsAsync();
+        domain = domains.Count > 0 ? domains[0] : null;
+        if (uploadDomain is null || !domains.Contains(uploadDomain)) uploadDomain = domain;
+        randomNames = await SiteList.RandomNamesAsync();
+        lifetime = await SiteList.LifetimeAsync();
+        if (!keepTyped || (maxText.Trim() == HoursText(was.MaxHours) && idleText.Trim() == HoursText(was.IdleHours)))
+            (maxText, idleText) = (HoursText(lifetime.MaxHours), HoursText(lifetime.IdleHours));
+        foreach (var gone in routes.Keys.Where(k => !domains.Contains(k)).ToList()) routes.Remove(gone);
     }
 
     // A change to the sites made anywhere (the API, another browser, the keeper, Settings): they and their settings load
@@ -357,34 +413,48 @@ else
 
     private async Task ReloadAsync()
     {
-        var (wasDomain, wasLifetime) = (domain, lifetime);
-        domain = await SiteList.DomainAsync();
-        randomNames = await SiteList.RandomNamesAsync();
-        lifetime = await SiteList.LifetimeAsync();
-        // Hours being typed stay as they are; untouched ones follow the setting.
-        if (maxText.Trim() == HoursText(wasLifetime.MaxHours) && idleText.Trim() == HoursText(wasLifetime.IdleHours))
-            (maxText, idleText) = (HoursText(lifetime.MaxHours), HoursText(lifetime.IdleHours));
-        if (!changing) domainInput = domain;
+        var (wasDomain, wasUpload) = (domain, uploadDomain);
+        await ReadSettingsAsync(keepTyped: true);
         await LoadAsync();
-        if (domain == wasDomain) return;
-        route = null;
         // Without a domain the drop zone goes; when one comes back, the new zone is bound again.
         if (domain is null) bound = false;
-        else _ = ReadRouteAsync();
-    }
-
-    // Back to the list without a change: its drop zone is a new one, bound again once it's drawn.
-    private void CancelChange()
-    {
-        changing = false;
-        domainError = null;
-        bound = false;
+        else if (bound && uploadDomain != wasUpload) await BindAsync();
+        if (domain is not null && wasDomain is null) routes.Clear();
+        ReadRoutes(onlyNew: true);
     }
 
     private async Task LoadAsync()
     {
-        listed = await SiteList.ListAsync(query, listed.Page);
+        listed = await SiteList.ListAsync(query, listed.Page, SiteService.PageSize, sortBy, descending);
         counts = await SiteList.CountAsync();
+    }
+
+    // How each domain's catch-all stands in Cloudflare, read in the background (only reads).
+    private void ReadRoutes(bool onlyNew = false)
+    {
+        foreach (var d in domains.Where(d => !onlyNew || !routes.ContainsKey(d)).ToList())
+        {
+            routes[d] = null;
+            _ = ReadRouteAsync(d);
+        }
+    }
+
+    private async Task ReadRouteAsync(string d)
+    {
+        try
+        {
+            var state = await Domains.SitesRouteAsync(d);
+            await InvokeAsync(() =>
+            {
+                if (disposed || !domains.Contains(d)) return;
+                routes[d] = state;
+                StateHasChanged();
+            });
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // No pill then; Check again says what's missing.
+        }
     }
 
     private async Task SaveLifetimeAsync()
@@ -435,30 +505,30 @@ else
     private static bool TryHours(string text, out int hours) =>
         int.TryParse(text.Trim().Length == 0 ? "0" : text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out hours);
 
-    private async Task ReadRouteAsync()
-    {
-        if (domain is not { } d) return;
-        var state = await Domains.SitesRouteAsync(d);
-        await InvokeAsync(() =>
-        {
-            route = state;
-            StateHasChanged();
-        });
-    }
-
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (disposed || !loaded || domain is null || changing || bound) return;
+        if (disposed || !loaded || domain is null || bound) return;
         bound = true;
+        await BindAsync();
+    }
+
+    // The drop zone sends to UploadUrl; bound again, it only takes the new address.
+    private async Task BindAsync()
+    {
         self ??= DotNetObjectReference.Create(this);
         try
         {
-            await JS.InvokeVoidAsync("gitberthUploads.bind", "gb-sites-zone", "gb-sites-file", "gb-sites-folder",
-                $"{UploadEndpoints.BrowserPath.TrimStart('/')}?site={Uri.EscapeDataString(UploadEndpoints.NewSite)}", self);
+            await JS.InvokeVoidAsync("gitberthUploads.bind", "gb-sites-zone", "gb-sites-file", "gb-sites-folder", UploadUrl, self);
         }
         catch (JSDisconnectedException)
         {
         }
+    }
+
+    private async Task SetUploadDomainAsync(ChangeEventArgs e)
+    {
+        if (e.Value?.ToString() is { } chosen && domains.Contains(chosen)) uploadDomain = chosen;
+        await BindAsync();
     }
 
     private async Task SaveDomainAsync()
@@ -467,39 +537,18 @@ else
         domainError = null;
         try
         {
-            var (error, _) = await SiteList.SetDomainAsync(domainInput);
+            var (error, _) = await SiteList.AddDomainAsync(domainInput);
             if (error is not null)
             {
                 domainError = error;
                 return;
             }
-            var before = domain;
-            domain = await SiteList.DomainAsync();
-            changing = false;
+            await ReadSettingsAsync(keepTyped: true);
             bound = false;
-            route = null;
-            Snackbar.Add(before is null ? $"The sites live under {domain} now." : $"The sites moved to {domain}.", Severity.Success);
+            routes.Clear();
+            Snackbar.Add($"The sites live under {domain} now.", Severity.Success);
             await LoadAsync();
-            _ = ReadRouteAsync();
-        }
-        finally
-        {
-            saving = false;
-        }
-    }
-
-    private async Task RemoveDomainAsync()
-    {
-        saving = true;
-        try
-        {
-            var before = domain;
-            await SiteList.SetDomainAsync(null);
-            domain = null;
-            domainInput = null;
-            changing = false;
-            bound = false;
-            Snackbar.Add($"The sites are off {before}: their addresses don't answer until they have a domain again.", Severity.Info);
+            ReadRoutes();
         }
         finally
         {
@@ -514,7 +563,7 @@ else
         {
             await SiteList.SetRandomNamesAsync(random);
             randomNames = await SiteList.RandomNamesAsync();
-            Snackbar.Add(randomNames ? $"New sites get random names, like {SiteNames.RandomExample}.{domain}." : "New sites are named after their folders.", Severity.Success);
+            Snackbar.Add(randomNames ? $"New sites get random names, like {SiteNames.RandomExample}.{uploadDomain ?? domain}." : "New sites are named after their folders.", Severity.Success);
         }
         finally
         {
@@ -535,12 +584,35 @@ else
             await Domains.SyncAsync();
             await SiteList.KeepAsync();
             await SiteList.ExpireAsync();
-            route = await Domains.SitesRouteAsync(domain!);
+            foreach (var d in domains.ToList()) routes[d] = await Domains.SitesRouteAsync(d);
             await LoadAsync();
         }
         finally
         {
             checking = false;
+        }
+    }
+
+    // The row's trash: a quick delete, asked once with Delete or Cancel (a site's own page has the name typed first).
+    private async Task DeleteAsync(SiteSummary s)
+    {
+        var where = s.Address is { } a ? a.Replace("https://", "") : s.Name;
+        var asked = s.IsApp
+            ? await Dialogs.ShowMessageBoxAsync($"Take the site name {s.Name} off {s.AppName ?? "its app"}?",
+                $"{where} stops answering. The app keeps running, at its other addresses.", yesText: "Take it off", cancelText: "Cancel")
+            : await Dialogs.ShowMessageBoxAsync($"Delete {s.Name}?",
+                $"{where} stops answering at once, and every version Gitberth kept of it goes.", yesText: "Delete", cancelText: "Cancel");
+        if (asked != true) return;
+        deleting.Add(s.Name);
+        try
+        {
+            if (await SiteList.DeleteAsync(s.Name) is { } why) Snackbar.Add(why, Severity.Warning);
+            else Snackbar.Add(s.IsApp ? $"{where} doesn't answer any more; the app keeps running." : $"{s.Name} is gone: {where} doesn't answer any more.", Severity.Info);
+            await LoadAsync();
+        }
+        finally
+        {
+            deleting.Remove(s.Name);
         }
     }
 

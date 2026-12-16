@@ -1,6 +1,7 @@
-@* Settings › Sites: the domain the sites live under (one catch-all route and DNS record in Cloudflare), the names new
-   sites get, and their time to live, as the Sites page has them too. Both stay in step: SiteService says when anything
-   about the sites changes, wherever it was changed. *@
+@* Settings › Sites: the domains the sites live under (each with one catch-all route and DNS record in Cloudflare, the
+   first the default for new sites), the names new sites get, and their time to live. The Sites page has the names and
+   the time to live too, and shows the domains; both stay in step, as SiteService says when anything about the sites
+   changes, wherever it was changed. *@
 @using Gitberth.Sites
 @implements IDisposable
 @inject SiteService SiteList
@@ -15,52 +16,65 @@
     }
     else
     {
-        @if (domain is not null && !changing)
+        @if (domains.Count > 0)
         {
-            <div class="gb-row gb-row--wrap" style="gap:10px" id="set-sites-domain">
-                <span class="gb-sites-domain-label"><Tip Key="sites.domain">Sites live at</Tip></span>
-                <code class="gb-sites-domain-value">*.@domain</code>
-                @if (route is null)
-                {
-                    <span class="gb-pill2"><i class="gb-st-dot"></i>Checking…</span>
-                }
-                else if (route.Working)
-                {
-                    <span class="gb-pill2 gb-tone-good" data-tip-text="@route.Summary"><i class="gb-st-dot gb-st-dot--running"></i>Routed</span>
-                }
-                else
-                {
-                    <span class="gb-pill2 gb-tone-warn"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" />Not routed yet</span>
-                }
-                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="StartChange" Tip="sites.domain-change">Change</Btn>
-                <a class="gb-t3" href="sites">Open the Sites page</a>
-            </div>
-            @if (route is { Working: false } r)
-            {
-                <Banner Tone="warn" Title="The sites aren't reachable yet" Tip="sites.route">
-                    <ChildContent>@r.Summary</ChildContent>
-                    <Actions><Btn Size="BtnSize.Sm" OnClick="CheckAgainAsync" Busy="checking">Check again</Btn></Actions>
-                </Banner>
-            }
-        }
-        else
-        {
-            <div class="gb-setrow" id="set-sites-domain">
-                <Field Label="@(domain is null ? "The sites' domain" : "Move the sites to")" For="set-sites-domain-input" Tip="sites.domain" Error="@domainError"
-                       Help="A domain on your Cloudflare account, like example.net. Every name under it becomes a site: one catch-all route and one DNS record, nothing to set up for each site.">
-                    <input id="set-sites-domain-input" class="gb-input gb-input--mono" placeholder="example.net" value="@domainInput" autocomplete="off" spellcheck="false"
-                           @oninput="e => { domainInput = e.Value?.ToString(); domainError = null; }" @onkeydown="OnDomainKey" />
-                </Field>
-                <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
-                    <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveDomainAsync" Busy="saving" Disabled="@string.IsNullOrWhiteSpace(domainInput)" Tip="sites.domain-save">Save</Btn>
-                    @if (domain is not null)
+            <Field Label="Domains" Tip="sites.domains">
+                <div class="gb-sites-doms" id="set-sites-domains" role="list">
+                    @foreach (var d in domains)
                     {
-                        <Btn Kind="BtnKind.Ghost" OnClick="CancelChange" Disabled="saving">Cancel</Btn>
-                        <Btn Kind="BtnKind.Danger" OnClick="RemoveDomainAsync" Disabled="saving" Tip="sites.domain-remove">Take the sites off @domain</Btn>
+                        var isDefault = d == domains[0];
+                        <div class="gb-sites-dom" role="listitem" @key="d" data-domain="@d">
+                            <div class="gb-sites-dom-main">
+                                <code class="gb-sites-domain-value">*.@d</code>
+                                @if (isDefault)
+                                {
+                                    <span class="gb-tag gb-tag--accent" data-tip="sites.domain-default">Default</span>
+                                }
+                                @RouteBadge(d)
+                                <span class="gb-t3">@Plural(counts.GetValueOrDefault(d), "site")</span>
+                            </div>
+                            <div class="gb-sites-dom-actions">
+                                @if (!isDefault)
+                                {
+                                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="() => MakeDefaultAsync(d)" Disabled="saving" Tip="sites.domain-make-default">Make default</Btn>
+                                }
+                                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Delete" OnClick="() => RemoveDomainAsync(d)" Disabled="saving" Tip="sites.domain-remove">Remove</Btn>
+                            </div>
+                        </div>
+                        @if (routes.TryGetValue(d, out var r) && r is { Working: false })
+                        {
+                            <p class="gb-sites-dom-why" role="status">@r.Summary</p>
+                        }
                     }
                 </div>
+            </Field>
+            @if (routes.Values.Any(r => r is { Working: false }))
+            {
+                <div class="gb-row" style="margin:-6px 0 12px">
+                    <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Refresh" OnClick="CheckAgainAsync" Busy="checking" Tip="sites.check-again">Check again</Btn>
+                    <a class="gb-t3" href="sites">Open the Sites page</a>
+                </div>
+            }
+            else
+            {
+                <p class="gb-help" style="margin:-6px 0 12px">New sites go under the default unless one is chosen as they're put up. <a href="sites">Open the Sites page</a></p>
+            }
+        }
+
+        <div class="gb-setrow" id="set-sites-domain">
+            <Field Label="@(domains.Count == 0 ? "The sites' domain" : "Add a domain")" For="set-sites-domain-input" Tip="sites.domain" Error="@domainError"
+                   Help="@(domains.Count == 0 ? "A domain on your Cloudflare account, like example.net. Every name under it becomes a site: one catch-all route and one DNS record, nothing to set up for each site." : "Another domain on your Cloudflare account: its own catch-all route and DNS record. A site's name is its own under every domain.")">
+                <input id="set-sites-domain-input" class="gb-input gb-input--mono" placeholder="@(domains.Count == 0 ? "example.net" : "example.org")" value="@domainInput" autocomplete="off" spellcheck="false"
+                       @oninput="e => { domainInput = e.Value?.ToString(); domainError = null; }" @onkeydown="OnDomainKey" />
+            </Field>
+            <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
+                <Btn Kind="BtnKind.Primary" Icon="@(domains.Count == 0 ? Icons.Material.Outlined.Save : Icons.Material.Outlined.Add)" OnClick="AddDomainAsync" Busy="saving"
+                     Disabled="@string.IsNullOrWhiteSpace(domainInput)" Tip="sites.domain-save">@(domains.Count == 0 ? "Save" : "Add")</Btn>
             </div>
-            <p class="gb-help">It needs Gitberth's domains on, with a Cloudflare token (<a href="settings#domains">Domains (Cloudflare)</a> above). The sites keep their names when the domain changes.</p>
+        </div>
+        @if (domains.Count == 0)
+        {
+            <p class="gb-help">It needs Gitberth's domains on, with a Cloudflare token (<a href="settings#domains">Domains (Cloudflare)</a> above).</p>
         }
 
         <Field Label="New sites' names" Tip="sites.names">
@@ -93,11 +107,13 @@
 </div>
 
 @code {
-    private string? domain, domainInput, domainError, lifetimeError;
-    private bool loaded, changing, saving, checking, randomNames, savingNames, savingLifetime, disposed;
+    private IReadOnlyList<string> domains = [];
+    private IReadOnlyDictionary<string, int> counts = new Dictionary<string, int>();
+    private readonly Dictionary<string, SitesRouteState?> routes = new(StringComparer.Ordinal);
+    private string? domainInput, domainError, lifetimeError;
+    private bool loaded, saving, checking, randomNames, savingNames, savingLifetime, disposed;
     private SiteLifetime lifetime = SiteLifetime.Default;
     private string maxText = "", idleText = "";
-    private SitesRouteState? route;
     // A change to the sites asked for a load that hasn't started.
     private int changeWaiting;
 
@@ -107,9 +123,11 @@
         new(true, "Random", Title: $"{SiteNames.RandomDigits} hex digits, like {SiteNames.RandomExample}: one of 65,536 names"),
     ];
 
+    private string Default => domains.Count > 0 ? domains[0] : "example.net";
+
     private string NamesLine => randomNames
-        ? $"A new site is at {SiteNames.RandomDigits} random hex digits: {SiteNames.RandomExample}.{domain ?? "example.net"}"
-        : $"A new site is named after the folder: my-site.{domain ?? "example.net"}";
+        ? $"A new site is at {SiteNames.RandomDigits} random hex digits: {SiteNames.RandomExample}.{Default}"
+        : $"A new site is named after the folder: my-site.{Default}";
 
     private bool LifetimeChanged => maxText.Trim() != HoursText(lifetime.MaxHours) || idleText.Trim() != HoursText(lifetime.IdleHours);
 
@@ -117,24 +135,43 @@
 
     private static string HoursText(int hours) => hours.ToString(CultureInfo.InvariantCulture);
 
+    private static string Plural(int n, string word) => n == 1 ? $"1 {word}" : $"{n:N0} {word}s";
+
+    private RenderFragment RouteBadge(string d) => __builder =>
+    {
+        if (!routes.TryGetValue(d, out var route) || route is null)
+        {
+            <span class="gb-pill2"><i class="gb-st-dot"></i>Checking…</span>
+        }
+        else if (route.Working)
+        {
+            <span class="gb-pill2 gb-tone-good" data-tip-text="@route.Summary"><i class="gb-st-dot gb-st-dot--running"></i>Routed</span>
+        }
+        else
+        {
+            <span class="gb-pill2 gb-tone-warn"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" />Not routed yet</span>
+        }
+    };
+
     protected override async Task OnInitializedAsync()
     {
         SiteList.Changed += OnSitesChanged;
         await ReadAsync(keepTyped: false);
         loaded = true;
-        if (domain is not null) _ = ReadRouteAsync();
+        ReadRoutes();
     }
 
-    // The settings as they are; hours and a domain being typed stay as typed when keepTyped.
+    // The settings as they are; hours being typed stay as typed when keepTyped.
     private async Task ReadAsync(bool keepTyped)
     {
         var was = lifetime;
-        domain = await SiteList.DomainAsync();
+        domains = await SiteList.DomainsAsync();
+        counts = await SiteList.CountsByDomainAsync();
         randomNames = await SiteList.RandomNamesAsync();
         lifetime = await SiteList.LifetimeAsync();
         if (!keepTyped || (maxText.Trim() == HoursText(was.MaxHours) && idleText.Trim() == HoursText(was.IdleHours)))
             (maxText, idleText) = (HoursText(lifetime.MaxHours), HoursText(lifetime.IdleHours));
-        if (!keepTyped || !changing) domainInput = domain;
+        foreach (var gone in routes.Keys.Where(k => !domains.Contains(k)).ToList()) routes.Remove(gone);
     }
 
     // A change made anywhere (the Sites page, another browser, the API): the section shows it.
@@ -147,13 +184,8 @@
             if (disposed || !loaded) return;
             try
             {
-                var was = domain;
                 await ReadAsync(keepTyped: true);
-                if (domain != was)
-                {
-                    route = null;
-                    if (domain is not null) _ = ReadRouteAsync();
-                }
+                ReadRoutes(onlyNew: true);
                 StateHasChanged();
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -163,61 +195,57 @@
         });
     }
 
-    private async Task ReadRouteAsync()
+    // How each domain's catch-all stands in Cloudflare, read in the background (only reads).
+    private void ReadRoutes(bool onlyNew = false)
     {
-        if (domain is not { } d) return;
+        foreach (var d in domains.Where(d => !onlyNew || !routes.ContainsKey(d)).ToList())
+        {
+            routes[d] = null;
+            _ = ReadRouteAsync(d);
+        }
+    }
+
+    private async Task ReadRouteAsync(string d)
+    {
         try
         {
             var state = await Domains.SitesRouteAsync(d);
             await InvokeAsync(() =>
             {
-                if (disposed || domain != d) return;
-                route = state;
+                if (disposed || !domains.Contains(d)) return;
+                routes[d] = state;
                 StateHasChanged();
             });
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            // No pill then; Check again on the Sites page says what's missing.
+            // No pill then; Check again says what's missing.
         }
-    }
-
-    private void StartChange()
-    {
-        changing = true;
-        domainInput = domain;
-        domainError = null;
-    }
-
-    private void CancelChange()
-    {
-        changing = false;
-        domainError = null;
     }
 
     private void OnDomainKey(KeyboardEventArgs e)
     {
-        if (e.Key == "Enter" && !saving && !string.IsNullOrWhiteSpace(domainInput)) _ = InvokeAsync(SaveDomainAsync);
+        if (e.Key == "Enter" && !saving && !string.IsNullOrWhiteSpace(domainInput)) _ = InvokeAsync(AddDomainAsync);
     }
 
-    private async Task SaveDomainAsync()
+    private async Task AddDomainAsync()
     {
         saving = true;
         domainError = null;
         try
         {
-            var (error, _) = await SiteList.SetDomainAsync(domainInput);
+            var first = domains.Count == 0;
+            var (error, _) = await SiteList.AddDomainAsync(domainInput);
             if (error is not null)
             {
                 domainError = error;
                 return;
             }
-            var before = domain;
-            domain = await SiteList.DomainAsync();
-            changing = false;
-            route = null;
-            Snackbar.Add(before is null ? $"The sites live under {domain} now." : before == domain ? $"The sites stay under {domain}." : $"The sites moved to {domain}.", Severity.Success);
-            _ = ReadRouteAsync();
+            var added = DomainNames.Normalize(domainInput);
+            domainInput = null;
+            await ReadAsync(keepTyped: true);
+            ReadRoutes(onlyNew: true);
+            Snackbar.Add(first ? $"The sites live under {added} now." : $"Sites can live under {added} too.", Severity.Success);
         }
         finally
         {
@@ -225,18 +253,44 @@
         }
     }
 
-    private async Task RemoveDomainAsync()
+    private async Task MakeDefaultAsync(string d)
     {
         saving = true;
         try
         {
-            var before = domain;
-            await SiteList.SetDomainAsync(null);
-            domain = null;
-            domainInput = null;
-            changing = false;
-            route = null;
-            Snackbar.Add($"The sites are off {before}: their addresses don't answer until they have a domain again.", Severity.Info);
+            if (await SiteList.SetDefaultDomainAsync(d) is { } why)
+            {
+                Snackbar.Add(why, Severity.Warning);
+                return;
+            }
+            await ReadAsync(keepTyped: true);
+            Snackbar.Add($"New sites go under {d} now. The sites there stay where they are.", Severity.Success);
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task RemoveDomainAsync(string d)
+    {
+        var n = counts.GetValueOrDefault(d);
+        var to = domains.FirstOrDefault(x => x != d);
+        var body = to is null
+            ? $"The catch-all route and the DNS record Gitberth added for *.{d} go, so no site answers until the sites have a domain again. The sites and their versions stay."
+            : n == 0 ? $"The catch-all route and the DNS record Gitberth added for *.{d} go. No site is under it."
+            : $"Its {Plural(n, "site")} {(n == 1 ? "goes" : "go")} under {to}, keeping {(n == 1 ? "its name" : "their names")}: their addresses change to name.{to} at once. The catch-all route and the DNS record Gitberth added for *.{d} go.";
+        if (await Dialogs.ShowMessageBoxAsync($"Take the sites off {d}?", body, yesText: "Remove", cancelText: "Cancel") != true) return;
+        saving = true;
+        try
+        {
+            if (await SiteList.RemoveDomainAsync(d) is { } why)
+            {
+                Snackbar.Add(why, Severity.Warning);
+                return;
+            }
+            await ReadAsync(keepTyped: true);
+            Snackbar.Add(to is null ? $"The sites are off {d}: their addresses don't answer until they have a domain again." : n == 0 ? $"The sites are off {d}." : $"The sites are off {d}; its sites are under {to} now.", Severity.Info);
         }
         finally
         {
@@ -251,7 +305,7 @@
         {
             await Domains.SyncAsync();
             await SiteList.KeepAsync();
-            if (domain is { } d) route = await Domains.SitesRouteAsync(d);
+            foreach (var d in domains.ToList()) routes[d] = await Domains.SitesRouteAsync(d);
         }
         finally
         {
@@ -266,7 +320,7 @@
         {
             await SiteList.SetRandomNamesAsync(random);
             randomNames = await SiteList.RandomNamesAsync();
-            Snackbar.Add(randomNames ? $"New sites get random names, like {SiteNames.RandomExample}.{domain ?? "example.net"}." : "New sites are named after their folders.", Severity.Success);
+            Snackbar.Add(randomNames ? $"New sites get random names, like {SiteNames.RandomExample}.{Default}." : "New sites are named after their folders.", Severity.Success);
         }
         finally
         {
