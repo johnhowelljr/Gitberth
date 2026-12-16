@@ -39,8 +39,9 @@ dashboard.kpi.attention:
 dashboard.kpi.deploys:
   title: Deploys in 24 hours
   text: >-
-    How many deploys ran in the last 24 hours across every app, and the last one: builds from Git, new apps, image
-    updates, rollbacks and changes that recreated a container. Skipped commits aren't counted.
+    How many deploys ran in the last 24 hours across every app and site, and the last one: builds from Git, new apps,
+    image updates, rollbacks, changes that recreated a container, and sites put up (new ones and new versions). Skipped
+    commits aren't counted.
   more: guides/deploys-and-rollbacks#recent-deploys-on-the-dashboard
 
 dashboard.kpi.updates:
@@ -128,6 +129,6 @@ dashboard.unhealthy-gave-up:
 dashboard.recent-deploys:
   title: Recent deploys
   text: >-
-    The last 6 deploys of every app in the last 30 days, newest first: builds, new apps, updates, rollbacks and changes
-    that recreated a container. Click one for its log, or for its app.
+    The last 6 deploys of every app and site in the last 30 days, newest first: builds, new apps, updates, rollbacks,
+    changes that recreated a container, and sites put up. Click one for its log, its app, or its site.
   more: guides/deploys-and-rollbacks#recent-deploys-on-the-dashboard

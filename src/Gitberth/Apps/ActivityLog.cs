@@ -55,7 +55,8 @@ public sealed class ActivityLog(IDbContextFactory<GitberthDb> dbFactory, StatsSt
     /// <summary>
     /// What was deployed lately on every app, whatever its source, newest first, for the dashboard: deploys from a
     /// repository (scheduled restarts aren't deploys), apps created, and updates, rollbacks and recreating changes from the
-    /// journal. Each entry names its app and links to the app's page (a deploy to its log).
+    /// journal; and each site's files put up (a new site, or a new version of one). Each entry names its app (or site) and
+    /// links to its page (a deploy to its log).
     /// </summary>
     public async Task<IReadOnlyList<RecentDeploy>> RecentDeploysAsync(DateTime since, int take, CancellationToken ct = default)
     {
@@ -92,8 +93,18 @@ public sealed class ActivityLog(IDbContextFactory<GitberthDb> dbFactory, StatsSt
                 Href = $"apps/{Uri.EscapeDataString(c.ContainerName)}/activity",
             }));
         }
+        // A site's files put up, from the Sites page or a script: a deploy of the site. Its key says it's a site's.
+        var versions = await db.SiteVersions.AsNoTracking().Where(v => v.CreatedAt >= since)
+            .Join(db.Sites.AsNoTracking(), v => v.SiteId, s => s.Id, (v, s) => new { s.Name, v.FileName, v.Files, v.CreatedAt })
+            .ToListAsync(ct);
+        foreach (var v in versions)
+            all.Add(new RecentDeploy(SiteKey + v.Name, v.Name, new ActivityItem(v.CreatedAt, ActivityKind.Deploy,
+                $"site put up from {v.FileName} ({(v.Files == 1 ? "1 file" : $"{v.Files:N0} files")})", ActivityTone.Good, $"sites/{Uri.EscapeDataString(v.Name)}")));
         return all.OrderByDescending(r => r.Item.At).Take(take).ToList();
     }
+
+    /// <summary>The start of a <see cref="RecentDeploy.Key"/> that's a site's (site:docs), not an app's.</summary>
+    public const string SiteKey = "site:";
 
     // A deploy in a line that sits after its app's name.
     private static string DeployWords(Deployment d) => d.Status switch

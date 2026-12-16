@@ -1,15 +1,22 @@
 @* For a guest signed in with a guest pass: when the pass ends (revoked, its time up, or three wrong keys at its address),
-   the page goes back to the address at once, which no longer lets them in. The cookie's and the open page's own checks
-   (AdminAuthService, StampRevalidator) end the sign-in too; this makes it immediate. Nothing for the admin's own sign-in. *@
+   the guest is booted at once. The page goes back to the address, which no longer lets them in; and, if it's still here a
+   moment later (its connection was down: a phone's tab in the background, say), its live connection on the server ends
+   too, so when the page comes back it finds none and loads again, at the address. The cookie's check and the open page's
+   revalidation (AdminAuthService, StampRevalidator) refuse the pass's sign-in from then on as well. Nothing for the
+   admin's own sign-in. *@
 @using Gitberth.Guests
 @implements IDisposable
 @inject GuestPasses Passes
 @inject NavigationManager Nav
 
 @code {
+    /// <summary>How long the page has to go back to its address before its connection ends.</summary>
+    internal static TimeSpan EndAfter { get; set; } = TimeSpan.FromSeconds(2);
+
     [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
 
     private int? pass;
+    private bool disposed;
 
     protected override async Task OnInitializedAsync()
     {
@@ -20,12 +27,25 @@
 
     private void OnEnded(int id)
     {
-        if (id != pass) return;
-        _ = InvokeAsync(() => Nav.NavigateTo("/", forceLoad: true));
+        if (id != pass || disposed) return;
+        _ = InvokeAsync(async () =>
+        {
+            try
+            {
+                Nav.NavigateTo("/", forceLoad: true);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // No connection to tell the browser: the connection ends below.
+            }
+            await Task.Delay(EndAfter);
+            if (!disposed) await DispatchExceptionAsync(new GuestPassEndedException(id));
+        });
     }
 
     public void Dispose()
     {
+        disposed = true;
         if (pass is not null) Passes.Ended -= OnEnded;
     }
 }

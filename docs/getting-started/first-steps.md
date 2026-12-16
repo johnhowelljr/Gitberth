@@ -51,7 +51,7 @@ The dashboard shows the whole host at a glance:
 
 - **Apps**: how many are running, out of how many: every app the Apps list has, a Proxmox server's containers too.
 - **Needs attention**: apps that crashed, report unhealthy, or whose container is gone.
-- **Deploys**: how many deploys ran in the last 24 hours, and the last one.
+- **Deploys**: how many deploys ran in the last 24 hours, the sites put up included, and the last one.
 - **Updates**: apps with a newer image available. Apps set to update **When I ask** aren't counted.
 
 Below these are the apps that need attention, your pinned apps, **This host** (CPU, the memory this host's apps

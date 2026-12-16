@@ -57,6 +57,35 @@ public sealed class GuestPassesSectionTests
     }
 
     [Fact]
+    public async Task A_guest_is_booted_the_moment_the_pass_is_revoked()
+    {
+        await using var page = new PageRig();
+        await page.Rig.Settings.SetAsync(SettingKeys.SitesDomain, "example.net");
+        var auth = page.AddAuthorization();
+        var passes = page.Services.GetRequiredService<GuestPasses>();
+        var made = (await passes.CreateAsync(oneTime: false, GuestOpenFor.Hour, "admin")).Made!;
+        var other = (await passes.CreateAsync(oneTime: false, GuestOpenFor.Hour, "admin")).Made!;
+        auth.SetAuthorized($"guest {made.Pass.Label}");
+        auth.SetClaims(new Claim(GuestPasses.Claim, made.Pass.Id.ToString()), new Claim(GuestPasses.LabelClaim, made.Pass.Label));
+        // The page goes back to its address at once; what would end its connection waits past this test.
+        var was = Gitberth.Components.Layout.GuestWatch.EndAfter;
+        Gitberth.Components.Layout.GuestWatch.EndAfter = TimeSpan.FromMinutes(5);
+        try
+        {
+            var cut = page.Show<Gitberth.Components.Layout.GuestWatch>();
+            // Another pass ending isn't this guest's.
+            Assert.Null(await passes.RevokeAsync(other.Pass.Id));
+            Assert.DoesNotContain(page.Nav.History, h => h.Options.ForceLoad);
+            Assert.Null(await passes.RevokeAsync(made.Pass.Id));
+            cut.WaitForAssertion(() => Assert.Contains(page.Nav.History, h => h.Options.ForceLoad && h.Uri == "/"), Wait);
+        }
+        finally
+        {
+            Gitberth.Components.Layout.GuestWatch.EndAfter = was;
+        }
+    }
+
+    [Fact]
     public async Task Signed_in_with_a_guest_pass_no_pass_or_token_is_made_there()
     {
         await using var page = new PageRig();

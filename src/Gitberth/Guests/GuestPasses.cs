@@ -342,6 +342,12 @@ public sealed class GuestPasses(IDbContextFactory<GitberthDb> dbFactory, DomainS
     }
 }
 
+/// <summary>
+/// A guest's page, booted: the pass it was signed in with ended. Thrown in that page's live connection on the server, which
+/// ends it, so the page loads again at its address, which no longer lets it in.
+/// </summary>
+public sealed class GuestPassEndedException(int passId) : Exception($"The guest pass {passId} this page was signed in with ended, so its connection ended too.");
+
 /// <summary>Ends the guest passes whose time is up, every 30 seconds.</summary>
 public sealed class GuestKeeper(GuestPasses passes, ILogger<GuestKeeper> logger) : BackgroundService
 {

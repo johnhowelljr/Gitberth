@@ -62,6 +62,30 @@ public sealed class RecentDeploysTests : IDisposable
     }
 
     [Fact]
+    public async Task A_sites_files_put_up_are_a_deploy_too()
+    {
+        await using (var db = _db.CreateDbContext())
+        {
+            var site = new SiteDefinition { Name = "docs" };
+            db.Sites.Add(site);
+            await db.SaveChangesAsync();
+            db.SiteVersions.AddRange(
+                new SiteVersion { SiteId = site.Id, Sha = new string('a', 64), FileName = "docs.zip", Files = 7, Size = 900, CreatedAt = Now.AddMinutes(-5) },
+                new SiteVersion { SiteId = site.Id, Sha = new string('b', 64), FileName = "old.zip", Files = 1, Size = 10, CreatedAt = Now.AddDays(-40) });
+            await db.SaveChangesAsync();
+        }
+
+        var recent = await _activity.RecentDeploysAsync(Now.AddDays(-30), 50);
+
+        var put = Assert.Single(recent);
+        Assert.Equal((ActivityLog.SiteKey + "docs", "docs"), (put.Key, put.App));
+        Assert.Equal((ActivityKind.Deploy, ActivityTone.Good), (put.Item.Kind, put.Item.Tone));
+        Assert.Equal("site put up from docs.zip (7 files)", put.Item.Text);
+        Assert.Equal("sites/docs", put.Item.Href);
+        Assert.False(put.Skipped);
+    }
+
+    [Fact]
     public async Task A_registry_app_created_shows_with_every_other_apps_deploys_newest_first()
     {
         await SeedAsync();

@@ -154,11 +154,11 @@
             </ChildContent>
         </SectionCard>
 
-        <SectionCard Title="Recent deploys" Icon="@Icons.Material.Outlined.RocketLaunch" Sub="Every app" Tip="dashboard.recent-deploys">
+        <SectionCard Title="Recent deploys" Icon="@Icons.Material.Outlined.RocketLaunch" Sub="Every app and site" Tip="dashboard.recent-deploys">
             <ChildContent>
                 @if (Deploys.Count == 0)
                 {
-                    <EmptyState Small="true" Title="No deploys yet">Every app's deploys show here: new apps, pushes, updates, rollbacks and changes that recreate a container.</EmptyState>
+                    <EmptyState Small="true" Title="No deploys yet">Every app's deploys show here: new apps, pushes, updates, rollbacks and changes that recreate a container. So do sites put up.</EmptyState>
                 }
                 else
                 {
@@ -198,12 +198,14 @@
 
     private RecentDeploy? LastDeploy => recent.FirstOrDefault(r => !r.Skipped);
 
-    // The last few deploys of every app, newest first. A link to an app that's gone is left out.
+    // The last few deploys of every app and site, newest first. A link to an app that's gone is left out; a site's page
+    // says so itself when the site is gone.
     private IReadOnlyList<ActivityItem> Deploys => recent.Take(6)
         .Select(r => r.Item with
         {
             Text = $"{r.App}: {r.Item.Text}",
-            Href = r.Key.Length > 0 && list.Apps.Any(a => a.Key == r.Key || a.Container == r.Key) ? r.Item.Href : null,
+            Href = r.Key.StartsWith(ActivityLog.SiteKey, StringComparison.Ordinal)
+                || (r.Key.Length > 0 && list.Apps.Any(a => a.Key == r.Key || a.Container == r.Key)) ? r.Item.Href : null,
         })
         .ToList();
 

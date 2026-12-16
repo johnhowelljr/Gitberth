@@ -10,7 +10,9 @@ namespace Gitberth.Security;
 /// </summary>
 public sealed class StampRevalidator(ILoggerFactory loggers, AdminAuthService auth, Guests.GuestPasses guests) : RevalidatingServerAuthenticationStateProvider(loggers)
 {
-    protected override TimeSpan RevalidationInterval => TimeSpan.FromMinutes(1);
+    // Often, as a guest's sign-in ends with its pass (GuestWatch boots the guest at once; this is the check behind it). It
+    // reads the kept stamp and, for a guest, its pass's state kept a few seconds: nothing for the database to do most times.
+    protected override TimeSpan RevalidationInterval => TimeSpan.FromSeconds(15);
 
     protected override async Task<bool> ValidateAuthenticationStateAsync(AuthenticationState state, CancellationToken cancellationToken) =>
         state.User.Identity?.IsAuthenticated != true
