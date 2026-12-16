@@ -27,7 +27,7 @@
                 }
                 else if (image.Trim().Length > 0 && ImageReference.Parse(image.Trim()) is null)
                 {
-                    <span style="color:#ffb3b9">That isn't an image reference.</span>
+                    <span style="color:var(--gb-critical-text)">That isn't an image reference.</span>
                 }
                 else if (image.Trim().Length > 0)
                 {

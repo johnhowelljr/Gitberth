@@ -154,7 +154,7 @@
                 </div>
             }
             @* Always there, so screen readers announce what joining would do as soon as a network is picked. *@
-            <div role="status" class="gb-netplan" style="color:@(Busy is not null || plan?.Refusal is not null ? "#ffb3b9" : "#ffd98a")">@(Busy ?? plan?.Refusal ?? plan?.Taken)</div>
+            <div role="status" class="gb-netplan" style="color:@(Busy is not null || plan?.Refusal is not null ? "var(--gb-critical-text)" : "var(--gb-warn-text)")">@(Busy ?? plan?.Refusal ?? plan?.Taken)</div>
         </div>
     }
 </section>

@@ -36,15 +36,15 @@
 /* ---------- The card ---------- */
 
 .gb-tipcard {
-    --gb-tip-top: #181d28;
-    --gb-tip-bottom: #11151d;
+    --gb-tip-top: var(--gb-pop-top);
+    --gb-tip-bottom: var(--gb-pop-bottom);
     --gb-tip-arrow: 50%;
     position: fixed; left: 0; top: 0; z-index: 1700;
     box-sizing: border-box; width: max-content; max-width: min(340px, calc(100vw - 16px));
     padding: 12px 14px 12px 17px;
     border: 1px solid var(--gb-line-3); border-radius: var(--gb-r-lg);
     background: linear-gradient(180deg, var(--gb-tip-top), var(--gb-tip-bottom));
-    box-shadow: var(--gb-e2), 0 0 0 1px rgba(76, 141, 255, .06), 0 18px 48px -18px rgba(76, 141, 255, .35);
+    box-shadow: var(--gb-e2), 0 0 0 1px rgba(var(--gb-accent-rgb), .06), 0 18px 48px -18px rgba(var(--gb-accent-rgb), .35);
     color: var(--gb-text-1); font: 400 12.5px/1.55 var(--gb-sans); letter-spacing: 0; text-align: left; white-space: normal;
     text-transform: none;
     opacity: 0; transform: translateY(4px) scale(.97);
@@ -62,14 +62,14 @@
 /* The accent edge: the brand's gradient down the left side. */
 .gb-tipcard::before {
     content: ""; position: absolute; left: -1px; top: 12px; bottom: 12px; width: 3px; border-radius: 0 3px 3px 0;
-    background: var(--gb-brand); box-shadow: 0 0 12px rgba(76, 141, 255, .55);
+    background: var(--gb-brand); box-shadow: 0 0 12px rgba(var(--gb-accent-rgb), .55);
 }
 
 .gb-tipcard-head { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
 
 .gb-tipcard-icon {
     display: grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 6px;
-    color: #fff; background: var(--gb-brand); box-shadow: 0 2px 8px -2px rgba(76, 141, 255, .6);
+    color: #fff; background: var(--gb-brand); box-shadow: 0 2px 8px -2px rgba(var(--gb-accent-rgb), .6);
 }
 
 .gb-tipcard-icon svg { width: 14px; height: 14px; fill: currentColor; }
@@ -82,11 +82,11 @@
 
 .gb-tipcard-text code { font-size: .9em; }
 
-.gb-tipcard-text a { color: var(--gb-accent-text); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: rgba(143, 182, 255, .45); }
+.gb-tipcard-text a { color: var(--gb-accent-text); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: rgba(var(--gb-accent-ring-rgb), .45); }
 
 .gb-tipcard-facts {
     display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 12px; margin: 9px 0 0;
-    padding: 8px 10px; border-radius: var(--gb-r-sm); background: rgba(0, 0, 0, .22); box-shadow: inset 0 0 0 1px var(--gb-line-1);
+    padding: 8px 10px; border-radius: var(--gb-r-sm); background: rgba(var(--gb-shade-rgb), calc(.22 * var(--gb-shade-k))); box-shadow: inset 0 0 0 1px var(--gb-line-1);
 }
 
 .gb-tipcard-facts dt { color: var(--gb-text-3); font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; padding-top: 1px; }
@@ -95,7 +95,7 @@
 
 .gb-tipcard-detail {
     margin-top: 9px; padding: 6px 9px; border-radius: var(--gb-r-sm);
-    background: rgba(76, 141, 255, .07); box-shadow: inset 0 0 0 1px rgba(76, 141, 255, .16);
+    background: rgba(var(--gb-accent-rgb), .07); box-shadow: inset 0 0 0 1px rgba(var(--gb-accent-rgb), .16);
     font: 500 11.5px/1.5 var(--gb-mono); color: var(--gb-text-2); overflow-wrap: anywhere;
 }
 

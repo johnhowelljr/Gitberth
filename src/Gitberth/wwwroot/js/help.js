@@ -9,12 +9,20 @@ let count = 0;
 let spy = null;
 let userScrolled = false;
 
-// Gitberth's colours (app.css :root) for the diagrams; mermaid derives the rest of its dark theme from them.
-const palette = {
-    canvas: '#090b10', surface1: '#0f1218', surface2: '#151922', surface3: '#1b2029', surface4: '#222835',
-    line: '#2b3240', text1: '#eef1f6', text2: '#aab3c2', text3: '#868fa0', text4: '#5d6676',
-    accent: '#4c8dff', accentText: '#8fb6ff', violet: '#8b5cf6', good: '#3ddc97', warn: '#f5c04e', critical: '#ff6b75',
-};
+// The theme's colours (app.css and css/themes.css) for the diagrams, read when they're drawn; mermaid derives the rest
+// of its theme from them. Every value falls back to the Dark theme's.
+function themePalette() {
+    const css = getComputedStyle(document.documentElement);
+    const v = (name, fallback) => css.getPropertyValue(name).trim() || fallback;
+    return {
+        dark: !/light/.test(css.colorScheme || ''),
+        canvas: v('--gb-canvas', '#090b10'), surface1: v('--gb-surface-1', '#0f1218'), surface2: v('--gb-surface-2', '#151922'),
+        surface3: v('--gb-surface-3', '#1b2029'), surface4: v('--gb-surface-4', '#222835'), line: v('--gb-scroll', '#2a3140'),
+        text1: v('--gb-text-1', '#eef1f6'), text2: v('--gb-text-2', '#aab3c2'), text3: v('--gb-text-3', '#868fa0'),
+        text4: v('--gb-text-4', '#5d6676'), accent: v('--gb-accent', '#4c8dff'),
+    };
+}
+let configuredFor = '';
 
 function loadMermaid() {
     if (mermaidReady) return mermaidReady;
@@ -27,36 +35,45 @@ function loadMermaid() {
         script.onerror = () => reject(new Error('mermaid did not load'));
         document.head.appendChild(script);
     }).then(mermaid => {
-        const font = getComputedStyle(document.documentElement).getPropertyValue('--gb-sans').trim() || 'Inter, system-ui, sans-serif';
-        mermaid.initialize({
-            startOnLoad: false,
-            theme: 'dark',
-            securityLevel: 'strict',
-            logLevel: 'fatal',
-            suppressErrorRendering: true,
-            fontFamily: font,
-            themeVariables: {
-                darkMode: true, fontFamily: font, fontSize: '13px', background: palette.surface1,
-                primaryColor: palette.surface3, primaryBorderColor: palette.accent, primaryTextColor: palette.text1,
-                secondaryColor: palette.surface2, secondaryBorderColor: palette.line, secondaryTextColor: palette.text1,
-                tertiaryColor: palette.surface4, tertiaryBorderColor: palette.line, tertiaryTextColor: palette.text1,
-                mainBkg: palette.surface3, nodeBorder: palette.accent, nodeTextColor: palette.text1, textColor: palette.text2,
-                lineColor: palette.text3, edgeLabelBackground: palette.surface2, titleColor: palette.text1,
-                clusterBkg: palette.surface2, clusterBorder: palette.line,
-                actorBkg: palette.surface3, actorBorder: palette.accent, actorTextColor: palette.text1, actorLineColor: palette.text4,
-                signalColor: palette.text2, signalTextColor: palette.text1, labelBoxBkgColor: palette.surface3,
-                labelBoxBorderColor: palette.line, labelTextColor: palette.text1, loopTextColor: palette.text2,
-                noteBkgColor: palette.surface4, noteTextColor: palette.text1, noteBorderColor: palette.line,
-                activationBkgColor: palette.surface4, activationBorderColor: palette.accent, sequenceNumberColor: palette.canvas,
-            },
-            flowchart: { curve: 'basis', padding: 12 },
-            sequence: { mirrorActors: false },
-        });
+        configure(mermaid);
         return mermaid;
     });
     // A failed load is tried again on the next page that has a diagram.
     mermaidReady.catch(() => { mermaidReady = null; });
     return mermaidReady;
+}
+
+// mermaid set up for the theme on the screen: again only when the theme changed since.
+function configure(mermaid) {
+    const palette = themePalette();
+    const key = JSON.stringify(palette);
+    if (key === configuredFor) return;
+    configuredFor = key;
+    const font = getComputedStyle(document.documentElement).getPropertyValue('--gb-sans').trim() || 'Inter, system-ui, sans-serif';
+    mermaid.initialize({
+        startOnLoad: false,
+        theme: palette.dark ? 'dark' : 'base',
+        securityLevel: 'strict',
+        logLevel: 'fatal',
+        suppressErrorRendering: true,
+        fontFamily: font,
+        themeVariables: {
+            darkMode: palette.dark, fontFamily: font, fontSize: '13px', background: palette.surface1,
+            primaryColor: palette.surface3, primaryBorderColor: palette.accent, primaryTextColor: palette.text1,
+            secondaryColor: palette.surface2, secondaryBorderColor: palette.line, secondaryTextColor: palette.text1,
+            tertiaryColor: palette.surface4, tertiaryBorderColor: palette.line, tertiaryTextColor: palette.text1,
+            mainBkg: palette.surface3, nodeBorder: palette.accent, nodeTextColor: palette.text1, textColor: palette.text2,
+            lineColor: palette.text3, edgeLabelBackground: palette.surface2, titleColor: palette.text1,
+            clusterBkg: palette.surface2, clusterBorder: palette.line,
+            actorBkg: palette.surface3, actorBorder: palette.accent, actorTextColor: palette.text1, actorLineColor: palette.text4,
+            signalColor: palette.text2, signalTextColor: palette.text1, labelBoxBkgColor: palette.surface3,
+            labelBoxBorderColor: palette.line, labelTextColor: palette.text1, loopTextColor: palette.text2,
+            noteBkgColor: palette.surface4, noteTextColor: palette.text1, noteBorderColor: palette.line,
+            activationBkgColor: palette.surface4, activationBorderColor: palette.accent, sequenceNumberColor: palette.canvas,
+        },
+        flowchart: { curve: 'basis', padding: 12 },
+        sequence: { mirrorActors: false },
+    });
 }
 
 // Each diagram not drawn yet: drawn as SVG, its source hidden; one that can't be drawn keeps its source, with a note.
@@ -66,6 +83,7 @@ async function draw() {
     let mermaid;
     try {
         mermaid = await loadMermaid();
+        configure(mermaid);
         await document.fonts?.ready;
     } catch {
         blocks.forEach(fail);

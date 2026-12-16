@@ -11,6 +11,48 @@ settings.page:
     its own, and every change is recorded in the audit log. The list on the left jumps to a section.
   more: reference/gitberth-settings
 
+# ---- Appearance ----
+
+settings.appearance:
+  title: Appearance
+  text: >-
+    Gitberth's colours: one of seven themes, light or dark, or "Match my device" for a light theme by day and a dark one
+    by night. It's saved in Gitberth, so every browser and device you sign in from gets it.
+  more: reference/gitberth-settings#appearance
+
+settings.appearance.mode:
+  title: Theme
+  text: >-
+    One theme for every device, or a light theme and a dark one that each device picks between as its own setting asks
+    (light or dark mode, or by the time of day where the device does that).
+  more: reference/gitberth-settings#appearance
+
+settings.appearance.one:
+  title: One theme
+  text: >-
+    The same theme on every device, whatever its own setting. Pick it from the cards below: each shows a little of
+    Gitberth in that theme.
+  more: reference/gitberth-settings#appearance
+
+settings.appearance.device:
+  title: Match my device
+  text: >-
+    A light theme while your device is set to light, and a dark one while it's set to dark, switching as soon as the
+    device does.
+  more: reference/gitberth-settings#appearance
+
+settings.appearance.day:
+  title: By day
+  text: >-
+    The light theme a device set to light gets: Light, or Uplink light.
+  more: reference/gitberth-settings#appearance
+
+settings.appearance.night:
+  title: By night
+  text: >-
+    The dark theme a device set to dark gets: Dark, Dim, Graphite, High contrast or Uplink dark.
+  more: reference/gitberth-settings#appearance
+
 # ---- GitHub access ----
 
 settings.github:

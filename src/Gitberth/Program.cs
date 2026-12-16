@@ -300,6 +300,8 @@ builder.Services.AddSingleton<UploadStore>();
 builder.Services.AddSingleton<UploadApps>();
 builder.Services.AddSingleton<Gitberth.Sites.ISitesEdge, Gitberth.Sites.SitesEdge>();
 builder.Services.AddSingleton<Gitberth.Sites.SiteService>();
+// The theme (Settings › Appearance), read for each page App.razor serves.
+builder.Services.AddSingleton<ThemeService>();
 // Release commands run before a new version takes over (the pipeline's, the change engine's); scheduled commands run on
 // their schedules. Both adopt a container Gitberth keeps nothing about yet, through the catalog, when first set.
 builder.Services.AddSingleton(sp => new Lazy<AppCatalog>(sp.GetRequiredService<AppCatalog>));

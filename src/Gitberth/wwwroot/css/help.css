@@ -60,7 +60,7 @@
 
 .gb-help-hit-s { font-size: 13px; color: var(--gb-text-2); line-height: 1.55; }
 
-.gb-help-hit-s mark, .gb-doc mark { background: rgba(245, 192, 78, .2); color: #ffe3a3; border-radius: 3px; padding: 0 2px; }
+.gb-help-hit-s mark, .gb-doc mark { background: rgba(var(--gb-warn-rgb), .2); color: var(--gb-warn-text); border-radius: 3px; padding: 0 2px; }
 
 /* ---------- A page: the sections' list, the page, "On this page" ---------- */
 
@@ -150,7 +150,7 @@
 
 .gb-doc strong { color: var(--gb-text-1); font-weight: 600; }
 
-.gb-doc a { color: var(--gb-accent-text); text-decoration: underline; text-decoration-color: rgba(143, 182, 255, .35); text-underline-offset: 3px; }
+.gb-doc a { color: var(--gb-accent-text); text-decoration: underline; text-decoration-color: rgba(var(--gb-accent-ring-rgb), .35); text-underline-offset: 3px; }
 
 .gb-doc a:hover { text-decoration-color: currentColor; }
 
@@ -177,7 +177,7 @@ a.gb-ext::after {
 
 .gb-doc th { color: var(--gb-text-1); font-weight: 600; background: var(--gb-surface-2); }
 
-.gb-doc tr:nth-child(2n) td { background: rgba(255, 255, 255, .012); }
+.gb-doc tr:nth-child(2n) td { background: rgba(var(--gb-ink-rgb), .012); }
 
 .gb-doc thead:not(:has(th:not(:empty))) { display: none; }
 
@@ -194,7 +194,7 @@ a.gb-ext::after {
 
 .gb-doc-code .gb-code-title { font: 600 11.5px/1 var(--gb-mono); color: var(--gb-text-3); text-transform: lowercase; }
 
-.gb-doc-code pre { margin: 0; padding: 12px 14px; font: 12.5px/1.65 var(--gb-mono); color: #c9d1d9; overflow: auto; white-space: pre; max-height: 520px; }
+.gb-doc-code pre { margin: 0; padding: 12px 14px; font: 12.5px/1.65 var(--gb-mono); color: var(--gb-term-fg); overflow: auto; white-space: pre; max-height: 520px; }
 
 .gb-doc-code pre code { padding: 0; background: none; font-size: inherit; color: inherit; border-radius: 0; }
 
@@ -233,7 +233,7 @@ a.gb-ext::after {
 /* Diagrams: the mermaid source until it's drawn, then the drawing; the source with a note when it can't be. */
 .gb-mermaid {
     margin: 4px 0 20px; padding: 18px; border-radius: var(--gb-r-lg); border: 1px solid var(--gb-line-2);
-    background: radial-gradient(600px 220px at 30% 0%, rgba(76, 141, 255, .06), transparent 70%), var(--gb-surface-1);
+    background: radial-gradient(600px 220px at 30% 0%, rgba(var(--gb-accent-rgb), .06), transparent 70%), var(--gb-surface-1);
     overflow-x: auto; text-align: center;
 }
 
@@ -255,14 +255,14 @@ a.gb-ext::after {
 /* The picture viewer. */
 .gb-lightbox {
     position: fixed; inset: 0; z-index: 1650; display: grid; place-items: center; padding: 28px;
-    background: rgba(3, 5, 8, .86); backdrop-filter: blur(4px); animation: gb-fade var(--gb-t) var(--gb-ease) both; cursor: zoom-out;
+    background: rgba(var(--gb-scrim-rgb), calc(.86 * var(--gb-scrim-k))); backdrop-filter: blur(4px); animation: gb-fade var(--gb-t) var(--gb-ease) both; cursor: zoom-out;
 }
 
 .gb-lightbox img { max-width: 100%; max-height: 100%; width: auto; height: auto; border-radius: var(--gb-r-lg); border: 1px solid var(--gb-line-3); box-shadow: var(--gb-e3); animation: gb-rise var(--gb-t-slow) var(--gb-ease) both; }
 
 .gb-lightbox-chart {
     max-width: 100%; max-height: 100%; overflow: auto; padding: 28px; border-radius: var(--gb-r-lg);
-    border: 1px solid var(--gb-line-3); background: radial-gradient(700px 260px at 30% 0%, rgba(76, 141, 255, .07), transparent 70%), var(--gb-surface-1);
+    border: 1px solid var(--gb-line-3); background: radial-gradient(700px 260px at 30% 0%, rgba(var(--gb-accent-rgb), .07), transparent 70%), var(--gb-surface-1);
     box-shadow: var(--gb-e3); animation: gb-rise var(--gb-t-slow) var(--gb-ease) both;
 }
 
@@ -293,7 +293,7 @@ a.gb-ext::after {
 
     .gb-helpnav.open {
         display: block; position: fixed; left: 0; top: 0; bottom: 0; z-index: 61; width: min(300px, 86vw); max-height: none;
-        padding: 16px 12px; background: #0c0f15; border-right: 1px solid var(--gb-line-2); box-shadow: var(--gb-e3);
+        padding: 16px 12px; background: var(--gb-surface-1); border-right: 1px solid var(--gb-line-2); box-shadow: var(--gb-e3);
         animation: gb-slide var(--gb-t-slow) var(--gb-ease) both;
     }
 

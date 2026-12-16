@@ -3,7 +3,7 @@
 // (a short note of its own); data-tip-detail adds a live line. Everything is delegated from document, so triggers Blazor
 // renders or re-renders later just work. The catalog comes once (help-tips.json, cached by version), so hovering never
 // waits on the server.
-//   - Hover: the card opens after 200 ms and stays while the pointer is on the trigger or the card (a short grace between
+//   - Hover: the card opens after a second and stays while the pointer is on the trigger or the card (a short grace between
 //     them), so its links can be clicked.
 //   - Keyboard focus: it opens at once. Enter on a tip's own trigger (dotted words, an info button) follows "Learn more".
 //   - Touch: a tap opens it (a button's or a link's click still happens); an info button's tap toggles it.
@@ -13,7 +13,7 @@
 (() => {
     const catalogUrl = document.currentScript?.dataset.catalog;
     const TRIGGER = '[data-tip], [data-tip-text]';
-    const OPEN_DELAY = 200;
+    const OPEN_DELAY = 1000;
     const SWITCH_DELAY = 70;
     const GRACE = 180;
     const MARGIN = 8;

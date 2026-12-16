@@ -13,7 +13,7 @@
             <span class="gb-legend"><span class="gb-st gb-st--stopped"><i class="gb-st-dot"></i></span>@Stopped stopped</span>
             @if (Trouble > 0)
             {
-                <span class="gb-legend" style="color:#ffc49a"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" Size="xs" Class="gb-tone-serious" />@Trouble in trouble</span>
+                <span class="gb-legend" style="color:var(--gb-serious-text)"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" Size="xs" Class="gb-tone-serious" />@Trouble in trouble</span>
             }
         </span>
     </a>
@@ -37,7 +37,7 @@
             @* In the units the disk's lines are said in (Settings › Disk, the dashboard), so a figure is under a line when it says so. *@
             <span class="gb-hs-v">@Gitberth.Disk.DiskText.WholeGb(used) <small>of @Gitberth.Disk.DiskText.WholeGb(disk.TotalBytes) GB</small></span>
             <Meter Fraction="@((double)used / disk.TotalBytes)" Large="true" Title="The host's disk in use" />
-            <span class="gb-hs-sub" style="@(disk.Low ? "color:#ffd98a" : null)">@Gitberth.Disk.DiskText.Free(disk)@(disk.TooLow ? ": too little to pull images" : disk.Low ? ": getting low" : "")</span>
+            <span class="gb-hs-sub" style="@(disk.Low ? "color:var(--gb-warn-text)" : null)">@Gitberth.Disk.DiskText.Free(disk)@(disk.TooLow ? ": too little to pull images" : disk.Low ? ": getting low" : "")</span>
         }
         else
         {

@@ -27,7 +27,7 @@
 
 <PageTitle>Settings · Gitberth</PageTitle>
 
-<PageHead Title="Settings" Tip="settings.page" Lead="GitHub, GitLab and registry access, notifications, domains, uptime checks and the status page, the network, updates, apps' databases, backups, and this Gitberth installation.">
+<PageHead Title="Settings" Tip="settings.page" Lead="The theme, GitHub, GitLab and registry access, notifications, domains, uptime checks and the status page, the network, updates, apps' databases, backups, and this Gitberth installation.">
     <Crumbs><a href="apps">Apps</a><SvgIcon Icon="@Icons.Material.Outlined.ChevronRight" /><span>Settings</span></Crumbs>
 </PageHead>
 
@@ -40,6 +40,11 @@
     </nav>
 
     <div class="gb-stack">
+        <section class="gb-card gb-sec" id="appearance" aria-labelledby="appearance-t">
+            @Head("appearance-t", Icons.Material.Outlined.Palette, "Appearance", "Gitberth's colours: one theme, or a light one by day and a dark one by night, as your device is set.", TocTip("appearance"))
+            <AppearanceSection />
+        </section>
+
         <section class="gb-card gb-sec" id="github" aria-labelledby="github-t">
             @Head("github-t", Icons.Custom.Brands.GitHub, "GitHub access", "For private repositories, and the repo variables apps keep their environment in.", TocTip("github"))
             <div class="gb-sec-body">
@@ -162,7 +167,7 @@
                             <ul class="gb-dnotes" style="padding-left:18px">
                                 @foreach (var hook in GitHubState.Hooks)
                                 {
-                                    <li style="@(hook.Ok ? null : "color:#ffd98a")"><code>@hook.Repo</code>: @hook.Text</li>
+                                    <li style="@(hook.Ok ? null : "color:var(--gb-warn-text)")"><code>@hook.Repo</code>: @hook.Text</li>
                                 }
                             </ul>
                         }
@@ -172,7 +177,7 @@
                         <ul class="gb-dnotes" style="padding-left:18px">
                             @foreach (var note in hookNotes)
                             {
-                                <li style="@(note.Problem ? "color:#ffd98a" : null)">@note.Text</li>
+                                <li style="@(note.Problem ? "color:var(--gb-warn-text)" : null)">@note.Text</li>
                             }
                         </ul>
                     }
@@ -327,7 +332,7 @@
                         <ul class="gb-dnotes" style="padding-left:18px">
                             @foreach (var note in cloudflareNotes)
                             {
-                                <li style="@(note.Problem ? "color:#ffd98a" : null)">@note.Text</li>
+                                <li style="@(note.Problem ? "color:var(--gb-warn-text)" : null)">@note.Text</li>
                             }
                         </ul>
                     }
@@ -372,7 +377,7 @@
                             <ul class="gb-dnotes" style="padding-left:18px">
                                 @foreach (var note in protectionNotes)
                                 {
-                                    <li style="@(note.Problem ? "color:#ffd98a" : null)">@note.Text</li>
+                                    <li style="@(note.Problem ? "color:var(--gb-warn-text)" : null)">@note.Text</li>
                                 }
                             </ul>
                         }
@@ -561,7 +566,7 @@
                         }
                         else if (dockerInfo.ServerVersion is null)
                         {
-                            <span style="color:#ffb3b9">Not reachable: @dockerInfo.Error</span>
+                            <span style="color:var(--gb-critical-text)">Not reachable: @dockerInfo.Error</span>
                         }
                         else
                         {
@@ -581,7 +586,7 @@
                     @if (Options.TestTimings is { } testTimings)
                     {
                         <dt>Test timings</dt>
-                        <dd><span style="color:#ffb3b9">On: @testTimings (in seconds). Shorter waits, for Gitberth's own test rig only; an
+                        <dd><span style="color:var(--gb-critical-text)">On: @testTimings (in seconds). Shorter waits, for Gitberth's own test rig only; an
                             install never sets @TestTimings.Variable.</span></dd>
                     }
                 </dl>
@@ -602,6 +607,7 @@
     // Each section by its title (Domains without its "(Cloudflare)"), and its tip: the link and the section's title show it.
     internal static readonly (string Id, string Text, string Icon, string Tip)[] Toc =
     [
+        ("appearance", "Appearance", Icons.Material.Outlined.Palette, Tip: "settings.appearance"),
         ("github", "GitHub access", Icons.Custom.Brands.GitHub, Tip: "settings.github"),
         ("github-integration", "GitHub integration", Icons.Material.Outlined.Sync, Tip: "settings.github-integration"),
         ("gitlab", "GitLab", GitberthIcons.GitLab, Tip: "settings.gitlab"),

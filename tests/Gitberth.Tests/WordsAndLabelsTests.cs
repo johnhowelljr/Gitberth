@@ -110,7 +110,7 @@ public sealed class WordsAndLabelsTests : IDisposable
     [Fact]
     public void The_settings_index_names_each_section_by_its_title()
     {
-        Assert.Equal(["GitHub access", "GitHub integration", "GitLab", "Git hosts", "Notifications", "Registries", "Updates", "Domains", "Uptime and status page", "Health alerts",
+        Assert.Equal(["Appearance", "GitHub access", "GitHub integration", "GitLab", "Git hosts", "Notifications", "Registries", "Updates", "Domains", "Uptime and status page", "Health alerts",
                 "Keep apps running", "Logs", "Engines", "Network", "Own LAN addresses", "Deploys", "Shared variables", "Disk", "Databases", "Automatic backups", "Save and restore", "Admin password", "AI agents and API",
                 "Audit log", "System"],
             SettingsPage.Toc.Select(t => t.Text));

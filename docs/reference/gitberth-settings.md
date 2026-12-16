@@ -1,12 +1,37 @@
 # Gitberth's settings
 
-The **Settings** page holds the settings for Gitberth as a whole: GitHub, GitLab and registry access, notifications, image updates, domains, uptime checks and the status page, keeping apps running, the engines apps run on (this host's and Proxmox servers), the network, deploys, Docker's disk, apps' databases, saving and restoring backups, the admin password, tokens for AI agents and the API, the audit log, and what this installation runs on. Open it from **Settings** at the bottom of the sidebar, or from the account menu (**A**) at the top right. Each app has its own settings on its page instead; see [App settings](app-settings.md).
+The **Settings** page holds the settings for Gitberth as a whole: its theme, GitHub, GitLab and registry access, notifications, image updates, domains, uptime checks and the status page, keeping apps running, the engines apps run on (this host's and Proxmox servers), the network, deploys, Docker's disk, apps' databases, saving and restoring backups, the admin password, tokens for AI agents and the API, the audit log, and what this installation runs on. Open it from **Settings** at the bottom of the sidebar, or from the account menu (**A**) at the top right. Each app has its own settings on its page instead; see [App settings](app-settings.md).
 
-The list on the left jumps to each section: **GitHub access**, **GitHub integration**, **GitLab**, **Git hosts**, **Notifications**, **Registries**, **Updates**, **Domains** (the **Domains (Cloudflare)** section), **Uptime and status page**, **Keep apps running**, **Engines**, **Network**, **Own LAN addresses**, **Deploys**, **Disk**, **Databases**, **Save and restore**, **Admin password**, **AI agents and API**, **Audit log** and **System**. Each section saves on its own, and every change is recorded in the [audit log](../guides/audit-log.md).
+The list on the left jumps to each section: **Appearance**, **GitHub access**, **GitHub integration**, **GitLab**, **Git hosts**, **Notifications**, **Registries**, **Updates**, **Domains** (the **Domains (Cloudflare)** section), **Uptime and status page**, **Keep apps running**, **Engines**, **Network**, **Own LAN addresses**, **Deploys**, **Disk**, **Databases**, **Save and restore**, **Admin password**, **AI agents and API**, **Audit log** and **System**. Each section saves on its own, and every change is recorded in the [audit log](../guides/audit-log.md).
 
 ![The Settings page](../images/settings.webp)
 
 Gitberth's own process settings, such as the data folder and the Docker address, are environment variables instead: see [Configuration](configuration.md).
+
+## Appearance
+
+Gitberth's colours. A pick is saved at once and the page changes straight away; it's kept in Gitberth, so every browser and device you sign in from gets it.
+
+| Field or button | What it does |
+|---|---|
+| **Theme**: **One theme** | The same theme on every device. Pick it from the cards: each shows a little of Gitberth in that theme. |
+| **Theme**: **Match my device** | A light theme while the device is set to light, and a dark one while it's set to dark (some devices switch by the time of day), changing as soon as the device does. Pick one under **By day** and one under **By night**. |
+
+The themes:
+
+| Theme | What it looks like |
+|---|---|
+| **Dark** | Gitberth's own: near-black with a blue cast. |
+| **Dim** | A softer dark: slate grays that are easier on the eyes for long sessions. |
+| **Graphite** | Plain grays with no tint, and an indigo accent. |
+| **High contrast** | Black and white, strong lines and a yellow focus ring. |
+| **Uplink dark** | A network console's look: neutral grays and a bright blue. |
+| **Light** | White and soft grays, with Gitberth's blue. |
+| **Uplink light** | The network console's look by day: white, light grays and a bright blue. |
+
+Terminals, deploy logs, code and the file editor stay dark in every theme. The status page and the down page aren't Gitberth's own pages: they follow each visitor's own light or dark setting.
+
+Default: **One theme**, **Dark**; with **Match my device**, **Light** by day and **Dark** by night. Each change is recorded in the [audit log](../guides/audit-log.md) as `ui.theme`.
 
 ## GitHub access
 

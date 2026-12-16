@@ -185,7 +185,7 @@ else
                             }
                             @if (group.TroubleCount > 0)
                             {
-                                <span class="gb-sep"></span><span style="color:#ffc49a">@group.TroubleCount in trouble</span>
+                                <span class="gb-sep"></span><span style="color:var(--gb-serious-text)">@group.TroubleCount in trouble</span>
                             }
                             @if (group.Apps.Sum(a => (double)(a.MemoryBytes ?? 0)) is var memory and > 0)
                             {
@@ -232,7 +232,7 @@ else
                             <span class="gb-t3">@stack.Apps.Count(a => a.Running) running</span>
                             @if (stack.Apps.Count(a => AppStatus.Of(a.State).Trouble) is var bad and > 0)
                             {
-                                <span class="gb-sep gb-t3"></span><span style="color:#ffc49a">@bad in trouble</span>
+                                <span class="gb-sep gb-t3"></span><span style="color:var(--gb-serious-text)">@bad in trouble</span>
                             }
                             @if (AppFacts.HostPorts(stack.Apps) is { } stackPorts)
                             {

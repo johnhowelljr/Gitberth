@@ -23,7 +23,7 @@
 
 /* Settings › Engines. */
 .gb-engrow-t { font-family: inherit; }
-.gb-engrow-warn { color: #ffd98a; }
+.gb-engrow-warn { color: var(--gb-warn-text); }
 
 .gb-engstep { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 600; color: var(--gb-text-1); }
 .gb-engstep-n {
@@ -96,14 +96,14 @@
 .gb-server-note > svg { width: 15px; height: 15px; flex: none; margin-top: 2px; color: var(--gb-text-3); }
 
 /* Deploy on an app whose server would refuse it: its warning sign in the warning colour (its tip says why). */
-.gb-btn.gb-btn--refused .gb-i { color: #ffd98a; }
+.gb-btn.gb-btn--refused .gb-i { color: var(--gb-warn-text); }
 
 /* A change the next deploy to its server would refuse, said where it's made (Settings › Volumes). */
 .gb-server-warn {
     display: flex; align-items: flex-start; gap: 8px; margin-bottom: 12px; padding: 10px 12px; border-radius: var(--gb-r-md);
-    border: 1px solid rgba(255, 196, 77, .28); background: rgba(255, 196, 77, .06); font-size: 13px; line-height: 1.5; color: var(--gb-text-1);
+    border: 1px solid rgba(var(--gb-warn-rgb), .28); background: rgba(var(--gb-warn-rgb), .06); font-size: 13px; line-height: 1.5; color: var(--gb-text-1);
 }
-.gb-server-warn > svg { width: 16px; height: 16px; flex: none; margin-top: 2px; color: #ffd98a; }
+.gb-server-warn > svg { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--gb-warn-text); }
 
 /* What's set in Resources that a server can't run, under its fields, with the button that clears it. */
 .gb-server-warn.gb-server-limits { margin: 12px 0 0; align-items: center; }

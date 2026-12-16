@@ -71,7 +71,7 @@
     </a>
     <a class="gb-hs" href="apps?show=attention" data-tip="dashboard.kpi.attention">
         <span class="gb-hs-k"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" />Needs attention</span>
-        <span class="gb-hs-v" style="@(Trouble.Count > 0 ? "color:#ffc49a" : null)">@(loaded ? Trouble.Count : "–") <small>@(Trouble.Count == 1 ? "app" : "apps")</small></span>
+        <span class="gb-hs-v" style="@(Trouble.Count > 0 ? "color:var(--gb-serious-text)" : null)">@(loaded ? Trouble.Count : "–") <small>@(Trouble.Count == 1 ? "app" : "apps")</small></span>
         <span class="gb-hs-sub">@(Trouble.Count == 0 ? "All clear" : AppFacts.Names(Trouble.Select(a => a.Title).ToList(), 2))</span>
     </a>
     <div class="gb-hs">
