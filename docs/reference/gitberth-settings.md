@@ -12,6 +12,8 @@ Gitberth's own process settings, such as the data folder and the Docker address,
 
 Gitberth's colours. A pick is saved at once and the page changes straight away; it's kept in Gitberth, so every browser and device you sign in from gets it.
 
+![Settings, Appearance: One theme or Match my device, and the seven themes, each card drawn in its own colours](../images/settings-appearance.webp)
+
 | Field or button | What it does |
 |---|---|
 | **Theme**: **One theme** | The same theme on every device. Pick it from the cards: each shows a little of Gitberth in that theme. |
