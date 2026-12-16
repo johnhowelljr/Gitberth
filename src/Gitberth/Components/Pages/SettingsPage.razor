@@ -386,6 +386,11 @@
             </div>
         </section>
 
+        <section class="gb-card gb-sec" id="sites" aria-labelledby="sites-t">
+            @Head("sites-t", Icons.Material.Outlined.Language, "Sites", "Drop a folder, get its own address: the domain the sites live under, the names new ones get, and how long they stay.", TocTip("sites"))
+            <SitesSection />
+        </section>
+
         <UptimeSection />
 
         <HealthAlertsSection />
@@ -616,6 +621,7 @@
         ("registries", "Registries", Icons.Material.Outlined.Key, Tip: "settings.registries"),
         ("updates", "Updates", Icons.Material.Outlined.CloudDownload, Tip: "settings.updates"),
         ("domains", "Domains", Icons.Material.Outlined.Public, Tip: "settings.domains"),
+        ("sites", "Sites", Icons.Material.Outlined.Language, Tip: "settings.sites"),
         ("uptime", "Uptime and status page", Icons.Material.Outlined.MonitorHeart, Tip: "settings.uptime"),
         ("health-alerts", "Health alerts", Icons.Material.Outlined.NotificationImportant, Tip: "settings.health-alerts"),
         ("keep", "Keep apps running", Icons.Material.Outlined.Autorenew, Tip: "settings.keep"),

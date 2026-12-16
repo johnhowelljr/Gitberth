@@ -1144,6 +1144,13 @@ settings.health-alerts.save:
 
 # ---- Domains (Cloudflare) ----
 
+settings.sites:
+  title: Sites
+  text: >-
+    Sites of files, each at its own name under a domain of yours (my-site.example.net): the domain they live under,
+    what new sites are called, and how long they stay. The Sites page has the same settings, with the sites themselves.
+  more: reference/gitberth-settings#sites
+
 settings.domains:
   title: Domains (Cloudflare)
   text: >-

@@ -1,6 +1,7 @@
 using Bunit;
 using Gitberth.Components.Apps;
 using Gitberth.Components.Pages;
+using Gitberth.Components.Shared;
 using Gitberth.Data;
 using Gitberth.Services;
 using Microsoft.EntityFrameworkCore;
@@ -65,6 +66,52 @@ public sealed class SitesPagesComponentTests
         // Deleted elsewhere (another browser, the API, its time to live): it leaves the list too.
         Assert.Null(await page.Services.GetRequiredService<Gitberth.Sites.SiteService>().DeleteAsync("launch"));
         cut.WaitForAssertion(() => Assert.Empty(cut.FindAll(".gb-sites-row:not(.gb-sites-row--head)")), Wait);
+    }
+
+    [Fact]
+    public async Task Settings_sites_section_sets_names_and_hours_and_follows_changes_made_elsewhere()
+    {
+        await using var page = new PageRig();
+        // No domain yet: asked for, and why it can't be used is said.
+        var bare = page.Show<SitesSection>();
+        bare.WaitForAssertion(() => Assert.NotNull(bare.Find("#set-sites-domain-input")), Wait);
+        await page.TypeAsync(() => bare.Find("#set-sites-domain-input"), "example.net");
+        await PageRig.Button(bare.Find("#set-sites-domain"), "Save").PressAsync();
+        bare.WaitForAssertion(() => Assert.Contains("Sites need Gitberth's domains", bare.Markup), Wait);
+        Assert.Null(await page.Rig.Settings.GetAsync(SettingKeys.SitesDomain));
+
+        await page.Rig.Settings.SetAsync(SettingKeys.SitesDomain, "example.net");
+        var cut = page.Show<SitesSection>();
+        cut.WaitForAssertion(() => Assert.Equal("*.example.net", cut.Find("#set-sites-domain .gb-sites-domain-value").TextContent), Wait);
+        Assert.Contains("A new site is named after the folder: my-site.example.net", cut.Markup);
+        Assert.Equal("sites", cut.Find("#set-sites-domain a").GetAttribute("href"));
+
+        // Random names, clicked here.
+        await cut.FindAll("#set-sites-names .gb-seg-btn")[1].ClickAsync(new());
+        cut.WaitForAssertion(() => Assert.Contains("A new site is at 4 random hex digits: 3fa9.example.net", cut.Markup), Wait);
+        Assert.Equal("random", await page.Rig.Settings.GetAsync(SettingKeys.SitesNames));
+
+        // Hours, saved here.
+        await page.TypeAsync(() => cut.Find("#set-sites-ttl-max"), "48");
+        await page.TypeAsync(() => cut.Find("#set-sites-ttl-idle"), "0");
+        await PageRig.Button(cut.Find("#set-sites-ttl"), "Save").PressAsync();
+        cut.WaitForAssertion(() => Assert.Contains("A site goes 2 days after it's put up, visited or not.", cut.Markup), Wait);
+        Assert.Equal("48", await page.Rig.Settings.GetAsync(SettingKeys.SitesLifetime));
+        Assert.Equal("0", await page.Rig.Settings.GetAsync(SettingKeys.SitesIdle));
+
+        // Changed elsewhere (the Sites page, another browser): shown here without a reload.
+        var sites = page.Services.GetRequiredService<Gitberth.Sites.SiteService>();
+        await sites.SetRandomNamesAsync(false);
+        cut.WaitForAssertion(() => Assert.Contains("A new site is named after the folder: my-site.example.net", cut.Markup), Wait);
+        Assert.Null(await sites.SetLifetimeAsync(12, 3));
+        cut.WaitForAssertion(() => Assert.Equal("12", cut.Find("#set-sites-ttl-max").GetAttribute("value")), Wait);
+        Assert.Equal("3", cut.Find("#set-sites-ttl-idle").GetAttribute("value"));
+
+        // Hours being typed stay as typed when they change elsewhere meanwhile.
+        await page.TypeAsync(() => cut.Find("#set-sites-ttl-max"), "30");
+        Assert.Null(await sites.SetLifetimeAsync(12, 4));
+        cut.WaitForAssertion(() => Assert.Contains("once it's had no visit for 4 hours.", cut.Markup), Wait);
+        Assert.Equal("30", cut.Find("#set-sites-ttl-max").GetAttribute("value"));
     }
 
     [Fact]

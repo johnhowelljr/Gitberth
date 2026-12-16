@@ -19,7 +19,7 @@ with a small Node.js server.
 
 ## Choose the sites' domain
 
-1. Click **Sites** in the menu.
+1. Click **Sites** in the menu (or open **Settings › Sites**, which has the same settings).
 2. Type the domain in **Domain**, like `example.net`, and click **Save**.
 
    Gitberth checks it first: domains are on, the token can see the domain's zone, and neither the tunnel nor the DNS
@@ -39,7 +39,7 @@ names; the old catch-all route and the DNS record Gitberth added go.
 
 ## New sites' names
 
-**New sites' names**, under the domain on the **Sites** page, says what a new site is called when nobody names it:
+**New sites' names**, under the domain on the **Sites** page and in **Settings › Sites**, says what a new site is called when nobody names it:
 
 - **After the folder**, to begin with: `my-site.zip` is `my-site.example.net`.
 - **Random**: 4 hex digits, like `3fa9.example.net`, one of 65,536 names. Good on a domain you use for other things too:
@@ -50,7 +50,7 @@ script, an app's **Site name**. The sites there are keep their names when you sw
 
 ## Time to live
 
-**Time to live**, under the domain on the **Sites** page, says how long a site of files lasts. It goes at whichever of
+**Time to live**, under the domain on the **Sites** page and in **Settings › Sites**, says how long a site of files lasts. It goes at whichever of
 these comes first:
 
 - **Hours at most**, 24 to begin with: the site goes that long after it was put up, visited or not. A new version

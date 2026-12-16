@@ -1,0 +1,329 @@
+@* Settings › Sites: the domain the sites live under (one catch-all route and DNS record in Cloudflare), the names new
+   sites get, and their time to live, as the Sites page has them too. Both stay in step: SiteService says when anything
+   about the sites changes, wherever it was changed. *@
+@using Gitberth.Sites
+@implements IDisposable
+@inject SiteService SiteList
+@inject DomainService Domains
+@inject ISnackbar Snackbar
+@inject IDialogService Dialogs
+
+<div class="gb-sec-body">
+    @if (!loaded)
+    {
+        <div class="gb-skel" style="height:96px"></div>
+    }
+    else
+    {
+        @if (domain is not null && !changing)
+        {
+            <div class="gb-row gb-row--wrap" style="gap:10px" id="set-sites-domain">
+                <span class="gb-sites-domain-label"><Tip Key="sites.domain">Sites live at</Tip></span>
+                <code class="gb-sites-domain-value">*.@domain</code>
+                @if (route is null)
+                {
+                    <span class="gb-pill2"><i class="gb-st-dot"></i>Checking…</span>
+                }
+                else if (route.Working)
+                {
+                    <span class="gb-pill2 gb-tone-good" data-tip-text="@route.Summary"><i class="gb-st-dot gb-st-dot--running"></i>Routed</span>
+                }
+                else
+                {
+                    <span class="gb-pill2 gb-tone-warn"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" />Not routed yet</span>
+                }
+                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="StartChange" Tip="sites.domain-change">Change</Btn>
+                <a class="gb-t3" href="sites">Open the Sites page</a>
+            </div>
+            @if (route is { Working: false } r)
+            {
+                <Banner Tone="warn" Title="The sites aren't reachable yet" Tip="sites.route">
+                    <ChildContent>@r.Summary</ChildContent>
+                    <Actions><Btn Size="BtnSize.Sm" OnClick="CheckAgainAsync" Busy="checking">Check again</Btn></Actions>
+                </Banner>
+            }
+        }
+        else
+        {
+            <div class="gb-setrow" id="set-sites-domain">
+                <Field Label="@(domain is null ? "The sites' domain" : "Move the sites to")" For="set-sites-domain-input" Tip="sites.domain" Error="@domainError"
+                       Help="A domain on your Cloudflare account, like example.net. Every name under it becomes a site: one catch-all route and one DNS record, nothing to set up for each site.">
+                    <input id="set-sites-domain-input" class="gb-input gb-input--mono" placeholder="example.net" value="@domainInput" autocomplete="off" spellcheck="false"
+                           @oninput="e => { domainInput = e.Value?.ToString(); domainError = null; }" @onkeydown="OnDomainKey" />
+                </Field>
+                <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
+                    <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveDomainAsync" Busy="saving" Disabled="@string.IsNullOrWhiteSpace(domainInput)" Tip="sites.domain-save">Save</Btn>
+                    @if (domain is not null)
+                    {
+                        <Btn Kind="BtnKind.Ghost" OnClick="CancelChange" Disabled="saving">Cancel</Btn>
+                        <Btn Kind="BtnKind.Danger" OnClick="RemoveDomainAsync" Disabled="saving" Tip="sites.domain-remove">Take the sites off @domain</Btn>
+                    }
+                </div>
+            </div>
+            <p class="gb-help">It needs Gitberth's domains on, with a Cloudflare token (<a href="settings#domains">Domains (Cloudflare)</a> above). The sites keep their names when the domain changes.</p>
+        }
+
+        <Field Label="New sites' names" Tip="sites.names">
+            <div class="gb-row gb-row--wrap" style="gap:10px" id="set-sites-names">
+                <Seg T="bool" Options="NameOptions" Value="randomNames" ValueChanged="SetNamesAsync" Label="New sites' names" Disabled="savingNames" />
+                <span class="gb-t3">@NamesLine</span>
+            </div>
+        </Field>
+
+        <Field Label="Time to live" Tip="sites.ttl" Error="@lifetimeError">
+            <div class="gb-row gb-row--wrap" style="gap:10px" id="set-sites-ttl">
+                <label class="gb-input gb-input--sm gb-sites-ttl-input" data-tip="sites.ttl-max">
+                    <input id="set-sites-ttl-max" type="number" min="0" max="@SiteLifetime.MostHours" step="1" value="@maxText" aria-label="Hours at most"
+                           @oninput="e => { maxText = e.Value?.ToString() ?? string.Empty; lifetimeError = null; }" />
+                    <span class="gb-input-suffix">hours at most</span>
+                </label>
+                <label class="gb-input gb-input--sm gb-sites-ttl-input gb-sites-ttl-input--idle" data-tip="sites.ttl-idle">
+                    <input id="set-sites-ttl-idle" type="number" min="0" max="@SiteLifetime.MostHours" step="1" value="@idleText" aria-label="Hours without a visit"
+                           @oninput="e => { idleText = e.Value?.ToString() ?? string.Empty; lifetimeError = null; }" />
+                    <span class="gb-input-suffix">hours without a visit</span>
+                </label>
+                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Save" OnClick="SaveLifetimeAsync" Busy="savingLifetime" Disabled="@(!LifetimeChanged)" Tip="sites.ttl-save">Save</Btn>
+                @if (lifetimeError is null)
+                {
+                    <span class="gb-t3">@LifetimeLine</span>
+                }
+            </div>
+        </Field>
+    }
+</div>
+
+@code {
+    private string? domain, domainInput, domainError, lifetimeError;
+    private bool loaded, changing, saving, checking, randomNames, savingNames, savingLifetime, disposed;
+    private SiteLifetime lifetime = SiteLifetime.Default;
+    private string maxText = "", idleText = "";
+    private SitesRouteState? route;
+    // A change to the sites asked for a load that hasn't started.
+    private int changeWaiting;
+
+    private static readonly IReadOnlyList<SegOption<bool>> NameOptions =
+    [
+        new(false, "After the folder", Title: "my-site.zip is my-site, with a short tag when that's taken"),
+        new(true, "Random", Title: $"{SiteNames.RandomDigits} hex digits, like {SiteNames.RandomExample}: one of 65,536 names"),
+    ];
+
+    private string NamesLine => randomNames
+        ? $"A new site is at {SiteNames.RandomDigits} random hex digits: {SiteNames.RandomExample}.{domain ?? "example.net"}"
+        : $"A new site is named after the folder: my-site.{domain ?? "example.net"}";
+
+    private bool LifetimeChanged => maxText.Trim() != HoursText(lifetime.MaxHours) || idleText.Trim() != HoursText(lifetime.IdleHours);
+
+    private string LifetimeLine => lifetime.Sentence + " 0 is no limit.";
+
+    private static string HoursText(int hours) => hours.ToString(CultureInfo.InvariantCulture);
+
+    protected override async Task OnInitializedAsync()
+    {
+        SiteList.Changed += OnSitesChanged;
+        await ReadAsync(keepTyped: false);
+        loaded = true;
+        if (domain is not null) _ = ReadRouteAsync();
+    }
+
+    // The settings as they are; hours and a domain being typed stay as typed when keepTyped.
+    private async Task ReadAsync(bool keepTyped)
+    {
+        var was = lifetime;
+        domain = await SiteList.DomainAsync();
+        randomNames = await SiteList.RandomNamesAsync();
+        lifetime = await SiteList.LifetimeAsync();
+        if (!keepTyped || (maxText.Trim() == HoursText(was.MaxHours) && idleText.Trim() == HoursText(was.IdleHours)))
+            (maxText, idleText) = (HoursText(lifetime.MaxHours), HoursText(lifetime.IdleHours));
+        if (!keepTyped || !changing) domainInput = domain;
+    }
+
+    // A change made anywhere (the Sites page, another browser, the API): the section shows it.
+    private void OnSitesChanged()
+    {
+        if (disposed || Interlocked.Exchange(ref changeWaiting, 1) == 1) return;
+        _ = InvokeAsync(async () =>
+        {
+            Interlocked.Exchange(ref changeWaiting, 0);
+            if (disposed || !loaded) return;
+            try
+            {
+                var was = domain;
+                await ReadAsync(keepTyped: true);
+                if (domain != was)
+                {
+                    route = null;
+                    if (domain is not null) _ = ReadRouteAsync();
+                }
+                StateHasChanged();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // The section stays as it was; the next change, or opening Settings again, loads it.
+            }
+        });
+    }
+
+    private async Task ReadRouteAsync()
+    {
+        if (domain is not { } d) return;
+        try
+        {
+            var state = await Domains.SitesRouteAsync(d);
+            await InvokeAsync(() =>
+            {
+                if (disposed || domain != d) return;
+                route = state;
+                StateHasChanged();
+            });
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // No pill then; Check again on the Sites page says what's missing.
+        }
+    }
+
+    private void StartChange()
+    {
+        changing = true;
+        domainInput = domain;
+        domainError = null;
+    }
+
+    private void CancelChange()
+    {
+        changing = false;
+        domainError = null;
+    }
+
+    private void OnDomainKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !saving && !string.IsNullOrWhiteSpace(domainInput)) _ = InvokeAsync(SaveDomainAsync);
+    }
+
+    private async Task SaveDomainAsync()
+    {
+        saving = true;
+        domainError = null;
+        try
+        {
+            var (error, _) = await SiteList.SetDomainAsync(domainInput);
+            if (error is not null)
+            {
+                domainError = error;
+                return;
+            }
+            var before = domain;
+            domain = await SiteList.DomainAsync();
+            changing = false;
+            route = null;
+            Snackbar.Add(before is null ? $"The sites live under {domain} now." : before == domain ? $"The sites stay under {domain}." : $"The sites moved to {domain}.", Severity.Success);
+            _ = ReadRouteAsync();
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task RemoveDomainAsync()
+    {
+        saving = true;
+        try
+        {
+            var before = domain;
+            await SiteList.SetDomainAsync(null);
+            domain = null;
+            domainInput = null;
+            changing = false;
+            route = null;
+            Snackbar.Add($"The sites are off {before}: their addresses don't answer until they have a domain again.", Severity.Info);
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task CheckAgainAsync()
+    {
+        checking = true;
+        try
+        {
+            await Domains.SyncAsync();
+            await SiteList.KeepAsync();
+            if (domain is { } d) route = await Domains.SitesRouteAsync(d);
+        }
+        finally
+        {
+            checking = false;
+        }
+    }
+
+    private async Task SetNamesAsync(bool random)
+    {
+        savingNames = true;
+        try
+        {
+            await SiteList.SetRandomNamesAsync(random);
+            randomNames = await SiteList.RandomNamesAsync();
+            Snackbar.Add(randomNames ? $"New sites get random names, like {SiteNames.RandomExample}.{domain ?? "example.net"}." : "New sites are named after their folders.", Severity.Success);
+        }
+        finally
+        {
+            savingNames = false;
+        }
+    }
+
+    private async Task SaveLifetimeAsync()
+    {
+        lifetimeError = null;
+        if (!TryHours(maxText, out var max) || !TryHours(idleText, out var idle) || (SiteLifetime.Problem(max) ?? SiteLifetime.Problem(idle)) is not null)
+        {
+            lifetimeError = $"Whole hours, from 0 (no limit) to {SiteLifetime.MostHours:N0}.";
+            return;
+        }
+        var next = new SiteLifetime(max, idle);
+        var due = await SiteList.DueCountAsync(next);
+        if (due > 0 && await Dialogs.ShowMessageBoxAsync(due == 1 ? "A site is past this time to live" : $"{due:N0} sites are past this time to live",
+                $"{next.Sentence} So {(due == 1 ? "one site goes" : $"{due:N0} sites go")} within a minute, with every version Gitberth kept of {(due == 1 ? "it" : "them")}.",
+                yesText: "Save", cancelText: "Cancel") != true)
+            return;
+        savingLifetime = true;
+        try
+        {
+            if (await SiteList.SetLifetimeAsync(max, idle) is { } why)
+            {
+                lifetimeError = why;
+                return;
+            }
+            lifetime = await SiteList.LifetimeAsync();
+            (maxText, idleText) = (HoursText(lifetime.MaxHours), HoursText(lifetime.IdleHours));
+            Snackbar.Add($"Saved. {lifetime.Sentence}", Severity.Success);
+            if (due > 0)
+            {
+                try
+                {
+                    await SiteList.ExpireAsync();
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    // The keeper does it within a minute all the same.
+                }
+            }
+        }
+        finally
+        {
+            savingLifetime = false;
+        }
+    }
+
+    // Whole hours as typed; empty is 0 (no limit).
+    private static bool TryHours(string text, out int hours) =>
+        int.TryParse(text.Trim().Length == 0 ? "0" : text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out hours);
+
+    public void Dispose()
+    {
+        disposed = true;
+        SiteList.Changed -= OnSitesChanged;
+    }
+}

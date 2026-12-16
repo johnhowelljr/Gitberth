@@ -1,8 +1,8 @@
 # Gitberth's settings
 
-The **Settings** page holds the settings for Gitberth as a whole: its theme, GitHub, GitLab and registry access, notifications, image updates, domains, uptime checks and the status page, keeping apps running, the engines apps run on (this host's and Proxmox servers), the network, deploys, Docker's disk, apps' databases, saving and restoring backups, the admin password, tokens for AI agents and the API, the audit log, and what this installation runs on. Open it from **Settings** at the bottom of the sidebar, or from the account menu (**A**) at the top right. Each app has its own settings on its page instead; see [App settings](app-settings.md).
+The **Settings** page holds the settings for Gitberth as a whole: its theme, GitHub, GitLab and registry access, notifications, image updates, domains, sites, uptime checks and the status page, keeping apps running, the engines apps run on (this host's and Proxmox servers), the network, deploys, Docker's disk, apps' databases, saving and restoring backups, the admin password, tokens for AI agents and the API, the audit log, and what this installation runs on. Open it from **Settings** at the bottom of the sidebar, or from the account menu (**A**) at the top right. Each app has its own settings on its page instead; see [App settings](app-settings.md).
 
-The list on the left jumps to each section: **Appearance**, **GitHub access**, **GitHub integration**, **GitLab**, **Git hosts**, **Notifications**, **Registries**, **Updates**, **Domains** (the **Domains (Cloudflare)** section), **Uptime and status page**, **Keep apps running**, **Engines**, **Network**, **Own LAN addresses**, **Deploys**, **Disk**, **Databases**, **Save and restore**, **Admin password**, **AI agents and API**, **Audit log** and **System**. Each section saves on its own, and every change is recorded in the [audit log](../guides/audit-log.md).
+The list on the left jumps to each section: **Appearance**, **GitHub access**, **GitHub integration**, **GitLab**, **Git hosts**, **Notifications**, **Registries**, **Updates**, **Domains** (the **Domains (Cloudflare)** section), **Sites**, **Uptime and status page**, **Keep apps running**, **Engines**, **Network**, **Own LAN addresses**, **Deploys**, **Disk**, **Databases**, **Save and restore**, **Admin password**, **AI agents and API**, **Audit log** and **System**. Each section saves on its own, and every change is recorded in the [audit log](../guides/audit-log.md).
 
 ![The Settings page](../images/settings.webp)
 
@@ -213,9 +213,22 @@ While domains are on, Gitberth checks the token with Cloudflare every 6 hours, a
 
 **Protection** is tagged **Ready** (with where visitors sign in, like **Visitors sign in at homelab.cloudflareaccess.com.**, and how many domains are protected) or **Not set up**, with a **Protection isn't ready** banner saying what's missing. A domain is protected with its **Protected** switch on the app's Network tab; see [Protect a domain](../guides/domains.md#protect-a-domain).
 
-The domain the [sites](../guides/sites.md) live under isn't set here, but on the **Sites** page: it uses this section's token
-and tunnel, so domains have to be on first. So are the sites' names and their
-[time to live](../guides/sites.md#time-to-live).
+The domain the [sites](../guides/sites.md) live under is set in [Sites](#sites) below, and on the **Sites** page: it uses
+this section's token and tunnel, so domains have to be on first.
+
+## Sites
+
+Sites of files, each at its own name under a domain of yours: drop a folder on the **Sites** page and it's at
+`my-site.example.net` at once. The **Sites** page has the same settings above the sites, and the two stay in step. See
+[Sites](../guides/sites.md).
+
+| Field or button | What it does | Default |
+|---|---|---|
+| **Sites live at** | The domain every site is a name under, tagged **Routed** once its catch-all route and DNS record work (**Not routed yet**, with why and **Check again**, until then). **Change** moves the sites to another domain, and they keep their names; **Take the sites off …** removes the route and the record, so no site answers until there's a domain again. It needs Gitberth's domains on, with a Cloudflare token ([Domains (Cloudflare)](#domains-cloudflare)). **Open the Sites page** goes to the sites. | None |
+| **New sites' names** | What a new site nobody named is called: **After the folder** (`my-site`, with a short tag when that's taken) or **Random**, 4 hex digits like `3fa9`. A name given on purpose is kept as it's given. See [New sites' names](../guides/sites.md#new-sites-names). | After the folder |
+| **Time to live** | **Hours at most** after a site is put up, and **hours without a visit**: at whichever comes first, the site goes, with every version Gitberth kept of it. 0 is no limit. **Save** asks first when sites there are past the new hours. An app's site name never goes by itself. See [Time to live](../guides/sites.md#time-to-live). | 24 and 6 |
+
+Each change is recorded in the [audit log](../guides/audit-log.md): `sites.domain`, `sites.names` and `sites.lifetime`.
 
 ## Uptime and status page
 
