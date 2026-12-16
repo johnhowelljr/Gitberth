@@ -141,7 +141,10 @@ public sealed class AdminAuthService(SettingsService settings, GitberthOptions o
     public static async Task ValidateCookieAsync(CookieValidatePrincipalContext context)
     {
         var auth = context.HttpContext.RequestServices.GetRequiredService<AdminAuthService>();
-        if (context.Principal is { } user && await auth.IsCurrentAsync(user, context.HttpContext.RequestAborted)) return;
+        var guests = context.HttpContext.RequestServices.GetService<Guests.GuestPasses>();
+        // A guest's sign-in also needs its pass alive (and, with no guest passes here at all, isn't taken).
+        if (context.Principal is { } user && await auth.IsCurrentAsync(user, context.HttpContext.RequestAborted)
+            && (!Guests.GuestPasses.IsGuest(user) || (guests is not null && await guests.AllowsAsync(user, context.HttpContext.RequestAborted)))) return;
         context.RejectPrincipal();
         await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
     }

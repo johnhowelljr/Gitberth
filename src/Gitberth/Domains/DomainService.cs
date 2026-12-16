@@ -783,6 +783,11 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
             var webhookHost = await WebhookHostAsync(ct);
             // The status page's host, which goes to Gitberth's public status page as a whole.
             var statusHost = await StatusHostAsync(ct);
+            // The guest passes alive: each one's address goes to Gitberth, with its marker host.
+            var now = DateTime.UtcNow;
+            var guests = (await db.GuestPasses.AsNoTracking().Where(g => g.EndedAt == null).ToListAsync(ct))
+                .Where(g => g.ClosesAt is null || g.ClosesAt > now)
+                .Select(g => ($"{g.Label}.{g.Domain}", Public.MarkerHosts.Guest(g.Label))).ToList();
             var known = apps.SelectMany(a => a.Domains).Select(d => d.Hostname).Concat(removals.Select(r => r.Hostname)).ToHashSet();
             // A www redirect's other name is never taken over as a domain.
             known.UnionWith(apps.SelectMany(a => a.Domains).Where(d => d.RedirectTwin).Select(d => TwinOf(d.Hostname)));
@@ -802,8 +807,8 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
             }
 
             // Gitberth's own service (where cloudflared reaches Gitberth), worked out once, and only when something needs it:
-            // GitHub's webhook host, the status page's host, or a domain that may show the down page.
-            var ownService = webhookHost is not null || statusHost is not null || apps.Any(a => a.DownPage && a.Domains.Count > 0
+            // GitHub's webhook host, the status page's host, a guest pass, or a domain that may show the down page.
+            var ownService = webhookHost is not null || statusHost is not null || guests.Count > 0 || apps.Any(a => a.DownPage && a.Domains.Count > 0
                     && (!services.ContainsKey(a.Id) || down?.For(a.Id) is not null || a.Domains.Any(d => d.Protected)))
                 ? await OwnServiceAsync(tunnel, ct)
                 : null;
@@ -943,11 +948,14 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
             var earlierHooks = await ForgetEarlierHostsAsync(db, apps.SelectMany(a => a.Domains).Select(d => d.Hostname), ct);
             var hooked = TunnelRoutes.PlanWebhook(guarded.Ingress, webhookHost, ownService, removals.Select(r => r.Hostname).ToList(), earlierHooks);
             var statused = TunnelRoutes.PlanStatus(hooked.Ingress, statusHost, ownService, removals.Select(r => r.Hostname).ToList());
+            if (guests.Count > 0 && ownService is null)
+                notes.Add(new DomainNote(guests[0].Item1, $"The guest passes' addresses can't be reached: cloudflared ({tunnel.ContainerName}) can't reach Gitberth's own container.", Problem: true));
+            var guested = TunnelRoutes.PlanGuests(statused.Ingress, guests, ownService);
             // The sites' catch-all goes last, so every name with a rule of its own still goes there; an earlier sites domain's
             // catch-all goes (its removal takes its DNS record too, below).
             var edgeServices = await EdgeServicesAsync(edgePlan.Service, ct);
             var oldWildcards = removals.Select(r => r.Hostname).Where(h => h.StartsWith("*.", StringComparison.Ordinal) && !wildcards.Contains(h)).ToList();
-            var unsited = TunnelRoutes.DropSites(statused.Ingress, oldWildcards, edgeServices);
+            var unsited = TunnelRoutes.DropSites(guested.Ingress, oldWildcards, edgeServices);
             var sited = TunnelRoutes.PlanSites(unsited.Ingress, wildcards, edgePlan.Service, edgeServices);
             notes.AddRange(unsited.Notes);
             notes.AddRange(sited.Notes);
@@ -965,7 +973,8 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
                 notes.AddRange(guarded.Notes);
                 notes.AddRange(hooked.Notes);
                 notes.AddRange(statused.Notes);
-                AuditTunnel(tunnel, version, plan.Notes.Concat(guarded.Notes).Concat(hooked.Notes).Concat(statused.Notes));
+                notes.AddRange(guested.Notes);
+                AuditTunnel(tunnel, version, plan.Notes.Concat(guarded.Notes).Concat(hooked.Notes).Concat(statused.Notes).Concat(guested.Notes));
             }
             // Every protected domain is behind Access now, or out of the tunnel, or held back on its down page. One still
             // served without it has rules Gitberth didn't make: a sync can't change those, so it's said rather than tried again.

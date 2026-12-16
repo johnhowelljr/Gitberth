@@ -52,6 +52,7 @@ sections:
       - guides/gitlab-integration
       - guides/git-hosts
       - guides/ai-agents
+      - guides/guest-passes
 
   - title: Look after Gitberth
     pages:

@@ -133,7 +133,14 @@
                 <Seg T="ApiAccess" Options="AccessOptions" Value="access" ValueChanged="v => access = v" Label="Access" />
             </Field>
             <div class="gb-row gb-row--wrap" style="justify-content:flex-end">
-                <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Add" OnClick="CreateAsync" Busy="busy" Disabled="@string.IsNullOrWhiteSpace(name)" Tip="settings.agents.create">Create token</Btn>
+                @if (guest)
+                {
+                    <span class="gb-t3" id="agents-as-guest">You're signed in with a guest pass: tokens are made from Gitberth's own address only.</span>
+                }
+                else
+                {
+                    <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Add" OnClick="CreateAsync" Busy="busy" Disabled="@string.IsNullOrWhiteSpace(name)" Tip="settings.agents.create">Create token</Btn>
+                }
             </div>
         </div>
 
@@ -154,6 +161,15 @@
 </section>
 
 @code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    // A guest makes no tokens: a token would outlast the pass.
+    private bool guest;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (AuthState is not null) guest = Gitberth.Guests.GuestPasses.IsGuest((await AuthState).User);
+    }
     private IReadOnlyList<TokenView>? tokens;
     private TokenCreated? created;
     private string name = "";
@@ -219,6 +235,7 @@
 
     private async Task CreateAsync()
     {
+        if (guest) return;
         busy = true;
         try
         {

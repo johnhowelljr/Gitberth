@@ -1,0 +1,31 @@
+@* For a guest signed in with a guest pass: when the pass ends (revoked, its time up, or three wrong keys at its address),
+   the page goes back to the address at once, which no longer lets them in. The cookie's and the open page's own checks
+   (AdminAuthService, StampRevalidator) end the sign-in too; this makes it immediate. Nothing for the admin's own sign-in. *@
+@using Gitberth.Guests
+@implements IDisposable
+@inject GuestPasses Passes
+@inject NavigationManager Nav
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    private int? pass;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthState is null) return;
+        pass = GuestPasses.PassIdOf((await AuthState).User);
+        if (pass is not null) Passes.Ended += OnEnded;
+    }
+
+    private void OnEnded(int id)
+    {
+        if (id != pass) return;
+        _ = InvokeAsync(() => Nav.NavigateTo("/", forceLoad: true));
+    }
+
+    public void Dispose()
+    {
+        if (pass is not null) Passes.Ended -= OnEnded;
+    }
+}

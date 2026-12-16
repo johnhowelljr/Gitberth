@@ -333,6 +333,7 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton<UploadApps>();
         services.AddSingleton<Gitberth.Sites.ISitesEdge, Gitberth.Sites.SitesEdge>();
         services.AddSingleton<Gitberth.Sites.SiteService>();
+        services.AddSingleton<Gitberth.Guests.GuestPasses>();
         services.AddSingleton<ThemeService>();
         services.AddSingleton(sp => new Lazy<AppCatalog>(sp.GetRequiredService<AppCatalog>));
         services.AddSingleton(sp => new OneOffRunner(sp.GetRequiredService<Gitberth.Engines.HomeEngine>(), rig.Options, NullLogger<OneOffRunner>.Instance));

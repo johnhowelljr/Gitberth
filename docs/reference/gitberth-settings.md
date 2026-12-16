@@ -2,7 +2,7 @@
 
 The **Settings** page holds the settings for Gitberth as a whole: its theme, GitHub, GitLab and registry access, notifications, image updates, domains, sites, uptime checks and the status page, keeping apps running, the engines apps run on (this host's and Proxmox servers), the network, deploys, Docker's disk, apps' databases, saving and restoring backups, the admin password, tokens for AI agents and the API, the audit log, and what this installation runs on. Open it from **Settings** at the bottom of the sidebar, or from the account menu (**A**) at the top right. Each app has its own settings on its page instead; see [App settings](app-settings.md).
 
-The list on the left jumps to each section: **Appearance**, **GitHub access**, **GitHub integration**, **GitLab**, **Git hosts**, **Notifications**, **Registries**, **Updates**, **Domains** (the **Domains (Cloudflare)** section), **Sites**, **Uptime and status page**, **Keep apps running**, **Engines**, **Network**, **Own LAN addresses**, **Deploys**, **Disk**, **Databases**, **Save and restore**, **Admin password**, **AI agents and API**, **Audit log** and **System**. Each section saves on its own, and every change is recorded in the [audit log](../guides/audit-log.md).
+The list on the left jumps to each section: **Appearance**, **GitHub access**, **GitHub integration**, **GitLab**, **Git hosts**, **Notifications**, **Registries**, **Updates**, **Domains** (the **Domains (Cloudflare)** section), **Sites**, **Uptime and status page**, **Keep apps running**, **Engines**, **Network**, **Own LAN addresses**, **Deploys**, **Disk**, **Databases**, **Save and restore**, **Admin password**, **AI agents and API**, **Guest passes**, **Audit log** and **System**. Each section saves on its own, and every change is recorded in the [audit log](../guides/audit-log.md).
 
 ![The Settings page](../images/settings.webp)
 
@@ -516,6 +516,23 @@ Tokens for AI agents (over MCP, at `/mcp`) and scripts (the HTTP API, at `/api/v
 The fields are under **Create a token**. Each token in the list shows its name, access, first characters (`gbt_AbCd1234…`), when it was **Created**, when and from which address it was **Last used**, and when it **Expires** (or **Expired**), with **expires in 5 days** (or **tomorrow**, **today**) by its name in its last week. A token something used in the last 30 days is also warned about with a banner, here and on the dashboard, a week and a day before it expires and once it has (see [When a token expires](../guides/ai-agents.md#when-a-token-expires)). The section also shows the **MCP server**'s and the **HTTP API**'s addresses, with copy buttons, and where the OpenAPI description is (`/api/v1/openapi.json`).
 
 No tool makes, lists or revokes tokens, changes the admin password, or turns off the audit log's recording of changes made outside Gitberth. That's a promise about the tools: for a Read or Operate token it's the whole story, but an Admin token can create an app whose container reaches the whole host, and from there those too. Making and revoking a token, and its expiry, are recorded in the audit log, by name and access, never the token.
+
+## Guest passes
+
+Gitberth from anywhere, for someone you give a pass's address and key. See [Guest passes](../guides/guest-passes.md).
+
+| Field or button | What it does | Default |
+|---|---|---|
+| **Key** | **One-time**: the key signs a guest in once. **Until revoked**: as often as it's given, while the pass is alive. | Until revoked |
+| **Address open** | How long the pass's address is open, and the pass alive: **30 minutes**, **1 hour**, **1 day** or **Always** (until it's revoked). | 1 hour |
+| **Create guest pass** | Makes a pass: an address under the sites' default domain, a random name of 8 hex digits, and a key of 256 hex characters, both shown once with copy buttons. It needs the sites' domain ([Sites](#sites)). | |
+| **Revoke** | Ends a pass at once: its key signs no one in, a guest signed in with it is signed out, and its address goes. | |
+
+The list has every pass alive and those that ended in the last 30 days: its address, the key's last 4 characters, until
+when it's open, and what it's doing (**Waiting**, **Signed in 2×**, **Used**) or why it ended. Three wrong keys at a
+pass's address end it. Signed in with a guest pass, this section, **Admin password** and **AI agents and API**'s
+**Create token** are for Gitberth's own address only. Each change is recorded in the [audit log](../guides/audit-log.md):
+`guest.create`, `guest.revoke`, `guest.signin`, `guest.wrongkey` and `guest.end`.
 
 ## Audit log
 

@@ -112,7 +112,7 @@ public sealed class WordsAndLabelsTests : IDisposable
     {
         Assert.Equal(["Appearance", "GitHub access", "GitHub integration", "GitLab", "Git hosts", "Notifications", "Registries", "Updates", "Domains", "Sites", "Uptime and status page", "Health alerts",
                 "Keep apps running", "Logs", "Engines", "Network", "Own LAN addresses", "Deploys", "Shared variables", "Disk", "Databases", "Automatic backups", "Save and restore", "Admin password", "AI agents and API",
-                "Audit log", "System"],
+                "Guest passes", "Audit log", "System"],
             SettingsPage.Toc.Select(t => t.Text));
         // Each entry has its own section and tip: keep and disk are the sections the keep-running check and the disk cleanup fill.
         Assert.Equal(SettingsPage.Toc.Length, SettingsPage.Toc.Select(t => t.Id).Distinct().Count());

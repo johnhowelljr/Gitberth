@@ -496,6 +496,43 @@ public static class TunnelRoutes
         return new IngressPlan(ingress, !JsonNode.DeepEquals(current, ingress), notes);
     }
 
+    /// <summary>
+    /// The guest passes' routes: for each pass alive, one rule for its address (3fa94c21.example.net) to Gitberth, with the
+    /// pass's marker host (<see cref="MarkerHosts.Guest"/>), so Gitberth knows which pass it is and a visitor can't choose
+    /// it. They go right after the rules without a host name, ahead of every other host's and of every wildcard, so the
+    /// sites' catch-all never takes one. Gitberth's rules for passes that ended (a guest marker for another pass) go; with no
+    /// <paramref name="service"/> (cloudflared can't reach Gitberth), every guest rule goes, as none would work.
+    /// </summary>
+    public static IngressPlan PlanGuests(JsonArray current, IReadOnlyList<(string Host, string Marker)> guests, string? service)
+    {
+        var rules = Rules(current).ToList();
+        var notes = new List<DomainNote>();
+        var wanted = service is null ? [] : guests.Select(g => new JsonObject
+        {
+            ["hostname"] = g.Host, ["service"] = service, ["originRequest"] = new JsonObject { ["httpHostHeader"] = g.Marker },
+        }).ToList();
+        var output = new List<JsonObject>();
+        foreach (var rule in rules)
+        {
+            if (MarkerHosts.Parse(HostHeaderOf(rule)) is { Kind: MarkerKind.Guest } && !wanted.Any(w => JsonNode.DeepEquals(w, rule)))
+            {
+                if (Host(rule) is { } gone && !guests.Any(g => SameHost(rule, g.Host)))
+                    notes.Add(new DomainNote(gone.ToLowerInvariant(), $"Removed the route of the guest pass at {gone}: it ended"));
+                continue;
+            }
+            output.Add(rule);
+        }
+        var at = output.TakeWhile(r => Host(r) is null && !IsCatchAll(r)).Count();
+        foreach (var rule in wanted.Where(w => !output.Any(r => JsonNode.DeepEquals(r, w))))
+        {
+            output.Insert(at, rule);
+            notes.Add(new DomainNote((string)rule["hostname"]!, $"Routed https://{rule["hostname"]} to Gitberth, for a guest pass"));
+        }
+        if (output.Count == 0 || !IsCatchAll(output[^1])) output.Add(new JsonObject { ["service"] = NotFoundService });
+        var ingress = new JsonArray([.. output.Select(r => (JsonNode?)r.DeepClone())]);
+        return new IngressPlan(ingress, !JsonNode.DeepEquals(current, ingress), notes);
+    }
+
     /// <summary>The sites' catch-all route for one domain's wildcard, as <see cref="PlanSites(JsonArray, IReadOnlyList{string}, string?, IReadOnlyCollection{string?})"/>.</summary>
     public static IngressPlan PlanSites(JsonArray current, string? wildcard, string? service, IReadOnlyCollection<string?> earlier) =>
         PlanSites(current, wildcard is null ? [] : [wildcard], service, earlier);

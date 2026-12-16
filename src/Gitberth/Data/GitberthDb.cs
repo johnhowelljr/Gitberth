@@ -36,6 +36,7 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
     public DbSet<EngineDefinition> Engines => Set<EngineDefinition>();
     public DbSet<SiteDefinition> Sites => Set<SiteDefinition>();
     public DbSet<SiteVersion> SiteVersions => Set<SiteVersion>();
+    public DbSet<GuestPass> GuestPasses => Set<GuestPass>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -162,6 +163,11 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
             e.Property(d => d.Kind).HasConversion<string>();
             // Goes with its app (Gitberth drops what it made first, when asked). The table that has the key changes, not Apps.
             e.HasOne<AppDefinition>().WithMany().HasForeignKey(d => d.AppId).OnDelete(DeleteBehavior.Cascade);
+        });
+        b.Entity<GuestPass>(e =>
+        {
+            e.ToTable("GuestPasses");
+            e.HasIndex(g => g.Label).IsUnique();
         });
         b.Entity<ApiToken>(e =>
         {
