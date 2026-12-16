@@ -1144,6 +1144,13 @@ settings.health-alerts.save:
 
 # ---- Domains (Cloudflare) ----
 
+settings.sites:
+  title: Sites
+  text: >-
+    Sites of files, each at its own name under a domain of yours (my-site.example.net): the domain they live under,
+    what new sites are called, and how long they stay. The Sites page has the same settings, with the sites themselves.
+  more: reference/gitberth-settings#sites
+
 settings.domains:
   title: Domains (Cloudflare)
   text: >-
@@ -2162,6 +2169,40 @@ settings.password.change:
     Saves the new password. Every other browser that's signed in goes to the sign-in page, on its next request or
     within a minute; this one stays signed in.
   more: concepts/security#sign-in-and-the-lockout
+
+# ---- Guest passes ----
+
+settings.guests:
+  title: Guest passes
+  text: >-
+    Gitberth from anywhere, for someone you give a pass's address and key: a random address under the sites' domain
+    (3fa94c21.example.net), and a key of 256 hex characters. Three wrong keys end the pass.
+  more: guides/guest-passes
+
+settings.guests.key:
+  title: Key
+  text: >-
+    One-time: the key signs a guest in once. Until revoked: as often as it's given, while the pass is alive.
+  more: guides/guest-passes#make-a-guest-pass
+
+settings.guests.open:
+  title: Address open
+  text: >-
+    How long the pass's address is open: 30 minutes, 1 hour, 1 day, or always (until you revoke it). When the time is
+    up, the pass ends.
+  more: guides/guest-passes#make-a-guest-pass
+
+settings.guests.create:
+  title: Create guest pass
+  text: >-
+    Makes a pass and shows its address and key once: copy both. The address answers within a few seconds.
+  more: guides/guest-passes#make-a-guest-pass
+
+settings.guests.revoke:
+  title: Revoke
+  text: >-
+    Ends the pass at once: its key signs no one in, a guest signed in with it is signed out, and its address goes.
+  more: guides/guest-passes#revoke-a-pass-and-when-passes-end
 
 # ---- AI agents and API ----
 

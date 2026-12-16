@@ -110,10 +110,12 @@ public sealed class WordsAndLabelsTests : IDisposable
     [Fact]
     public void The_settings_index_names_each_section_by_its_title()
     {
-        Assert.Equal(["Appearance", "GitHub access", "GitHub integration", "GitLab", "Git hosts", "Notifications", "Registries", "Updates", "Domains", "Uptime and status page", "Health alerts",
-                "Keep apps running", "Logs", "Engines", "Network", "Own LAN addresses", "Deploys", "Shared variables", "Disk", "Databases", "Automatic backups", "Save and restore", "Admin password", "AI agents and API",
-                "Audit log", "System"],
+        Assert.Equal(["Admin password", "AI agents and API", "Appearance", "Audit log", "Automatic backups", "Databases", "Deploys", "Disk", "Domains", "Engines",
+                "Git hosts", "GitHub access", "GitHub integration", "GitLab", "Guest passes", "Health alerts", "Keep apps running", "Logs", "Network", "Notifications",
+                "Own LAN addresses", "Registries", "Save and restore", "Shared variables", "Sites", "System", "Updates", "Uptime and status page"],
             SettingsPage.Toc.Select(t => t.Text));
+        // In alphabetical order, so a new section goes where its name says.
+        Assert.Equal(SettingsPage.Toc.Select(t => t.Text).OrderBy(t => t, StringComparer.OrdinalIgnoreCase), SettingsPage.Toc.Select(t => t.Text));
         // Each entry has its own section and tip: keep and disk are the sections the keep-running check and the disk cleanup fill.
         Assert.Equal(SettingsPage.Toc.Length, SettingsPage.Toc.Select(t => t.Id).Distinct().Count());
         Assert.Equal(("settings.keep", "settings.disk"), (SettingsPage.Toc.Single(t => t.Id == "keep").Tip, SettingsPage.Toc.Single(t => t.Id == "disk").Tip));

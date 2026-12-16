@@ -137,7 +137,7 @@ else
         <SectionCard Title="Not gathering stats" Tip="health.not-gathering" Icon="@Icons.Material.Outlined.PauseCircle" Sub="Turn it on for a container to chart it again" Class="gb-mt" Flush="true">
             @foreach (var c in skipped)
             {
-                <div class="gb-feed-row" @key="c.Name" style="grid-template-columns:minmax(0,1fr) auto auto">
+                <div class="gb-feed-row gb-hskip" @key="c.Name" style="grid-template-columns:minmax(0,1fr) auto auto">
                     @Identity(c)
                     <span id="@GatherId(c)">
                         <SwitchRow Title="Gather stats" Value="false" ValueChanged="v => SetGatheredAsync(c, v)" Tip="health.gather" />

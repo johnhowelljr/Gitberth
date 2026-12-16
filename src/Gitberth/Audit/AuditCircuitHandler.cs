@@ -60,7 +60,9 @@ public sealed class AuditCircuitHandler(AuthenticationStateProvider auth, IHttpC
     public static string? ClientIp(HttpContext? context, bool throughTunnel = false)
     {
         if (context is null) return null;
-        if (throughTunnel && context.Request.Headers["CF-Connecting-IP"].FirstOrDefault() is { Length: > 0 } forwarded) return forwarded.Trim();
+        // A guest pass's address is reached through the tunnel too (Guests.GuestGate marks those requests).
+        if ((throughTunnel || context.Items.ContainsKey(Guests.GuestGate.Item)) && context.Request.Headers["CF-Connecting-IP"].FirstOrDefault() is { Length: > 0 } forwarded)
+            return forwarded.Trim();
         var ip = context.Connection.RemoteIpAddress;
         if (ip is null) return null;
         return (ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip).ToString();

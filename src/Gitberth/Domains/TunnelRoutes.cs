@@ -497,35 +497,84 @@ public static class TunnelRoutes
     }
 
     /// <summary>
-    /// The sites' catch-all route: one rule for <paramref name="wildcard"/> (*.example.net) to Gitberth's edge, after every
-    /// other rule but the last catch-all, so a name with a rule of its own (an app's domain, the status page) still goes
-    /// there. Gitberth's earlier rules for it (to the edge somewhere else, in <paramref name="earlier"/>) are re-pointed; a
-    /// rule of anyone else's for it stays as it is, and the site's route goes after it, with a note. With no wildcard or no
-    /// service (the edge doesn't run), the rules stay as they are.
+    /// The guest passes' routes: for each pass alive, one rule for its address (3fa94c21.example.net) to Gitberth, with the
+    /// pass's marker host (<see cref="MarkerHosts.Guest"/>), so Gitberth knows which pass it is and a visitor can't choose
+    /// it. They go right after the rules without a host name, ahead of every other host's and of every wildcard, so the
+    /// sites' catch-all never takes one. Gitberth's rules for passes that ended (a guest marker for another pass) go; with no
+    /// <paramref name="service"/> (cloudflared can't reach Gitberth), every guest rule goes, as none would work.
     /// </summary>
-    public static IngressPlan PlanSites(JsonArray current, string? wildcard, string? service, IReadOnlyCollection<string?> earlier)
+    public static IngressPlan PlanGuests(JsonArray current, IReadOnlyList<(string Host, string Marker)> guests, string? service)
     {
         var rules = Rules(current).ToList();
         var notes = new List<DomainNote>();
-        if (wildcard is null || service is null)
+        var wanted = service is null ? [] : guests.Select(g => new JsonObject
+        {
+            ["hostname"] = g.Host, ["service"] = service, ["originRequest"] = new JsonObject { ["httpHostHeader"] = g.Marker },
+        }).ToList();
+        var output = new List<JsonObject>();
+        foreach (var rule in rules)
+        {
+            if (MarkerHosts.Parse(HostHeaderOf(rule)) is { Kind: MarkerKind.Guest } && !wanted.Any(w => JsonNode.DeepEquals(w, rule)))
+            {
+                if (Host(rule) is { } gone && !guests.Any(g => SameHost(rule, g.Host)))
+                    notes.Add(new DomainNote(gone.ToLowerInvariant(), $"Removed the route of the guest pass at {gone}: it ended"));
+                continue;
+            }
+            output.Add(rule);
+        }
+        var at = output.TakeWhile(r => Host(r) is null && !IsCatchAll(r)).Count();
+        foreach (var rule in wanted.Where(w => !output.Any(r => JsonNode.DeepEquals(r, w))))
+        {
+            output.Insert(at, rule);
+            notes.Add(new DomainNote((string)rule["hostname"]!, $"Routed https://{rule["hostname"]} to Gitberth, for a guest pass"));
+        }
+        if (output.Count == 0 || !IsCatchAll(output[^1])) output.Add(new JsonObject { ["service"] = NotFoundService });
+        var ingress = new JsonArray([.. output.Select(r => (JsonNode?)r.DeepClone())]);
+        return new IngressPlan(ingress, !JsonNode.DeepEquals(current, ingress), notes);
+    }
+
+    /// <summary>The sites' catch-all route for one domain's wildcard, as <see cref="PlanSites(JsonArray, IReadOnlyList{string}, string?, IReadOnlyCollection{string?})"/>.</summary>
+    public static IngressPlan PlanSites(JsonArray current, string? wildcard, string? service, IReadOnlyCollection<string?> earlier) =>
+        PlanSites(current, wildcard is null ? [] : [wildcard], service, earlier);
+
+    /// <summary>
+    /// The sites' catch-all routes: one rule for each of <paramref name="wildcards"/> (*.example.net), in their order, to
+    /// Gitberth's edge, after every other rule but the last catch-all, so a name with a rule of its own (an app's domain,
+    /// the status page) still goes there. Gitberth's earlier rules for them (to the edge somewhere else, in
+    /// <paramref name="earlier"/>) are re-pointed; a rule of anyone else's for one stays as it is, and the sites' route goes
+    /// after it, with a note. With no wildcard or no service (the edge doesn't run), the rules stay as they are.
+    /// </summary>
+    public static IngressPlan PlanSites(JsonArray current, IReadOnlyList<string> wildcards, string? service, IReadOnlyCollection<string?> earlier)
+    {
+        var rules = Rules(current).ToList();
+        var notes = new List<DomainNote>();
+        if (wildcards.Count == 0 || service is null)
         {
             var same = new JsonArray([.. rules.Select(r => (JsonNode?)r.DeepClone())]);
             return new IngressPlan(same, false, notes);
         }
         var catchAll = rules.Count > 0 && IsCatchAll(rules[^1]) ? rules[^1] : null;
         var body = rules.Where(r => r != catchAll).ToList();
-        bool Ours(JsonObject r) => SameHost(r, wildcard) && Path(r) is null
+        bool OursFor(JsonObject r, string wildcard) => SameHost(r, wildcard) && Path(r) is null
             && (SameService(Service(r), service) || earlier.Any(e => SameService(Service(r), e)));
-        var wanted = new JsonObject { ["hostname"] = wildcard, ["service"] = service };
-        if (body.FirstOrDefault(r => SameHost(r, wildcard) && !Ours(r)) is { } foreign)
-            notes.Add(new DomainNote(wildcard, $"The tunnel has a rule of its own for {wildcard} (to {Service(foreign)}), which comes first: remove it in Cloudflare so the sites get their visitors.", Problem: true));
-        var right = body.Count > 0 && JsonNode.DeepEquals(body[^1], wanted) && body.Count(Ours) == 1;
+        bool Ours(JsonObject r) => wildcards.Any(w => OursFor(r, w));
+        var wanted = wildcards.Select(w => new JsonObject { ["hostname"] = w, ["service"] = service }).ToList();
+        foreach (var wildcard in wildcards)
+            if (body.FirstOrDefault(r => SameHost(r, wildcard) && !OursFor(r, wildcard)) is { } foreign)
+                notes.Add(new DomainNote(wildcard, $"The tunnel has a rule of its own for {wildcard} (to {Service(foreign)}), which comes first: remove it in Cloudflare so the sites get their visitors.", Problem: true));
+        var right = body.Count >= wanted.Count && body.Count(Ours) == wanted.Count
+            && wanted.Select((w, n) => JsonNode.DeepEquals(body[body.Count - wanted.Count + n], w)).All(same => same);
         if (!right)
         {
-            var had = body.Any(Ours);
+            foreach (var (wildcard, rule) in wildcards.Zip(wanted))
+            {
+                // Said of a domain whose own rule changes; one that only moves along for another's says nothing.
+                if (body.Any(r => JsonNode.DeepEquals(r, rule))) continue;
+                var had = body.Any(r => OursFor(r, wildcard));
+                notes.Add(new DomainNote(wildcard, had ? $"Pointed {wildcard} at Gitberth's edge ({service}) again" : $"Routed {wildcard} to Gitberth's edge, for the sites"));
+            }
             body.RemoveAll(Ours);
-            body.Add(wanted);
-            notes.Add(new DomainNote(wildcard, had ? $"Pointed {wildcard} at Gitberth's edge ({service}) again" : $"Routed {wildcard} to Gitberth's edge, for the sites"));
+            body.AddRange(wanted);
         }
         var output = new List<JsonNode?>(body.Select(r => (JsonNode?)r.DeepClone()));
         output.Add(catchAll?.DeepClone() ?? new JsonObject { ["service"] = NotFoundService });

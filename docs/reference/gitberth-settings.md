@@ -1,8 +1,8 @@
 # Gitberth's settings
 
-The **Settings** page holds the settings for Gitberth as a whole: its theme, GitHub, GitLab and registry access, notifications, image updates, domains, uptime checks and the status page, keeping apps running, the engines apps run on (this host's and Proxmox servers), the network, deploys, Docker's disk, apps' databases, saving and restoring backups, the admin password, tokens for AI agents and the API, the audit log, and what this installation runs on. Open it from **Settings** at the bottom of the sidebar, or from the account menu (**A**) at the top right. Each app has its own settings on its page instead; see [App settings](app-settings.md).
+The **Settings** page holds the settings for Gitberth as a whole: its theme, GitHub, GitLab and registry access, notifications, image updates, domains, sites, uptime checks and the status page, keeping apps running, the engines apps run on (this host's and Proxmox servers), the network, deploys, Docker's disk, apps' databases, saving and restoring backups, the admin password, tokens for AI agents and the API, the audit log, and what this installation runs on. Open it from **Settings** at the bottom of the sidebar, or from the account menu (**A**) at the top right. Each app has its own settings on its page instead; see [App settings](app-settings.md).
 
-The list on the left jumps to each section: **Appearance**, **GitHub access**, **GitHub integration**, **GitLab**, **Git hosts**, **Notifications**, **Registries**, **Updates**, **Domains** (the **Domains (Cloudflare)** section), **Uptime and status page**, **Keep apps running**, **Engines**, **Network**, **Own LAN addresses**, **Deploys**, **Disk**, **Databases**, **Save and restore**, **Admin password**, **AI agents and API**, **Audit log** and **System**. Each section saves on its own, and every change is recorded in the [audit log](../guides/audit-log.md).
+The list on the left jumps to each section, in alphabetical order, as the page has them: **Admin password**, **AI agents and API**, **Appearance**, **Audit log**, **Automatic backups**, **Databases**, **Deploys**, **Disk**, **Domains** (the **Domains (Cloudflare)** section), **Engines**, **Git hosts**, **GitHub access**, **GitHub integration**, **GitLab**, **Guest passes**, **Health alerts**, **Keep apps running**, **Logs**, **Network**, **Notifications**, **Own LAN addresses**, **Registries**, **Save and restore**, **Shared variables**, **Sites**, **System**, **Updates** and **Uptime and status page**. Each section saves on its own, and every change is recorded in the [audit log](../guides/audit-log.md).
 
 ![The Settings page](../images/settings.webp)
 
@@ -169,7 +169,7 @@ Each saved sign-in shows its registry, user name, when it was added, and **signe
 
 Gitberth's own new versions, how often images are checked for a newer version, and when apps may update on their own. See [Updating Gitberth](../guides/updating-gitberth.md) and [Image updates](../guides/updates.md).
 
-**Gitberth** comes first: the version this Gitberth runs (and its commit), the newest release and when it came out, **What's new in …** with the release's notes, and how the last update of Gitberth ended (**Updated to 1.16.0.**, or why it went back).
+**Gitberth** comes first: the version this Gitberth runs (and its commit), the newest release and when it came out, **What's new in …** with the release's notes, and how the last update of Gitberth ended (**Updated to 1.17.0.**, or why it went back).
 
 | Field or button | What it does | Default |
 |---|---|---|
@@ -213,9 +213,24 @@ While domains are on, Gitberth checks the token with Cloudflare every 6 hours, a
 
 **Protection** is tagged **Ready** (with where visitors sign in, like **Visitors sign in at homelab.cloudflareaccess.com.**, and how many domains are protected) or **Not set up**, with a **Protection isn't ready** banner saying what's missing. A domain is protected with its **Protected** switch on the app's Network tab; see [Protect a domain](../guides/domains.md#protect-a-domain).
 
-The domain the [sites](../guides/sites.md) live under isn't set here, but on the **Sites** page: it uses this section's token
-and tunnel, so domains have to be on first. So are the sites' names and their
-[time to live](../guides/sites.md#time-to-live).
+The domain the [sites](../guides/sites.md) live under is set in [Sites](#sites) below, and on the **Sites** page: it uses
+this section's token and tunnel, so domains have to be on first.
+
+## Sites
+
+Sites of files, each at its own name under a domain of yours (one or several): drop a folder on the **Sites** page and it's at
+`my-site.example.net` at once. The **Sites** page has the same settings above the sites, and the two stay in step. See
+[Sites](../guides/sites.md).
+
+| Field or button | What it does | Default |
+|---|---|---|
+| **Domains** | Each domain the sites live under, tagged **Routed** once its catch-all route and DNS record work (**Not routed yet**, with why and **Check again**, until then), with how many sites are under it. The first is tagged **Default**: new sites go under it. **Make default** makes another one the default (the sites there stay where they are); **Remove** takes the sites off a domain, and its sites go under the default, keeping their names (with none left, no site answers until there's a domain again). See [More than one domain](../guides/sites.md#more-than-one-domain). | None |
+| **The sites' domain** / **Add a domain** | A domain on your Cloudflare account for the sites: the first (**Save**), or another (**Add**). It's checked first, then gets its own catch-all route and DNS record. It needs Gitberth's domains on, with a Cloudflare token ([Domains (Cloudflare)](#domains-cloudflare)). **Open the Sites page** goes to the sites. | |
+| **New sites' names** | What a new site nobody named is called: **After the folder** (`my-site`, with a short tag when that's taken) or **Random**, 4 hex digits like `3fa9`. A name given on purpose is kept as it's given. See [New sites' names](../guides/sites.md#new-sites-names). | After the folder |
+| **Time to live** | **Hours at most** after a site is put up, and **hours without a visit**: at whichever comes first, the site goes, with every version Gitberth kept of it. 0 is no limit. **Save** asks first when sites there are past the new hours. An app's site name never goes by itself. See [Time to live](../guides/sites.md#time-to-live). | 24 and 6 |
+
+Each change is recorded in the [audit log](../guides/audit-log.md): `sites.domain` (a domain added, made the default or
+taken off), `sites.names` and `sites.lifetime`.
 
 ## Uptime and status page
 
@@ -502,6 +517,23 @@ The fields are under **Create a token**. Each token in the list shows its name, 
 
 No tool makes, lists or revokes tokens, changes the admin password, or turns off the audit log's recording of changes made outside Gitberth. That's a promise about the tools: for a Read or Operate token it's the whole story, but an Admin token can create an app whose container reaches the whole host, and from there those too. Making and revoking a token, and its expiry, are recorded in the audit log, by name and access, never the token.
 
+## Guest passes
+
+Gitberth from anywhere, for someone you give a pass's address and key. See [Guest passes](../guides/guest-passes.md).
+
+| Field or button | What it does | Default |
+|---|---|---|
+| **Key** | **One-time**: the key signs a guest in once. **Until revoked**: as often as it's given, while the pass is alive. | Until revoked |
+| **Address open** | How long the pass's address is open, and the pass alive: **30 minutes**, **1 hour**, **1 day** or **Always** (until it's revoked). | 1 hour |
+| **Create guest pass** | Makes a pass: an address under the sites' default domain, a random name of 8 hex digits, and a key of 256 hex characters, both shown once with copy buttons. It needs the sites' domain ([Sites](#sites)). | |
+| **Revoke** | Ends a pass at once: its key signs no one in, a guest signed in with it is signed out, and its address goes. | |
+
+The list has every pass alive and those that ended in the last 30 days: its address, the key's last 4 characters, until
+when it's open, and what it's doing (**Waiting**, **Signed in 2×**, **Used**) or why it ended. Three wrong keys at a
+pass's address end it. Signed in with a guest pass, this section, **Admin password** and **AI agents and API**'s
+**Create token** are for Gitberth's own address only. Each change is recorded in the [audit log](../guides/audit-log.md):
+`guest.create`, `guest.revoke`, `guest.signin`, `guest.wrongkey` and `guest.end`.
+
 ## Audit log
 
 Every change to this Gitberth and its apps, who made it and how it ended, in a file of its own. See [Audit log](../guides/audit-log.md).
@@ -529,7 +561,7 @@ What this Gitberth installation is talking to. Nothing here can be changed.
 | **git** | The version of git Gitberth uses, or **Not found**. |
 | **Railpack** | The version of Railpack in this image, and the state of gitberth-buildkit, where its builds run: `0.43.0 · builds in gitberth-buildkit (running)`, `(stopped until a build needs it)` or `(made on the first Railpack build)`. **Not in this image** for an image built without it. See [Railpack builds](railpack.md#which-builder-runs-it). |
 | **Data folder** | Where Gitberth keeps its data inside its container, `/data` in the published image. |
-| **Version** | Gitberth's version, and the commit a published image was built from, like `1.16.0 (3f9c2ab)`. |
+| **Version** | Gitberth's version, and the commit a published image was built from, like `1.17.0 (3f9c2ab)`. |
 
 ## Related
 

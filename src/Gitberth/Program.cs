@@ -385,6 +385,8 @@ builder.Services.AddSingleton<Gitberth.Uptime.UptimeSettings>();
 // The public pages (the down page and the status page): the only thing a marker host is ever answered with.
 builder.Services.AddSingleton<Gitberth.Public.StatusPage>();
 builder.Services.AddSingleton<Gitberth.Public.PublicPages>();
+builder.Services.AddSingleton<Gitberth.Guests.GuestPasses>();
+builder.Services.AddHostedService<Gitberth.Guests.GuestKeeper>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Gitberth.Uptime.UptimeMonitor>());
 // One instance, as a service too: the keep-running check (AddAppKeeper) waits for StartupTasks' own recovery to be done.
 builder.Services.AddSingleton<StartupTasks>();

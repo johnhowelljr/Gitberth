@@ -315,8 +315,9 @@ while you fix things, turn off **Deploy on push** in **Settings** › **Source**
 ## Recent deploys on the dashboard
 
 The dashboard's **Deploys** figure counts the deploys of the last 24 hours and names the last one. Its **Recent deploys**
-card lists the latest of every app: new apps, pushes, updates, rollbacks and changes that recreate a container. Click one
-to open it. A skipped commit is listed too, as `website: deploy #12 skipped: …`, but it deployed nothing, so **Deploys**
+card lists the latest of every app and site: new apps, pushes, updates, rollbacks and changes that recreate a container,
+and each [site](sites.md) put up, a new one or a new version (`docs: site put up from docs.zip (7 files)`). Click one to
+open it. A skipped commit is listed too, as `website: deploy #12 skipped: …`, but it deployed nothing, so **Deploys**
 doesn't count it.
 
 ## Related

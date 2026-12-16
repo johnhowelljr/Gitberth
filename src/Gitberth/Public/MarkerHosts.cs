@@ -3,10 +3,11 @@ using System.Globalization;
 namespace Gitberth.Public;
 
 /// <summary>What a marker host asks for: a domain's down page, or the status page.</summary>
-public enum MarkerKind { Down, Status }
+public enum MarkerKind { Down, Status, Guest }
 
-/// <param name="DomainId">The domain whose down page it is (<see cref="Data.CustomDomain.Id"/>); null for the status page.</param>
-public sealed record Marker(MarkerKind Kind, int? DomainId);
+/// <param name="DomainId">The domain whose down page it is (<see cref="Data.CustomDomain.Id"/>); null for the other pages.</param>
+/// <param name="Label">A guest pass's address name (3fa94c21); null for the other pages.</param>
+public sealed record Marker(MarkerKind Kind, int? DomainId, string? Label = null);
 
 /// <summary>
 /// The reserved host names a tunnel rule sends to Gitberth (<c>originRequest.httpHostHeader</c>) when it should answer with
@@ -14,7 +15,9 @@ public sealed record Marker(MarkerKind Kind, int? DomainId);
 /// resolves), so no real visitor or certificate can have one, and cloudflared overwrites whatever Host a visitor sent:
 /// <list type="bullet">
 /// <item><c>d-&lt;domainId&gt;.down.gitberth.invalid</c>: that domain's down page;</item>
-/// <item><c>status.gitberth.invalid</c>: the status page.</item>
+/// <item><c>status.gitberth.invalid</c>: the status page;</item>
+/// <item><c>g-&lt;label&gt;.guest.gitberth.invalid</c>: a guest pass's address, its key prompt and, for a guest signed in with
+/// it, Gitberth's UI (<see cref="Guests.GuestGate"/>).</item>
 /// </list>
 /// Any other name under <c>gitberth.invalid</c> is still Gitberth's, and gets a bare 404.
 /// </summary>
@@ -28,6 +31,11 @@ public static class MarkerHosts
 
     private const string DownSuffix = ".down." + Root;
 
+    private const string GuestSuffix = ".guest." + Root;
+
+    /// <summary>The marker host of a guest pass's address (its 8 hex digits).</summary>
+    public static string Guest(string label) => $"g-{label}{GuestSuffix}";
+
     /// <summary>The marker host of a domain's down page.</summary>
     public static string Down(int domainId) => $"d-{domainId.ToString(CultureInfo.InvariantCulture)}{DownSuffix}";
 
@@ -39,6 +47,11 @@ public static class MarkerHosts
     {
         if (Normalize(host) is not { } h) return null;
         if (h == Status) return new Marker(MarkerKind.Status, null);
+        if (h.StartsWith("g-", StringComparison.Ordinal) && h.EndsWith(GuestSuffix, StringComparison.Ordinal))
+        {
+            var label = h[2..^GuestSuffix.Length];
+            return label.Length == Guests.GuestPasses.LabelLength && label.All(char.IsAsciiHexDigitLower) ? new Marker(MarkerKind.Guest, null, label) : null;
+        }
         if (h.StartsWith("d-", StringComparison.Ordinal) && h.EndsWith(DownSuffix, StringComparison.Ordinal))
         {
             var digits = h[2..^DownSuffix.Length];

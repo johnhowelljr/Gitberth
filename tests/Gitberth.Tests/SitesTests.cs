@@ -196,12 +196,12 @@ public sealed class SitesTests
     {
         var app = new EdgeSite("todo.example.net", null, "http://gb-todo:3000");
         Assert.DoesNotContain("gb_site", NginxRouting.EdgeConfig([app]));
-        var on = NginxRouting.EdgeConfig([app], NginxRouting.DockerDns, "example.net");
+        var on = NginxRouting.EdgeConfig([app], NginxRouting.DockerDns, ["example.net"]);
         Assert.Contains("(?<gb_site>", on);
         Assert.Contains("server_name todo.example.net;", on);
         Assert.Contains("listen 80 default_server;", on);
         // With sites on and nothing else, the edge still has its default server and the sites'.
-        var alone = NginxRouting.EdgeConfig([], NginxRouting.DockerDns, "example.net");
+        var alone = NginxRouting.EdgeConfig([], NginxRouting.DockerDns, ["example.net"]);
         Assert.Contains("listen 80 default_server;", alone);
         Assert.Contains("(?<gb_site>", alone);
     }
@@ -248,7 +248,7 @@ public sealed class SitesTests
     public void Without_the_edge_or_a_domain_the_rules_stay_as_they_are()
     {
         var current = Ingress("""[{"hostname":"a.example.net","service":"http://localhost:3001"},{"service":"http_status:404"}]""");
-        Assert.False(TunnelRoutes.PlanSites(current, null, "http://127.0.0.1:41234", []).Changed);
+        Assert.False(TunnelRoutes.PlanSites(current, (string?)null, "http://127.0.0.1:41234", []).Changed);
         Assert.False(TunnelRoutes.PlanSites(current, "*.example.net", null, []).Changed);
     }
 
@@ -264,7 +264,8 @@ public sealed class SitesTests
 
     [Fact]
     public void The_edges_listing_reads_each_sites_folder_and_its_link() =>
-        Assert.Equal(new Dictionary<string, string> { ["a"] = ".v-0123456789ab", ["b"] = "" }, SitesEdge.ParseListing("a .v-0123456789ab\nb \n\n"));
+        Assert.Equal(new Dictionary<string, EdgeFolder> { ["a"] = new(".v-0123456789ab"), ["b"] = new(""), ["c"] = new(".v-0123456789ab", "example.org") },
+            SitesEdge.ParseListing("a .v-0123456789ab \nb  \n\nc .v-0123456789ab example.org\n"));
 
     // ---- The service ----
 
@@ -273,13 +274,16 @@ public sealed class SitesTests
     {
         public bool Ready { get; set; } = true;
         public Dictionary<string, string> Links { get; } = new(StringComparer.Ordinal);
+        /// <summary>The domain each site's folder is marked as under.</summary>
+        public Dictionary<string, string> Marks { get; } = new(StringComparer.Ordinal);
         public List<string> Calls { get; } = [];
         public Dictionary<string, List<string>> Files { get; } = new(StringComparer.Ordinal);
 
         public Task<bool> ReadyAsync(CancellationToken ct = default) => Task.FromResult(Ready);
 
-        public async Task<string?> PutAsync(string name, string sha, string tarPath, CancellationToken ct = default)
+        public async Task<string?> PutAsync(string name, string sha, string tarPath, string domain, CancellationToken ct = default)
         {
+            Marks[name] = domain;
             Calls.Add($"put {name} {SitesEdge.VersionDir(sha)}");
             var names = new List<string>();
             await using (var file = File.OpenRead(tarPath))
@@ -294,6 +298,7 @@ public sealed class SitesTests
         {
             Calls.Add($"rename {from} {to}");
             if (Links.Remove(from, out var link)) Links[to] = link;
+            if (Marks.Remove(from, out var mark)) Marks[to] = mark;
             Visits?.Remove(from);
             return Task.FromResult<string?>(null);
         }
@@ -302,11 +307,23 @@ public sealed class SitesTests
         {
             Calls.Add($"remove {name}");
             Links.Remove(name);
+            Marks.Remove(name);
             Visits?.Remove(name);
             return Task.FromResult<string?>(null);
         }
 
-        public Task<Dictionary<string, string>?> ListAsync(CancellationToken ct = default) => Task.FromResult<Dictionary<string, string>?>(new(Links));
+        public Task<Dictionary<string, EdgeFolder>?> ListAsync(CancellationToken ct = default) =>
+            Task.FromResult<Dictionary<string, EdgeFolder>?>(Links.ToDictionary(l => l.Key, l => new EdgeFolder(l.Value, Marks.GetValueOrDefault(l.Key, "")), StringComparer.Ordinal));
+
+        public Task<string?> MarkAsync(IReadOnlyDictionary<string, string> domains, CancellationToken ct = default)
+        {
+            foreach (var (name, domain) in domains.Where(d => Links.ContainsKey(d.Key)))
+            {
+                Calls.Add($"mark {name} {domain}");
+                Marks[name] = domain;
+            }
+            return Task.FromResult<string?>(null);
+        }
 
         /// <summary>The last visit the edge noted of each site; null when they can't be read.</summary>
         public Dictionary<string, DateTime>? Visits { get; set; } = new(StringComparer.Ordinal);
@@ -351,11 +368,13 @@ public sealed class SitesTests
     {
         using var rig = new Rig();
         var staged = await rig.UploadAsync("my-site.zip", ("index.html", "hi"));
-        Assert.Equal("Sites have no domain yet: choose one on the Sites page first.",
+        Assert.Equal("Sites have no domain yet: choose one in Settings › Sites first.",
             (await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Sites.PutAsync(staged, null, mayMakeApp: false))).Message);
-        Assert.Equal("Sites need Gitberth's domains: turn them on in Settings › Domains (Cloudflare), with a token, first.", (await rig.Sites.SetDomainAsync("example.net")).Error);
-        Assert.Equal("\"localhost\" isn't a domain Gitberth can route. Use a name like example.net.", (await rig.Sites.SetDomainAsync("localhost")).Error);
+        Assert.Equal("Sites need Gitberth's domains: turn them on in Settings › Domains (Cloudflare), with a token, first.", (await rig.Sites.AddDomainAsync("example.net")).Error);
+        Assert.Equal("\"localhost\" isn't a domain Gitberth can route. Use a name like example.net.", (await rig.Sites.AddDomainAsync("localhost")).Error);
+        Assert.Equal("Enter a domain, like example.net.", (await rig.Sites.AddDomainAsync("  ")).Error);
         Assert.Null(await rig.Sites.DomainAsync());
+        Assert.Empty(await rig.Sites.DomainsAsync());
     }
 
     [Fact]
@@ -507,7 +526,7 @@ public sealed class SitesTests
     public async Task An_app_gets_a_site_name_changes_it_and_loses_it_and_it_goes_with_the_app()
     {
         using var rig = new Rig();
-        Assert.Equal("Sites have no domain yet: choose one on the Sites page first.", await rig.Sites.SetAppNameAsync(rig.Apps.OrbId, "orb"));
+        Assert.Equal("Sites have no domain yet: choose one in Settings › Sites first.", await rig.Sites.SetAppNameAsync(rig.Apps.OrbId, "orb"));
         await rig.DomainAsync();
         Assert.Null(await rig.Sites.SetAppNameAsync(rig.Apps.OrbId, "orb"));
         var named = (await rig.Sites.ForAppAsync(rig.Apps.OrbId))!;
@@ -637,6 +656,244 @@ public sealed class SitesTests
         Assert.Equal(SiteLifetime.Default, await rig.Sites.LifetimeAsync());
     }
 
+    // ---- Several domains ----
+
+    private static async Task TwoDomainsAsync(Rig rig)
+    {
+        await rig.Apps.Settings.SetAsync(SettingKeys.SitesDomain, "example.net");
+        await rig.Apps.Settings.SetAsync(SettingKeys.SitesDomains, """["example.net","example.org"]""");
+    }
+
+    [Fact]
+    public void The_domains_setting_reads_the_list_with_the_default_first()
+    {
+        Assert.Empty(SiteDomains.Parse(null, null));
+        Assert.Equal(["example.net"], SiteDomains.Parse(null, "example.net"));
+        Assert.Equal(["example.net", "example.org"], SiteDomains.Parse("""["example.net","example.org"]""", "example.net"));
+        // An older Gitberth changed only the default (sites.domain): it's first all the same.
+        Assert.Equal(["example.org", "example.net"], SiteDomains.Parse("""["example.net","example.org"]""", "example.org"));
+        Assert.Equal(["a.example.com", "example.net"], SiteDomains.Parse("""["example.net"]""", "a.example.com"));
+        Assert.Equal(["example.net"], SiteDomains.Parse("not json", "example.net"));
+        Assert.Null(SiteDomains.Serialize([]));
+        Assert.Equal("""["example.net","example.org"]""", SiteDomains.Serialize(["example.net", "example.org"]));
+        Assert.Equal("example.org", SiteDomains.Of("example.org", ["example.net", "example.org"]));
+        Assert.Equal("example.net", SiteDomains.Of(null, ["example.net", "example.org"]));
+        Assert.Equal("example.net", SiteDomains.Of("gone.example.com", ["example.net"]));
+        Assert.Null(SiteDomains.Of("example.net", []));
+    }
+
+    [Fact]
+    public void With_several_domains_the_edge_serves_a_site_only_under_its_own()
+    {
+        // One domain: as before, with no mark to look for (so an update changes nothing there).
+        Assert.Equal(NginxRouting.SitesServer("example.net"), NginxRouting.SitesServer(["example.net"]));
+        Assert.DoesNotContain("gb_dom", NginxRouting.SitesServer(["example.net"]));
+        var server = NginxRouting.SitesServer(["example.net", "Example.org"]);
+        Assert.Contains("server_name \"~^(?<gb_site>[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\\.(?<gb_dom>example\\.net|example\\.org)$\";", server);
+        Assert.Contains("set $gb_root /srv/sites/$gb_site/current;", server);
+        Assert.Contains("if (!-e /srv/sites/$gb_site/.on-$gb_dom) {\n        set $gb_root /srv/sites/.none;\n    }", server);
+        Assert.Contains("root $gb_root;", server);
+        Assert.Contains("disable_symlinks on from=$document_root;", server);
+        Assert.DoesNotContain("\n    root /srv/sites/$gb_site/current;", server);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(NginxRouting.EdgeConfig([], NginxRouting.DockerDns, ["example.net", "example.org"]), "log_format gb_visit"));
+    }
+
+    [Fact]
+    public void Each_domain_gets_its_catch_all_in_order_and_only_a_new_one_is_said()
+    {
+        var current = Ingress("""[{"hostname":"app.example.net","service":"http://localhost:3001"},{"hostname":"*.example.net","service":"http://127.0.0.1:41234"},{"service":"http_status:404"}]""");
+        var plan = TunnelRoutes.PlanSites(current, ["*.example.net", "*.example.org"], "http://127.0.0.1:41234", []);
+        Assert.Equal("""[{"hostname":"app.example.net","service":"http://localhost:3001"},{"hostname":"*.example.net","service":"http://127.0.0.1:41234"},{"hostname":"*.example.org","service":"http://127.0.0.1:41234"},{"service":"http_status:404"}]""",
+            plan.Ingress.ToJsonString());
+        Assert.Equal("Routed *.example.org to Gitberth's edge, for the sites", Assert.Single(plan.Notes).Text);
+        // Already right: nothing changes, nothing is said, sync after sync.
+        var again = TunnelRoutes.PlanSites(plan.Ingress, ["*.example.net", "*.example.org"], "http://127.0.0.1:41234", []);
+        Assert.False(again.Changed);
+        Assert.Empty(again.Notes);
+        // One taken off: its route goes, and the other's stays as it is.
+        var dropped = TunnelRoutes.DropSites(plan.Ingress, ["*.example.org"], ["http://127.0.0.1:41234"]);
+        Assert.Equal(current.ToJsonString(), dropped.Ingress.ToJsonString());
+        Assert.False(TunnelRoutes.PlanSites(dropped.Ingress, ["*.example.net"], "http://127.0.0.1:41234", []).Changed);
+    }
+
+    [Fact]
+    public async Task A_site_goes_under_the_domain_chosen_and_its_name_is_its_own_under_every_one()
+    {
+        using var rig = new Rig();
+        await TwoDomainsAsync(rig);
+        var docs = await rig.Sites.PutAsync(await rig.UploadAsync("a.zip", ("index.html", "a")), "docs", mayMakeApp: false, domain: "example.org");
+        Assert.Equal("example.org", docs.Site.Domain);
+        Assert.Equal("https://docs.example.org", docs.Site.Address);
+        Assert.Equal("example.org", rig.Edge.Marks["docs"]);
+        // Nobody chose one: the default.
+        var other = await rig.Sites.PutAsync(await rig.UploadAsync("b.zip", ("index.html", "b")), null, mayMakeApp: false);
+        Assert.Equal("https://b.example.net", other.Site.Address);
+        Assert.Equal("example.net", rig.Edge.Marks["b"]);
+        // A new version stays under the site's domain; one asked under another says to move it first.
+        Assert.Equal("https://docs.example.org", (await rig.Sites.PutAsync(await rig.UploadAsync("a2.zip", ("index.html", "a2")), "docs", mayMakeApp: false)).Site.Address);
+        Assert.StartsWith("docs is under example.org: move it to example.net on its page first",
+            (await Assert.ThrowsAsync<InvalidOperationException>(async () => await rig.Sites.PutAsync(await rig.UploadAsync("c.zip", ("index.html", "c")), "docs", mayMakeApp: false, domain: "example.net"))).Message);
+        // A domain the sites don't live under.
+        Assert.Equal("The sites don't live under example.com: it's one of example.net, example.org.",
+            (await Assert.ThrowsAsync<InvalidOperationException>(async () => await rig.Sites.PutAsync(await rig.UploadAsync("d.zip", ("index.html", "d")), null, mayMakeApp: false, domain: "example.com"))).Message);
+        Assert.Equal(new Dictionary<string, int> { ["example.net"] = 1, ["example.org"] = 1 }, await rig.Sites.CountsByDomainAsync());
+    }
+
+    [Fact]
+    public async Task A_site_moves_to_another_domain_keeping_its_name()
+    {
+        using var rig = new Rig();
+        await TwoDomainsAsync(rig);
+        await rig.Sites.PutAsync(await rig.UploadAsync("a.zip", ("index.html", "a")), "docs", mayMakeApp: false);
+        Assert.Equal("example.net", rig.Edge.Marks["docs"]);
+        Assert.Null(await rig.Sites.MoveAsync("docs", "example.org"));
+        Assert.Equal("https://docs.example.org", (await rig.Sites.GetAsync("docs"))!.Summary.Address);
+        Assert.Equal("example.org", rig.Edge.Marks["docs"]);
+        Assert.Contains("mark docs example.org", rig.Edge.Calls);
+        Assert.Null(await rig.Sites.MoveAsync("docs", "example.org"));
+        Assert.Equal("The sites don't live under example.com: add it in Settings › Sites first.", await rig.Sites.MoveAsync("docs", "example.com"));
+        Assert.Equal("There's no site called nope.", await rig.Sites.MoveAsync("nope", "example.org"));
+    }
+
+    [Fact]
+    public async Task Taking_a_domain_off_puts_its_sites_under_the_default_and_the_default_can_change()
+    {
+        using var rig = new Rig();
+        await TwoDomainsAsync(rig);
+        await rig.Sites.PutAsync(await rig.UploadAsync("a.zip", ("index.html", "a")), "alpha", mayMakeApp: false);
+        await rig.Sites.PutAsync(await rig.UploadAsync("b.zip", ("index.html", "b")), "bravo", mayMakeApp: false, domain: "example.org");
+
+        // Another default: the sites stay where they are, and new ones go under it.
+        Assert.Null(await rig.Sites.SetDefaultDomainAsync("example.org"));
+        Assert.Equal(["example.org", "example.net"], await rig.Sites.DomainsAsync());
+        Assert.Equal("example.org", await rig.Apps.Settings.GetAsync(SettingKeys.SitesDomain));
+        Assert.Equal("https://alpha.example.net", (await rig.Sites.GetAsync("alpha"))!.Summary.Address);
+        Assert.Equal("https://c.example.org", (await rig.Sites.PutAsync(await rig.UploadAsync("c.zip", ("index.html", "c")), null, mayMakeApp: false)).Site.Address);
+
+        // example.net taken off: alpha goes under the default, keeping its name; the catch-all is on its way out.
+        Assert.Null(await rig.Sites.RemoveDomainAsync("example.net"));
+        Assert.Equal(["example.org"], await rig.Sites.DomainsAsync());
+        Assert.Equal("https://alpha.example.org", (await rig.Sites.GetAsync("alpha"))!.Summary.Address);
+        await using (var db = await rig.Apps.Db.CreateDbContextAsync()) Assert.NotNull(await db.DomainRemovals.FindAsync("*.example.net"));
+
+        // The last one taken off: no domain, no address, and the sites stay.
+        Assert.Null(await rig.Sites.RemoveDomainAsync("example.org"));
+        Assert.Empty(await rig.Sites.DomainsAsync());
+        Assert.Null(await rig.Apps.Settings.GetAsync(SettingKeys.SitesDomain));
+        Assert.Null(await rig.Apps.Settings.GetAsync(SettingKeys.SitesDomains));
+        Assert.Null((await rig.Sites.GetAsync("alpha"))!.Summary.Address);
+        Assert.Equal("The sites don't live under example.org.", await rig.Sites.RemoveDomainAsync("example.org"));
+    }
+
+    [Fact]
+    public async Task The_keeper_marks_every_sites_folder_with_its_domain()
+    {
+        using var rig = new Rig();
+        await TwoDomainsAsync(rig);
+        await rig.Sites.PutAsync(await rig.UploadAsync("a.zip", ("index.html", "a")), "alpha", mayMakeApp: false, domain: "example.org");
+        // A folder from before there were several domains: no mark.
+        rig.Edge.Marks.Clear();
+        await rig.Sites.KeepAsync();
+        Assert.Equal("example.org", rig.Edge.Marks["alpha"]);
+        Assert.Contains("mark alpha example.org", rig.Edge.Calls);
+        // Marked already: nothing to do.
+        rig.Edge.Calls.Clear();
+        await rig.Sites.KeepAsync();
+        Assert.DoesNotContain(rig.Edge.Calls, c => c.StartsWith("mark", StringComparison.Ordinal));
+    }
+
+    // ---- Replacing a site by its address ----
+
+    [Fact]
+    public void Replace_names_a_site_by_its_host_or_its_whole_address()
+    {
+        string[] domains = ["example.net", "pages.example.org"];
+        Assert.Equal(("3fa9", "example.net", (string?)null), SiteEndpoints.ReplaceTarget("3fa9.example.net", domains));
+        Assert.Equal(("3fa9", "example.net", (string?)null), SiteEndpoints.ReplaceTarget(" https://3FA9.example.net/ ", domains));
+        Assert.Equal(("blog", "pages.example.org", (string?)null), SiteEndpoints.ReplaceTarget("https://blog.pages.example.org/index.html", domains));
+        Assert.Equal(("blog", "pages.example.org", (string?)null), SiteEndpoints.ReplaceTarget("http://blog.pages.example.org:443", domains));
+        Assert.StartsWith("3fa9.elsewhere.com isn't an address under the sites' domains (example.net, pages.example.org)",
+            SiteEndpoints.ReplaceTarget("3fa9.elsewhere.com", domains).Problem);
+        Assert.StartsWith("a.b.example.net isn't a site's address", SiteEndpoints.ReplaceTarget("a.b.example.net", domains).Problem);
+        Assert.NotNull(SiteEndpoints.ReplaceTarget("example.net", domains).Problem);
+    }
+
+    [Fact]
+    public async Task Replacing_puts_up_a_new_version_and_never_makes_a_site_that_is_gone()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        await rig.Sites.PutAsync(await rig.UploadAsync("a.zip", ("index.html", "v1")), "3fa9", mayMakeApp: false);
+        var put = await rig.Sites.PutAsync(await rig.UploadAsync("a.zip", ("index.html", "v2")), "3fa9", mayMakeApp: false, replace: true);
+        Assert.False(put.Created);
+        Assert.Equal(2, put.Site.Versions);
+        Assert.Equal("There's no site called gone to replace: it may have been deleted, or gone at the end of its time to live. Leave out ?replace= to put up a new one.",
+            (await Assert.ThrowsAsync<SiteGoneException>(async () => await rig.Sites.PutAsync(await rig.UploadAsync("b.zip", ("index.html", "b")), "gone", mayMakeApp: false, replace: true))).Message);
+        Assert.Null(await rig.Sites.GetAsync("gone"));
+    }
+
+    // ---- The list's order ----
+
+    [Fact]
+    public async Task The_list_sorts_by_name_size_expiry_and_change()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        await rig.Sites.PutAsync(await rig.UploadAsync("b.zip", ("index.html", new string('b', 300))), "bravo", mayMakeApp: false);
+        await rig.Sites.PutAsync(await rig.UploadAsync("a.zip", ("index.html", "a")), "alpha", mayMakeApp: false);
+        await rig.Sites.PutAsync(await rig.UploadAsync("c.zip", ("index.html", new string('c', 100))), "charlie", mayMakeApp: false);
+        var now = DateTime.UtcNow;
+        await TimesAsync(rig, "alpha", now.AddHours(-3), now.AddHours(-3));
+        await TimesAsync(rig, "bravo", now.AddHours(-2), now.AddHours(-2));
+        await TimesAsync(rig, "charlie", now.AddHours(-1), now.AddHours(-1));
+        async Task<string[]> NamesAsync(SiteSort sort, bool descending) =>
+            (await rig.Sites.ListAsync(null, sort: sort, descending: descending)).Sites.Select(s => s.Name).ToArray();
+
+        Assert.Equal(["charlie", "bravo", "alpha"], (await rig.Sites.ListAsync(null)).Sites.Select(s => s.Name));
+        Assert.Equal(["alpha", "bravo", "charlie"], await NamesAsync(SiteSort.Changed, descending: false));
+        Assert.Equal(["alpha", "bravo", "charlie"], await NamesAsync(SiteSort.Name, descending: false));
+        Assert.Equal(["charlie", "bravo", "alpha"], await NamesAsync(SiteSort.Name, descending: true));
+        Assert.Equal(["bravo", "charlie", "alpha"], await NamesAsync(SiteSort.Serves, descending: true));
+        Assert.Equal(["alpha", "charlie", "bravo"], await NamesAsync(SiteSort.Serves, descending: false));
+        // The soonest to expire first: 6 hours after each one's last change.
+        Assert.Equal(["alpha", "bravo", "charlie"], await NamesAsync(SiteSort.Expires, descending: false));
+        Assert.Equal(["charlie", "bravo", "alpha"], await NamesAsync(SiteSort.Expires, descending: true));
+        Assert.True(SiteService.StartsDescending(SiteSort.Changed));
+        Assert.False(SiteService.StartsDescending(SiteSort.Expires));
+    }
+
+    // ---- Browsing a version's files ----
+
+    [Fact]
+    public async Task A_sites_files_are_browsed_folder_by_folder_and_a_text_file_read()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        await rig.Sites.PutAsync(await rig.UploadAsync("docs.zip", ("index.html", "<h1>hi</h1>"), ("about.html", "about"), ("css/site.css", "body {}"),
+            ("css/img/logo.png", "\u0089PNG\0\0")), "docs", mayMakeApp: false);
+        var root = await rig.Sites.BrowseAsync("docs", null, null);
+        Assert.Equal(["css", "about.html", "index.html"], root!.Entries.Select(e => e.Name));
+        Assert.Equal((true, 2), (root.Entries[0].Folder, root.Entries[0].Files));
+        var css = await rig.Sites.BrowseAsync("docs", null, "/css/");
+        Assert.Equal("css", css!.Path);
+        Assert.Equal(["img", "site.css"], css.Entries.Select(e => e.Name));
+        Assert.Equal("css/site.css", css.Entries[1].Path);
+        Assert.Equal(7, css.Entries[1].Size);
+        // A folder that isn't there is the root.
+        Assert.Equal("", (await rig.Sites.BrowseAsync("docs", null, "nope"))!.Path);
+
+        Assert.Equal("body {}", (await rig.Sites.ReadFileAsync("docs", null, "css/site.css"))!.Text);
+        Assert.Null((await rig.Sites.ReadFileAsync("docs", null, "css/img/logo.png"))!.Text);
+        Assert.Null(await rig.Sites.ReadFileAsync("docs", null, "missing.html"));
+        Assert.Null(await rig.Sites.BrowseAsync("nope", null, null));
+
+        // An earlier version, by its id, while the site serves the newer one.
+        await rig.Sites.PutAsync(await rig.UploadAsync("v2.zip", ("index.html", "v2")), "docs", mayMakeApp: false);
+        var versions = (await rig.Sites.GetAsync("docs"))!.Versions;
+        Assert.Equal(["index.html"], (await rig.Sites.BrowseAsync("docs", null, null))!.Entries.Select(e => e.Name));
+        Assert.Equal(3, (await rig.Sites.BrowseAsync("docs", versions[^1].Id, null))!.Entries.Count);
+    }
+
     private static async Task TimesAsync(Rig rig, string name, DateTime created, DateTime updated, DateTime? visited = null)
     {
         await using var db = await rig.Apps.Db.CreateDbContextAsync();
@@ -741,7 +998,7 @@ public sealed class SitesTests
         // Not a 404 or "Nothing here": nginx would test the root there and log an error for each one.
         Assert.Contains("location @gb_sites_404 {\n        access_log off;\n        try_files /404.html @gb_sites_none;", server);
         Assert.Contains("location @gb_sites_none {\n        access_log off;\n", server);
-        var config = NginxRouting.EdgeConfig([new EdgeSite("todo.example.net", null, "http://gb-todo:3000")], NginxRouting.DockerDns, "example.net");
+        var config = NginxRouting.EdgeConfig([new EdgeSite("todo.example.net", null, "http://gb-todo:3000")], NginxRouting.DockerDns, ["example.net"]);
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(config, "log_format gb_visit"));
         Assert.DoesNotContain("gb_visit", NginxRouting.EdgeConfig([new EdgeSite("todo.example.net", null, "http://gb-todo:3000")]));
 

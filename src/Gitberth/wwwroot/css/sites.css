@@ -42,7 +42,7 @@
 /* The list: name and address, what it serves, when it changed. */
 .gb-sites-list { padding: 0; overflow: hidden; }
 .gb-sites-row {
-    display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.4fr) minmax(90px, .6fr); align-items: center; gap: 14px;
+    display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.4fr) minmax(90px, .6fr) 30px; align-items: center; gap: 14px;
     padding: 11px 18px; border-top: 1px solid var(--gb-line-1); font-size: 13.5px; min-width: 0;
 }
 .gb-sites-row:first-child { border-top: 0; }
@@ -64,9 +64,12 @@
 .gb-sites-what svg { width: 15px; height: 15px; flex: none; color: var(--gb-text-3); }
 .gb-sites-when { text-align: right; white-space: nowrap; }
 /* With a time to live: when each site goes, between what it serves and when it changed. */
-.gb-sites-list--ttl .gb-sites-row { grid-template-columns: minmax(0, 2.1fr) minmax(0, 1.3fr) minmax(104px, .6fr) minmax(84px, .5fr); }
-.gb-sites-goes { white-space: nowrap; font-size: 13px; color: var(--gb-text-2); font-variant-numeric: tabular-nums; }
-.gb-sites-goes--soon { color: var(--gb-warn); }
+.gb-sites-list--ttl .gb-sites-row { grid-template-columns: minmax(0, 2.1fr) minmax(0, 1.3fr) minmax(104px, .6fr) minmax(84px, .5fr) 30px; }
+.gb-sites-expires { white-space: nowrap; font-size: 13px; color: var(--gb-text-2); font-variant-numeric: tabular-nums; }
+.gb-sites-expires--soon { color: var(--gb-warn); }
+/* A row's trash: quiet until pointed at, then red. */
+.gb-sites-del { display: flex; justify-content: flex-end; }
+.gb-iconbtn--danger:hover { color: var(--gb-critical-text) !important; background: rgba(var(--gb-critical-rgb), .1); }
 .gb-sites-pager { justify-content: center; gap: 12px; margin: 12px 0 4px; }
 .gb-sites-script { margin-top: 22px; }
 
@@ -89,13 +92,33 @@
 .gb-sites-vact { display: flex; justify-content: flex-end; min-width: 140px; }
 
 @media (max-width: 720px) {
-    .gb-sites-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .gb-sites-row, .gb-sites-list--ttl .gb-sites-row { grid-template-columns: minmax(0, 1fr) auto auto; }
     .gb-sites-row .gb-sites-what { grid-column: 1 / -1; grid-row: 2; }
     .gb-sites-row--head span:nth-child(2) { display: none; }
-    .gb-sites-list--ttl .gb-sites-row { grid-template-columns: minmax(0, 1fr) auto; }
     .gb-sites-list--ttl .gb-sites-row--head span:nth-child(3) { display: none; }
-    .gb-sites-list--ttl .gb-sites-row .gb-sites-goes { grid-column: 1 / -1; grid-row: 3; }
+    .gb-sites-list--ttl .gb-sites-row .gb-sites-expires { grid-column: 1 / -1; grid-row: 3; }
+    .gb-sitefiles .gb-files-row { grid-template-columns: minmax(0, 1fr) auto 36px; }
     .gb-sites-vrow { grid-template-columns: minmax(0, 1fr) auto; }
     .gb-sites-vrow > :nth-child(2), .gb-sites-vrow > :nth-child(3), .gb-sites-vrow > :nth-child(4) { grid-column: 1 / -1; }
     .gb-sites-vact { grid-column: 1 / -1; justify-content: flex-start; min-width: 0; }
 }
+
+/* The domains on the Sites page: each with its route, the default tagged. */
+.gb-sites-domain-one { display: inline-flex; align-items: center; gap: 6px; }
+/* The domain a new site goes under, above the drop zone's buttons. */
+.gb-sites-under { display: inline-flex; align-items: center; gap: 8px; margin: 4px 0 2px; font-size: 13px; color: var(--gb-text-2); }
+.gb-sites-under select { width: auto; min-width: 180px; }
+
+/* Settings › Sites: each domain the sites live under, with its route, its sites and what can be done with it. */
+.gb-sites-doms { display: flex; flex-direction: column; border: 1px solid var(--gb-line-1); border-radius: var(--gb-r-md); overflow: hidden; }
+.gb-sites-dom { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 9px 12px; border-top: 1px solid var(--gb-line-1); }
+.gb-sites-dom:first-child { border-top: 0; }
+.gb-sites-dom-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.gb-sites-dom-actions { display: flex; gap: 6px; }
+.gb-sites-dom-why { margin: 0; padding: 0 12px 10px; font-size: 12.5px; color: var(--gb-warn-text); }
+
+/* A site's explorer: name, size and a link to each file at the site's address; a file's text or picture below. */
+.gb-sitefiles .gb-files-row { grid-template-columns: minmax(0, 1fr) 170px 36px; }
+.gb-files-row--on { background: var(--gb-accent-soft); }
+.gb-site-view-text { margin: 0; max-height: 420px; overflow: auto; padding: 12px 14px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.5; }
+.gb-site-view-img { max-width: 100%; max-height: 420px; align-self: flex-start; border-radius: var(--gb-r-sm); border: 1px solid var(--gb-line-1); background: var(--gb-surface-2); }

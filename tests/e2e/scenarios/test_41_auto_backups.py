@@ -264,7 +264,8 @@ def test_settings_lists_automatic_backups_and_their_notification_switch(page, gi
     links = page.locator(".gb-toc a")
     links.first.wait_for()
     names = [t.strip() for t in links.all_inner_texts()]
-    assert "Automatic backups" in names and names.index("Save and restore") == names.index("Automatic backups") + 1, names
+    # The sections are in alphabetical order.
+    assert "Automatic backups" in names and names == sorted(names, key=str.upper), names
     assert page.locator(".gb-toc a[href='settings#auto-backup']").get_attribute("data-tip") == "settings.backup.auto"
     section = card(gitberth, page)
     assert section.locator("#auto-backup-t").inner_text().strip() == "Automatic backups"

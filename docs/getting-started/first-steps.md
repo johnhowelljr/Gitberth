@@ -18,7 +18,7 @@ The sidebar on the left holds:
 - **Dashboard**, **Apps**, **Network**, **Health** and **Audit log**. The number next to **Apps** is how many apps are
   running.
 - **Pinned**: the apps you've pinned, with their state.
-- **Settings**, **Help**, and the versions of Gitberth and Docker, like `Gitberth v1.16.0 · Docker 28.5.1`, at the bottom.
+- **Settings**, **Help**, and the versions of Gitberth and Docker, like `Gitberth v1.17.0 · Docker 28.5.1`, at the bottom.
 
 The top bar has a search box, the Docker engine's version (or **Docker offline**), the **?** button for help, the
 **New app** button and the account menu. While something needs you now, such as a token its service refused, a pill
@@ -51,7 +51,7 @@ The dashboard shows the whole host at a glance:
 
 - **Apps**: how many are running, out of how many: every app the Apps list has, a Proxmox server's containers too.
 - **Needs attention**: apps that crashed, report unhealthy, or whose container is gone.
-- **Deploys**: how many deploys ran in the last 24 hours, and the last one.
+- **Deploys**: how many deploys ran in the last 24 hours, the sites put up included, and the last one.
 - **Updates**: apps with a newer image available. Apps set to update **When I ask** aren't counted.
 
 Below these are the apps that need attention, your pinned apps, **This host** (CPU, the memory this host's apps

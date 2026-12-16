@@ -1,6 +1,7 @@
 @using Gitberth.Sites
 @inject SiteService SiteList
 @inject ISnackbar Snackbar
+@implements IDisposable
 
 @*
     An app's site name, on its Network tab: a name under the sites' domain (my-app.example.net) that Gitberth's edge sends to
@@ -8,7 +9,7 @@
 *@
 @if (loaded && domain is not null && AppId is not null)
 {
-    <SectionCard Title="Site name" Icon="@Icons.Material.Outlined.Language" Tip="sites.app-name" Sub="@($"An address under {domain}, with nothing to set up in Cloudflare")" Id="gb-sitename">
+    <SectionCard Title="Site name" Icon="@Icons.Material.Outlined.Language" Tip="sites.app-name" Sub="@($"An address under {(domains.Count > 1 ? "one of your sites' domains" : domain)}, with nothing to set up in Cloudflare")" Id="gb-sitename">
         @if (site is { } s && !editing)
         {
             <div class="gb-row gb-row--wrap" style="justify-content:space-between;gap:10px">
@@ -29,10 +30,21 @@
         else
         {
             <div class="gb-setrow">
-                <Field Label="Name" For="app-site-name" Error="@error" Help="@($"The app is at the-name.{domain} too.")">
+                <Field Label="Name" For="app-site-name" Error="@error" Help="@($"The app is at the-name.{under ?? domain} too.")">
                     <input id="app-site-name" class="gb-input gb-input--mono" value="@input" autocomplete="off" spellcheck="false"
                            @oninput="e => { input = e.Value?.ToString(); error = null; }" />
                 </Field>
+                @if (domains.Count > 1)
+                {
+                    <Field Label="Domain" For="app-site-domain">
+                        <select id="app-site-domain" class="gb-input gb-input--mono" value="@under" @onchange="e => { under = e.Value?.ToString(); error = null; }">
+                            @foreach (var d in domains)
+                            {
+                                <option value="@d">@d</option>
+                            }
+                        </select>
+                    </Field>
+                }
                 <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
                     <Btn Kind="BtnKind.Primary" OnClick="SaveAsync" Busy="busy" Disabled="@string.IsNullOrWhiteSpace(input)">@(site is null ? "Give it this name" : "Save")</Btn>
                     @if (site is not null)
@@ -51,10 +63,45 @@
     /// <summary>The app has a web port: the name goes there.</summary>
     [Parameter] public bool HasWebPort { get; set; }
 
-    private string? domain, input, error;
+    private string? domain, input, error, under;
+    private IReadOnlyList<string> domains = [];
     private SiteSummary? site;
-    private bool loaded, busy, editing;
+    private bool loaded, busy, editing, disposed;
     private int? loadedFor;
+    // A change to the sites asked for a load that hasn't started.
+    private int changeWaiting;
+
+    protected override void OnInitialized() => SiteList.Changed += OnSitesChanged;
+
+    // The app's site name given, changed or taken off elsewhere (the Sites page, the API), or the domain changed: the card
+    // shows it. A name being typed stays as typed.
+    private void OnSitesChanged()
+    {
+        if (disposed || Interlocked.Exchange(ref changeWaiting, 1) == 1) return;
+        _ = InvokeAsync(async () =>
+        {
+            Interlocked.Exchange(ref changeWaiting, 0);
+            if (disposed || !loaded) return;
+            try
+            {
+                domains = await SiteList.DomainsAsync();
+                domain = domains.Count > 0 ? domains[0] : null;
+                site = AppId is int id && domain is not null ? await SiteList.ForAppAsync(id) : null;
+                if (!editing) under = site?.Domain ?? domain;
+                StateHasChanged();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // The card stays as it was; the next change, or opening the tab again, loads it.
+            }
+        });
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        SiteList.Changed -= OnSitesChanged;
+    }
 
     protected override async Task OnParametersSetAsync()
     {
@@ -66,8 +113,10 @@
 
     private async Task LoadAsync()
     {
-        domain = await SiteList.DomainAsync();
+        domains = await SiteList.DomainsAsync();
+        domain = domains.Count > 0 ? domains[0] : null;
         site = AppId is int id && domain is not null ? await SiteList.ForAppAsync(id) : null;
+        under = site?.Domain ?? domain;
         input = site?.Name ?? (domain is not null ? await SuggestAsync() : SiteNames.Suggest(AppName));
     }
 
@@ -88,6 +137,7 @@
     {
         editing = true;
         input = site?.Name;
+        under = site?.Domain ?? domain;
     }
 
     private async Task SaveAsync()
@@ -96,7 +146,7 @@
         busy = true;
         try
         {
-            if (await SiteList.SetAppNameAsync(id, input ?? "") is { } why)
+            if (await SiteList.SetAppNameAsync(id, input ?? "", domains.Count > 1 ? under : null) is { } why)
             {
                 error = why;
                 return;

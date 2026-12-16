@@ -82,7 +82,8 @@ def test_settings_have_health_alerts_and_the_new_switches(page, gitberth):
     links = page.locator(".gb-toc a")
     links.first.wait_for()
     names = [t.strip() for t in links.all_inner_texts()]
-    assert names.index("Health alerts") == names.index("Uptime and status page") + 1, names
+    # The sections are in alphabetical order.
+    assert "Health alerts" in names and names == sorted(names, key=str.upper), names
     section = page.locator("section#health-alerts")
     assert section.get_by_role("switch", name="Alert on high CPU and memory").get_attribute("aria-checked") == "true"
     assert section.locator("#ha-cpu").input_value() == "90" and section.locator("#ha-cpu-min").input_value() == "10"

@@ -92,8 +92,10 @@ public static class UploadEndpoints
             appId = row.Id;
         }
 
-        // A site (the Sites page): ?site=* for a new one, named after the upload; ?site=<name> for that site's new version.
+        // A site (the Sites page): ?site=* for a new one, named after the upload (under ?domain=, one of the sites' domains,
+        // or the default); ?site=<name> for that site's new version.
         var site = context.Request.Query["site"].ToString();
+        var siteDomain = context.Request.Query["domain"].ToString() is { Length: > 0 } under ? under : null;
 
         section = await reader.ReadNextSectionAsync(ct);
         var kind = section is not null && FieldName(section) == "kind" ? await ReadSmallAsync(section.Body, 64, ct) : null;
@@ -130,7 +132,7 @@ public static class UploadEndpoints
             if (site.Length > 0 && appId is null)
             {
                 var sites = context.RequestServices.GetRequiredService<Sites.SiteService>();
-                var put = await sites.PutAsync(staged, site == NewSite ? null : site, mayMakeApp: true, ct);
+                var put = await sites.PutAsync(staged, site == NewSite ? null : site, mayMakeApp: true, site == NewSite ? siteDomain : null, ct: ct);
                 await Results.Json(new
                 {
                     site = put.Site.Name, address = put.Site.Address, app = put.Site.AppKey, created = put.Created, unchanged = put.Unchanged,

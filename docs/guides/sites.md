@@ -19,7 +19,7 @@ with a small Node.js server.
 
 ## Choose the sites' domain
 
-1. Click **Sites** in the menu.
+1. Click **Sites** in the menu (or open **Settings › Sites**, which has the same settings).
 2. Type the domain in **Domain**, like `example.net`, and click **Save**.
 
    Gitberth checks it first: domains are on, the token can see the domain's zone, and neither the tunnel nor the DNS
@@ -34,12 +34,33 @@ sits right under the domain (`my-site.example.net`), which Cloudflare's free cer
 like `sites.example.com`, works too, but its names (`my-site.sites.example.com`) need Total TLS or an advanced
 certificate in Cloudflare, and the page says so.
 
-**Change** moves the sites to another domain, or **Take the sites off** the one they're under. The sites keep their
-names; the old catch-all route and the DNS record Gitberth added go.
+More domains, the default one, and taking one off are in **Settings › Sites**: see
+[More than one domain](#more-than-one-domain).
+
+## More than one domain
+
+Sites can live under several domains: `docs.example.net` and `shop.example.org`, say. In **Settings › Sites**:
+
+- **Add a domain**: type it under **Add a domain** and click **Add**. It's checked as the first one is, and gets its own
+  catch-all route and DNS record.
+- **Make default**: new sites go under the default domain, tagged **Default**. The sites there are stay where they are.
+- **Remove**: takes the sites off a domain. Its catch-all route and the DNS record Gitberth added go, and its sites go
+  under the default domain, keeping their names (Gitberth says how many and asks first). With no other domain, no site
+  answers until there's one again; the sites and their versions stay.
+
+Each domain's row says **Routed** once its route and record work, and how many sites are under it.
+
+With more than one, the drop zone on the **Sites** page has **Under**, the domain a new site goes under. A site's page
+has **Domain** and **Move**: the site keeps its name, and its address moves at once. An app's **Site name** has its
+domain too. From a script, `?domain=example.org` puts a new site under that domain (a name given with one,
+`?name=blog.example.org`, says it too), and `POST /api/v1/sites/my-site/move?domain=example.org` moves one.
+
+A site's name is its own under every domain: there's one `blog`, under one of them. Gitberth's edge answers a site under
+its own domain only; under another, its name is **Nothing here**.
 
 ## New sites' names
 
-**New sites' names**, under the domain on the **Sites** page, says what a new site is called when nobody names it:
+**New sites' names**, under the domain on the **Sites** page and in **Settings › Sites**, says what a new site is called when nobody names it:
 
 - **After the folder**, to begin with: `my-site.zip` is `my-site.example.net`.
 - **Random**: 4 hex digits, like `3fa9.example.net`, one of 65,536 names. Good on a domain you use for other things too:
@@ -50,7 +71,7 @@ script, an app's **Site name**. The sites there are keep their names when you sw
 
 ## Time to live
 
-**Time to live**, under the domain on the **Sites** page, says how long a site of files lasts. It goes at whichever of
+**Time to live**, under the domain on the **Sites** page and in **Settings › Sites**, says how long a site of files lasts. It goes at whichever of
 these comes first:
 
 - **Hours at most**, 24 to begin with: the site goes that long after it was put up, visited or not. A new version
@@ -61,8 +82,8 @@ these comes first:
 0 is no limit, for either; with both at 0, sites stay until you delete them. Type the hours and click **Save**. When the
 new time to live would delete sites you have now, Gitberth says how many and asks first.
 
-The list's **Goes** column says when each site goes, like **in 5 h 12 min** (hover it for the time and why), and a
-site's page has its **Last visit** and when it **Goes**. A site that goes is deleted as **Delete** does it: its address
+The list's **Expires** column says when each site goes, like **in 5 h 12 min** (hover it for the time and why), and a
+site's page has its **Last visit** and when it **Expires**. A site that goes is deleted as **Delete** does it: its address
 stops answering and every version Gitberth kept of it goes. The [audit log](audit-log.md) says which and why, done by
 Gitberth.
 
@@ -88,8 +109,10 @@ The site is named after the folder or the file (`my-site.zip` is `my-site`; `My 
 is taken, it gets a short random tag: `my-site-x7k2`. With [random names](#new-sites-names), it gets a random one
 instead, like `3fa9`. The page says **my-site is up**, with **Open it**, and the site is in the list below.
 
-The list shows each site's name and address, what it serves, when it goes (its [time to live](#time-to-live)), and when it
-last changed, newest first, a page of 50 at a time. **Search** finds sites by name.
+The list shows each site's name and address, what it serves, when it expires (its [time to live](#time-to-live)), and when
+it last changed, newest first, a page of 50 at a time. Click a column's heading to sort by it (**Site**, **Serves**,
+**Expires**, **Changed**); again, the other way. **Search** finds sites by name. The trash at the end of a row deletes the
+site, after one question (for an app's site name, it takes the name off; the app keeps running).
 
 ![The Sites page: the sites' domain, Routed, New sites' names, Time to live, the box to drop a folder on, and the sites under example.net, newest first, with when each goes](../images/sites.webp)
 
@@ -113,7 +136,11 @@ With no `index.html` anywhere, Gitberth says so and makes nothing.
 ## A site's page
 
 Click a site's name in the list. Its page has its address (**Open** opens it, the copy button copies it), the version it
-serves, its versions, and its name.
+serves, its files to browse, its versions, and its name (and domain).
+
+**Browse** shows the site's folders and files as the version it serves has them, with their sizes: click a folder to go
+in, the path above to go back up, and a file for a look at its text (or its picture). Each file opens at the site's
+address. **Version** browses another version Gitberth keeps.
 
 ![A site's page: its address, the version it serves, its last visit and when it goes, the box for a new version, its two versions with Roll back to this on the earlier one, and its name](../images/site-page.webp)
 
@@ -131,7 +158,9 @@ earlier one again, at once; the newer ones stay in the list. Older versions go a
 ### Rename or delete a site
 
 - **Name**: type the new one and click **Rename**. The address follows the name: the old one stops answering at once.
-- **Delete**: type the site's name to confirm. Its address stops answering, and every version Gitberth kept of it goes.
+- **Domain** (with more than one): choose another and click **Move**. The site keeps its name; its address moves.
+- **Delete**: type the site's name to confirm (or use the trash on its row in the list). Its address stops answering,
+  and every version Gitberth kept of it goes.
   A site also goes by itself at the end of its [time to live](#time-to-live).
 
 ## Projects become apps
@@ -147,7 +176,7 @@ To serve a front end's built files instead (a Vite or React app, say), drop the 
 
 ## Give an app a site name
 
-Any app can have a name under the sites' domain, on top of its own domains:
+Any app can have a name under the sites' domain (or one of them), on top of its own domains:
 
 1. Open the app's page and click the **Network** tab.
 2. In the **Site name** card, check the name (it's the app's to begin with, or a random one with
@@ -183,12 +212,23 @@ address:
 - **A name of your choosing**: `/api/v1/sites?name=my-site`. Without one, the site is named as
   [New sites' names](#new-sites-names) says: after the file, or random.
 - **A new version of a site**: POST to `/api/v1/sites/my-site`. It makes the site when there's none of that name.
+- **Replace a site you put up before**: `/api/v1/sites?replace=3fa9.example.net`, with the address the earlier answer had
+  (its host, or all of it: `?replace=https://3fa9.example.net`). That site serves the upload as its new version, at the
+  same address, and the version before stays to roll back to. It's never made anew: when the site is gone (deleted, or
+  at the end of its [time to live](#time-to-live)), the answer is `404`, so a script can tell and put up a new one.
+
+  ```sh
+  curl -X POST -H "Authorization: Bearer $GITBERTH_TOKEN" -F file=@site.zip \
+    "http://192.168.50.10:8080/api/v1/sites?replace=https://3fa9.example.net"
+  ```
 - **A project**: an upload that's a project becomes an app, which takes a token with **Admin** access, as making any app
   does. Add `?wait=true` to wait for its first deploy.
-- **The list**: `GET /api/v1/sites` (with `?search=` and `?page=`), and one site with its versions:
+- **The list**: `GET /api/v1/sites` (with `?search=`, `?page=`, and `?sort=changed|name|serves|expires` with `?dir=asc|desc`;
+  it has `domains`, the default first), and one site with its versions:
   `GET /api/v1/sites/my-site`. **Read** access is enough. Each site has `visited_at`, its last visit, and `expires_at`,
   when it goes at the end of its [time to live](#time-to-live) (left out for an app's name, or with no limit).
 - **Roll back**: `POST /api/v1/sites/my-site/rollback?version=ID`, with a version's `id` from the list.
+- **Move**: `POST /api/v1/sites/my-site/move?domain=example.org`, with more than one domain.
 - **Delete**: `DELETE /api/v1/sites/my-site`.
 
 See [The sites endpoints](../reference/api.md#sites).

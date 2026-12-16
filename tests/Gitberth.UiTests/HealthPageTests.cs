@@ -41,6 +41,63 @@ public sealed class HealthPageTests(GitberthBrowser gitberth)
     }
 
     [UiFact]
+    public async Task An_open_row_closes_again_from_its_arrow()
+    {
+        var (page, errors) = await OpenAsync();
+        var item = await OpenFirstAsync(page);
+        // Once the arrow has turned, as a person sees it before they click again (a turning icon is drawn above the rest).
+        await item.Locator(".gb-grp-chev .gb-i").EvaluateAsync("e => Promise.all(e.getAnimations().map(a => a.finished))");
+        // The arrow itself, not the container's page: its name's link reaches over the whole row.
+        await item.Locator(".gb-grp-chev").ClickAsync();
+        await item.Locator(".gb-hbody").WaitForAsync(new() { State = WaitForSelectorState.Detached, Timeout = 30_000 });
+        Assert.EndsWith("/health", page.Url);
+        Assert.Equal("false", await item.Locator(".gb-grp-chev").GetAttributeAsync("aria-expanded"));
+        Assert.Empty(errors);
+    }
+
+    [UiMutateFact]
+    public async Task Gather_stats_goes_off_and_on_again_on_the_page_itself()
+    {
+        var (page, errors) = await OpenAsync();
+        // The first two rows, held by their names: the busiest come first, and the order moves.
+        var ids = new List<string>();
+        foreach (var title in (await page.Locator(".gb-hitem .gb-arow-title").AllAsync()).Take(2))
+            ids.Add((await title.GetAttributeAsync("id"))!);
+        Assert.Equal(2, ids.Count);
+
+        // Off from their open rows: they go to Not gathering stats, and the page stays.
+        foreach (var id in ids)
+        {
+            var item = page.Locator(".gb-hitem", new() { Has = page.Locator($"[id='{id}']") });
+            await item.Locator(".gb-grp-chev").ClickAsync();
+            await item.Locator(".gb-hbody [role=switch][aria-label='Gather stats']").ClickAsync();
+            await page.Locator(".gb-feed-row", new() { Has = page.Locator($"[id='{id}']") }).WaitForAsync(Slow);
+        }
+        Assert.EndsWith("/health", page.Url);
+
+        // In the list's order: the first of the two has a row after it, whose name's link used to reach over it.
+        var card = page.Locator("section", new() { Has = page.Locator(".gb-card-title", new() { HasTextString = "Not gathering stats" }) });
+        var order = await card.Locator(".gb-feed-row .gb-arow-title").EvaluateAllAsync<string[]>("es => es.map(e => e.id)");
+        var ours = order.Where(ids.Contains).ToList();
+        Assert.Equal(2, ours.Count);
+        var row = (string id) => card.Locator(".gb-feed-row", new() { Has = page.Locator($"[id='{id}']") });
+
+        // The words beside its switch are the switch's tip, not a way to a container's page.
+        await row(ours[0]).Locator(".gb-switchrow-t").ClickAsync();
+        Assert.EndsWith("/health", page.Url);
+
+        // On again, each from its own switch, the page staying.
+        foreach (var id in ours)
+        {
+            await row(id).Locator("[role=switch][aria-label='Gather stats']").ClickAsync();
+            await row(id).WaitForAsync(new() { State = WaitForSelectorState.Detached, Timeout = 60_000 });
+            await page.Locator(".gb-hitem", new() { Has = page.Locator($"[id='{id}']") }).WaitForAsync(Slow);
+            Assert.EndsWith("/health", page.Url);
+        }
+        Assert.Empty(errors);
+    }
+
+    [UiFact]
     public async Task The_page_stays_short()
     {
         var (page, errors) = await OpenAsync();

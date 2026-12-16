@@ -40,10 +40,173 @@
     </nav>
 
     <div class="gb-stack">
+        <section class="gb-card gb-sec" id="password" aria-labelledby="password-t">
+            @Head("password-t", Icons.Material.Outlined.Lock, "Admin password", "Sign in as admin. Use at least 10 characters. Changing it signs every other browser out.", TocTip("password"))
+            <div class="gb-sec-body">
+                @if (guest)
+                {
+                    <p class="gb-help" id="password-as-guest">You're signed in with a guest pass: the admin password is changed from Gitberth's own address only.</p>
+                }
+                else
+                {
+                <div class="gb-fgrid gb-fgrid--3">
+                    <Field Label="Current password" For="pw-now" Tip="settings.password.current"><input id="pw-now" type="password" class="gb-input" value="@currentPassword" @oninput="e => currentPassword = e.Value?.ToString() ?? string.Empty" autocomplete="current-password" /></Field>
+                    <Field Label="New password" For="pw-new" Tip="settings.password.new"><input id="pw-new" type="password" class="gb-input" value="@newPassword" @oninput="e => newPassword = e.Value?.ToString() ?? string.Empty" autocomplete="new-password" /></Field>
+                    <Field Label="New password again" For="pw-again" Tip="settings.password.again"><input id="pw-again" type="password" class="gb-input" value="@repeatPassword" @oninput="e => repeatPassword = e.Value?.ToString() ?? string.Empty" autocomplete="new-password" /></Field>
+                </div>
+                <div class="gb-row gb-row--wrap" style="justify-content:flex-end"><Btn Icon="@Icons.Material.Outlined.Lock" OnClick="ChangePasswordAsync" Disabled="busy" Tip="settings.password.change">Change password</Btn></div>
+                }
+            </div>
+        </section>
+
+        <ApiTokensSection />
+
         <section class="gb-card gb-sec" id="appearance" aria-labelledby="appearance-t">
             @Head("appearance-t", Icons.Material.Outlined.Palette, "Appearance", "Gitberth's colours: one theme, or a light one by day and a dark one by night, as your device is set.", TocTip("appearance"))
             <AppearanceSection />
         </section>
+
+        <AuditLogSection />
+
+        <AutoBackupSection />
+
+        <DatabaseServersSection />
+
+        <section class="gb-card gb-sec" id="deploys" aria-labelledby="deploys-t">
+            @Head("deploys-t", Icons.Material.Outlined.RocketLaunch, "Deploys", "How often Gitberth looks for new commits.", TocTip("deploys"))
+            <div class="gb-sec-body">
+                <div class="gb-setrow">
+                    <Field Label="Check for new commits every" For="watch-interval" Tip="settings.deploys.interval" Help="10 to 3600 seconds. A repo with a working webhook is checked every 10 minutes instead: its pushes come in at once.">
+                        <label class="gb-input"><input id="watch-interval" type="number" min="10" max="3600" value="@interval" @onchange="e => interval = int.TryParse(e.Value?.ToString(), out var s) ? s : interval" /><span class="gb-input-suffix">seconds</span></label>
+                    </Field>
+                    <div style="padding-bottom:22px"><Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveDeploysAsync" Disabled="busy">Save</Btn></div>
+                </div>
+            </div>
+        </section>
+
+        <DiskSection />
+
+        <section class="gb-card gb-sec" id="domains" aria-labelledby="domains-t">
+            @Head("domains-t", Icons.Material.Outlined.Public, "Domains (Cloudflare)", "Optional: apps on their own domains through the Cloudflare Tunnel on the host, the way Vercel serves a project's.", TocTip("domains"))
+            <div class="gb-sec-body">
+                <SwitchRow @key="switchKey" Title="Manage app domains through Cloudflare" Value="domainsEnabled" ValueChanged="SetDomainsEnabledAsync" Disabled="busy" Tip="settings.domains.enabled"
+                           Sub="@(domainsEnabled ? "Add a domain on an app's Network tab: Gitberth creates the tunnel route and the DNS record." : "Off: Gitberth doesn't contact Cloudflare or read your tunnel's settings, and your tunnel and DNS stay exactly as you set them.")" />
+                @if (!domainsEnabled)
+                {
+                    @if (cloudflareSaved)
+                    {
+                        <div class="gb-row gb-row--wrap">
+                            <span class="gb-tag">Token saved</span><span class="gb-t3">Not used while domains are off.</span>
+                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Danger" OnClick="RemoveCloudflareTokenAsync" Disabled="busy" Tip="settings.domains.remove-token">Remove</Btn>
+                        </div>
+                    }
+                }
+                else
+                {
+                    <AttentionBanners Where="@(i => i.Key == CredentialWatch.BoardKey(CredentialWatch.CloudflareKey))" Here="settings#domains" />
+                    <div class="gb-row gb-row--wrap" style="gap:10px">
+                        @if (cloudflareSaved)
+                        {
+                            <span class="gb-pill2 gb-tone-good"><i class="gb-st-dot gb-st-dot--running"></i>Token saved</span>
+                            @if (cloudflareExpires is { } until)
+                            {
+                                <span class="@ExpiryClass(until, DateTimeOffset.UtcNow)"><Tip Key="settings.domains.expires" Detail="@CheckedLine(CredentialWatch.CloudflareKey)">token @ExpiryWords(until, DateTimeOffset.UtcNow)</Tip></span>
+                            }
+                        }
+                        else
+                        {
+                            <span class="gb-pill2 gb-tone-warn"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" />No token</span>
+                        }
+                        @if (tunnel is not null)
+                        {
+                            <span class="gb-t3"><Tip Key="settings.domains.tunnel">Tunnel <code>@tunnel.TunnelId[..8]</code> from the <code>@tunnel.ContainerName</code> container</Tip></span>
+                        }
+                        else if (tunnelProblem is not null)
+                        {
+                            <span class="gb-t3">@tunnelProblem</span>
+                        }
+                    </div>
+                    <div class="gb-setrow">
+                        <Field Label="@(cloudflareSaved ? "Replace the API token" : "Cloudflare API token")" For="cf-token" Tip="settings.domains.token">
+                            <input id="cf-token" type="password" class="gb-input gb-input--mono" value="@newCloudflareToken" @oninput="e => newCloudflareToken = e.Value?.ToString()" autocomplete="off" />
+                        </Field>
+                        <div class="gb-row gb-row--wrap">
+                            <Btn Kind="BtnKind.Primary" OnClick="SaveCloudflareTokenAsync" Busy="busy" Disabled="@string.IsNullOrWhiteSpace(newCloudflareToken)" Tip="settings.domains.save-token">@(cloudflareSaved ? "Replace token" : "Save token")</Btn>
+                            @if (cloudflareSaved)
+                            {
+                                <Btn OnClick="CheckCloudflareTokenAsync" Disabled="busy" Icon="@Icons.Material.Outlined.VerifiedUser" Tip="settings.domains.check-token">Check the token</Btn>
+                                <Btn Kind="BtnKind.Danger" OnClick="RemoveCloudflareTokenAsync" Disabled="busy" Tip="settings.domains.remove-token">Remove</Btn>
+                            }
+                        </div>
+                    </div>
+                    <p class="gb-help">
+                        A <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">Cloudflare API token</a>: Create Token › Create Custom Token,
+                        with <strong>@CloudflareApi.Permissions</strong>, for your account and your domains' zones. To protect domains, it also needs
+                        <strong>@CloudflareApi.AccessAppsPermission</strong> and <strong>@CloudflareApi.AccessOrganizationPermission</strong>.
+                        Routes you already made in Cloudflare that go to an app become its domains.
+                    </p>
+                    @if (cloudflareNotes.Count > 0)
+                    {
+                        <ul class="gb-dnotes" style="padding-left:18px">
+                            @foreach (var note in cloudflareNotes)
+                            {
+                                <li style="@(note.Problem ? "color:var(--gb-warn-text)" : null)">@note.Text</li>
+                            }
+                        </ul>
+                    }
+                    @if (cloudflareSaved)
+                    {
+                        <div class="gb-h3 gb-row" style="margin-top:6px;gap:8px" id="protection">
+                            <span>Protection<Tip Key="settings.domains.protection" /></span>
+                            @if (protection is { Ready: true })
+                            {
+                                <span class="gb-tag gb-tag--good">Ready</span>
+                            }
+                            else if (protection is not null)
+                            {
+                                <span class="gb-tag gb-tag--warn">Not set up</span>
+                            }
+                        </div>
+                        <p class="gb-help">
+                            A protected domain asks visitors to sign in through Cloudflare Access before they reach the app: Cloudflare emails a one-time code, and
+                            only the addresses below get in. Protect a domain with its switch on the app's Network tab; previews' domains are protected unless the
+                            app says otherwise. It needs Zero Trust turned on for your Cloudflare account (its free plan is enough).
+                        </p>
+                        @if (protection is { Ready: true, TeamDomain: { } team })
+                        {
+                            <p class="gb-help">Visitors sign in at <code>@team</code>. @ProtectedCount(protection.Protected)</p>
+                        }
+                        else if (protection?.Problem is { } why)
+                        {
+                            <Banner Tone="warn" Title="Protection isn't ready">@why</Banner>
+                        }
+                        <div class="gb-setrow">
+                            <Field Label="Who may sign in" For="protect-emails" Tip="settings.domains.emails" Help="Email addresses, one per line." Error="@emailsError">
+                                <textarea id="protect-emails" class="gb-input gb-input--mono" rows="3" placeholder="you@example.com" value="@emailsInput"
+                                          @oninput="e => { emailsInput = e.Value?.ToString(); emailsError = null; }" spellcheck="false"></textarea>
+                            </Field>
+                            <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
+                                <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveEmailsAsync" Busy="protectBusy" Tip="settings.domains.emails-save">Save</Btn>
+                                <Btn Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Refresh" OnClick="CheckProtectionAsync" Disabled="protectBusy" Tip="settings.domains.check-again">Check again</Btn>
+                            </div>
+                        </div>
+                        @if (protectionNotes.Count > 0)
+                        {
+                            <ul class="gb-dnotes" style="padding-left:18px">
+                                @foreach (var note in protectionNotes)
+                                {
+                                    <li style="@(note.Problem ? "color:var(--gb-warn-text)" : null)">@note.Text</li>
+                                }
+                            </ul>
+                        }
+                    }
+                }
+            </div>
+        </section>
+
+        <EnginesSection />
+
+        <GitHostsSection />
 
         <section class="gb-card gb-sec" id="github" aria-labelledby="github-t">
             @Head("github-t", Icons.Custom.Brands.GitHub, "GitHub access", "For private repositories, and the repo variables apps keep their environment in.", TocTip("github"))
@@ -187,206 +350,7 @@
 
         <GitLabSection />
 
-        <GitHostsSection />
-
-        <NotificationsSection />
-
-        <section class="gb-card gb-sec" id="registries" aria-labelledby="registries-t">
-            @Head("registries-t", Icons.Material.Outlined.Key, "Registries", "Sign-ins for private images: used to pull them and to check them for updates.", TocTip("registries"))
-            <div class="gb-sec-body">
-                <AttentionBanners Where="@(i => i.Key.StartsWith(CredentialWatch.BoardKey(CredentialWatch.RegistryPrefix), StringComparison.Ordinal))" Here="settings#registries" />
-                @if (registries is null)
-                {
-                    <div class="gb-skel" style="height:48px"></div>
-                }
-                else if (registries.Count == 0)
-                {
-                    <EmptyState Small="true" Title="No registry sign-ins" Icon="@Icons.Material.Outlined.Key">Public images need none. Add one for a private image on ghcr.io, Docker Hub or your own registry.</EmptyState>
-                }
-                else
-                {
-                    <div class="gb-reglist">
-                        @foreach (var r in registries)
-                        {
-                            <div class="gb-regrow" @key="r.Id">
-                                <AppLogo Image="@RegistryLogo(r.Host)" Name="@r.Host" Size="26" />
-                                <div style="min-width:0">
-                                    <div class="gb-regrow-t">@r.Host</div>
-                                    <div class="gb-regrow-s">@r.Username · <Tip Key="settings.registries.state">@RegistryState(r, Credentials.RefusedAt(CredentialWatch.RegistryPrefix + r.Host))</Tip></div>
-                                </div>
-                                <span class="r-when gb-t3" style="font-size:12px">added @r.CreatedAt.ToLocalTime().ToString("d MMM yyyy", CultureInfo.InvariantCulture)</span>
-                                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Delete" OnClick="() => RemoveRegistryAsync(r)" Disabled="registryBusy" Tip="settings.registries.remove">Remove</Btn>
-                            </div>
-                        }
-                    </div>
-                }
-                <div class="gb-regform">
-                    <Field Label="Registry" For="reg-host" Tip="settings.registries.registry" Help="ghcr.io, docker.io, registry.lan:5000">
-                        <input id="reg-host" class="gb-input gb-input--mono" placeholder="ghcr.io" value="@regHost" @oninput="e => regHost = e.Value?.ToString()" autocomplete="off" spellcheck="false" />
-                    </Field>
-                    <Field Label="Username" For="reg-user" Tip="settings.registries.username">
-                        <input id="reg-user" class="gb-input gb-input--mono" value="@regUser" @oninput="e => regUser = e.Value?.ToString()" autocomplete="off" spellcheck="false" />
-                    </Field>
-                    <Field Label="Password or token" For="reg-secret" Tip="settings.registries.password" Help="Never shown again once it's saved.">
-                        <input id="reg-secret" type="password" class="gb-input gb-input--mono" value="@regSecret" @oninput="e => regSecret = e.Value?.ToString()" autocomplete="new-password" />
-                    </Field>
-                    <div class="gb-regform-go">
-                        <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.VerifiedUser" OnClick="AddRegistryAsync" Busy="registryBusy" Tip="settings.registries.save"
-                             Disabled="@(string.IsNullOrWhiteSpace(regHost) || string.IsNullOrWhiteSpace(regUser) || string.IsNullOrWhiteSpace(regSecret))">Verify and save</Btn>
-                    </div>
-                </div>
-                @if (registryError is not null)
-                {
-                    <Banner Tone="critical" Title="Not saved">@registryError</Banner>
-                }
-                <p class="gb-help">Gitberth signs in once to check it works, then keeps it encrypted. For GitHub's registry use a token that can read packages.</p>
-            </div>
-        </section>
-
-        <section class="gb-card gb-sec" id="updates" aria-labelledby="updates-t">
-            @Head("updates-t", Icons.Material.Outlined.CloudDownload, "Updates", "How often images are checked for a newer version, and when apps may update on their own.", TocTip("updates"))
-            <div class="gb-sec-body">
-                <GitberthUpdateCard />
-                <div class="gb-h3 gb-bk-sub">Apps' images<Tip Key="settings.updates.images" /></div>
-                <div class="gb-fgrid">
-                    <Field Label="Check for updates every" For="upd-hours" Tip="settings.updates.check-every" Help="One request per image, however many apps use it. Docker Hub allows plenty at 6 hours." Error="@HoursProblem">
-                        <label class="gb-input"><input id="upd-hours" type="number" min="1" max="168" value="@checkHours" @onchange="e => checkHours = int.TryParse(e.Value?.ToString(), out var h) ? h : 0" /><span class="gb-input-suffix">hours</span></label>
-                    </Field>
-                    <Field Label="Automatic updates run between" Tip="settings.updates.window" Help="@WindowHelp" Error="@WindowProblem">
-                        <span class="gb-window">
-                            <input type="time" class="gb-input gb-input--mono" aria-label="From" value="@windowFrom" @onchange="e => windowFrom = e.Value?.ToString() ?? windowFrom" />
-                            <span class="gb-t3">and</span>
-                            <input type="time" class="gb-input gb-input--mono" aria-label="To" value="@windowTo" @onchange="e => windowTo = e.Value?.ToString() ?? windowTo" />
-                        </span>
-                    </Field>
-                </div>
-                <Field Label="New apps from an image" Tip="settings.updates.new-apps">
-                    <Seg T="UpdatePolicy" Options="PolicyOptions" Value="defaultPolicy" ValueChanged="v => defaultPolicy = v" Label="Update policy for new apps" />
-                </Field>
-                <p class="gb-help">@PolicyHelp</p>
-                <div class="gb-row gb-row--wrap" style="justify-content:flex-end"><Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveUpdatesAsync" Disabled="@(busy || HoursProblem is not null || WindowProblem is not null)">Save</Btn></div>
-            </div>
-        </section>
-
-        <section class="gb-card gb-sec" id="domains" aria-labelledby="domains-t">
-            @Head("domains-t", Icons.Material.Outlined.Public, "Domains (Cloudflare)", "Optional: apps on their own domains through the Cloudflare Tunnel on the host, the way Vercel serves a project's.", TocTip("domains"))
-            <div class="gb-sec-body">
-                <SwitchRow @key="switchKey" Title="Manage app domains through Cloudflare" Value="domainsEnabled" ValueChanged="SetDomainsEnabledAsync" Disabled="busy" Tip="settings.domains.enabled"
-                           Sub="@(domainsEnabled ? "Add a domain on an app's Network tab: Gitberth creates the tunnel route and the DNS record." : "Off: Gitberth doesn't contact Cloudflare or read your tunnel's settings, and your tunnel and DNS stay exactly as you set them.")" />
-                @if (!domainsEnabled)
-                {
-                    @if (cloudflareSaved)
-                    {
-                        <div class="gb-row gb-row--wrap">
-                            <span class="gb-tag">Token saved</span><span class="gb-t3">Not used while domains are off.</span>
-                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Danger" OnClick="RemoveCloudflareTokenAsync" Disabled="busy" Tip="settings.domains.remove-token">Remove</Btn>
-                        </div>
-                    }
-                }
-                else
-                {
-                    <AttentionBanners Where="@(i => i.Key == CredentialWatch.BoardKey(CredentialWatch.CloudflareKey))" Here="settings#domains" />
-                    <div class="gb-row gb-row--wrap" style="gap:10px">
-                        @if (cloudflareSaved)
-                        {
-                            <span class="gb-pill2 gb-tone-good"><i class="gb-st-dot gb-st-dot--running"></i>Token saved</span>
-                            @if (cloudflareExpires is { } until)
-                            {
-                                <span class="@ExpiryClass(until, DateTimeOffset.UtcNow)"><Tip Key="settings.domains.expires" Detail="@CheckedLine(CredentialWatch.CloudflareKey)">token @ExpiryWords(until, DateTimeOffset.UtcNow)</Tip></span>
-                            }
-                        }
-                        else
-                        {
-                            <span class="gb-pill2 gb-tone-warn"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" />No token</span>
-                        }
-                        @if (tunnel is not null)
-                        {
-                            <span class="gb-t3"><Tip Key="settings.domains.tunnel">Tunnel <code>@tunnel.TunnelId[..8]</code> from the <code>@tunnel.ContainerName</code> container</Tip></span>
-                        }
-                        else if (tunnelProblem is not null)
-                        {
-                            <span class="gb-t3">@tunnelProblem</span>
-                        }
-                    </div>
-                    <div class="gb-setrow">
-                        <Field Label="@(cloudflareSaved ? "Replace the API token" : "Cloudflare API token")" For="cf-token" Tip="settings.domains.token">
-                            <input id="cf-token" type="password" class="gb-input gb-input--mono" value="@newCloudflareToken" @oninput="e => newCloudflareToken = e.Value?.ToString()" autocomplete="off" />
-                        </Field>
-                        <div class="gb-row gb-row--wrap">
-                            <Btn Kind="BtnKind.Primary" OnClick="SaveCloudflareTokenAsync" Busy="busy" Disabled="@string.IsNullOrWhiteSpace(newCloudflareToken)" Tip="settings.domains.save-token">@(cloudflareSaved ? "Replace token" : "Save token")</Btn>
-                            @if (cloudflareSaved)
-                            {
-                                <Btn OnClick="CheckCloudflareTokenAsync" Disabled="busy" Icon="@Icons.Material.Outlined.VerifiedUser" Tip="settings.domains.check-token">Check the token</Btn>
-                                <Btn Kind="BtnKind.Danger" OnClick="RemoveCloudflareTokenAsync" Disabled="busy" Tip="settings.domains.remove-token">Remove</Btn>
-                            }
-                        </div>
-                    </div>
-                    <p class="gb-help">
-                        A <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">Cloudflare API token</a>: Create Token › Create Custom Token,
-                        with <strong>@CloudflareApi.Permissions</strong>, for your account and your domains' zones. To protect domains, it also needs
-                        <strong>@CloudflareApi.AccessAppsPermission</strong> and <strong>@CloudflareApi.AccessOrganizationPermission</strong>.
-                        Routes you already made in Cloudflare that go to an app become its domains.
-                    </p>
-                    @if (cloudflareNotes.Count > 0)
-                    {
-                        <ul class="gb-dnotes" style="padding-left:18px">
-                            @foreach (var note in cloudflareNotes)
-                            {
-                                <li style="@(note.Problem ? "color:var(--gb-warn-text)" : null)">@note.Text</li>
-                            }
-                        </ul>
-                    }
-                    @if (cloudflareSaved)
-                    {
-                        <div class="gb-h3 gb-row" style="margin-top:6px;gap:8px" id="protection">
-                            <span>Protection<Tip Key="settings.domains.protection" /></span>
-                            @if (protection is { Ready: true })
-                            {
-                                <span class="gb-tag gb-tag--good">Ready</span>
-                            }
-                            else if (protection is not null)
-                            {
-                                <span class="gb-tag gb-tag--warn">Not set up</span>
-                            }
-                        </div>
-                        <p class="gb-help">
-                            A protected domain asks visitors to sign in through Cloudflare Access before they reach the app: Cloudflare emails a one-time code, and
-                            only the addresses below get in. Protect a domain with its switch on the app's Network tab; previews' domains are protected unless the
-                            app says otherwise. It needs Zero Trust turned on for your Cloudflare account (its free plan is enough).
-                        </p>
-                        @if (protection is { Ready: true, TeamDomain: { } team })
-                        {
-                            <p class="gb-help">Visitors sign in at <code>@team</code>. @ProtectedCount(protection.Protected)</p>
-                        }
-                        else if (protection?.Problem is { } why)
-                        {
-                            <Banner Tone="warn" Title="Protection isn't ready">@why</Banner>
-                        }
-                        <div class="gb-setrow">
-                            <Field Label="Who may sign in" For="protect-emails" Tip="settings.domains.emails" Help="Email addresses, one per line." Error="@emailsError">
-                                <textarea id="protect-emails" class="gb-input gb-input--mono" rows="3" placeholder="you@example.com" value="@emailsInput"
-                                          @oninput="e => { emailsInput = e.Value?.ToString(); emailsError = null; }" spellcheck="false"></textarea>
-                            </Field>
-                            <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
-                                <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveEmailsAsync" Busy="protectBusy" Tip="settings.domains.emails-save">Save</Btn>
-                                <Btn Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Refresh" OnClick="CheckProtectionAsync" Disabled="protectBusy" Tip="settings.domains.check-again">Check again</Btn>
-                            </div>
-                        </div>
-                        @if (protectionNotes.Count > 0)
-                        {
-                            <ul class="gb-dnotes" style="padding-left:18px">
-                                @foreach (var note in protectionNotes)
-                                {
-                                    <li style="@(note.Problem ? "color:var(--gb-warn-text)" : null)">@note.Text</li>
-                                }
-                            </ul>
-                        }
-                    }
-                }
-            </div>
-        </section>
-
-        <UptimeSection />
+        <GuestPassesSection />
 
         <HealthAlertsSection />
 
@@ -394,8 +358,6 @@
 
         @* [builder B, logs that last] *@
         <LogsSection />
-
-        <EnginesSection />
 
         <section class="gb-card gb-sec" id="network" aria-labelledby="network-t">
             @Head("network-t", Icons.Material.Outlined.Lan, "Network", "How devices on your LAN reach containers.", TocTip("network"))
@@ -430,6 +392,8 @@
                 </div>
             </div>
         </section>
+
+        <NotificationsSection />
 
         @* Own LAN addresses: a block of addresses kept out of the router's DHCP range, off until it's turned on. *@
         <section class="gb-card gb-sec" id="own-lan" aria-labelledby="ownlan-t">
@@ -516,43 +480,66 @@
             </div>
         </section>
 
-        <section class="gb-card gb-sec" id="deploys" aria-labelledby="deploys-t">
-            @Head("deploys-t", Icons.Material.Outlined.RocketLaunch, "Deploys", "How often Gitberth looks for new commits.", TocTip("deploys"))
+        <section class="gb-card gb-sec" id="registries" aria-labelledby="registries-t">
+            @Head("registries-t", Icons.Material.Outlined.Key, "Registries", "Sign-ins for private images: used to pull them and to check them for updates.", TocTip("registries"))
             <div class="gb-sec-body">
-                <div class="gb-setrow">
-                    <Field Label="Check for new commits every" For="watch-interval" Tip="settings.deploys.interval" Help="10 to 3600 seconds. A repo with a working webhook is checked every 10 minutes instead: its pushes come in at once.">
-                        <label class="gb-input"><input id="watch-interval" type="number" min="10" max="3600" value="@interval" @onchange="e => interval = int.TryParse(e.Value?.ToString(), out var s) ? s : interval" /><span class="gb-input-suffix">seconds</span></label>
+                <AttentionBanners Where="@(i => i.Key.StartsWith(CredentialWatch.BoardKey(CredentialWatch.RegistryPrefix), StringComparison.Ordinal))" Here="settings#registries" />
+                @if (registries is null)
+                {
+                    <div class="gb-skel" style="height:48px"></div>
+                }
+                else if (registries.Count == 0)
+                {
+                    <EmptyState Small="true" Title="No registry sign-ins" Icon="@Icons.Material.Outlined.Key">Public images need none. Add one for a private image on ghcr.io, Docker Hub or your own registry.</EmptyState>
+                }
+                else
+                {
+                    <div class="gb-reglist">
+                        @foreach (var r in registries)
+                        {
+                            <div class="gb-regrow" @key="r.Id">
+                                <AppLogo Image="@RegistryLogo(r.Host)" Name="@r.Host" Size="26" />
+                                <div style="min-width:0">
+                                    <div class="gb-regrow-t">@r.Host</div>
+                                    <div class="gb-regrow-s">@r.Username · <Tip Key="settings.registries.state">@RegistryState(r, Credentials.RefusedAt(CredentialWatch.RegistryPrefix + r.Host))</Tip></div>
+                                </div>
+                                <span class="r-when gb-t3" style="font-size:12px">added @r.CreatedAt.ToLocalTime().ToString("d MMM yyyy", CultureInfo.InvariantCulture)</span>
+                                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Delete" OnClick="() => RemoveRegistryAsync(r)" Disabled="registryBusy" Tip="settings.registries.remove">Remove</Btn>
+                            </div>
+                        }
+                    </div>
+                }
+                <div class="gb-regform">
+                    <Field Label="Registry" For="reg-host" Tip="settings.registries.registry" Help="ghcr.io, docker.io, registry.lan:5000">
+                        <input id="reg-host" class="gb-input gb-input--mono" placeholder="ghcr.io" value="@regHost" @oninput="e => regHost = e.Value?.ToString()" autocomplete="off" spellcheck="false" />
                     </Field>
-                    <div style="padding-bottom:22px"><Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveDeploysAsync" Disabled="busy">Save</Btn></div>
+                    <Field Label="Username" For="reg-user" Tip="settings.registries.username">
+                        <input id="reg-user" class="gb-input gb-input--mono" value="@regUser" @oninput="e => regUser = e.Value?.ToString()" autocomplete="off" spellcheck="false" />
+                    </Field>
+                    <Field Label="Password or token" For="reg-secret" Tip="settings.registries.password" Help="Never shown again once it's saved.">
+                        <input id="reg-secret" type="password" class="gb-input gb-input--mono" value="@regSecret" @oninput="e => regSecret = e.Value?.ToString()" autocomplete="new-password" />
+                    </Field>
+                    <div class="gb-regform-go">
+                        <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.VerifiedUser" OnClick="AddRegistryAsync" Busy="registryBusy" Tip="settings.registries.save"
+                             Disabled="@(string.IsNullOrWhiteSpace(regHost) || string.IsNullOrWhiteSpace(regUser) || string.IsNullOrWhiteSpace(regSecret))">Verify and save</Btn>
+                    </div>
                 </div>
+                @if (registryError is not null)
+                {
+                    <Banner Tone="critical" Title="Not saved">@registryError</Banner>
+                }
+                <p class="gb-help">Gitberth signs in once to check it works, then keeps it encrypted. For GitHub's registry use a token that can read packages.</p>
             </div>
         </section>
-
-        <SharedVariablesSection />
-
-        <DiskSection />
-
-        <DatabaseServersSection />
-
-        <AutoBackupSection />
 
         <BackupSection />
 
-        <section class="gb-card gb-sec" id="password" aria-labelledby="password-t">
-            @Head("password-t", Icons.Material.Outlined.Lock, "Admin password", "Sign in as admin. Use at least 10 characters. Changing it signs every other browser out.", TocTip("password"))
-            <div class="gb-sec-body">
-                <div class="gb-fgrid gb-fgrid--3">
-                    <Field Label="Current password" For="pw-now" Tip="settings.password.current"><input id="pw-now" type="password" class="gb-input" value="@currentPassword" @oninput="e => currentPassword = e.Value?.ToString() ?? string.Empty" autocomplete="current-password" /></Field>
-                    <Field Label="New password" For="pw-new" Tip="settings.password.new"><input id="pw-new" type="password" class="gb-input" value="@newPassword" @oninput="e => newPassword = e.Value?.ToString() ?? string.Empty" autocomplete="new-password" /></Field>
-                    <Field Label="New password again" For="pw-again" Tip="settings.password.again"><input id="pw-again" type="password" class="gb-input" value="@repeatPassword" @oninput="e => repeatPassword = e.Value?.ToString() ?? string.Empty" autocomplete="new-password" /></Field>
-                </div>
-                <div class="gb-row gb-row--wrap" style="justify-content:flex-end"><Btn Icon="@Icons.Material.Outlined.Lock" OnClick="ChangePasswordAsync" Disabled="busy" Tip="settings.password.change">Change password</Btn></div>
-            </div>
+        <SharedVariablesSection />
+
+        <section class="gb-card gb-sec" id="sites" aria-labelledby="sites-t">
+            @Head("sites-t", Icons.Material.Outlined.Language, "Sites", "Drop a folder, get its own address: the domain the sites live under, the names new ones get, and how long they stay.", TocTip("sites"))
+            <SitesSection />
         </section>
-
-        <ApiTokensSection />
-
-        <AuditLogSection />
 
         <section class="gb-card gb-sec" id="system" aria-labelledby="system-t">
             @Head("system-t", Icons.Material.Outlined.Info, "System", "What this Gitberth installation is talking to.", TocTip("system"))
@@ -592,10 +579,41 @@
                 </dl>
             </div>
         </section>
+
+        <section class="gb-card gb-sec" id="updates" aria-labelledby="updates-t">
+            @Head("updates-t", Icons.Material.Outlined.CloudDownload, "Updates", "How often images are checked for a newer version, and when apps may update on their own.", TocTip("updates"))
+            <div class="gb-sec-body">
+                <GitberthUpdateCard />
+                <div class="gb-h3 gb-bk-sub">Apps' images<Tip Key="settings.updates.images" /></div>
+                <div class="gb-fgrid">
+                    <Field Label="Check for updates every" For="upd-hours" Tip="settings.updates.check-every" Help="One request per image, however many apps use it. Docker Hub allows plenty at 6 hours." Error="@HoursProblem">
+                        <label class="gb-input"><input id="upd-hours" type="number" min="1" max="168" value="@checkHours" @onchange="e => checkHours = int.TryParse(e.Value?.ToString(), out var h) ? h : 0" /><span class="gb-input-suffix">hours</span></label>
+                    </Field>
+                    <Field Label="Automatic updates run between" Tip="settings.updates.window" Help="@WindowHelp" Error="@WindowProblem">
+                        <span class="gb-window">
+                            <input type="time" class="gb-input gb-input--mono" aria-label="From" value="@windowFrom" @onchange="e => windowFrom = e.Value?.ToString() ?? windowFrom" />
+                            <span class="gb-t3">and</span>
+                            <input type="time" class="gb-input gb-input--mono" aria-label="To" value="@windowTo" @onchange="e => windowTo = e.Value?.ToString() ?? windowTo" />
+                        </span>
+                    </Field>
+                </div>
+                <Field Label="New apps from an image" Tip="settings.updates.new-apps">
+                    <Seg T="UpdatePolicy" Options="PolicyOptions" Value="defaultPolicy" ValueChanged="v => defaultPolicy = v" Label="Update policy for new apps" />
+                </Field>
+                <p class="gb-help">@PolicyHelp</p>
+                <div class="gb-row gb-row--wrap" style="justify-content:flex-end"><Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveUpdatesAsync" Disabled="@(busy || HoursProblem is not null || WindowProblem is not null)">Save</Btn></div>
+            </div>
+        </section>
+
+        <UptimeSection />
     </div>
 </div>
 
 @code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    // Signed in with a guest pass: the admin password, API tokens and guest passes are for Gitberth's own address only.
+    private bool guest;
     // The keys the update watcher and New app read.
     private const string CheckHoursKey = UpdateWatcher.CheckHoursKey;
     private const string AutoWindowKey = UpdateWatcher.AutoWindowKey;
@@ -607,34 +625,34 @@
     // Each section by its title (Domains without its "(Cloudflare)"), and its tip: the link and the section's title show it.
     internal static readonly (string Id, string Text, string Icon, string Tip)[] Toc =
     [
+        ("password", "Admin password", Icons.Material.Outlined.Lock, Tip: "settings.password"),
+        ("agents", "AI agents and API", Icons.Material.Outlined.SmartToy, Tip: "settings.agents"),
         ("appearance", "Appearance", Icons.Material.Outlined.Palette, Tip: "settings.appearance"),
+        ("audit", "Audit log", Icons.Material.Outlined.Policy, Tip: "settings.audit"),
+        ("auto-backup", "Automatic backups", Icons.Material.Outlined.Schedule, Tip: "settings.backup.auto"),
+        ("databases", "Databases", GitberthIcons.Database, Tip: "settings.databases"),
+        ("deploys", "Deploys", Icons.Material.Outlined.RocketLaunch, Tip: "settings.deploys"),
+        ("disk", "Disk", Icons.Material.Outlined.Storage, Tip: "settings.disk"),
+        ("domains", "Domains", Icons.Material.Outlined.Public, Tip: "settings.domains"),
+        ("engines", "Engines", Icons.Material.Outlined.Dns, Tip: "settings.engines"),
+        ("git-hosts", "Git hosts", GitberthIcons.Git, Tip: "settings.githosts"),
         ("github", "GitHub access", Icons.Custom.Brands.GitHub, Tip: "settings.github"),
         ("github-integration", "GitHub integration", Icons.Material.Outlined.Sync, Tip: "settings.github-integration"),
         ("gitlab", "GitLab", GitberthIcons.GitLab, Tip: "settings.gitlab"),
-        ("git-hosts", "Git hosts", GitberthIcons.Git, Tip: "settings.githosts"),
-        ("notifications", "Notifications", Icons.Material.Outlined.NotificationsActive, Tip: "settings.notifications"),
-        ("registries", "Registries", Icons.Material.Outlined.Key, Tip: "settings.registries"),
-        ("updates", "Updates", Icons.Material.Outlined.CloudDownload, Tip: "settings.updates"),
-        ("domains", "Domains", Icons.Material.Outlined.Public, Tip: "settings.domains"),
-        ("uptime", "Uptime and status page", Icons.Material.Outlined.MonitorHeart, Tip: "settings.uptime"),
+        ("guests", "Guest passes", Icons.Material.Outlined.Badge, Tip: "settings.guests"),
         ("health-alerts", "Health alerts", Icons.Material.Outlined.NotificationImportant, Tip: "settings.health-alerts"),
         ("keep", "Keep apps running", Icons.Material.Outlined.Autorenew, Tip: "settings.keep"),
-        // [builder B, logs that last]
         ("logs", "Logs", Icons.Material.Outlined.Article, Tip: "logs.settings"),
-        ("engines", "Engines", Icons.Material.Outlined.Dns, Tip: "settings.engines"),
         ("network", "Network", Icons.Material.Outlined.Lan, Tip: "settings.network"),
+        ("notifications", "Notifications", Icons.Material.Outlined.NotificationsActive, Tip: "settings.notifications"),
         ("own-lan", "Own LAN addresses", Icons.Material.Outlined.Router, Tip: "settings.own-lan"),
-        ("deploys", "Deploys", Icons.Material.Outlined.RocketLaunch, Tip: "settings.deploys"),
-        // [B6]
-        ("shared-variables", "Shared variables", Icons.Material.Outlined.DataObject, Tip: "settings.shared-variables"),
-        ("disk", "Disk", Icons.Material.Outlined.Storage, Tip: "settings.disk"),
-        ("databases", "Databases", GitberthIcons.Database, Tip: "settings.databases"),
-        ("auto-backup", "Automatic backups", Icons.Material.Outlined.Schedule, Tip: "settings.backup.auto"),
+        ("registries", "Registries", Icons.Material.Outlined.Key, Tip: "settings.registries"),
         ("backup", "Save and restore", Icons.Material.Outlined.SettingsBackupRestore, Tip: "settings.backup"),
-        ("password", "Admin password", Icons.Material.Outlined.Lock, Tip: "settings.password"),
-        ("agents", "AI agents and API", Icons.Material.Outlined.SmartToy, Tip: "settings.agents"),
-        ("audit", "Audit log", Icons.Material.Outlined.Policy, Tip: "settings.audit"),
+        ("shared-variables", "Shared variables", Icons.Material.Outlined.DataObject, Tip: "settings.shared-variables"),
+        ("sites", "Sites", Icons.Material.Outlined.Language, Tip: "settings.sites"),
         ("system", "System", Icons.Material.Outlined.Info, Tip: "settings.system"),
+        ("updates", "Updates", Icons.Material.Outlined.CloudDownload, Tip: "settings.updates"),
+        ("uptime", "Uptime and status page", Icons.Material.Outlined.MonitorHeart, Tip: "settings.uptime"),
     ];
 
     // A section's tip, as its link in the list has it.
@@ -792,6 +810,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        if (AuthState is not null) guest = Gitberth.Guests.GuestPasses.IsGuest((await AuthState).User);
         browserHost = new Uri(Nav.BaseUri).Host;
         GitHubState.Changed += OnGitHubChanged;
         // Beside the rest: gitberth-buildkit's cache is sized by walking its volume, which can take a moment.
@@ -1449,6 +1468,7 @@
 
     private async Task ChangePasswordAsync()
     {
+        if (guest) return;
         if (newPassword != repeatPassword)
         {
             Snackbar.Add("The new passwords don't match.", Severity.Error);

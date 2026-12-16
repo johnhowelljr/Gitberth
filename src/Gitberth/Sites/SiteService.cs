@@ -13,10 +13,16 @@ namespace Gitberth.Sites;
 /// it goes on its own (its time to live; null for an app's name, or with no limit).
 /// </summary>
 public sealed record SiteSummary(int Id, string Name, string? Address, int? AppId, string? AppName, string? AppKey, SiteVersion? Current, int Versions,
-    DateTime CreatedAt, DateTime UpdatedAt, DateTime? VisitedAt = null, SiteExpiry? Expires = null)
+    DateTime CreatedAt, DateTime UpdatedAt, DateTime? VisitedAt = null, SiteExpiry? Expires = null, string? Domain = null)
 {
     public bool IsApp => AppId is not null;
 }
+
+/// <summary>The orders the Sites list can be in: by when each changed, its name, what it serves (its size), or when it expires.</summary>
+public enum SiteSort { Changed, Name, Serves, Expires }
+
+/// <summary>A site asked to be replaced isn't there (deleted, or gone at the end of its time to live).</summary>
+public sealed class SiteGoneException(string message) : InvalidOperationException(message);
 
 /// <summary>A page of the list, and how many sites match in all.</summary>
 public sealed record SiteListPage(IReadOnlyList<SiteSummary> Sites, int Total, int Page, int PageSize);
@@ -51,6 +57,25 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     private readonly SemaphoreSlim _keeping = new(1, 1);
     private int _keepAgain;
 
+    /// <summary>
+    /// Said after the sites change, however they were changed (a page, the API, the keeper): a site put up, a new version,
+    /// a roll back, a rename, a delete or an expiry, an app's site name, visits noted, or the sites' settings. The pages that
+    /// show sites load them again.
+    /// </summary>
+    public event Action? Changed;
+
+    private void Tell()
+    {
+        try
+        {
+            Changed?.Invoke();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogDebug(ex, "A page didn't take the news of the sites' change");
+        }
+    }
+
     /// <summary>/data/sites: every site's kept versions, by its ID.</summary>
     public string Root => Path.Combine(options.DataDir, "sites");
 
@@ -58,54 +83,188 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
 
     private string TarOf(int siteId, string sha) => Path.Combine(DirOf(siteId), sha + ".tar");
 
-    // ---- The domain ----
+    // ---- The domains ----
 
-    /// <summary>The domain the sites live under (example.net), or null when sites are off.</summary>
+    /// <summary>The domains the sites live under, the default for new sites first; none when sites are off.</summary>
+    public Task<IReadOnlyList<string>> DomainsAsync(CancellationToken ct = default) => domains.SitesDomainsAsync(ct);
+
+    /// <summary>The default domain the sites live under (example.net), where new ones go; null when sites are off.</summary>
     public Task<string?> DomainAsync(CancellationToken ct = default) => domains.SitesDomainAsync(ct);
 
-    /// <summary>
-    /// Puts the sites under a domain (example.net), or takes them off theirs (null): checked first (domains on, the token
-    /// sees its zone, *.domain is nobody else's), then the old catch-all's route and DNS record go, and the new one's are
-    /// made. The sites keep their names. Returns why it can't, or null.
-    /// </summary>
-    public async Task<(string? Error, SyncReport? Report)> SetDomainAsync(string? input, CancellationToken ct = default)
+    // Both settings: the list, and the default alone (what a Gitberth before 1.17 reads).
+    private async Task SaveDomainsAsync(IReadOnlyList<string> list, CancellationToken ct)
     {
-        var domain = string.IsNullOrWhiteSpace(input) ? null : DomainNames.Normalize(input);
-        if (input is { Length: > 0 } && !string.IsNullOrWhiteSpace(input))
-        {
-            if (DomainNames.Problem(domain) is { } problem) return (problem.Replace("app.example.com", "example.net"), null);
-            if (await domains.SitesDomainProblemAsync(domain!, ct) is { } why) return (why, null);
-        }
-        var before = await DomainAsync(ct);
-        if (before == domain) return (null, null);
+        await settings.SetAsync(SettingKeys.SitesDomains, SiteDomains.Serialize(list), ct);
+        await settings.SetAsync(SettingKeys.SitesDomain, list.Count > 0 ? list[0] : null, ct);
+    }
+
+    /// <summary>
+    /// Another domain the sites may live under (example.org), or their first: checked first (domains on, the token sees its
+    /// zone, *.domain nobody else's), then its catch-all route and DNS record are made. The first is the default, where new
+    /// sites go. Returns why it can't, or null.
+    /// </summary>
+    public async Task<(string? Error, SyncReport? Report)> AddDomainAsync(string? input, CancellationToken ct = default)
+    {
+        var domain = DomainNames.Normalize(input);
+        if (DomainNames.Problem(domain) is { } problem) return (problem.Replace("app.example.com", "example.net"), null);
+        var before = await DomainsAsync(ct);
+        if (before.Contains(domain!)) return ($"The sites live under {domain} already.", null);
+        if (await domains.SitesDomainProblemAsync(domain!, ct) is { } why) return (why, null);
+        // A second domain: every site's folder in the edge is marked with its domain first, as the edge then looks for that.
+        if (before.Count == 1) await KeepAsync(ct);
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
         {
-            if (before is not null)
-            {
-                // The old catch-all's route and the DNS record Gitberth added go, as a removed domain's do.
-                var old = "*." + before;
-                if (await db.DomainRemovals.FindAsync([old], ct) is null) db.DomainRemovals.Add(new DomainRemoval { Hostname = old });
-            }
-            if (domain is not null && await db.DomainRemovals.FindAsync(["*." + domain], ct) is { } returning) db.DomainRemovals.Remove(returning);
+            if (await db.DomainRemovals.FindAsync(["*." + domain], ct) is { } returning) db.DomainRemovals.Remove(returning);
             await db.SaveChangesAsync(ct);
         }
-        await settings.SetAsync(SettingKeys.SitesDomain, domain, ct);
-        audit?.Record(new Audit.AuditEntry("sites.domain", domain is null ? $"Took the sites off {before}." : before is null ? $"Put the sites under {domain}." : $"Moved the sites from {before} to {domain}.")
+        var after = before.Append(domain!).ToList();
+        await SaveDomainsAsync(after, ct);
+        audit?.Record(new Audit.AuditEntry("sites.domain", before.Count == 0 ? $"Put the sites under {domain}." : $"Added {domain} to the sites' domains.")
         {
-            Target = domain ?? before,
-            Changes = [new("Sites domain", before, domain)],
+            Target = domain, Changes = [new("Sites' domains", SiteDomains.Words(before), SiteDomains.Words(after))],
         });
+        Tell();
         var report = await domains.SyncAsync(ct);
         RequestKeep();
         return (null, report);
     }
 
+    /// <summary>How many sites (of files and apps') are under a domain now.</summary>
+    public async Task<int> CountUnderAsync(string domain, CancellationToken ct = default) =>
+        (await CountsByDomainAsync(ct)).GetValueOrDefault(domain);
+
+    /// <summary>How many sites (of files and apps') are under each of the sites' domains now.</summary>
+    public async Task<IReadOnlyDictionary<string, int>> CountsByDomainAsync(CancellationToken ct = default)
+    {
+        var list = await DomainsAsync(ct);
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var all = await db.Sites.AsNoTracking().Select(s => s.Domain).ToListAsync(ct);
+        return list.ToDictionary(d => d, d => all.Count(x => SiteDomains.Of(x, list) == d), StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Takes a domain off the sites: its catch-all route and the DNS record Gitberth added go, and its sites go under the
+    /// default domain, keeping their names (when it was the default, the next one becomes the default). With no other
+    /// domain, no site answers until there's one again; the sites and their versions stay. Returns why it can't, or null.
+    /// </summary>
+    public async Task<string?> RemoveDomainAsync(string domain, CancellationToken ct = default)
+    {
+        var before = await DomainsAsync(ct);
+        if (!before.Contains(domain)) return $"The sites don't live under {domain}.";
+        var after = before.Where(d => d != domain).ToList();
+        var to = after.Count > 0 ? after[0] : null;
+        int moved;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            await using var db = await dbFactory.CreateDbContextAsync(ct);
+            var old = "*." + domain;
+            if (await db.DomainRemovals.FindAsync([old], ct) is null) db.DomainRemovals.Add(new DomainRemoval { Hostname = old });
+            await db.SaveChangesAsync(ct);
+            // Its sites go under the default; with no domain left they have none, and go under whichever comes next.
+            var known = before.ToList();
+            moved = before[0] == domain
+                ? await db.Sites.Where(s => s.Domain == null || s.Domain == domain || !known.Contains(s.Domain)).ExecuteUpdateAsync(u => u.SetProperty(s => s.Domain, to), ct).InPlainWords()
+                : await db.Sites.Where(s => s.Domain == domain).ExecuteUpdateAsync(u => u.SetProperty(s => s.Domain, to), ct).InPlainWords();
+            await SaveDomainsAsync(after, ct);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+        audit?.Record(new Audit.AuditEntry("sites.domain", to is null ? $"Took the sites off {domain}: no site answers until they have a domain again."
+            : moved == 0 ? $"Took {domain} off the sites' domains." : $"Took {domain} off the sites' domains: {Plural(moved, "site")} went under {to}.")
+        {
+            Target = domain, Changes = [new("Sites' domains", SiteDomains.Words(before), SiteDomains.Words(after))],
+        });
+        Tell();
+        await domains.SyncAsync(ct);
+        RequestKeep();
+        return null;
+    }
+
+    /// <summary>A domain the sites live under becomes the default: new sites go under it. The sites there stay where they are. Returns why it can't, or null.</summary>
+    public async Task<string?> SetDefaultDomainAsync(string domain, CancellationToken ct = default)
+    {
+        var before = await DomainsAsync(ct);
+        if (!before.Contains(domain)) return $"The sites don't live under {domain}.";
+        if (before[0] == domain) return null;
+        var after = before.Where(d => d != domain).Prepend(domain).ToList();
+        await _gate.WaitAsync(ct);
+        try
+        {
+            // The sites that are under the old default without saying so keep it.
+            await using var db = await dbFactory.CreateDbContextAsync(ct);
+            var known = before.ToList();
+            await db.Sites.Where(s => s.Domain == null || !known.Contains(s.Domain)).ExecuteUpdateAsync(u => u.SetProperty(s => s.Domain, before[0]), ct).InPlainWords();
+            await SaveDomainsAsync(after, ct);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+        audit?.Record(new Audit.AuditEntry("sites.domain", $"New sites go under {domain} now.")
+        {
+            Target = domain, Changes = [new("Default domain", before[0], domain)],
+        });
+        Tell();
+        return null;
+    }
+
+    /// <summary>
+    /// A site (of files, or an app's) moves under another of the sites' domains, keeping its name: its old address stops
+    /// answering at once. Returns why it can't, or null.
+    /// </summary>
+    public async Task<string?> MoveAsync(string name, string domain, CancellationToken ct = default)
+    {
+        var list = await DomainsAsync(ct);
+        if (!list.Contains(domain)) return $"The sites don't live under {domain}: add it in Settings › Sites first.";
+        bool app;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            await using var db = await dbFactory.CreateDbContextAsync(ct);
+            var site = await db.Sites.FirstOrDefaultAsync(s => s.Name == name, ct);
+            if (site is null) return $"There's no site called {name}.";
+            var before = SiteDomains.Of(site.Domain, list);
+            if (before == domain) return null;
+            if (await HostProblemAsync(db, $"{name}.{domain}", ct) is { } problem) return problem;
+            site.Domain = domain;
+            site.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync(ct);
+            Tell();
+            app = site.AppId is not null;
+            if (!app && await EdgeAsync(ct) is null && await files.MarkAsync(new Dictionary<string, string> { [name] = domain }, ct) is { } why)
+                logger.LogWarning("Couldn't mark {Site} as under {Domain} in Gitberth's edge: {Why}", name, domain, why);
+            audit?.Record(new Audit.AuditEntry("site.move", $"Moved the site {name} from {before} to {domain}: {SiteNames.Address(name, domain)}.")
+            {
+                AppId = site.AppId, Target = name, Changes = [new("Domain", before, domain)],
+            });
+        }
+        finally
+        {
+            _gate.Release();
+        }
+        if (app) await domains.SyncAsync(ct);
+        return null;
+    }
+
+    private static string Plural(int n, string word) => n == 1 ? $"1 {word}" : $"{n:N0} {word}s";
+
     // ---- The list ----
 
-    /// <summary>A page of the sites, newest change first; with <paramref name="search"/>, only names that contain it.</summary>
-    public async Task<SiteListPage> ListAsync(string? search, int page = 1, int pageSize = PageSize, CancellationToken ct = default)
+    /// <summary>Which way a column sorts first: the newest change and the biggest site first; names and the soonest to expire from the top.</summary>
+    public static bool StartsDescending(SiteSort sort) => sort is SiteSort.Changed or SiteSort.Serves;
+
+    /// <summary>
+    /// A page of the sites, newest change first unless <paramref name="sort"/> says otherwise; with <paramref name="search"/>,
+    /// only names that contain it.
+    /// </summary>
+    public async Task<SiteListPage> ListAsync(string? search, int page = 1, int pageSize = PageSize, SiteSort sort = SiteSort.Changed, bool descending = true,
+        CancellationToken ct = default)
     {
-        var domain = await DomainAsync(ct);
+        var domain = await DomainsAsync(ct);
+        var limits = await LifetimeAsync(ct);
         pageSize = Math.Clamp(pageSize, 1, 500);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var query = db.Sites.AsNoTracking();
@@ -114,8 +273,72 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         var total = await query.CountAsync(ct);
         var pages = Math.Max(1, (total + pageSize - 1) / pageSize);
         page = Math.Clamp(page, 1, pages);
-        var rows = await query.OrderByDescending(s => s.UpdatedAt).ThenBy(s => s.Name).Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
-        return new SiteListPage(await SummariesAsync(db, rows, domain, await LifetimeAsync(ct), ct), total, page, pageSize);
+        List<SiteDefinition> rows;
+        if (sort is SiteSort.Name or SiteSort.Changed)
+        {
+            var ordered = sort == SiteSort.Name
+                ? descending ? query.OrderByDescending(s => s.Name) : query.OrderBy(s => s.Name)
+                : descending ? query.OrderByDescending(s => s.UpdatedAt).ThenBy(s => s.Name) : query.OrderBy(s => s.UpdatedAt).ThenBy(s => s.Name);
+            rows = await ordered.Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
+        }
+        else
+        {
+            // What a site serves and when it expires aren't columns: every match is read, put in order here, and a page taken.
+            var all = await query.ToListAsync(ct);
+            IEnumerable<SiteDefinition> ordered;
+            if (sort == SiteSort.Serves)
+            {
+                var ids = all.Where(r => r.CurrentVersionId is not null).Select(r => r.CurrentVersionId!.Value).ToList();
+                var sizes = await db.SiteVersions.AsNoTracking().Where(v => ids.Contains(v.Id)).ToDictionaryAsync(v => v.Id, v => v.Size, ct);
+                long Size(SiteDefinition r) => r.CurrentVersionId is int c && sizes.TryGetValue(c, out var bytes) ? bytes : 0;
+                // Sites of files by their size; apps' names, which serve an app, after them.
+                ordered = descending
+                    ? all.OrderByDescending(r => r.AppId is not null).ThenByDescending(Size).ThenBy(r => r.Name, StringComparer.Ordinal)
+                    : all.OrderBy(r => r.AppId is not null).ThenBy(Size).ThenBy(r => r.Name, StringComparer.Ordinal);
+            }
+            else
+            {
+                // The soonest first; what never expires (an app's name, or no limit) after the rest.
+                DateTime At(SiteDefinition r) => r.AppId is null && limits.Of(r.CreatedAt, r.UpdatedAt, r.VisitedAt) is { } expiry ? expiry.At : DateTime.MaxValue;
+                ordered = descending
+                    ? all.OrderByDescending(At).ThenBy(r => r.Name, StringComparer.Ordinal)
+                    : all.OrderBy(At).ThenBy(r => r.Name, StringComparer.Ordinal);
+            }
+            rows = ordered.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+        }
+        return new SiteListPage(await SummariesAsync(db, rows, domain, limits, ct), total, page, pageSize);
+    }
+
+    // ---- A version's files, for the explorer ----
+
+    /// <summary>
+    /// What a folder of a site holds: of the version it serves, or another it keeps (<paramref name="versionId"/>), read
+    /// from the tar Gitberth keeps. A folder that isn't there is the root. Null when there's no such site of files or
+    /// version, or its files aren't kept here.
+    /// </summary>
+    public async Task<SiteFolder?> BrowseAsync(string name, int? versionId, string? path, CancellationToken ct = default)
+    {
+        if (await VersionOfAsync(name, versionId, ct) is not { } found) return null;
+        var files = await SiteBrowser.IndexAsync(found.Tar, ct);
+        var at = SiteBrowser.Clean(path);
+        if (!SiteBrowser.HasFolder(files, at)) at = "";
+        var (entries, cut) = SiteBrowser.Folder(files, at);
+        return new SiteFolder(found.Version, at, entries, cut);
+    }
+
+    /// <summary>A file of a site's version, for a look at it; null when it isn't there.</summary>
+    public async Task<SiteFile?> ReadFileAsync(string name, int? versionId, string path, CancellationToken ct = default) =>
+        await VersionOfAsync(name, versionId, ct) is { } found ? await SiteBrowser.ReadAsync(found.Tar, SiteBrowser.Clean(path), ct) : null;
+
+    private async Task<(SiteVersion Version, string Tar)?> VersionOfAsync(string name, int? versionId, CancellationToken ct)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var site = await db.Sites.AsNoTracking().FirstOrDefaultAsync(s => s.Name == name && s.AppId == null, ct);
+        if (site is null || (versionId ?? site.CurrentVersionId) is not int id) return null;
+        var version = await db.SiteVersions.AsNoTracking().FirstOrDefaultAsync(v => v.Id == id && v.SiteId == site.Id, ct);
+        if (version is null) return null;
+        var tar = TarOf(site.Id, version.Sha);
+        return File.Exists(tar) ? (version, tar) : null;
     }
 
     /// <summary>How many sites there are, of files and of apps.</summary>
@@ -129,7 +352,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     /// <summary>A site by its name, with its versions; null when there's none.</summary>
     public async Task<SiteDetail?> GetAsync(string name, CancellationToken ct = default)
     {
-        var domain = await DomainAsync(ct);
+        var domain = await DomainsAsync(ct);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var row = await db.Sites.AsNoTracking().FirstOrDefaultAsync(s => s.Name == name, ct);
         if (row is null) return null;
@@ -140,13 +363,13 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     /// <summary>The site name an app has, or null.</summary>
     public async Task<SiteSummary?> ForAppAsync(int appId, CancellationToken ct = default)
     {
-        var domain = await DomainAsync(ct);
+        var domain = await DomainsAsync(ct);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var row = await db.Sites.AsNoTracking().FirstOrDefaultAsync(s => s.AppId == appId, ct);
         return row is null ? null : (await SummariesAsync(db, [row], domain, SiteLifetime.Default, ct))[0];
     }
 
-    private static async Task<List<SiteSummary>> SummariesAsync(GitberthDb db, List<SiteDefinition> rows, string? domain, SiteLifetime limits, CancellationToken ct)
+    private static async Task<List<SiteSummary>> SummariesAsync(GitberthDb db, List<SiteDefinition> rows, IReadOnlyList<string> domains, SiteLifetime limits, CancellationToken ct)
     {
         var ids = rows.Select(r => r.Id).ToList();
         var currentIds = rows.Where(r => r.CurrentVersionId is not null).Select(r => r.CurrentVersionId!.Value).ToList();
@@ -156,42 +379,46 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         var appIds = rows.Where(r => r.AppId is not null).Select(r => r.AppId!.Value).ToList();
         var apps = await db.Apps.AsNoTracking().Where(a => appIds.Contains(a.Id)).Select(a => new { a.Id, a.Name, Key = a.Container ?? "gb-" + a.Slug })
             .ToDictionaryAsync(a => a.Id, ct);
-        return rows.Select(r => new SiteSummary(r.Id, r.Name, domain is null ? null : SiteNames.Address(r.Name, domain), r.AppId,
-            r.AppId is int a && apps.TryGetValue(a, out var app) ? app.Name : null, r.AppId is int k && apps.TryGetValue(k, out var keyed) ? keyed.Key : null,
-            r.CurrentVersionId is int c && current.TryGetValue(c, out var v) ? v : null, counts.GetValueOrDefault(r.Id), r.CreatedAt, r.UpdatedAt,
-            r.VisitedAt, r.AppId is null ? limits.Of(r.CreatedAt, r.UpdatedAt, r.VisitedAt) : null)).ToList();
+        return rows.Select(r => (Row: r, Under: SiteDomains.Of(r.Domain, domains))).Select(x => (r: x.Row, x.Under)).Select(x => new SiteSummary(x.r.Id, x.r.Name, x.Under is null ? null : SiteNames.Address(x.r.Name, x.Under), x.r.AppId,
+            x.r.AppId is int a && apps.TryGetValue(a, out var app) ? app.Name : null, x.r.AppId is int k && apps.TryGetValue(k, out var keyed) ? keyed.Key : null,
+            x.r.CurrentVersionId is int c && current.TryGetValue(c, out var v) ? v : null, counts.GetValueOrDefault(x.r.Id), x.r.CreatedAt, x.r.UpdatedAt,
+            x.r.VisitedAt, x.r.AppId is null ? limits.Of(x.r.CreatedAt, x.r.UpdatedAt, x.r.VisitedAt) : null, x.Under)).ToList();
     }
 
     // ---- Names ----
 
     /// <summary>
-    /// Why a site can't have this name, or null when it can: a DNS label, not another site's (or app's), and not an app's
-    /// domain under the sites domain, nor where the webhooks or the status page are reached.
+    /// Why a site can't have this name, or null when it can: a DNS label, not another site's (or app's) under any domain,
+    /// and, under <paramref name="domain"/> (the default when null), not an app's own domain, nor where the webhooks or the
+    /// status page are reached.
     /// </summary>
-    public async Task<string?> NameProblemAsync(string name, int? exceptSiteId = null, CancellationToken ct = default)
+    public async Task<string?> NameProblemAsync(string name, int? exceptSiteId = null, string? domain = null, CancellationToken ct = default)
     {
         if (SiteNames.Problem(name) is { } problem) return problem;
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         if (await db.Sites.AsNoTracking().FirstOrDefaultAsync(s => s.Name == name && s.Id != exceptSiteId, ct) is { } other)
             return other.AppId is null ? $"There's a site called {name} already." : $"{name} is an app's site name already.";
-        if (await DomainAsync(ct) is { } domain)
-        {
-            var host = $"{name}.{domain}";
-            if (await db.Domains.AsNoTracking().AnyAsync(d => d.Hostname == host, ct)) return $"{host} is an app's own domain, so a site can't have it.";
-            if (await db.Settings.AsNoTracking().AnyAsync(s => (s.Key == SettingKeys.GitHubWebhookHost || s.Key == SettingKeys.StatusHost) && s.Value == host, ct))
-                return $"{host} is where Gitberth's webhooks or its status page are reached, so a site can't have it.";
-        }
+        if ((domain ?? await DomainAsync(ct)) is { } under && await HostProblemAsync(db, $"{name}.{under}", ct) is { } taken) return taken;
         return null;
     }
 
-    /// <summary>A name that's free: the one asked for, or with a short random tag after it.</summary>
-    public async Task<string> FreeNameAsync(string wanted, CancellationToken ct = default)
+    // Why a site's address can't be this host: an app's own domain, or where the webhooks or the status page are reached.
+    private static async Task<string?> HostProblemAsync(GitberthDb db, string host, CancellationToken ct)
     {
-        if (await NameProblemAsync(wanted, ct: ct) is null) return wanted;
+        if (await db.Domains.AsNoTracking().AnyAsync(d => d.Hostname == host, ct)) return $"{host} is an app's own domain, so a site can't have it.";
+        if (await db.Settings.AsNoTracking().AnyAsync(s => (s.Key == SettingKeys.GitHubWebhookHost || s.Key == SettingKeys.StatusHost) && s.Value == host, ct))
+            return $"{host} is where Gitberth's webhooks or its status page are reached, so a site can't have it.";
+        return null;
+    }
+
+    /// <summary>A name that's free (under <paramref name="domain"/>, the default when null): the one asked for, or with a short random tag after it.</summary>
+    public async Task<string> FreeNameAsync(string wanted, string? domain = null, CancellationToken ct = default)
+    {
+        if (await NameProblemAsync(wanted, domain: domain, ct: ct) is null) return wanted;
         for (var i = 0; i < 20; i++)
         {
             var tagged = SiteNames.Tagged(wanted);
-            if (await NameProblemAsync(tagged, ct: ct) is null) return tagged;
+            if (await NameProblemAsync(tagged, domain: domain, ct: ct) is null) return tagged;
         }
         throw new InvalidOperationException($"Gitberth couldn't find a free name like {wanted}. Choose one.");
     }
@@ -215,25 +442,26 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         {
             Changes = [new("New sites' names", Said(before), Said(random))],
         });
+        Tell();
     }
 
     /// <summary>
     /// The name of a new site nobody named: a free random one of 4 hex digits when the Sites page says so, otherwise the
     /// one after what was uploaded (with a short tag when that's taken).
     /// </summary>
-    public async Task<string> NewNameAsync(string? uploaded, CancellationToken ct = default) =>
-        await RandomNamesAsync(ct) ? await FreeRandomNameAsync(ct) : await FreeNameAsync(SiteNames.Suggest(uploaded), ct);
+    public async Task<string> NewNameAsync(string? uploaded, string? domain = null, CancellationToken ct = default) =>
+        await RandomNamesAsync(ct) ? await FreeRandomNameAsync(domain, ct) : await FreeNameAsync(SiteNames.Suggest(uploaded), domain, ct);
 
     /// <summary>A free random name of 4 hex digits (3fa9): no site's, and none a site can't have (an app's own domain, say).</summary>
     /// <exception cref="InvalidOperationException">Every one of them is taken.</exception>
-    public async Task<string> FreeRandomNameAsync(CancellationToken ct = default)
+    public async Task<string> FreeRandomNameAsync(string? domain = null, CancellationToken ct = default)
     {
         HashSet<string> taken;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
             taken = (await db.Sites.AsNoTracking().Where(s => s.Name.Length == SiteNames.RandomDigits).Select(s => s.Name).ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
         while (SiteNames.RandomName(taken) is { } name)
         {
-            if (await NameProblemAsync(name, ct: ct) is null) return name;
+            if (await NameProblemAsync(name, domain: domain, ct: ct) is null) return name;
             taken.Add(name);
         }
         throw new InvalidOperationException($"Every random name of {SiteNames.RandomDigits} hex digits is taken. Give the site a name, or have new sites named after their folders on the Sites page.");
@@ -266,6 +494,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         {
             Changes = [new("Time to live", before.Short, after.Short)],
         });
+        Tell();
         return null;
     }
 
@@ -330,10 +559,11 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         {
             var seen = visits[row.Name];
             await db.Sites.Where(s => s.Id == row.Id && s.Name == row.Name && (s.VisitedAt == null || s.VisitedAt < seen))
-                .ExecuteUpdateAsync(u => u.SetProperty(s => s.VisitedAt, seen), ct);
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.VisitedAt, seen), ct).InPlainWords();
             row.VisitedAt = seen;
         }
         await tx.CommitAsync(ct);
+        Tell();
     }
 
     // ---- Uploads ----
@@ -346,19 +576,29 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     /// </summary>
     /// <exception cref="UploadRefusedException">What's wrong with it, in a sentence.</exception>
     /// <exception cref="InvalidOperationException">A name that can't be used, or a site that can't take it.</exception>
-    public async Task<SitePut> PutAsync(StagedUpload staged, string? name, bool mayMakeApp, CancellationToken ct = default)
+    /// <param name="replace">Only a new version of the site called <paramref name="name"/>: when it isn't there, <see cref="SiteGoneException"/>.</param>
+    public async Task<SitePut> PutAsync(StagedUpload staged, string? name, bool mayMakeApp, string? domain = null, bool replace = false, CancellationToken ct = default)
     {
         try
         {
-            var domain = await DomainAsync(ct) ?? throw new InvalidOperationException("Sites have no domain yet: choose one on the Sites page first.");
+            var list = await DomainsAsync(ct);
+            if (list.Count == 0) throw new InvalidOperationException("Sites have no domain yet: choose one in Settings › Sites first.");
+            string? chosen = null;
+            if (!string.IsNullOrWhiteSpace(domain) && ((chosen = DomainNames.Normalize(domain)) is null || !list.Contains(chosen)))
+                throw new InvalidOperationException($"The sites don't live under {domain.Trim()}: it's one of {string.Join(", ", list)}.");
             SiteDefinition? existing = null;
             if (name is not null)
             {
                 await using var db = await dbFactory.CreateDbContextAsync(ct);
                 existing = await db.Sites.AsNoTracking().FirstOrDefaultAsync(s => s.Name == name, ct);
                 if (existing is { AppId: not null }) throw new InvalidOperationException($"{name} is an app's site name: upload a new version on the app's page.");
-                if (existing is null && await NameProblemAsync(name, ct: ct) is { } problem) throw new InvalidOperationException(problem);
+                if (existing is not null && chosen is not null && SiteDomains.Of(existing.Domain, list) is var its && its != chosen)
+                    throw new InvalidOperationException($"{name} is under {its}: move it to {chosen} on its page first, then put up its new version.");
+                if (existing is null && replace)
+                    throw new SiteGoneException($"There's no site called {name} to replace: it may have been deleted, or gone at the end of its time to live. Leave out ?replace= to put up a new one.");
+                if (existing is null && await NameProblemAsync(name, domain: chosen ?? list[0], ct: ct) is { } problem) throw new InvalidOperationException(problem);
             }
+            domain = existing is not null ? SiteDomains.Of(existing.Domain, list)! : chosen ?? list[0];
             var content = SiteFiles.Find(uploads.SourceOf(staged), analyzer);
             if (content.Project)
             {
@@ -374,7 +614,9 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             {
                 var packed = await SiteFiles.PackAsync(content.Root, packing, ct);
                 if (packed.Files == 0) throw new UploadRefusedException("There are no files in it to serve.");
-                return await PlaceAsync(existing, name ?? await NewNameAsync(staged.Name, ct), staged.Name, packing, packed, domain, ct);
+                var put = await PlaceAsync(existing, name ?? await NewNameAsync(staged.Name, domain, ct), staged.Name, packing, packed, domain, ct);
+                if (!put.Unchanged) Tell();
+                return put;
             }
             finally
             {
@@ -391,20 +633,21 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     // app is named after the upload (todo-api) and its site name is the random one.
     private async Task<SitePut> MakeAppAsync(StagedUpload staged, string? name, string domain, CancellationToken ct)
     {
-        var siteName = name ?? await NewNameAsync(staged.Name, ct);
+        var siteName = name ?? await NewNameAsync(staged.Name, domain, ct);
         var appName = name is null && await RandomNamesAsync(ct) ? SiteNames.Suggest(staged.Name) : siteName;
         var made = await uploadApps.CreateDetectedAsync(staged, appName, ct);
         await _gate.WaitAsync(ct);
         try
         {
             await using var db = await dbFactory.CreateDbContextAsync(ct);
-            db.Sites.Add(new SiteDefinition { Name = siteName, AppId = made.AppId });
+            db.Sites.Add(new SiteDefinition { Name = siteName, AppId = made.AppId, Domain = domain });
             await db.SaveChangesAsync(ct);
         }
         finally
         {
             _gate.Release();
         }
+        Tell();
         audit?.Record(new Audit.AuditEntry("site.app", $"Gave the app {appName} the site name {siteName}: {SiteNames.Address(siteName, domain)}.")
         {
             AppId = made.AppId, AppName = appName, Target = siteName,
@@ -428,15 +671,15 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             SiteDefinition site;
             if (found is null)
             {
-                if (await NameProblemAsync(name, ct: ct) is { } problem) throw new InvalidOperationException(problem);
-                site = new SiteDefinition { Name = name };
+                if (await NameProblemAsync(name, domain: domain, ct: ct) is { } problem) throw new InvalidOperationException(problem);
+                site = new SiteDefinition { Name = name, Domain = domain };
                 db.Sites.Add(site);
                 await db.SaveChangesAsync(ct);
             }
             else if ((site = found).CurrentVersionId is int currentId && await db.SiteVersions.AsNoTracking().FirstOrDefaultAsync(v => v.Id == currentId, ct) is { } current
                 && current.Sha == packed.Sha && File.Exists(TarOf(site.Id, current.Sha)))
             {
-                var same = (await SummariesAsync(db, [site], domain, await LifetimeAsync(ct), ct))[0];
+                var same = (await SummariesAsync(db, [site], await DomainsAsync(ct), await LifetimeAsync(ct), ct))[0];
                 return new SitePut(same, Created: false, Unchanged: true, null, $"{fileName} holds what {name} serves already: nothing changed.");
             }
             Directory.CreateDirectory(DirOf(site.Id));
@@ -453,7 +696,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             site.UpdatedAt = DateTime.UtcNow;
             await db.SaveChangesAsync(ct);
             await PruneAsync(db, site, ct);
-            var placed = await PutFilesAsync(site.Name, packed.Sha, tar, ct);
+            var placed = await PutFilesAsync(site.Name, packed.Sha, tar, domain, ct);
             if (placed is not null) logger.LogWarning("The files of {Site} aren't in Gitberth's edge yet: {Why}", site.Name, placed);
             audit?.Record(new Audit.AuditEntry(created ? "site.create" : "site.version",
                 created ? $"Put up the site {site.Name} from {fileName} ({UploadArchives.Size(packed.Bytes)}, {packed.Files} files): {SiteNames.Address(site.Name, domain)}."
@@ -462,7 +705,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
                 Target = site.Name,
                 Changes = [new("Version", before?.ToString(CultureInfo.InvariantCulture), UploadArchives.Short(packed.Sha)), new("File", null, fileName)],
             });
-            var summary = (await SummariesAsync(db, [site], domain, await LifetimeAsync(ct), ct))[0];
+            var summary = (await SummariesAsync(db, [site], await DomainsAsync(ct), await LifetimeAsync(ct), ct))[0];
             var where = SiteNames.Address(site.Name, domain);
             var message = created ? $"{site.Name} is up at {where}." : $"{site.Name} serves the new version at {where}.";
             if (placed is not null) message += " Gitberth's edge doesn't have it yet: " + placed;
@@ -508,7 +751,8 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             site.CurrentVersionId = version.Id;
             site.UpdatedAt = DateTime.UtcNow;
             await db.SaveChangesAsync(ct);
-            var placed = await PutFilesAsync(site.Name, version.Sha, tar, ct);
+            Tell();
+            var placed = await PutFilesAsync(site.Name, version.Sha, tar, SiteDomains.Of(site.Domain, await DomainsAsync(ct)) ?? "", ct);
             audit?.Record(new Audit.AuditEntry("site.rollback", $"Rolled the site {site.Name} back to {version.FileName} ({UploadArchives.Short(version.Sha)}, {Format(version.CreatedAt)}).")
             {
                 Target = site.Name,
@@ -525,8 +769,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     /// <summary>A site (of files, or an app's) takes another name: the old address stops answering at once. Returns why it can't, or null.</summary>
     public async Task<string?> RenameAsync(string name, string newName, CancellationToken ct = default)
     {
-        newName = SiteNames.Normalize(newName, await DomainAsync(ct));
-        if (newName == name) return null;
+        var list = await DomainsAsync(ct);
         bool app;
         await _gate.WaitAsync(ct);
         try
@@ -534,10 +777,14 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             await using var db = await dbFactory.CreateDbContextAsync(ct);
             var site = await db.Sites.FirstOrDefaultAsync(s => s.Name == name, ct);
             if (site is null) return $"There's no site called {name}.";
-            if (await NameProblemAsync(newName, site.Id, ct) is { } problem) return problem;
+            var under = SiteDomains.Of(site.Domain, list);
+            newName = SiteNames.Normalize(newName, under);
+            if (newName == name) return null;
+            if (await NameProblemAsync(newName, site.Id, under, ct) is { } problem) return problem;
             site.Name = newName;
             site.UpdatedAt = DateTime.UtcNow;
             await db.SaveChangesAsync(ct);
+            Tell();
             app = site.AppId is not null;
             if (!app && await EdgeAsync(ct) is null && await files.RenameAsync(name, newName, ct) is { } why)
                 logger.LogWarning("Couldn't rename {Old} to {New} in Gitberth's edge: {Why}", name, newName, why);
@@ -595,16 +842,20 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         {
             _gate.Release();
         }
+        Tell();
         if (appId is not null) await domains.SyncAsync(ct);
         return (true, null);
     }
 
-    /// <summary>Gives an app a site name (or a new one), so it's at name.example.net too. Returns why it can't, or null.</summary>
-    public async Task<string?> SetAppNameAsync(int appId, string input, CancellationToken ct = default)
+    /// <summary>
+    /// Gives an app a site name (or a new one), so it's at name.example.net too: under <paramref name="domain"/>, or the one
+    /// its name is under already (the default for a first one). Returns why it can't, or null.
+    /// </summary>
+    public async Task<string?> SetAppNameAsync(int appId, string input, string? domain = null, CancellationToken ct = default)
     {
-        var domain = await DomainAsync(ct);
-        if (domain is null) return "Sites have no domain yet: choose one on the Sites page first.";
-        var name = SiteNames.Normalize(input, domain);
+        var list = await DomainsAsync(ct);
+        if (list.Count == 0) return "Sites have no domain yet: choose one in Settings › Sites first.";
+        if (domain is not null && !list.Contains(domain)) return $"The sites don't live under {domain}: it's one of {string.Join(", ", list)}.";
         await _gate.WaitAsync(ct);
         try
         {
@@ -613,25 +864,32 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             if (app is null) return "That app no longer exists.";
             if (app.IsPreview) return "A preview gets no site name of its own.";
             var site = await db.Sites.FirstOrDefaultAsync(s => s.AppId == appId, ct);
-            if (await NameProblemAsync(name, site?.Id, ct) is { } problem) return problem;
+            domain ??= site is null ? list[0] : SiteDomains.Of(site.Domain, list)!;
+            var name = SiteNames.Normalize(input, domain);
+            if (await NameProblemAsync(name, site?.Id, domain, ct) is { } problem) return problem;
             var before = site?.Name;
-            if (before == name) return null;
-            if (site is null) db.Sites.Add(new SiteDefinition { Name = name, AppId = appId });
+            var beforeDomain = site is null ? null : SiteDomains.Of(site.Domain, list);
+            if (before == name && beforeDomain == domain) return null;
+            if (site is null) db.Sites.Add(new SiteDefinition { Name = name, AppId = appId, Domain = domain });
             else
             {
                 site.Name = name;
+                site.Domain = domain;
                 site.UpdatedAt = DateTime.UtcNow;
             }
             await db.SaveChangesAsync(ct);
-            audit?.Record(new Audit.AuditEntry("site.app", before is null ? $"Gave {app.Name} the site name {name}: {SiteNames.Address(name, domain)}." : $"Renamed {app.Name}'s site name from {before} to {name}.")
+            audit?.Record(new Audit.AuditEntry("site.app", before is null ? $"Gave {app.Name} the site name {name}: {SiteNames.Address(name, domain)}."
+                : $"Changed {app.Name}'s site name from {before}.{beforeDomain} to {name}.{domain}.")
             {
-                AppId = app.Id, AppName = app.Name, Container = app.ContainerName, Target = name, Changes = [new("Site name", before, name)],
+                AppId = app.Id, AppName = app.Name, Container = app.ContainerName, Target = name,
+                Changes = [new("Site name", before is null ? null : $"{before}.{beforeDomain}", $"{name}.{domain}")],
             });
         }
         finally
         {
             _gate.Release();
         }
+        Tell();
         await domains.SyncAsync(ct);
         return null;
     }
@@ -651,8 +909,8 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     private async Task<string?> EdgeAsync(CancellationToken ct) =>
         await files.ReadyAsync(ct) ? null : "Gitberth's edge isn't running with the sites yet: it is once the sites' route works (the Sites page says what's missing).";
 
-    private async Task<string?> PutFilesAsync(string name, string sha, string tar, CancellationToken ct) =>
-        await EdgeAsync(ct) ?? await files.PutAsync(name, sha, tar, ct);
+    private async Task<string?> PutFilesAsync(string name, string sha, string tar, string domain, CancellationToken ct) =>
+        await EdgeAsync(ct) ?? await files.PutAsync(name, sha, tar, domain, ct);
 
     /// <summary>Asks the keeper to check the edge's copy of the sites soon (after a change, or when the edge is made again).</summary>
     public void RequestKeep()
@@ -706,25 +964,32 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
 
     private async Task<(int Put, int Removed)> KeepOnceAsync(CancellationToken ct)
     {
-        if (await DomainAsync(ct) is null || await EdgeAsync(ct) is not null) return (0, 0);
+        var list = await DomainsAsync(ct);
+        if (list.Count == 0 || await EdgeAsync(ct) is not null) return (0, 0);
         if (await files.ListAsync(ct) is not { } there)
         {
             logger.LogWarning("Couldn't read the sites in Gitberth's edge");
             return (0, 0);
         }
-        List<(string Name, int Id, string Sha)> wanted;
+        List<(string Name, int Id, string Sha, string Domain)> wanted;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
         {
             var rows = await db.Sites.AsNoTracking().Where(s => s.AppId == null && s.CurrentVersionId != null)
-                .Join(db.SiteVersions.AsNoTracking(), s => s.CurrentVersionId, v => (int?)v.Id, (s, v) => new { s.Name, s.Id, v.Sha })
+                .Join(db.SiteVersions.AsNoTracking(), s => s.CurrentVersionId, v => (int?)v.Id, (s, v) => new { s.Name, s.Id, v.Sha, s.Domain })
                 .ToListAsync(ct);
-            wanted = rows.Select(x => (x.Name, x.Id, x.Sha)).ToList();
+            wanted = rows.Select(x => (x.Name, x.Id, x.Sha, SiteDomains.Of(x.Domain, list)!)).ToList();
         }
         var put = 0;
         var removed = 0;
-        foreach (var (name, id, sha) in wanted)
+        // The sites whose files are in place but whose mark names another domain (or none, from before there were several).
+        var marks = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (name, id, sha, under) in wanted)
         {
-            if (there.TryGetValue(name, out var link) && link == SitesEdge.VersionDir(sha)) continue;
+            if (there.TryGetValue(name, out var folder) && folder.Link == SitesEdge.VersionDir(sha))
+            {
+                if (folder.Domain != under) marks[name] = under;
+                continue;
+            }
             var tar = TarOf(id, sha);
             if (!File.Exists(tar))
             {
@@ -734,7 +999,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             await _gate.WaitAsync(ct);
             try
             {
-                if (await PutFilesAsync(name, sha, tar, ct) is { } why) logger.LogWarning("Couldn't put the files of {Site} in Gitberth's edge: {Why}", name, why);
+                if (await PutFilesAsync(name, sha, tar, under, ct) is { } why) logger.LogWarning("Couldn't put the files of {Site} in Gitberth's edge: {Why}", name, why);
                 else put++;
             }
             finally
@@ -752,6 +1017,23 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
                 await using var db = await dbFactory.CreateDbContextAsync(ct);
                 if (await db.Sites.AsNoTracking().AnyAsync(s => s.Name == name && s.AppId == null, ct)) continue;
                 if (await files.RemoveAsync(name, ct) is null) removed++;
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+        if (marks.Count > 0)
+        {
+            await _gate.WaitAsync(ct);
+            try
+            {
+                // Under the lock, as the sites are now: one moved meanwhile was marked by the move.
+                await using var db = await dbFactory.CreateDbContextAsync(ct);
+                var now = await db.Sites.AsNoTracking().Where(s => s.AppId == null).Select(s => new { s.Name, s.Domain }).ToListAsync(ct);
+                var fresh = now.Where(s => marks.TryGetValue(s.Name, out var d) && SiteDomains.Of(s.Domain, list) == d).ToDictionary(s => s.Name, s => marks[s.Name], StringComparer.Ordinal);
+                if (await files.MarkAsync(fresh, ct) is { } why) logger.LogWarning("Couldn't mark the sites in Gitberth's edge with their domains: {Why}", why);
+                else if (fresh.Count > 0) logger.LogInformation("Marked {Count} site(s) in Gitberth's edge with their domains", fresh.Count);
             }
             finally
             {

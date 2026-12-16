@@ -414,7 +414,8 @@ def test_instant_deploys_need_domains_and_a_host_name_of_their_own(page, new_pag
                        "the token access to its zone.")
             assert problem in notes(settings), notes(settings)
             line = settings.locator(f"{SECTION} ul.gb-dnotes li", has_text="can't see a Cloudflare zone")
-            assert "#ffd98a" in (line.get_attribute("style") or ""), "the problem isn't shown as one"
+            # In the theme's warning color, whichever theme is on.
+            assert "var(--gb-warn-text)" in (line.get_attribute("style") or ""), "the problem isn't shown as one"
             assert cloudflare.rules_for(lost) == webhook_rules(lost), cloudflare.ingress()
             assert cloudflare.dns_records(lost) == []
         assert cloudflare.rules_for(lost) == [], cloudflare.ingress()

@@ -15,6 +15,12 @@ public class SiteDefinition
     /// <summary>The app the name goes to; null for a site of files. An app has one name at most, and it goes with the app.</summary>
     public int? AppId { get; set; }
 
+    /// <summary>
+    /// The sites' domain it's under (example.net, for my-site.example.net): one of those in Settings › Sites. Null, or one
+    /// the sites aren't under any more, is the default one. A name is one site's across every domain.
+    /// </summary>
+    public string? Domain { get; set; }
+
     /// <summary>The version a site of files serves; null before its first one is in place.</summary>
     public int? CurrentVersionId { get; set; }
 

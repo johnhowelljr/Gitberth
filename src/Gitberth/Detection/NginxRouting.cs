@@ -157,15 +157,15 @@ public static class NginxRouting
     /// Where the edge looks the apps' names (and a rewrite's other site) up: Docker's own DNS (<see cref="DockerDns"/>), or,
     /// on an engine without it, the DNS of Gitberth's network (Podman's aardvark-dns, at the network's gateway).
     /// </param>
-    /// <param name="filesDomain">
-    /// The sites domain (example.net), when sites are on: any name under it that no site above has is a site of files,
-    /// served from the edge's own copy of them (<see cref="SitesServer"/>).
+    /// <param name="filesDomains">
+    /// The sites' domains (example.net), when sites are on: any name under one that no site above has is a site of files,
+    /// served from the edge's own copy of them (<see cref="SitesServer(IReadOnlyList{string})"/>).
     /// </param>
-    public static string EdgeConfig(IReadOnlyList<EdgeSite> sites, string dns = DockerDns, string? filesDomain = null)
+    public static string EdgeConfig(IReadOnlyList<EdgeSite> sites, string dns = DockerDns, IReadOnlyList<string>? filesDomains = null)
     {
         var w = new Writer { Dns = dns };
         var servers = new StringBuilder();
-        if (filesDomain is { Length: > 0 }) servers.Append(SitesServer(filesDomain));
+        if (filesDomains is { Count: > 0 }) servers.Append(SitesServer(filesDomains));
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var s = 0;
         foreach (var site in sites.OrderBy(x => x.Host, StringComparer.Ordinal))
@@ -221,6 +221,15 @@ public static class NginxRouting
     public const string SitesVisits = SitesRoot + "/.visits";
 
     /// <summary>
+    /// The mark in a site's folder (outside what it serves) of the domain it's under: .on-example.net. With more than one
+    /// sites' domain, the edge serves a site only under the domain its mark names.
+    /// </summary>
+    public const string SitesMark = ".on-";
+
+    /// <summary>A root that's never there: where a name under a domain its site isn't under looks, so it finds nothing.</summary>
+    public const string SitesNone = SitesRoot + "/.none";
+
+    /// <summary>
     /// The sites of files, at the edge: one server for every name under the domain (a regular expression, so an app's site
     /// or a domain of its own, which have their names written out, come first), serving the site's current version from
     /// <see cref="SitesRoot"/>. A file is served at its own address, or without .html; a folder by its index.html, after a
@@ -231,19 +240,38 @@ public static class NginxRouting
     /// line), for its time to live. Its 404s and "Nothing here" aren't: there nginx would test the root again with the
     /// symlink rule (a "current" link fails it) or find none (a name with no site), and log an error for each request.
     /// </summary>
-    public static string SitesServer(string domain)
+    public static string SitesServer(string domain) => SitesServer([domain]);
+
+    /// <summary>
+    /// The sites of files under several domains: one server for every name under any of them, as <see cref="SitesServer(string)"/>.
+    /// With more than one, a site is served only under the domain its folder's mark names (<see cref="SitesMark"/>); under
+    /// another, its name finds nothing ("Nothing here"), and no visit is noted. With one, there's no mark to look for.
+    /// </summary>
+    public static string SitesServer(IReadOnlyList<string> domains)
     {
         const string i = "    ";
+        var names = domains.Select(d => System.Text.RegularExpressions.Regex.Escape(d.ToLowerInvariant()).Replace("\"", "")).Distinct(StringComparer.Ordinal).ToList();
+        var marked = names.Count > 1;
         var sb = new StringBuilder();
         sb.Append("log_format gb_visit '';\n");
         sb.Append("server {\n");
         sb.Append(i).Append("listen 80;\n");
         sb.Append(i).Append("server_name \"~^(?<gb_site>[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\\.")
-            .Append(System.Text.RegularExpressions.Regex.Escape(domain.ToLowerInvariant()).Replace("\"", "")).Append("$\";\n");
+            .Append(marked ? "(?<gb_dom>" + string.Join('|', names) + ")" : names[0]).Append("$\";\n");
         sb.Append(i).Append("access_log ").Append(SitesVisits).Append("/$gb_site gb_visit;\n");
         sb.Append(i).Append("absolute_redirect off;\n");
         sb.Append(i).Append("server_tokens off;\n");
-        sb.Append(i).Append("root ").Append(SitesRoot).Append("/$gb_site/current;\n");
+        if (marked)
+        {
+            sb.Append(i).Append("set $gb_root ").Append(SitesRoot).Append("/$gb_site/current;\n");
+            sb.Append(i).Append("if (!-e ").Append(SitesRoot).Append("/$gb_site/").Append(SitesMark).Append("$gb_dom) {\n")
+                .Append(i).Append(i).Append("set $gb_root ").Append(SitesNone).Append(";\n").Append(i).Append("}\n");
+            sb.Append(i).Append("root $gb_root;\n");
+        }
+        else
+        {
+            sb.Append(i).Append("root ").Append(SitesRoot).Append("/$gb_site/current;\n");
+        }
         sb.Append(i).Append("index index.html;\n");
         sb.Append(i).Append("disable_symlinks on from=$document_root;\n");
         sb.Append(i).Append("add_header Cache-Control \"public, max-age=0, must-revalidate\" always;\n");

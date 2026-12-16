@@ -40,6 +40,27 @@ public sealed class PublicPages(IDbContextFactory<GitberthDb> dbFactory, DownSta
             await next(context);
             return;
         }
+        // A guest pass's address: its key prompt, or Gitberth's UI for a guest signed in with it (the rest of the pipeline).
+        if (MarkerHosts.Parse(context.Request.Host.Value) is { Kind: MarkerKind.Guest, Label: { } label })
+        {
+            bool goOn;
+            try
+            {
+                goOn = await Guests.GuestGate.AnswerAsync(context, label);
+            }
+            catch (Exception ex) when (!context.RequestAborted.IsCancellationRequested)
+            {
+                context.RequestServices.GetRequiredService<ILogger<PublicPages>>().LogWarning(ex, "A guest pass's address failed");
+                if (!context.Response.HasStarted)
+                {
+                    context.Response.Clear();
+                    Bare(context, StatusCodes.Status503ServiceUnavailable);
+                }
+                return;
+            }
+            if (goOn) await next(context);
+            return;
+        }
         var pages = context.RequestServices.GetRequiredService<PublicPages>();
         try
         {

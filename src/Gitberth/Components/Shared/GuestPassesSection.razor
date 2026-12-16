@@ -1,0 +1,235 @@
+@* Settings › Guest passes: remote access to Gitberth's UI for someone with a pass's key, at the pass's own random address
+   under the sites' domain (https://3fa94c21.example.net). Create gives the address and the key, shown once; the list has
+   every pass alive and those that ended lately, each with Revoke. A guest signed in with a pass sees this section but
+   can't make or revoke passes. *@
+@using Gitberth.Guests
+@implements IDisposable
+@inject GuestPasses Passes
+@inject DomainService Domains
+@inject ISnackbar Snackbar
+
+<section class="gb-card gb-sec" id="guests" aria-labelledby="guests-t">
+    <div class="gb-sec-head">
+        <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.Badge" /></span>
+        <div style="min-width:0">
+            <div class="gb-h3"><span id="guests-t">Guest passes</span><Tip Key="settings.guests" /></div>
+            <p>Gitberth from anywhere, for someone you give a pass's address and key: a random address under the sites' domain, and a key that three wrong tries end.</p>
+        </div>
+    </div>
+    <div class="gb-sec-body">
+        @if (!loaded)
+        {
+            <div class="gb-skel" style="height:80px"></div>
+        }
+        else
+        {
+            @if (guest)
+            {
+                <p class="gb-help" id="guests-as-guest">You're signed in with a guest pass: guest passes are made and revoked from Gitberth's own address only.</p>
+            }
+            else if (domain is null)
+            {
+                <p class="gb-help" id="guests-no-domain">Guest passes need the sites' domain: a pass's address is a name under it. Choose one in <a href="settings#sites">Sites</a> first.</p>
+            }
+            else
+            {
+                <div class="gb-fgrid gb-fgrid--2" id="guests-new">
+                    <Field Label="Key" Tip="settings.guests.key">
+                        <Seg T="bool" Options="KeyOptions" Value="oneTime" ValueChanged="v => oneTime = v" Label="Key" />
+                    </Field>
+                    <Field Label="Address open" Tip="settings.guests.open">
+                        <Seg T="GuestOpenFor" Options="OpenOptions" Value="openFor" ValueChanged="v => openFor = v" Label="Address open" />
+                    </Field>
+                </div>
+                <div class="gb-row gb-row--wrap" style="justify-content:space-between;gap:10px">
+                    <span class="gb-t3">@($"A new pass's address is a random name under {domain}, like 3fa94c21.{domain}.")</span>
+                    <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Add" OnClick="CreateAsync" Busy="busy" Tip="settings.guests.create">Create guest pass</Btn>
+                </div>
+                @if (error is not null)
+                {
+                    <p class="gb-field-error" role="alert">@error</p>
+                }
+                @if (made is { } m)
+                {
+                    <div class="gb-guest-made" id="guests-made" role="status">
+                        <div class="gb-row" style="justify-content:space-between;gap:8px">
+                            <strong>Copy both now: the key isn't shown again.</strong>
+                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="() => made = null">Done</Btn>
+                        </div>
+                        <div class="gb-guest-made-row">
+                            <span class="gb-label">Address</span>
+                            <code class="gb-mono" id="guests-made-address">@m.Pass.Address</code>
+                            <CopyButton Value="@m.Pass.Address" Label="Copy the address" />
+                        </div>
+                        <div class="gb-guest-made-row">
+                            <span class="gb-label">Key</span>
+                            <code class="gb-mono gb-guest-key" id="guests-made-key">@m.Key</code>
+                            <CopyButton Value="@m.Key" Label="Copy the key" />
+                        </div>
+                        <p class="gb-help" style="margin:0">
+                            Give both to your guest. At the address, the key signs them in to Gitberth@(m.Pass.OneTime ? " once" : ""), as admin, until the pass ends:
+                            @(m.Pass.ClosesAt is { } closes ? $"at {closes:yyyy-MM-dd HH:mm} UTC" : "when you revoke it"). Three wrong keys end it sooner.
+                        </p>
+                    </div>
+                }
+            }
+
+            @if (passes.Count > 0)
+            {
+                <div class="gb-guest-list" role="table" aria-label="Guest passes">
+                    <div class="gb-guest-row gb-guest-row--head" role="row">
+                        <span role="columnheader">Address</span>
+                        <span role="columnheader">Key</span>
+                        <span role="columnheader">Open until</span>
+                        <span role="columnheader">Now</span>
+                        <span role="columnheader"><span class="gb-sr-only">Revoke</span></span>
+                    </div>
+                    @foreach (var p in passes)
+                    {
+                        var alive = p.AliveAt(DateTime.UtcNow);
+                        <div class="gb-guest-row @(alive ? null : "gb-guest-row--ended")" role="row" @key="p.Id" data-guest="@p.Label">
+                            <span role="cell" class="gb-guest-addr">
+                                @if (alive)
+                                {
+                                    <a href="@p.Address" target="_blank" rel="noopener" data-tip-text="@($"Open {p.Address}")"><span class="gb-guest-host">@p.Host</span><SvgIcon Icon="@Icons.Material.Outlined.OpenInNew" Size="sm" /></a>
+                                }
+                                else
+                                {
+                                    <span class="gb-guest-host">@p.Host</span>
+                                }
+                            </span>
+                            <span role="cell" class="gb-t3" data-tip-text="The key's last 4 characters">…@p.KeyEnd · @(p.OneTime ? "one-time" : "until it ends")</span>
+                            <span role="cell" class="gb-t3">@(p.ClosesAt is { } c ? c.ToString("yyyy-MM-dd HH:mm 'UTC'") : "Until revoked")</span>
+                            <span role="cell">@StatusOf(p, alive)</span>
+                            <span role="cell" class="gb-guest-act">
+                                @if (alive && !guest)
+                                {
+                                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Danger" OnClick="() => RevokeAsync(p)" Disabled="busy" Tip="settings.guests.revoke">Revoke</Btn>
+                                }
+                            </span>
+                        </div>
+                    }
+                </div>
+            }
+        }
+    </div>
+</section>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    private IReadOnlyList<GuestPassView> passes = [];
+    private NewGuestPass? made;
+    private string? domain, error;
+    private bool loaded, busy, guest, oneTime, disposed;
+    private GuestOpenFor openFor = GuestOpenFor.Hour;
+    // A change to the passes asked for a load that hasn't started.
+    private int changeWaiting;
+
+    private static readonly IReadOnlyList<SegOption<bool>> KeyOptions =
+    [
+        new(true, "One-time", Title: "The key signs a guest in once"),
+        new(false, "Until revoked", Title: "The key signs a guest in as often as it's given, until the pass ends"),
+    ];
+
+    private static readonly IReadOnlyList<SegOption<GuestOpenFor>> OpenOptions =
+    [
+        new(GuestOpenFor.HalfHour, "30 minutes"),
+        new(GuestOpenFor.Hour, "1 hour"),
+        new(GuestOpenFor.Day, "1 day"),
+        new(GuestOpenFor.Always, "Always", Title: "Until you revoke it"),
+    ];
+
+    private static string StatusOf(GuestPassView p, bool alive) => !alive
+        ? p.EndReason switch
+        {
+            "revoked" => "Ended: revoked",
+            "three wrong keys" => "Ended: three wrong keys",
+            "its time was up" => "Ended: its time was up",
+            _ => "Ended",
+        }
+        : p.UsedUp ? $"Used{(p.LastSignInAt is { } at ? $" {Format.Ago(at)}" : "")}"
+        : p.SignIns > 0 ? $"Signed in {p.SignIns}× · {p.TriesLeft} tries left"
+        : p.WrongKeys > 0 ? $"Waiting · {p.TriesLeft} tries left"
+        : "Waiting";
+
+    protected override async Task OnInitializedAsync()
+    {
+        Passes.Changed += OnChanged;
+        if (AuthState is not null) guest = GuestPasses.IsGuest((await AuthState).User);
+        await LoadAsync();
+        loaded = true;
+    }
+
+    private async Task LoadAsync()
+    {
+        domain = await Domains.SitesDomainAsync();
+        passes = await Passes.ListAsync();
+    }
+
+    // A pass used, ended or made elsewhere (a guest signing in, the keeper, another browser): the list shows it.
+    private void OnChanged()
+    {
+        if (disposed || Interlocked.Exchange(ref changeWaiting, 1) == 1) return;
+        _ = InvokeAsync(async () =>
+        {
+            Interlocked.Exchange(ref changeWaiting, 0);
+            if (disposed || !loaded) return;
+            try
+            {
+                await LoadAsync();
+                StateHasChanged();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // The list stays as it was; the next change, or opening Settings again, loads it.
+            }
+        });
+    }
+
+    private async Task CreateAsync()
+    {
+        if (guest) return;
+        busy = true;
+        error = null;
+        try
+        {
+            var by = AuthState is null ? null : (await AuthState).User.Identity?.Name;
+            var (pass, why) = await Passes.CreateAsync(oneTime, openFor, by);
+            if (why is not null)
+            {
+                error = why;
+                return;
+            }
+            made = pass;
+            await LoadAsync();
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task RevokeAsync(GuestPassView p)
+    {
+        if (guest) return;
+        busy = true;
+        try
+        {
+            if (await Passes.RevokeAsync(p.Id) is { } why) Snackbar.Add(why, Severity.Warning);
+            else Snackbar.Add($"The guest pass at {p.Host} no longer lets anyone in.", Severity.Info);
+            if (made?.Pass.Id == p.Id) made = null;
+            await LoadAsync();
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        Passes.Changed -= OnChanged;
+    }
+}

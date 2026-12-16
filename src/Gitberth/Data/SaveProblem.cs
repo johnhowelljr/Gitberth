@@ -125,6 +125,7 @@ public static partial class SaveProblem
             "SharedVariableApps.SharedVariableId, SharedVariableApps.AppId" => "That app has it already.",
             "ApiTokens.TokenHash" or "DeployHooks.TokenHash" => "Its new token happened to match another one, so it wasn't saved. Try again.",
             "Sites.Name" => $"There's a site called {Value("Name") ?? "that"} already.",
+            "GuestPasses.Label" => "The new guest pass's random address happened to match another one's, so it wasn't made. Try again.",
             "Sites.AppId" => "That app has a site name already.",
             // Two servers added at once both took the next ID (Settings › Engines).
             "Settings.Key" or "ImageChecks.Reference" or "Previews.AppId" or "DomainRemovals.Hostname" or "Engines.Id" => Raced,

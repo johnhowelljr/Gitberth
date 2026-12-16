@@ -53,8 +53,8 @@ public sealed class SettingsPageComponentTests
         await using var page = new PageRig();
         var cut = Open(page);
 
-        Assert.Equal(26, cut.FindAll("nav.gb-toc a").Count);
-        Assert.Equal("settings#appearance", cut.Find("nav.gb-toc a").GetAttribute("href"));
+        Assert.Equal(28, cut.FindAll("nav.gb-toc a").Count);
+        Assert.Equal("settings#password", cut.Find("nav.gb-toc a").GetAttribute("href"));
         Assert.Contains("No token", Text(Section(cut, "github")));
         // No Docker answer to "docker version", no Railpack in this image.
         var system = Text(Section(cut, "system"));
