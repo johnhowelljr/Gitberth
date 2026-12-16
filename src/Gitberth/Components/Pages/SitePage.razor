@@ -188,7 +188,9 @@ else
     [Parameter] public string Name { get; set; } = "";
 
     private SiteDetail? site;
-    private bool loaded, busy, sending, disposed;
+    private bool loaded, busy, sending, disposed, listening;
+    // A change to the sites asked for a load that hasn't started.
+    private int changeWaiting;
     private string? bound, error, nameError, newName, sendingName;
     private DotNetObjectReference<SitePage>? self;
     private long sent, total;
@@ -199,9 +201,37 @@ else
 
     protected override async Task OnParametersSetAsync()
     {
+        if (!listening)
+        {
+            SiteList.Changed += OnSitesChanged;
+            listening = true;
+        }
         await LoadAsync();
         newName = site?.Summary.Name;
         loaded = true;
+    }
+
+    // A change made anywhere (a version put up with the API, a roll back in another browser, the keeper): the site loads
+    // again. A name being typed stays; one that comes while it loads asks for another load after it.
+    private void OnSitesChanged()
+    {
+        if (disposed || Interlocked.Exchange(ref changeWaiting, 1) == 1) return;
+        _ = InvokeAsync(async () =>
+        {
+            Interlocked.Exchange(ref changeWaiting, 0);
+            if (disposed || !loaded) return;
+            try
+            {
+                var typed = newName != site?.Summary.Name;
+                await LoadAsync();
+                if (!typed) newName = site?.Summary.Name;
+                StateHasChanged();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // The page stays as it was; the next change, or opening it again, loads it.
+            }
+        });
     }
 
     private async Task LoadAsync() => site = await SiteList.GetAsync(Name);
@@ -357,6 +387,7 @@ else
     public ValueTask DisposeAsync()
     {
         disposed = true;
+        SiteList.Changed -= OnSitesChanged;
         self?.Dispose();
         return ValueTask.CompletedTask;
     }

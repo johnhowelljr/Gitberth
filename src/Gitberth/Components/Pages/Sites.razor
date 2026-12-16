@@ -47,7 +47,7 @@ else if (domain is null || changing)
                 <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveDomainAsync" Busy="saving" Disabled="@string.IsNullOrWhiteSpace(domainInput)" Tip="sites.domain-save">Save</Btn>
                 @if (domain is not null)
                 {
-                    <Btn Kind="BtnKind.Ghost" OnClick="() => { changing = false; domainError = null; }" Disabled="saving">Cancel</Btn>
+                    <Btn Kind="BtnKind.Ghost" OnClick="CancelChange" Disabled="saving">Cancel</Btn>
                     <Btn Kind="BtnKind.Danger" OnClick="RemoveDomainAsync" Disabled="saving" Tip="sites.domain-remove">Take the sites off @domain</Btn>
                 }
             </div>
@@ -264,6 +264,8 @@ else
     private (int Files, int Apps) counts;
     private string query = "";
     private CancellationTokenSource? searchDelay;
+    // A change to the sites asked for a load that hasn't started (1), and one came before the first load was done (1).
+    private int changeWaiting, changedEarly;
     private DotNetObjectReference<Sites>? self;
     private long sent, total;
     private JustPut? justPut;
@@ -314,6 +316,7 @@ else
 
     protected override async Task OnInitializedAsync()
     {
+        SiteList.Changed += OnSitesChanged;
         domain = await SiteList.DomainAsync();
         randomNames = await SiteList.RandomNamesAsync();
         domainInput = domain;
@@ -322,6 +325,60 @@ else
         await LoadAsync();
         loaded = true;
         if (domain is not null) _ = ReadRouteAsync();
+        if (Interlocked.Exchange(ref changedEarly, 0) == 1) OnSitesChanged();
+    }
+
+    // A change to the sites made anywhere (the API, another browser, the keeper, Settings): they and their settings load
+    // again. One that comes while they load asks for another load after it, so the page never shows less than there is.
+    private void OnSitesChanged()
+    {
+        if (disposed) return;
+        if (!loaded)
+        {
+            Interlocked.Exchange(ref changedEarly, 1);
+            return;
+        }
+        if (Interlocked.Exchange(ref changeWaiting, 1) == 1) return;
+        _ = InvokeAsync(async () =>
+        {
+            Interlocked.Exchange(ref changeWaiting, 0);
+            if (disposed) return;
+            try
+            {
+                await ReloadAsync();
+                StateHasChanged();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // The page stays as it was; the next change, or opening it again, loads it.
+            }
+        });
+    }
+
+    private async Task ReloadAsync()
+    {
+        var (wasDomain, wasLifetime) = (domain, lifetime);
+        domain = await SiteList.DomainAsync();
+        randomNames = await SiteList.RandomNamesAsync();
+        lifetime = await SiteList.LifetimeAsync();
+        // Hours being typed stay as they are; untouched ones follow the setting.
+        if (maxText.Trim() == HoursText(wasLifetime.MaxHours) && idleText.Trim() == HoursText(wasLifetime.IdleHours))
+            (maxText, idleText) = (HoursText(lifetime.MaxHours), HoursText(lifetime.IdleHours));
+        if (!changing) domainInput = domain;
+        await LoadAsync();
+        if (domain == wasDomain) return;
+        route = null;
+        // Without a domain the drop zone goes; when one comes back, the new zone is bound again.
+        if (domain is null) bound = false;
+        else _ = ReadRouteAsync();
+    }
+
+    // Back to the list without a change: its drop zone is a new one, bound again once it's drawn.
+    private void CancelChange()
+    {
+        changing = false;
+        domainError = null;
+        bound = false;
     }
 
     private async Task LoadAsync()
@@ -590,6 +647,7 @@ else
     public ValueTask DisposeAsync()
     {
         disposed = true;
+        SiteList.Changed -= OnSitesChanged;
         searchDelay?.Cancel();
         self?.Dispose();
         return ValueTask.CompletedTask;

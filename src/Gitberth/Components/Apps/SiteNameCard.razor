@@ -1,6 +1,7 @@
 @using Gitberth.Sites
 @inject SiteService SiteList
 @inject ISnackbar Snackbar
+@implements IDisposable
 
 @*
     An app's site name, on its Network tab: a name under the sites' domain (my-app.example.net) that Gitberth's edge sends to
@@ -53,8 +54,40 @@
 
     private string? domain, input, error;
     private SiteSummary? site;
-    private bool loaded, busy, editing;
+    private bool loaded, busy, editing, disposed;
     private int? loadedFor;
+    // A change to the sites asked for a load that hasn't started.
+    private int changeWaiting;
+
+    protected override void OnInitialized() => SiteList.Changed += OnSitesChanged;
+
+    // The app's site name given, changed or taken off elsewhere (the Sites page, the API), or the domain changed: the card
+    // shows it. A name being typed stays as typed.
+    private void OnSitesChanged()
+    {
+        if (disposed || Interlocked.Exchange(ref changeWaiting, 1) == 1) return;
+        _ = InvokeAsync(async () =>
+        {
+            Interlocked.Exchange(ref changeWaiting, 0);
+            if (disposed || !loaded) return;
+            try
+            {
+                domain = await SiteList.DomainAsync();
+                site = AppId is int id && domain is not null ? await SiteList.ForAppAsync(id) : null;
+                StateHasChanged();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // The card stays as it was; the next change, or opening the tab again, loads it.
+            }
+        });
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        SiteList.Changed -= OnSitesChanged;
+    }
 
     protected override async Task OnParametersSetAsync()
     {

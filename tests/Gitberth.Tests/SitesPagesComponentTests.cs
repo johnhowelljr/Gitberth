@@ -4,6 +4,7 @@ using Gitberth.Components.Pages;
 using Gitberth.Data;
 using Gitberth.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using SitesList = Gitberth.Components.Pages.Sites;
 
 namespace Gitberth.Tests;
@@ -31,6 +32,69 @@ public sealed class SitesPagesComponentTests
         }
         await db.SaveChangesAsync();
         return site;
+    }
+
+    // A site put up as the API puts one (curl, a script): through Gitberth's SiteService, not through the page that's open.
+    private static async Task<Gitberth.Sites.SitePut> PutFromOutsideAsync(PageRig page, string fileName, string? name = null, string html = "<h1>hi</h1>")
+    {
+        var zip = new MemoryStream();
+        using (var archive = new System.IO.Compression.ZipArchive(zip, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            await using var entry = archive.CreateEntry("index.html").Open();
+            await entry.WriteAsync(System.Text.Encoding.UTF8.GetBytes(html));
+        }
+        zip.Position = 0;
+        var staged = await page.Services.GetRequiredService<Gitberth.Sources.UploadStore>().ReceiveArchiveAsync(fileName, zip, CancellationToken.None);
+        return await page.Services.GetRequiredService<Gitberth.Sites.SiteService>().PutAsync(staged, name, mayMakeApp: false);
+    }
+
+    [Fact]
+    public async Task A_site_put_up_or_deleted_elsewhere_shows_in_the_open_list_by_itself()
+    {
+        await using var page = new PageRig();
+        await page.Rig.Settings.SetAsync(SettingKeys.SitesDomain, "example.net");
+        var cut = page.Show<SitesList>();
+        cut.WaitForAssertion(() => Assert.Equal("*.example.net", cut.Find(".gb-sites-domain-value").TextContent), Wait);
+        Assert.Empty(cut.FindAll(".gb-sites-row:not(.gb-sites-row--head)"));
+
+        // Put up with curl, as the owner did: the open page shows it without a reload.
+        await PutFromOutsideAsync(page, "launch.zip");
+        cut.WaitForAssertion(() => Assert.Contains("https://launch.example.net", cut.Markup), Wait);
+        Assert.Single(cut.FindAll(".gb-sites-row:not(.gb-sites-row--head)"));
+
+        // Deleted elsewhere (another browser, the API, its time to live): it leaves the list too.
+        Assert.Null(await page.Services.GetRequiredService<Gitberth.Sites.SiteService>().DeleteAsync("launch"));
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll(".gb-sites-row:not(.gb-sites-row--head)")), Wait);
+    }
+
+    [Fact]
+    public async Task After_change_then_cancel_the_drop_zone_takes_uploads_again()
+    {
+        await using var page = new PageRig();
+        await page.Rig.Settings.SetAsync(SettingKeys.SitesDomain, "example.net");
+        var cut = page.Show<SitesList>();
+        cut.WaitForAssertion(() => Assert.Single(page.JSInterop.Invocations, i => i.Identifier == "gitberthUploads.bind"), Wait);
+
+        // Change, then Cancel: the list's drop zone is drawn again (a new element), so it's bound again, or a drop does nothing.
+        await cut.FindAll("button").First(b => b.TextContent.Trim() == "Change").ClickAsync(new());
+        cut.WaitForAssertion(() => Assert.Contains("Change the sites' domain", cut.Markup), Wait);
+        await cut.FindAll("#sites-domain button").First(b => b.TextContent.Trim() == "Cancel").ClickAsync(new());
+        cut.WaitForAssertion(() => Assert.Equal(2, page.JSInterop.Invocations.Count(i => i.Identifier == "gitberthUploads.bind")), Wait);
+        Assert.NotEmpty(cut.FindAll("#gb-sites-zone"));
+    }
+
+    [Fact]
+    public async Task A_sites_page_shows_a_version_put_up_elsewhere_by_itself()
+    {
+        await using var page = new PageRig();
+        await page.Rig.Settings.SetAsync(SettingKeys.SitesDomain, "example.net");
+        await PutFromOutsideAsync(page, "docs.zip", "docs");
+        var cut = page.Show<SitePage>(p => p.Add(x => x.Name, "docs"));
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll(".gb-sites-vrow")), Wait);
+
+        await PutFromOutsideAsync(page, "docs-v2.zip", "docs", "<h1>v2</h1>");
+        cut.WaitForAssertion(() => Assert.Equal(2, cut.FindAll(".gb-sites-vrow").Count), Wait);
+        Assert.Contains("docs-v2.zip", cut.Find(".gb-sites-vrow--current").TextContent);
     }
 
     [Fact]

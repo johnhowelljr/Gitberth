@@ -51,6 +51,25 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     private readonly SemaphoreSlim _keeping = new(1, 1);
     private int _keepAgain;
 
+    /// <summary>
+    /// Said after the sites change, however they were changed (a page, the API, the keeper): a site put up, a new version,
+    /// a roll back, a rename, a delete or an expiry, an app's site name, visits noted, or the sites' settings. The pages that
+    /// show sites load them again.
+    /// </summary>
+    public event Action? Changed;
+
+    private void Tell()
+    {
+        try
+        {
+            Changed?.Invoke();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogDebug(ex, "A page didn't take the news of the sites' change");
+        }
+    }
+
     /// <summary>/data/sites: every site's kept versions, by its ID.</summary>
     public string Root => Path.Combine(options.DataDir, "sites");
 
@@ -95,6 +114,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             Target = domain ?? before,
             Changes = [new("Sites domain", before, domain)],
         });
+        Tell();
         var report = await domains.SyncAsync(ct);
         RequestKeep();
         return (null, report);
@@ -215,6 +235,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         {
             Changes = [new("New sites' names", Said(before), Said(random))],
         });
+        Tell();
     }
 
     /// <summary>
@@ -266,6 +287,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         {
             Changes = [new("Time to live", before.Short, after.Short)],
         });
+        Tell();
         return null;
     }
 
@@ -334,6 +356,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             row.VisitedAt = seen;
         }
         await tx.CommitAsync(ct);
+        Tell();
     }
 
     // ---- Uploads ----
@@ -374,7 +397,9 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             {
                 var packed = await SiteFiles.PackAsync(content.Root, packing, ct);
                 if (packed.Files == 0) throw new UploadRefusedException("There are no files in it to serve.");
-                return await PlaceAsync(existing, name ?? await NewNameAsync(staged.Name, ct), staged.Name, packing, packed, domain, ct);
+                var put = await PlaceAsync(existing, name ?? await NewNameAsync(staged.Name, ct), staged.Name, packing, packed, domain, ct);
+                if (!put.Unchanged) Tell();
+                return put;
             }
             finally
             {
@@ -405,6 +430,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         {
             _gate.Release();
         }
+        Tell();
         audit?.Record(new Audit.AuditEntry("site.app", $"Gave the app {appName} the site name {siteName}: {SiteNames.Address(siteName, domain)}.")
         {
             AppId = made.AppId, AppName = appName, Target = siteName,
@@ -508,6 +534,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             site.CurrentVersionId = version.Id;
             site.UpdatedAt = DateTime.UtcNow;
             await db.SaveChangesAsync(ct);
+            Tell();
             var placed = await PutFilesAsync(site.Name, version.Sha, tar, ct);
             audit?.Record(new Audit.AuditEntry("site.rollback", $"Rolled the site {site.Name} back to {version.FileName} ({UploadArchives.Short(version.Sha)}, {Format(version.CreatedAt)}).")
             {
@@ -538,6 +565,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             site.Name = newName;
             site.UpdatedAt = DateTime.UtcNow;
             await db.SaveChangesAsync(ct);
+            Tell();
             app = site.AppId is not null;
             if (!app && await EdgeAsync(ct) is null && await files.RenameAsync(name, newName, ct) is { } why)
                 logger.LogWarning("Couldn't rename {Old} to {New} in Gitberth's edge: {Why}", name, newName, why);
@@ -595,6 +623,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         {
             _gate.Release();
         }
+        Tell();
         if (appId is not null) await domains.SyncAsync(ct);
         return (true, null);
     }
@@ -632,6 +661,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
         {
             _gate.Release();
         }
+        Tell();
         await domains.SyncAsync(ct);
         return null;
     }
