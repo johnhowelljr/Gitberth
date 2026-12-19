@@ -61,7 +61,7 @@ It shows in **Apps** like any other app, and becomes the default server unless y
    Gitberth's value takes its place.
 4. Click **Add database**.
 
-![An app's Settings tab at Databases: its Postgres database with Copy connection string, its variable and where it's reached, and the row that adds another](../images/app-databases.webp)
+![An app's Settings tab at Databases: its Postgres database with Copy connection string and Import data, its variable and where it's reached, and the row that adds another](../images/app-databases.webp)
 
 | | Postgres | Redis |
 |---|---|---|
