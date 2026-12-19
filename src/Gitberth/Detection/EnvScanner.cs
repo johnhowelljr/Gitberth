@@ -190,8 +190,7 @@ internal static partial class EnvScanner
     {
         try
         {
-            var info = new FileInfo(path);
-            return info.Exists && info.Length <= MaxFileBytes ? File.ReadAllText(path) : "";
+            return RepoFiles.ReadBounded(path, MaxFileBytes) ?? "";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -50,7 +50,7 @@ public static class RailpackText
 
     // ---- gitberth-buildkit ----
 
-    /// <summary>Its first pull: "Downloading BuildKit (moby/buildkit v0.34.0) for Railpack builds, once".</summary>
+    /// <summary>Its first pull: "Downloading BuildKit (moby/buildkit v0.35.2) for Railpack builds, once".</summary>
     public static string DownloadingBuildKit { get; } = $"Downloading BuildKit ({ImageWords(RailpackRelease.BuildKitImage)}) for Railpack builds, once";
 
     public const string StartingBuildKit = $"Starting {RailpackRelease.BuildKitContainer}, Gitberth's BuildKit for Railpack builds";
@@ -199,7 +199,7 @@ public static class RailpackText
     // "an Elixir project", "a Shell script project".
     private static string Article(string word) => word.Length > 0 && "AEIOaeio".Contains(word[0]) ? "an" : "a";
 
-    // "moby/buildkit:v0.34.0@sha256:…" → "moby/buildkit v0.34.0".
+    // "moby/buildkit:v0.35.2@sha256:…" → "moby/buildkit v0.35.2".
     private static string ImageWords(string image)
     {
         var named = image.Split('@')[0];

@@ -1,0 +1,808 @@
+@page "/apps/move-in"
+@* Pages outside Components/Pages don't get its [Authorize]: without this, Move in opened without signing in. *@
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using Gitberth.MoveIn
+@implements IDisposable
+@inject MoveInService Mover
+@inject NavigationManager Nav
+@inject MoveInFeatures Features
+
+@*
+    Move in (move-in-plan.md, "What the owner sees"): where the apps are now (a host, or a repository's host files), the
+    host's token (used once, never kept), the team when the token reaches several, the projects to bring, the review of
+    each (all of it editable), then the move as its steps fill in, and what's left to do. The page can be left while a
+    move runs: ?job= opens it again, and the newest one shows when the page is opened.
+*@
+<PageTitle>Move in · Gitberth</PageTitle>
+
+<PageHead Title="Move in" Tip="movein.page" Lead="@Lead">
+    <Crumbs>
+        <a href="apps">Apps</a><SvgIcon Icon="@Icons.Material.Outlined.ChevronRight" />
+        <a href="apps/new">New app</a><SvgIcon Icon="@Icons.Material.Outlined.ChevronRight" /><span>Move in</span>
+    </Crumbs>
+</PageHead>
+
+<ol class="gb-stepper" aria-label="Steps">
+    @Stp(Stage.Host, 1, host is { } h && stage > Stage.Host ? $"Where from · {HostTitle(h)}" : "Where from", Tip: "movein.step.host")
+    <li class="gb-stp-line" aria-hidden="true"></li>
+    @if (host == HostKind.Repo)
+    {
+        @Stp(Stage.Token, 2, "Repository", Tip: "movein.step.repo")
+    }
+    else
+    {
+        @Stp(Stage.Token, 2, "Token", Tip: "movein.step.token")
+    }
+    <li class="gb-stp-line" aria-hidden="true"></li>
+    @Stp(Stage.Projects, 3, "Projects", Tip: "movein.step.projects")
+    <li class="gb-stp-line" aria-hidden="true"></li>
+    @Stp(Stage.Review, 4, "Review", Tip: "movein.step.review")
+    <li class="gb-stp-line" aria-hidden="true"></li>
+    @Stp(Stage.Move, 5, "Move", Tip: "movein.step.move")
+</ol>
+
+<div class="gb-stack">
+    @switch (stage)
+    {
+        case Stage.Host:
+            if (Mover.Newest is { } last && job is null)
+            {
+                <Banner Tone="@(!last.Done ? "accent" : last.NothingMoved ? "critical" : last.Failed > 0 ? "warn" : "good")"
+                        Title="@(!last.Done ? "A move is under way" : last.NothingMoved ? $"Your last move made nothing: {JobTitle(last)}" : "Your last move ended")"
+                        Icon="@Icons.Material.Outlined.Input">
+                    <ChildContent>@MoveText(last)</ChildContent>
+                    <Actions><Btn Size="BtnSize.Sm" Href="@($"apps/move-in?job={last.Id}")">See its steps</Btn></Actions>
+                </Banner>
+            }
+            if (hostsOn.Count == 0)
+            {
+                @* Every host is off until Settings › Features turns it on: nothing to pick here yet. *@
+                <Banner Tone="info" Title="Move in is off" Icon="@Icons.Material.Outlined.ToggleOff">
+                    <ChildContent>Turn on the hosts you want to move apps in from in Settings › Features: each gets its button on New app too.</ChildContent>
+                    <Actions><Btn Size="BtnSize.Sm" Href="settings#features">Settings › Features</Btn></Actions>
+                </Banner>
+                break;
+            }
+            <div class="gb-srcgrid gb-mv-hosts" role="radiogroup" aria-label="Where the apps are now">
+                @foreach (var card in MoveHosts.All.Where(h => hostsOn.Contains(h.Kind)))
+                {
+                    var kind = card.Kind;
+                    var available = Mover.SourceFor(kind) is not null;
+                    var on = host == kind;
+                    <button type="button" class="gb-srccard @(on ? "gb-srccard--on" : null)" role="radio" aria-checked="@(on ? "true" : "false")" data-tip="@card.Tip"
+                            disabled="@(!available)" @onclick="() => PickHost(kind)">
+                        @if (on)
+                        {
+                            <span class="gb-srccard-check"><SvgIcon Icon="@Icons.Material.Outlined.Check" /></span>
+                        }
+                        <span class="gb-srccard-ic gb-mv-mark" aria-hidden="true"><HostMark Kind="kind" /></span>
+                        <span class="gb-srccard-t">@card.Name</span>
+                        <span class="gb-srccard-d">@card.Card</span>
+                        @if (!available)
+                        {
+                            <span class="gb-srccard-f gb-t3">Not in this version yet.</span>
+                        }
+                    </button>
+                }
+            </div>
+            break;
+
+        case Stage.Token when source is not null:
+            <section class="gb-card gb-sec">
+                <div class="gb-sec-head">
+                    <span class="gb-sec-icon gb-mv-mark" aria-hidden="true"><HostMark Kind="source.Host" /></span>
+                    <div style="min-width:0">
+                        @if (source.TokenPage is null)
+                        {
+                            <div class="gb-h3">The repository<Tip Key="movein.repo" /></div>
+                        }
+                        else
+                        {
+                            <div class="gb-h3">@(source.Name)'s token<Tip Key="movein.token" /></div>
+                        }
+                        <p>@source.TokenHelp</p>
+                    </div>
+                </div>
+                <div class="gb-sec-body">
+                    @if (source.TokenPage is null)
+                    {
+                        @* A repository: its URL (shown as typed, kept on a refusal), then its branch. *@
+                        <Field Label="Repository" For="mv-repo" Error="@tokenError" Tip="movein.repo.url">
+                            <input @key="tokenBox" id="mv-repo" class="gb-input gb-input--mono" autocomplete="off" spellcheck="false"
+                                   placeholder="https://github.com/you/your-app, or any Git URL" value="@token" disabled="@busy" @oninput="TokenTyped" />
+                        </Field>
+                    }
+                    else if (source.TokenPage is { } tokenPage)
+                    {
+                        <TokenSteps Kind="source.Host" Page="@tokenPage" />
+                        <Field Label="Token" For="mv-token" Error="@tokenError" Tip="movein.token">
+                            @* What's typed is never written back into the page: a refused token empties the box (its @key). *@
+                            <input @key="tokenBox" id="mv-token" type="password" class="gb-input gb-input--mono" autocomplete="off" spellcheck="false"
+                                   placeholder="Paste the token" disabled="@busy" @oninput="TokenTyped" />
+                        </Field>
+                        <div class="gb-mv-once"><SvgIcon Icon="@Icons.Material.Outlined.Lock" /><span>Used once and forgotten: Gitberth keeps it in memory for this move only, never on disk or in a log.</span></div>
+                    }
+                    @if (teams.Count > 1 && source.TokenPage is null)
+                    {
+                        <Field Label="Branch" For="mv-branch" Tip="movein.repo.branch">
+                            <select id="mv-branch" class="gb-input" value="@team" disabled="@busy" @onchange="e => team = e.Value?.ToString()">
+                                @foreach (var t in teams)
+                                {
+                                    <option value="@t.Id">@t.Name</option>
+                                }
+                            </select>
+                        </Field>
+                    }
+                    else if (teams.Count > 1)
+                    {
+                        <div>
+                            <div class="gb-label" style="margin-bottom:8px"><Tip Key="movein.team">Team</Tip></div>
+                            <div class="gb-choices" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))" role="radiogroup" aria-label="Team">
+                                @foreach (var t in teams)
+                                {
+                                    var on = t.Id == team;
+                                    <button type="button" class="gb-choice @(on ? "on" : null)" role="radio" aria-checked="@(on ? "true" : "false")" disabled="@busy" @onclick="() => team = t.Id">
+                                        <span class="gb-radio @(on ? "on" : null)"></span>
+                                        <span class="gb-choice-title">@t.Name</span>
+                                    </button>
+                                }
+                            </div>
+                        </div>
+                    }
+                    @if (error is not null)
+                    {
+                        <Banner Tone="critical" Title="@SaidNo">@error</Banner>
+                    }
+                    <div class="gb-row">
+                        <Btn Kind="BtnKind.Primary" EndIcon="@Icons.Material.Outlined.ArrowForward" OnClick="ConnectAsync" Busy="busy"
+                             Disabled="@(token.Trim().Length == 0 || teams.Count > 1 && team is null)">@(teams.Count <= 1 ? "Continue" : source.TokenPage is null ? "Read it" : "List its projects")</Btn>
+                        <Btn Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ArrowBack" OnClick="BackToHosts" Disabled="busy">Back</Btn>
+                    </div>
+                </div>
+            </section>
+            break;
+
+        case Stage.Projects when source is not null:
+            <section class="gb-card gb-sec">
+                <div class="gb-sec-head">
+                    <span class="gb-sec-icon gb-mv-mark" aria-hidden="true"><HostMark Kind="source.Host" /></span>
+                    <div style="min-width:0">
+                        <div class="gb-h3"><Tip Key="movein.projects">Projects to bring over</Tip></div>
+                        <p>@(remote.Count == 0 ? $"The token sees no {MovedFrom.UnitName(source.Host)}s here." : $"{MoveInService.Count(remote.Count, MovedFrom.UnitName(source.Host))} on {source.Name}. Pick the ones to move in.")</p>
+                    </div>
+                </div>
+                <div class="gb-sec-body">
+                    <div class="gb-reslist gb-mv-projects" role="group" aria-label="Projects">
+                        @foreach (var p in remote)
+                        {
+                            var on = picked.Contains(p.Id);
+                            <button type="button" class="gb-resrow gb-mv-row @(on ? "gb-resrow--on" : null)" role="checkbox" aria-checked="@(on ? "true" : "false")" disabled="@busy"
+                                    @onclick="() => TogglePick(p.Id)">
+                                <span class="gb-check @(on ? "on" : null)" aria-hidden="true"></span>
+                                <span style="min-width:0">
+                                    <span class="gb-resrow-t">@p.Name</span>
+                                    <span class="gb-resrow-s">@ProjectLine(p)</span>
+                                </span>
+                                <span class="r-extra gb-t3">@(p.Updated is { } when ? $"changed {when.ToLocalTime().ToString("d MMM yyyy", CultureInfo.InvariantCulture)}" : "")</span>
+                            </button>
+                        }
+                    </div>
+                    @if (error is not null)
+                    {
+                        <Banner Tone="critical" Title="@SaidNo">@error</Banner>
+                    }
+                    <div class="gb-row">
+                        <Btn Kind="BtnKind.Primary" EndIcon="@Icons.Material.Outlined.ArrowForward" OnClick="ReadAsync" Busy="busy" Disabled="@(picked.Count == 0)">@ReviewText</Btn>
+                        <Btn Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ArrowBack" OnClick="() => stage = Stage.Token" Disabled="busy">Back</Btn>
+                    </div>
+                </div>
+            </section>
+            break;
+
+        case Stage.Review when source is not null:
+            @* Above the projects: the repos Gitberth can't read yet, and how to give it access; then a line once it can. *@
+            var unreadable = Unreadable;
+            var nowReadable = unreadable.Count == 0 ? NowReadable : new List<string>();
+            if (unreadable.Count > 0 || nowReadable.Count > 0)
+            {
+                <MoveInAccess Unreadable="unreadable" NowReadable="nowReadable" Checking="checking" CheckAgain="() => CheckAccessAsync(all: true)" />
+            }
+            var reads = access.Values.ToList();
+            for (var i = 0; i < review.Count; i++)
+            {
+                var index = i;
+                <MoveInReview Project="review[index]" Index="index" Changed="ReviewChangedAsync" Code="CodeOf(review[index])" Unreadable="unreadable" Repos="reads" Servers="servers" />
+            }
+            if (Blockers.Count > 0)
+            {
+                <Banner Tone="serious" Title="@(Blockers.Count == 1 ? "One thing to fill in" : $"{Blockers.Count} things to fill in")">@string.Join(" ", Blockers)</Banner>
+            }
+            if (error is not null)
+            {
+                <Banner Tone="critical" Title="It didn't start">@error</Banner>
+            }
+            var waiting = AccessWhy;
+            var toPick = MoveInService.StillToPick(review);
+            <div class="gb-row gb-row--wrap">
+                <Btn Kind="BtnKind.Primary" Size="BtnSize.Lg" Icon="@Icons.Material.Outlined.Input" OnClick="MoveAsync" Busy="busy"
+                     Disabled="@(Blockers.Count > 0 || NothingToMove || waiting is not null || toPick.Count > 0)" Tip="movein.start">Move in</Btn>
+                <Btn Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ArrowBack" OnClick="BackFromReview" Disabled="busy">@(source.TokenPage is null ? "Back to the repository" : "Back to the projects")</Btn>
+                @if (waiting is not null)
+                {
+                    <span class="gb-mv-why" role="status"><SvgIcon Icon="@(checking ? Icons.Material.Outlined.Autorenew : Icons.Material.Outlined.Lock)" />@waiting</span>
+                }
+                @if (toPick.Count > 0 && !NothingToMove)
+                {
+                    @* What's left to pick for the databases: Move in waits for it, never a silent pick. *@
+                    <span class="gb-mv-why gb-mv-why--pick" role="status"><SvgIcon Icon="@Icons.Material.Outlined.Storage" />@string.Join(" ", toPick)</span>
+                }
+            </div>
+            break;
+
+        case Stage.Move when job is not null:
+            <div class="gb-mv-job">@JobView(job)</div>
+            break;
+    }
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "job")] private string? JobId { get; set; }
+    // apps/move-in?host=vercel (New app's host buttons): Move in opens on that host's token, or on A repository's box.
+    [SupplyParameterFromQuery(Name = "host")] private string? HostKey { get; set; }
+
+    private enum Stage { Host, Token, Projects, Review, Move }
+
+    private static string HostTitle(HostKind host) => MoveHosts.Of(host).Name;
+
+    private Stage stage = Stage.Host;
+    private HostKind? host;
+    private string? hostFromAddress;
+    private IMoveSource? source;
+    private string token = "";
+    private int tokenBox;
+    private string? tokenError, error;
+    private bool busy, disposed;
+    private IReadOnlyList<HostTeam> teams = [];
+    private string? team;
+    private IReadOnlyList<RemoteProject> remote = [];
+    private readonly HashSet<string> picked = new(StringComparer.Ordinal);
+    private List<MoveProject> review = [];
+    private MoveJob? job;
+
+    private string Lead => stage switch
+    {
+        Stage.Host => "Bring apps over from another host: their repos, variables, databases and domains. Nothing changes there, and DNS stays where it is until you switch it.",
+        Stage.Token => host == HostKind.Repo ? "Gitberth reads the host files of the branch you pick: nothing to sign in to on a host." : "Gitberth reads your projects with it. It's used for this move only and never kept.",
+        Stage.Projects => "Pick the projects to bring over. Each is read whole on the next step.",
+        Stage.Review => "Everything each project becomes. Change what you want; nothing is made until Move in.",
+        _ => job switch
+        {
+            { NothingMoved: true } => "Nothing was made: the reason is below. Fix it, then press Move in more to try again.",
+            { Done: true } => "Check each app on its LAN address, then switch each domain over with Point it here, on its app's Network tab.",
+            _ => "Each step as it's done. You can leave this page: the move goes on.",
+        },
+    };
+
+    protected override void OnParametersSet()
+    {
+        if (JobId is not null)
+        {
+            if (job?.Id != JobId && Mover.JobFor(JobId) is { } found) Follow(found);
+            return;
+        }
+        // A host named in the address is picked once per address, so the stepper's Where from still leads back to the
+        // hosts; a move being followed wins.
+        if (job is null && HostKey != hostFromAddress)
+        {
+            hostFromAddress = HostKey;
+            if (MoveHosts.Find(HostKey) is { } named && hostsOn.Contains(named.Kind)) PickHost(named.Kind);
+        }
+    }
+
+    // The hosts Settings › Features turned on: the only ones listed, picked from an address, or moved from.
+    private IReadOnlySet<HostKind> hostsOn = new HashSet<HostKind>();
+
+    private void HostsChanged() => _ = InvokeAsync(async () =>
+    {
+        if (disposed) return;
+        hostsOn = await Features.OnAsync();
+        StateHasChanged();
+    });
+
+    protected override async Task OnInitializedAsync()
+    {
+        Features.Changed += HostsChanged;
+        hostsOn = await Features.OnAsync();
+        // The move under way shows when the page is opened again.
+        if (JobId is null && Mover.Newest is { Done: false } running) Follow(running);
+    }
+
+    private void Follow(MoveJob found)
+    {
+        if (job is not null) job.Changed -= JobChanged;
+        job = found;
+        job.Changed += JobChanged;
+        stage = Stage.Move;
+    }
+
+    // A step of the stepper; Tip is its tip's key in the catalog.
+    private RenderFragment Stp(Stage which, int number, string text, string Tip)
+    {
+        var state = which < stage ? "done" : which == stage ? "on" : null;
+        return @<li class="gb-stp @(state is null ? null : $"gb-stp--{state}")" aria-current="@(state == "on" ? "step" : null)" data-tip="@Tip">
+            <span class="gb-stp-n">@if (state == "done") { <SvgIcon Icon="@Icons.Material.Outlined.Check" /> } else { @number }</span>
+            <span class="gb-stp-t">@text</span>
+        </li>;
+    }
+
+    private void PickHost(HostKind kind)
+    {
+        if (Mover.SourceFor(kind) is not { } found) return;
+        (host, source, stage, error, tokenError, token, teams, team, remote, review) = (kind, found, Stage.Token, null, null, "", [], null, [], []);
+        picked.Clear();
+        tokenBox++;
+    }
+
+    private void BackToHosts()
+    {
+        (stage, token, teams, team, error, tokenError) = (Stage.Host, "", [], null, null, null);
+        tokenBox++;
+    }
+
+    private HostAccess Access => new(source!.Host, token.Trim(), string.IsNullOrEmpty(team) ? null : team);
+
+    // Another token reaches other teams: the ones listed for the last go.
+    private void TokenTyped(ChangeEventArgs e)
+    {
+        token = e.Value?.ToString() ?? string.Empty;
+        (teams, team) = ([], null);
+    }
+
+    // Continue: the token's teams (a pick when there are several), then the team's projects.
+    private async Task ConnectAsync()
+    {
+        if (source is null || busy) return;
+        (busy, error, tokenError) = (true, null, null);
+        try
+        {
+            if (teams.Count == 0)
+            {
+                teams = await source.TeamsAsync(Access);
+                if (teams.Count > 1)
+                {
+                    // Several: the owner picks one before the projects are listed. A repository's branches start at the
+                    // one it reads by default (its default, or the one a pasted link names).
+                    team = source.TokenPage is null ? teams[0].Id : null;
+                    return;
+                }
+                team = teams.Count == 1 ? teams[0].Id : null;
+            }
+            remote = await source.ProjectsAsync(Access);
+            picked.Clear();
+            if (remote.Count == 1) picked.Add(remote[0].Id);
+            // A repository is the one project: read at once.
+            if (source.TokenPage is null) await ReadPickedAsync();
+            else stage = Stage.Projects;
+        }
+        catch (HostRefusedException ex)
+        {
+            Refused(ex);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    // A refusal: the token's own sends the owner back to its box, emptied (a repository's URL stays, to be corrected); any
+    // other is said where it happened.
+    private void Refused(HostRefusedException ex)
+    {
+        if (ex.TokenProblem)
+        {
+            (stage, tokenError, token, teams, team) = (Stage.Token, ex.Message, source?.TokenPage is null ? token : "", [], null);
+            tokenBox++;
+            return;
+        }
+        error = ex.Message;
+    }
+
+    // What a refusal's banner says: the host said no, or (a repository's) Gitberth couldn't read it.
+    private string SaidNo => source?.TokenPage is null ? "Gitberth couldn't read it" : $"{source.Name} said no";
+
+    // Back from the review: to the projects, or for a repository (its one project) to its URL and branch.
+    private void BackFromReview() => stage = source?.TokenPage is null ? Stage.Token : Stage.Projects;
+
+    private string ReviewText => picked.Count > 1 ? $"Review {picked.Count} projects" : "Review it";
+
+    private void TogglePick(string id)
+    {
+        if (!picked.Remove(id)) picked.Add(id);
+    }
+
+    // Review: each project picked, read whole.
+    private async Task ReadAsync()
+    {
+        if (source is null || busy || picked.Count == 0) return;
+        (busy, error) = (true, null);
+        try
+        {
+            await ReadPickedAsync();
+        }
+        catch (HostRefusedException ex)
+        {
+            Refused(ex);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    // Each project picked, read whole, then whether Gitberth can read each repo its apps are made from (as making them
+    // will), and the Postgres servers its databases can go on, then the review.
+    private async Task ReadPickedAsync()
+    {
+        var read = new List<MoveProject>();
+        foreach (var p in remote.Where(r => picked.Contains(r.Id)))
+            read.Add(await source!.ReadAsync(Access, p.Id));
+        review = read;
+        access.Clear();
+        wasUnreadable.Clear();
+        asked.Clear();
+        servers = review.Any(p => p.Datastores.Any(d => d.Kind == DatastoreKind.Postgres)) ? await Mover.ServersAsync() : [];
+        await CheckAccessAsync(all: true);
+        stage = Stage.Review;
+    }
+
+    // ---- Where each database goes: the Postgres servers Gitberth can use, and each source's version, asked once ----
+
+    private IReadOnlyList<MoveServer> servers = [];
+    private readonly HashSet<MoveDatastore> asked = [];
+
+    // A Postgres to copy whose version its host didn't say is asked it once, when there's a server here to ask from: the
+    // review then warns when the one picked for it is older.
+    private async Task AskVersionsAsync()
+    {
+        foreach (var d in review.SelectMany(p => p.Datastores).Where(d => MoveInService.ChoiceOf(d) == DataChoice.Copy && d.Version is null && d.Url is not null).ToList())
+            if (servers.Count > 0 && asked.Add(d))
+                d.Version = await Mover.SourceVersionAsync(d);
+    }
+
+    // ---- Repository access: every repo the review's apps are made from, read as making them will ----
+
+    // What Gitberth read of each repo, by its key (however it's written); the ones it couldn't read at some point (so the
+    // card can say when it can); a read under way, and every repo wanted again once it ends.
+    private readonly Dictionary<string, RepoAccess> access = new(StringComparer.Ordinal);
+    private readonly HashSet<string> wasUnreadable = new(StringComparer.Ordinal);
+    private bool checking, checkAll;
+
+    // The review's repos (its ticked apps' that are made from one), each with what Gitberth read of it (null: not yet).
+    private List<(MoveRepo Repo, RepoAccess? Read)> RepoReads => MoveInService.Repos(review).Select(r => (r, access.GetValueOrDefault(r.Key))).ToList();
+
+    private List<RepoAccess> Unreadable => RepoReads.Where(x => x.Read is { Ok: false }).Select(x => x.Read!).ToList();
+
+    // The ones Gitberth couldn't read at first and can now, by name: the card says so in a line.
+    private List<string> NowReadable => RepoReads.Where(x => x.Read is { Ok: true } && wasUnreadable.Contains(x.Repo.Key)).Select(x => x.Read!.Name).Distinct().ToList();
+
+    // Why Move in waits for the repos: a read under way, or repos Gitberth can't read, with the apps made from them to untick.
+    private string? AccessWhy
+    {
+        get
+        {
+            var reads = RepoReads;
+            if (checking || reads.Any(x => x.Read is null)) return "Checking that Gitberth can read the apps' repositories…";
+            var cant = reads.Where(x => x.Read is { Ok: false }).ToList();
+            if (cant.Count == 0) return null;
+            var count = cant.Count == 1 ? "1 repository" : $"{cant.Count.ToString(CultureInfo.InvariantCulture)} repositories";
+            return $"Gitberth can't read {count} yet: give it access above, or untick {MoveInService.Join(cant.SelectMany(x => x.Repo.Apps).Distinct().ToList())}.";
+        }
+    }
+
+    // Reads the review's repos not read yet, or (asked) every one again, then the code of each app whose repo Gitberth can
+    // read now. One asked for while another runs waits for it.
+    private async Task CheckAccessAsync(bool all = false)
+    {
+        if (checking)
+        {
+            checkAll |= all;
+            return;
+        }
+        checking = true;
+        try
+        {
+            while (true)
+            {
+                var again = all || checkAll;
+                (all, checkAll) = (false, false);
+                var due = MoveInService.Repos(review).Where(r => again || !access.ContainsKey(r.Key)).ToList();
+                if (due.Count > 0)
+                {
+                    // With each repo's own variables' names: a value moved in of the same name wins, and the review says so.
+                    foreach (var read in await Mover.CheckReposAsync(due.Select(r => r.Url), variables: true)) Keep(read);
+                    // Each is read once a round: one that came back without its answer isn't asked again and again.
+                    if (!checkAll && due.Any(r => !access.ContainsKey(r.Key))) break;
+                }
+                // Every repo read: the code of each app Gitberth can read now, before Move in can go (one changed meanwhile
+                // is read next round).
+                else if (!await ReadCodeAsync()) break;
+            }
+            // The driver each app's code talks to its database with goes with it to the move (a stand-in may be asked about
+            // it there), and whether its build is a Dockerfile of its own; what's suggested for a database its app can only
+            // reach where it is is only a hint on the review.
+            foreach (var p in review)
+            {
+                var read = CodeOf(p);
+                foreach (var s in p.Services)
+                {
+                    s.Driver = read.GetValueOrDefault(s.Key)?.Driver;
+                    s.OwnDockerfile = read.GetValueOrDefault(s.Key)?.OwnDockerfile == true;
+                }
+            }
+        }
+        finally
+        {
+            checking = false;
+        }
+    }
+
+    // ---- Each app's code: a database driver that only reaches its own host ----
+
+    // What each app's code says, by the code it's built from (MoveInService.CodeKey: the same repo, branch and folder are
+    // read once).
+    private readonly Dictionary<string, AppCode> code = new(StringComparer.Ordinal);
+
+    // A project's apps' code as read, by each app's key.
+    private IReadOnlyDictionary<string, AppCode> CodeOf(MoveProject p)
+    {
+        var read = new Dictionary<string, AppCode>(StringComparer.Ordinal);
+        foreach (var s in p.Services)
+            if (MoveInService.CodeKey(s) is { } key && code.TryGetValue(key, out var found)) read[s.Key] = found;
+        return read;
+    }
+
+    // A ticked app made from a repo Gitberth can read, whose code isn't read yet (a scheduled job runs in another app's image).
+    private bool CodeDue(MoveService s) =>
+        s.Include && s.Role != ServiceRole.Cron && MoveInService.CodeKey(s) is { } key && !code.ContainsKey(key)
+        && access.GetValueOrDefault(MoveInService.RepoKey(s.Code.RepoUrl)!) is { Ok: true };
+
+    // Reads the code of each app due, each code once; false when none was due.
+    private async Task<bool> ReadCodeAsync()
+    {
+        var due = review.SelectMany(p => p.Services).Where(CodeDue).ToList();
+        foreach (var s in due)
+            if (MoveInService.CodeKey(s) is { } key && !code.ContainsKey(key)) code[key] = await Mover.ReadCodeAsync(s);
+        return due.Count > 0;
+    }
+
+    private void Keep(RepoAccess read)
+    {
+        if (MoveInService.RepoKey(read.Url) is not { } key) return;
+        access[key] = read;
+        if (!read.Ok) wasUnreadable.Add(key);
+    }
+
+    // The review changed: a repo given or changed there is read at once (ticking an app only changes which repos count), and
+    // so is an app's code at another branch or folder; a Postgres picked to copy is asked its version, when its host didn't say.
+    private async Task ReviewChangedAsync()
+    {
+        if (MoveInService.Repos(review).Any(r => !access.ContainsKey(r.Key)) || review.SelectMany(p => p.Services).Any(CodeDue)) await CheckAccessAsync();
+        await AskVersionsAsync();
+    }
+
+    // What has to be filled in before the move: a repo the host didn't say, an app without a name, then what the review's
+    // fields can't be as they are (a port, a health path, a release command, a schedule).
+    private IReadOnlyList<string> Blockers => review.SelectMany(p => p.Services.Where(s => s.Include).SelectMany(s => (s.Code.NeedsRepo, string.IsNullOrWhiteSpace(s.Name)) switch
+    {
+        (true, _) => [$"Give {(string.IsNullOrWhiteSpace(s.Name) ? "an app" : s.Name)} of {p.Name} its repository."],
+        (_, true) => new[] { $"Give every app of {p.Name} a name." },
+        _ => [],
+    }).Concat(MoveInReview.Problems(p))).Distinct().ToList();
+
+    private bool NothingToMove => review.All(p => !p.Services.Any(s => s.Include));
+
+    private async Task MoveAsync()
+    {
+        if (source is null || busy || Blockers.Count > 0 || AccessWhy is not null || MoveInService.StillToPick(review).Count > 0) return;
+        (busy, error) = (true, null);
+        try
+        {
+            // Every repo is read again first (a token could have gone since the review): one that can't be read stops it. Each
+            // app's LAN address is said as this page says them.
+            var start = await Mover.StartAsync(Access, review, Nav.BaseUri);
+            if (start.Job is not { } started)
+            {
+                foreach (var read in start.Repos) Keep(read);
+                var cant = start.Repos.Where(r => !r.Ok).Select(r => r.Name).Distinct().ToList();
+                error = $"Gitberth read the repositories again as the move was to start, and can't read {MoveInService.Join(cant)} any more, so nothing was made: see Repository access above.";
+                return;
+            }
+            // The move has its own copy: the page lets go of the token and of what the review held.
+            (token, review, teams, remote) = ("", [], [], []);
+            picked.Clear();
+            Follow(started);
+            Nav.NavigateTo($"apps/move-in?job={started.Id}");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        {
+            error = Security.Masking.Text(ex.Message);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    // A move that made nothing says so first, in red, with why: never "Moved in". One that made some apps moved in, and
+    // says under each project that made none why it wasn't.
+    private RenderFragment JobView(MoveJob running) => @<div class="gb-stack">
+        @{
+            var nothing = running.NothingMoved;
+        }
+        <section class="gb-card gb-sec @(running.Done && (running.Failed > 0 || nothing) ? "gb-sec--failed" : null) @(nothing ? "gb-mv-nothing" : null)" aria-live="polite">
+            <div class="gb-sec-head">
+                <span class="gb-sec-icon"><SvgIcon Icon="@(running.Done ? (running.Failed > 0 || nothing ? Icons.Material.Outlined.ErrorOutline : Icons.Material.Outlined.CheckCircle) : Icons.Material.Outlined.Input)" /></span>
+                <div style="min-width:0">
+                    <div class="gb-h3"><Tip Key="movein.job">@JobTitle(running)</Tip></div>
+                    <p>@(nothing ? WhyNothing(running) : MoveText(running))</p>
+                </div>
+            </div>
+            <div class="gb-sec-body">
+                @foreach (var project in running.ProjectNames.Distinct())
+                {
+                    <div class="gb-mv-sub">@project</div>
+                    @if (!nothing && running.Done && running.WhyNotMovedIn(project) is { } why)
+                    {
+                        <p class="gb-mv-unmoved">@project wasn't moved in: @why</p>
+                    }
+                    <ol class="gb-csteps" aria-label="@($"Moving {project}")">
+                        @foreach (var step in running.Steps.Where(s => s.Project == project))
+                        {
+                            var state = step.State switch
+                            {
+                                MoveStepState.Done => "done",
+                                MoveStepState.Running => "now",
+                                MoveStepState.Failed => "failed",
+                                MoveStepState.Skipped => "skipped",
+                                _ => "todo",
+                            };
+                            <li class="gb-cstep gb-cstep--@state" aria-current="@(state == "now" ? "step" : null)">
+                                <span class="gb-cstep-mark">
+                                    @if (state == "done")
+                                    {
+                                        <SvgIcon Icon="@Icons.Material.Outlined.Check" />
+                                    }
+                                    else if (state == "failed")
+                                    {
+                                        <SvgIcon Icon="@Icons.Material.Outlined.Close" />
+                                    }
+                                    else if (state == "skipped")
+                                    {
+                                        <SvgIcon Icon="@Icons.Material.Outlined.Remove" />
+                                    }
+                                </span>
+                                <div class="gb-cstep-t">
+                                    @step.Text
+                                    @if (step.Detail is { } detail)
+                                    {
+                                        <div class="gb-cstep-next">@Linked(detail, step.Link)</div>
+                                    }
+                                </div>
+                                <span class="gb-cstep-time">
+                                    @if (step.AppKey is { } key)
+                                    {
+                                        <a href="@($"apps/{Uri.EscapeDataString(key)}")">Open</a>
+                                    }
+                                </span>
+                            </li>
+                        }
+                    </ol>
+                }
+            </div>
+        </section>
+        @if (running.Done)
+        {
+            @if (!nothing)
+            {
+                <Banner Tone="@(running.Failed > 0 ? "warn" : "good")" Title="@(running.Failed > 0 ? "Moved in, with some steps left" : "Moved in")" Tip="movein.done">
+                    Check each app on its LAN address, then switch each domain over with Point it here, on its app's Network tab.
+                </Banner>
+            }
+            @if (running.Todo.Count > 0)
+            {
+                <section class="gb-card gb-sec">
+                    <div class="gb-sec-head">
+                        <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.FactCheck" /></span>
+                        <div style="min-width:0"><div class="gb-h3">Left for you</div><p>What the move couldn't do, and how to finish it.</p></div>
+                    </div>
+                    <div class="gb-sec-body">
+                        <ul class="gb-mv-notes gb-mv-notes--step">
+                            @foreach (var line in running.Todo)
+                            {
+                                <li>@line</li>
+                            }
+                        </ul>
+                    </div>
+                </section>
+            }
+            <div class="gb-row gb-row--wrap">
+                @foreach (var app in running.Apps)
+                {
+                    <Btn Icon="@Icons.Material.Outlined.OpenInNew" Href="@($"apps/{Uri.EscapeDataString(app.Key)}")">Open @app.Name</Btn>
+                }
+                <Btn Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Add" OnClick="StartOver">Move in more</Btn>
+            </div>
+        }
+    </div>;
+
+    // A step's detail with its link (the address an app came up on, a deploy's log) where the detail says its words, else
+    // after it. An app's own address opens in a new tab.
+    private static RenderFragment Linked(string detail, MoveLink? link) => builder =>
+    {
+        if (link is null)
+        {
+            builder.AddContent(0, detail);
+            return;
+        }
+        var at = detail.IndexOf(link.Text, StringComparison.Ordinal);
+        builder.AddContent(1, at < 0 ? detail + " " : detail[..at]);
+        builder.OpenElement(2, "a");
+        builder.AddAttribute(3, "href", link.Href);
+        if (link.External)
+        {
+            builder.AddAttribute(4, "class", "gb-ext");
+            builder.AddAttribute(5, "target", "_blank");
+            builder.AddAttribute(6, "rel", "noopener");
+        }
+        builder.AddContent(7, link.Text);
+        builder.CloseElement();
+        if (at >= 0) builder.AddContent(8, detail[(at + link.Text.Length)..]);
+    };
+
+    // The move's card: under way, moved in, or (nothing made) the project that wasn't, or that nothing was.
+    private static string JobTitle(MoveJob j) => j switch
+    {
+        { NothingMoved: true } => j.ProjectNames.Distinct().Count() == 1 ? $"{j.ProjectNames[0]} wasn't moved in" : "Nothing was moved in",
+        { Done: true } => $"Moved in from {MovedFrom.HostName(j.Host)}",
+        _ => $"Moving in from {MovedFrom.HostName(j.Host)}",
+    };
+
+    // Why nothing was moved in: the one project's reason, or each project's by its name.
+    private static string WhyNothing(MoveJob j)
+    {
+        var projects = j.ProjectNames.Distinct().ToList();
+        return projects.Count == 1 ? j.WhyNotMovedIn(projects[0]) ?? "" : string.Join(" ", projects.Select(p => $"{p}: {j.WhyNotMovedIn(p)}"));
+    }
+
+    private static string MoveText(MoveJob j)
+    {
+        var done = j.Steps.Count(s => s.State is MoveStepState.Done or MoveStepState.Failed or MoveStepState.Skipped);
+        var names = MoveInService.Join(j.ProjectNames.Distinct().ToList());
+        if (!j.Done) return $"{names}: {done} of {j.Steps.Count} steps done.";
+        if (j.NothingMoved) return WhyNothing(j);
+        var apps = MoveInService.Count(j.Apps.Count, "app");
+        return j.Failed > 0 ? $"{names}: {apps} made; {MoveInService.Count(j.Failed, "step")} didn't go through." : $"{names}: {apps} made.";
+    }
+
+    private static string ProjectLine(RemoteProject p) =>
+        string.Join(" · ", new[] { p.Repo, p.Detail }.Where(x => !string.IsNullOrWhiteSpace(x))) is { Length: > 0 } line ? line : "No repo linked";
+
+    private void StartOver()
+    {
+        if (job is not null) job.Changed -= JobChanged;
+        (job, stage, host, source) = (null, Stage.Host, null, null);
+        Nav.NavigateTo("apps/move-in");
+    }
+
+    private void JobChanged()
+    {
+        if (!disposed) _ = InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        Features.Changed -= HostsChanged;
+        if (job is not null) job.Changed -= JobChanged;
+    }
+}

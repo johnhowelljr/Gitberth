@@ -12,7 +12,8 @@ Every change to the system is recorded in /data/audit.db with who made it, from 
   removal of a container and the deletion of an app, and a registry app's update (the pull of its tag's new image from a
   registry in the rig, the recreate) and the roll back of it.
 - The page (/audit) shows it all, filters it (the app's link from its Activity tab, the outside-Gitberth area), opens an
-  entry with what changed, exports the view as CSV and JSON Lines, and checks the chain of hashes. Settings has its
+  entry with what changed, exports the view as CSV and JSON Lines (from its Export menu: the cookie alone gets no
+  export), and checks the chain of hashes. Settings has its
   section, and changing it is recorded too.
 """
 import json
@@ -180,16 +181,27 @@ def test_changes_are_recorded_with_who_made_them_and_nothing_secret(page, new_pa
     # ---- The secret's value is nowhere in the log: its rows, its file, its exports, its page.
     assert not any(secret in json.dumps(e) for e in since(first)), "an entry holds the secret's value"
     assert secret.encode() not in raw_files(), "the log's file holds the secret's value"
-    for fmt in ("csv", "jsonl"):
-        export = page.request.get(gitberth.url(f"/audit/export?format={fmt}&range=all&app={app.container}"))
-        assert export.status == 200, (fmt, export.status)
-        body = export.text()
-        assert secret not in body, f"the {fmt} export holds the secret's value"
+    # An export is the page's: its link carries a one-time ticket the page gives (ExportTickets), which the sign-in's
+    # cookie alone never gets (LiveKey).
+    refused = page.request.get(gitberth.url(f"/audit/export?format=csv&range=all&app={app.container}"))
+    assert refused.status == 403, refused.status
+
+    def export(path, item):
+        gitberth.open(page, path)
+        page.locator('button[data-tip="audit.export"]').click()
+        with page.expect_download(timeout=60_000) as download:
+            page.locator(".mud-menu-item").filter(has_text=item).click()
+        assert download.value.failure() is None, download.value.failure()
+        with open(download.value.path(), encoding="utf-8") as f:
+            return f.read()
+
+    for item in ("This view as CSV", "This view as JSON Lines"):
+        body = export(f"/audit?range=all&app={app.container}", item)
+        assert secret not in body, f"the export {item!r} holds the secret's value"
         assert "AUDIT_TOKEN" in body and "app.deploy.succeeded" in body, body[:500]
-        assert "attachment" in (export.headers.get("content-disposition") or ""), export.headers
-    csv_head = page.request.get(gitberth.url("/audit/export?format=csv&range=all")).text().splitlines()[0]
+    csv_head = export("/audit?range=all", "This view as CSV").splitlines()[0]
     assert csv_head == "id,time,actor_kind,actor,via,ip,action,outcome,app_id,app,container,target,summary,changes,correlation,prev_hash,hash", csv_head
-    lines = [json.loads(line) for line in page.request.get(gitberth.url(f"/audit/export?format=jsonl&range=all&app={app.container}")).text().splitlines()]
+    lines = [json.loads(line) for line in export(f"/audit?range=all&app={app.container}", "This view as JSON Lines").splitlines()]
     assert len(lines) >= 12 and {line["container"] for line in lines} == {app.container}, lines[:3]
     # Newest first, and each as the log keeps it.
     assert [line["id"] for line in lines] == sorted((line["id"] for line in lines), reverse=True), [line["id"] for line in lines]
@@ -198,7 +210,7 @@ def test_changes_are_recorded_with_who_made_them_and_nothing_secret(page, new_pa
     # Not signed in: no export.
     visitor.context.clear_cookies()
     refused = visitor.request.get(gitberth.url("/audit/export?format=csv&range=all"), max_redirects=0)
-    assert refused.status in (302, 401), refused.status
+    assert refused.status in (302, 401, 403), refused.status
 
     # ---- The page: the app's Activity links to its changes, newest first, each with who and from where.
     gitberth.open(page, f"/apps/{app.key}/activity")
@@ -377,8 +389,14 @@ def test_a_registry_update_and_its_roll_back_through_gitberth_are_never_outside_
         # Through Gitberth, from the app page: the check finds the tag's new image, the update pulls it and recreates the
         # container on it, then the roll back recreates it on the one it ran before.
         gitberth.open(page, f"/apps/{name}")
-        page.locator(".gb-hero-actions").get_by_role("button", name="Check for update", exact=True).click()
-        update = page.locator(".gb-hero-actions").get_by_role("button", name="Update", exact=True)
+        hero = page.locator(".gb-hero-actions")
+        check = hero.get_by_role("button", name="Check for update", exact=True)
+        update = hero.get_by_role("button", name="Update", exact=True)
+        # Gitberth may have read the tag while it named the next version above (it keeps a tag's image a minute between
+        # container events): then it offers the update already, and there's nothing to check.
+        check.or_(update).first.wait_for(timeout=30_000)
+        if check.is_visible():
+            check.click()
         update.wait_for(timeout=60_000)
         update.click()
         dialog = page.locator(".mud-dialog")

@@ -80,10 +80,11 @@ public static partial class VercelEnv
     private static readonly string[] SourceExtensions = [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx"];
 
     /// <summary>What a build of the app in this folder (or a monorepo app with no package.json of its own, in the repo root) tells about it.</summary>
-    public static AppTraits Detect(string appFolder, string repoRoot)
+    /// <param name="framework">The framework the app's build settings name (Vercel's names), used when its vercel.json names none.</param>
+    public static AppTraits Detect(string appFolder, string repoRoot, string? framework = null)
     {
         var pkg = Package(appFolder) ?? Package(repoRoot);
-        var prefix = VercelConfig.Load(appFolder)?.Framework is { } preset
+        var prefix = (VercelConfig.Load(appFolder)?.Framework ?? framework) is { } preset
             ? Presets.GetValueOrDefault(preset)
             : pkg is null ? null : Frameworks.FirstOrDefault(f => pkg.Has(f.Package)).Prefix;
         return new AppTraits(prefix, pkg is not null && UsesAuthJs(pkg, appFolder, repoRoot), ChecksVercel(appFolder));
@@ -161,7 +162,7 @@ public static partial class VercelEnv
             (string? Name, List<string> Deps) read;
             try
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(files.Full(rel)), new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+                using var doc = JsonDocument.Parse(RepoFiles.ReadBounded(files.Full(rel), RepoFiles.MaxJson) ?? "", new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
                 var root = doc.RootElement;
                 if (root.ValueKind != JsonValueKind.Object) continue;
                 var deps = new List<string>();
@@ -185,8 +186,7 @@ public static partial class VercelEnv
         {
             try
             {
-                var info = new FileInfo(files.Full(rel));
-                if (info.Length <= 512 * 1024 && VercelCheck().IsMatch(File.ReadAllText(info.FullName))) return true;
+                if (RepoFiles.ReadBounded(files.Full(rel), 512 * 1024) is { } text && VercelCheck().IsMatch(text)) return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

@@ -94,7 +94,8 @@ public sealed class DatabasePartsTests
         var verifier = Scram.Verifier("s3cret-Password", Convert.FromBase64String(Salt));
         var sql = PostgresSql.Create("shop", "shop", verifier);
 
-        Assert.Equal($"CREATE ROLE \"shop\" LOGIN PASSWORD '{verifier}';\nCREATE DATABASE \"shop\" OWNER \"shop\";\nREVOKE CONNECT, TEMPORARY ON DATABASE \"shop\" FROM PUBLIC;\n", sql);
+        // A copy of template0, never template1, which an app's role can connect to and (before Postgres 15) put things in.
+        Assert.Equal($"CREATE ROLE \"shop\" LOGIN PASSWORD '{verifier}';\nCREATE DATABASE \"shop\" OWNER \"shop\" TEMPLATE template0;\nREVOKE CONNECT, TEMPORARY ON DATABASE \"shop\" FROM PUBLIC;\n", sql);
         Assert.DoesNotContain("s3cret-Password", sql, StringComparison.Ordinal);
         // A password goes as its verifier only.
         Assert.Throws<ArgumentException>(() => PostgresSql.Create("shop", "shop", "plain"));
@@ -433,6 +434,17 @@ public sealed partial class DatabaseServiceTests : IDisposable
     }
 
     [Fact]
+    public void Every_script_of_Gitberths_runs_on_pg_catalogs_names_alone_before_it_reads_its_lines()
+    {
+        // An app's role may create in the postgres database's public schema until Postgres 15, where the superuser signs
+        // in: an operator there that fits || of two names better than pg_catalog's ran as the superuser in Names (the
+        // security review of 2026-12-17). The search_path goes first, before the script psql reads.
+        var psql = PostgresSql.Psql("postgres", "postgres");
+        Assert.Equal(["-c", "SET search_path = pg_catalog, pg_temp", "-f", "-"], psql.TakeLast(4));
+        Assert.Equal(PostgresSql.CatalogOnly, psql[psql.Count - 3]);
+    }
+
+    [Fact]
     public async Task A_create_that_fails_takes_back_only_what_it_made()
     {
         // psql says which statement failed only for a script it reads as a file: a plain pipe gives a bare "ERROR:" (the
@@ -570,7 +582,7 @@ public sealed partial class DatabaseServiceTests : IDisposable
         await _service.ForPreviewAsync(await AppAsync(previewId), await AppAsync(_shopId), new Dictionary<string, string>(), new HashSet<string>(), log);
 
         var copy = Assert.Single(_host.Execs, e => e.Command[0] == "sh");
-        Assert.Equal(PostgresSql.Copy("postgres", "shop", "shop_pr_4", "shop_pr_4"), copy.Command);
+        Assert.Equal(PostgresSql.Copy("shop", "shop", "shop_pr_4", "shop_pr_4"), copy.Command);
         Assert.Null(copy.Stdin);
         Assert.Contains("Copied production's data into shop_pr_4.", log.Lines);
         Assert.Contains(_audit.Entries, e => e.Action == "preview.database.created" && e.Summary.EndsWith("a copy of production's shop.", StringComparison.Ordinal));
@@ -583,6 +595,42 @@ public sealed partial class DatabaseServiceTests : IDisposable
         Assert.StartsWith("Production's data couldn't be copied into the preview's database:", failed.Message);
         Assert.DoesNotContain("shop_pr_5", _host.Databases);
         Assert.DoesNotContain(await RowsAsync(), r => r.AppId == otherId);
+    }
+
+    [Fact]
+    public async Task A_copy_of_production_reads_it_as_productions_role_and_restores_as_the_previews_never_as_the_superuser()
+    {
+        await _service.AddAsync("gb-shop", new DatabaseRequest(DatabaseKind.Postgres, "DATABASE_URL"));
+        await CopyOfProductionAsync();
+        var previewId = await AddAppAsync(new AppDefinition { Name = "Shop · PR #6", Slug = "shop-pr-6", ParentAppId = _shopId, Owner = "acme", Repo = "shop" });
+
+        await _service.ForPreviewAsync(await AppAsync(previewId), await AppAsync(_shopId), new Dictionary<string, string>(), new HashSet<string>(), new Log());
+
+        var rows = await RowsAsync();
+        var (production, preview) = (rows.Single(r => r.AppId == _shopId), rows.Single(r => r.AppId == previewId));
+        var copy = Assert.Single(_host.Execs, e => e.Command[0] == "sh");
+        // pg_dump signs in as production's own role, pg_restore as the preview's, each with its own password: never as the
+        // server's superuser (pg_restore's --role is only a SET ROLE, which a CHECK's function in the data can RESET).
+        Assert.DoesNotContain("--role", copy.Command[2], StringComparison.Ordinal);
+        Assert.Contains("pg_dump -w -U \"$1\" -d \"$2\"", copy.Command[2], StringComparison.Ordinal);
+        Assert.Contains("pg_restore -w -U \"$3\" -d \"$4\" --no-owner --no-privileges", copy.Command[2], StringComparison.Ordinal);
+        Assert.Equal(new[] { "sh", "shop", "shop", "shop_pr_6", "shop_pr_6" }, copy.Command.Skip(3));
+        Assert.Equal((_protector.Unprotect(production.ProtectedPassword), _protector.Unprotect(preview.ProtectedPassword)),
+            (copy.Environment!["FROM_PASSWORD"], copy.Environment["TO_PASSWORD"]));
+        Assert.DoesNotContain("serverpass", copy.Environment.Values);
+        Assert.False(copy.Environment.ContainsKey("PGPASSWORD"));
+
+        // Production named by a URL: read as the URL's own role, with its password (checked to sign in first).
+        _host.Databases.Add("kanban");
+        _host.Roles.Add("kanban");
+        _host.Logins["kanban"] = ("prodpass", ["kanban"]);
+        var otherId = await AddAppAsync(new AppDefinition { Name = "Shop · PR #7", Slug = "shop-pr-7", ParentAppId = _shopId, Owner = "acme", Repo = "shop" });
+        await _service.ForPreviewAsync(await AppAsync(otherId), await AppAsync(_shopId),
+            new Dictionary<string, string> { ["KANBAN_URL"] = "postgresql://kanban:prodpass@postgres:5432/kanban" }, new HashSet<string>(), new Log());
+        var named = _host.Execs.Last(e => e.Command[0] == "sh");
+        Assert.Equal(new[] { "sh", "kanban", "kanban", "kanban_pr_7", "kanban_pr_7" }, named.Command.Skip(3));
+        Assert.Equal("prodpass", named.Environment!["FROM_PASSWORD"]);
+        Assert.DoesNotContain("serverpass", named.Environment.Values);
     }
 
     private async Task CopyOfProductionAsync()
@@ -883,10 +931,14 @@ internal sealed class PostgresHost
     /// <summary>Called on each redis-cli ping; with <see cref="PingAnswers"/> off, the Redis never answers.</summary>
     public Action? OnPing { get; set; }
     public bool PingAnswers { get; set; } = true;
+    /// <summary>Answers an exec before anything else does, when it gives an answer (an import's commands, say).</summary>
+    public Func<Exec, ProcessResult?>? Answers { get; set; }
     /// <summary>The servers still start: psql's sign-in is refused, as in a server's first seconds.</summary>
     public bool Starting { get; set; }
     /// <summary>Roles that sign in with a password, and the databases each owns (pg_authid and pg_database, for a copy's check).</summary>
     public Dictionary<string, (string Password, HashSet<string> Owns)> Logins { get; } = new(StringComparer.Ordinal);
+    /// <summary>What the servers' own psql says of itself (psql --version).</summary>
+    public string PsqlVersion { get; set; } = "psql (PostgreSQL) 18.1 (Debian 18.1-1.pgdg13+2)\n";
 
     private readonly HashSet<string> _redis = new(StringComparer.Ordinal);
 
@@ -979,6 +1031,10 @@ internal sealed class PostgresHost
         var container = a[i];
         var command = a.Skip(i + 1).ToList();
         Execs.Add(new Exec(container, command, options?.Stdin, options?.Environment));
+        if (Answers?.Invoke(Execs[^1]) is { } answered) return answered;
+        if (command is ["psql", "--version"]) return Ok(PsqlVersion);
+        // An import's source host looked up: no name resolves here.
+        if (command.SequenceEqual(PostgresSql.Resolve())) return Fail("", 2);
         if (command[0] == "redis-cli")
         {
             if (!command.Contains("ping")) return Ok("# Memory\nused_memory:1048576\nused_memory_human:1.00M\n");

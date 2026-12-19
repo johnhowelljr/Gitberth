@@ -543,6 +543,11 @@ else
             {
                 <span class="gb-tag gb-tag--outline" data-tip="app.hero.compose"><SvgIcon Icon="@Icons.Material.Outlined.AccountTree" />Compose: @composeFile</span>
             }
+            @* Move in: where it came from, "Moved in from Vercel (project shop) on 16 December". *@
+            @if (Gitberth.MoveIn.MovedFrom.FromJson(r.MovedFrom) is { } moved)
+            {
+                <span class="gb-moved-in" data-tip="app.hero.moved-in"><SvgIcon Icon="@Icons.Material.Outlined.MoveToInbox" />@moved.Line(DateTime.Now)</span>
+            }
         }
         else if (view?.Row is { Source: AppSource.Upload } uploaded)
         {

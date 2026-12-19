@@ -184,6 +184,9 @@ internal sealed class BackupInventory
             var name = Str(volume, "Name");
             if (name.Length == 0) continue;
             var usedBy = users.GetValueOrDefault(name) ?? [];
+            // Gitberth's own (the updater's copies of its data from before an update, a restore's throwaway volume): never an
+            // app's, and a copy of its data would hand old keys and settings to whoever opens the save.
+            if (volume["Labels"] is JsonObject labels && labels.ContainsKey(HostScanHelper.Label)) continue;
             // Gitberth's own data volume (and anything else its container has) is Gitberth's data, saved as its files.
             if (inv.SelfName is { } own && usedBy.Contains(own)) continue;
             var saved = usedBy.Where(inv.Containers.ContainsKey).ToList();
@@ -423,6 +426,9 @@ internal sealed class BackupInventory
     internal static bool Running(JsonObject inspect) => inspect["State"]?["Running"] is JsonValue v && v.TryGetValue<bool>(out var yes) && yes;
 
     internal static bool Paused(JsonObject inspect) => inspect["State"]?["Paused"] is JsonValue v && v.TryGetValue<bool>(out var yes) && yes;
+
+    /// <summary>In Docker's restart back-off: it says Running, but a pause is refused until it runs again.</summary>
+    internal static bool Restarting(JsonObject inspect) => inspect["State"]?["Restarting"] is JsonValue v && v.TryGetValue<bool>(out var yes) && yes;
 
     internal static IReadOnlyDictionary<string, string> Labels(JsonObject inspect) => Map(inspect["Config"]?["Labels"]) ?? new Dictionary<string, string>();
 

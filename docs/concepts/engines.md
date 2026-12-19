@@ -60,6 +60,7 @@ isn't asked again.
 | CPU, memory and network charts | Yes | Yes, read through the server | Yes, read through the server |
 | A CPU or memory change | Live | At its next deploy | No |
 | Domains | Yes | Yes, to its own address | No |
+| A static site's rewrites to other sites | To the public addresses Gitberth checks, again every 5 minutes | To the ones its last deploy checked: redeploy it when the other site moves | No |
 | Keep running | Yes | Yes | No |
 | Release commands | Yes, in a one-off container while the old version serves | Yes, in its new container before its app starts: the app is down meanwhile | No |
 | Scheduled commands, jobs from `vercel.json` | Yes | Yes: commands in its running container, through Gitberth's agent; jobs at its own address | No |
@@ -121,8 +122,6 @@ Gitberth works there as it does on Docker, with these differences:
 
 What doesn't work the same yet:
 
-- A static site's own rewrite to another site (a `vercel.json` rewrite to another site's address, served by the site's
-  own nginx rather than the edge) looks the other site up at `127.0.0.11`, which Podman doesn't answer.
 - An image Podman keeps in the OCI format, as it keeps many pulled from a registry, has no health check there: Podman
   doesn't run its `HEALTHCHECK` or say it, so the app doesn't run it on a server either. Give such an app a health check
   in its **Settings**.

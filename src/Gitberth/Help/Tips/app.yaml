@@ -81,6 +81,13 @@ app.hero.compose:
     **Overview** lists each service.
   more: guides/compose-apps
 
+app.hero.moved-in:
+  title: Moved in
+  text: >-
+    This app came from another host with **Move in**: the host, its project and the day it moved. How the host built
+    it is in its **Build and start** settings.
+  more: guides/move-in#the-move
+
 app.hero.compose-inline:
   title: A Compose file Gitberth keeps
   text: >-
@@ -942,6 +949,91 @@ app.settings.project:
   example: src/MyApp/MyApp.csproj
   more: reference/build-detection#net
 
+app.settings.build-start:
+  title: Build and start
+  text: >-
+    How the app is installed, built and started where its repository doesn't say, like a host's build settings. The
+    repository's own files win: a vercel.json, a Procfile, a Dockerfile. Every deploy uses them; a change needs a new
+    build. Move in fills them from the host an app came from.
+  more: reference/app-settings#build-and-start
+
+app.settings.build-start.install:
+  title: Install command
+  text: >-
+    Installs the dependencies, in place of the one Gitberth picks from the lockfile. Used for Node.js apps when their
+    vercel.json has no installCommand, and by Railpack.
+  example: npm ci
+  default: Detected
+  more: reference/app-settings#build-and-start
+
+app.settings.build-start.build:
+  title: Build command
+  text: >-
+    Builds the app, in place of its build script. Used for Node.js apps when their vercel.json has no buildCommand,
+    and by Railpack.
+  example: npm run build
+  default: Detected
+  more: reference/app-settings#build-and-start
+
+app.settings.build-start.start:
+  title: Start command
+  text: >-
+    Starts the app, in place of the command Gitberth finds, in any language. A shell runs it, and the app should
+    listen on `$PORT`. The repository's own Dockerfile still starts it its way, and **Command** in **Settings** still
+    wins over both.
+  example: node server.js
+  default: Detected
+  more: reference/app-settings#build-and-start
+
+app.settings.build-start.output:
+  title: Output folder
+  text: >-
+    The folder a site's build writes, from the app's folder. Used when its vercel.json has no outputDirectory.
+  example: dist
+  default: Detected
+  more: reference/app-settings#build-and-start
+
+app.settings.build-start.more:
+  title: More build settings
+  text: >-
+    The framework, a Dockerfile of the repository's, a Procfile process and the Node.js version.
+  more: reference/app-settings#build-and-start
+
+app.settings.build-start.framework:
+  title: Framework
+  text: >-
+    The framework, in Vercel's names, when the vercel.json names none. It picks the prefix of the variables a front
+    end is built with, like `NEXT_PUBLIC_`.
+  example: nextjs
+  default: Detected
+  more: reference/app-settings#build-and-start
+
+app.settings.build-start.dockerfile:
+  title: Dockerfile
+  text: >-
+    Builds with this Dockerfile of the repository's, from the app's folder, as it is. A deploy stops when it isn't
+    there.
+  example: docker/Dockerfile
+  default: Detected
+  more: reference/app-settings#build-and-start
+
+app.settings.build-start.process:
+  title: Process
+  text: >-
+    Starts the app with this line of its folder's Procfile, in any language: worker runs the `worker:` line. A
+    start command wins over it. A deploy stops when the Procfile has no such line.
+  example: worker
+  default: web
+  more: reference/app-settings#build-and-start
+
+app.settings.build-start.node:
+  title: Node version
+  text: >-
+    The Node.js major version, used only when the repository pins none (engines.node, .nvmrc or .node-version).
+  example: "22"
+  default: Gitberth's default
+  more: reference/app-settings#build-and-start
+
 app.settings.watch-paths:
   title: Watch paths
   text: >-
@@ -1292,6 +1384,73 @@ app.settings.databases.delete:
     Its variable goes, and the database is dropped too, once you type its name: the data is gone for good. Only for a
     database Gitberth made.
   more: guides/databases#remove-a-database
+
+app.settings.databases.import:
+  title: Import data
+  text: >-
+    Copies another Postgres database into this one, from its connection string or a dump uploaded here: its tables and
+    their rows, views, sequences and functions, owned by this database's role. For moving an app's data here from another
+    host.
+  more: guides/databases#import-data
+
+app.settings.databases.import.source:
+  title: Connection string
+  text: >-
+    The Postgres database to copy from, as postgres://user:password@host:5432/database, the way hosts give it. It's
+    used for this copy only: never saved, logged or shown. The connection is encrypted unless it ends with
+    `?sslmode=disable` (a server on your own network without TLS). A source newer than this server's Postgres is refused.
+  more: guides/databases#from-a-connection-string
+
+app.settings.databases.import.replace:
+  title: Replace what's there
+  text: >-
+    Offered when the database already holds tables. A copy of what it holds is kept first, in a new file in Gitberth's
+    data folder (like `/data/dumps/postgres/shop-20261216T193512Z.dump`) that's never written over and stays until you
+    delete it; nothing is emptied if it can't be kept. Then the database is made again, empty, and the data goes in. Only
+    for a database Gitberth made.
+  more: guides/databases#empty-or-replace
+
+app.settings.databases.import.run:
+  title: Import
+  text: >-
+    Copies the data in, on the database's Postgres server: pg_dump into pg_restore from a connection string, or the
+    uploaded file into psql or pg_restore. It takes as long as the data does, and the dialog stays until it's done. What
+    had to be left out (an extension only a superuser can make, say) is listed after.
+  more: guides/databases#import-data
+
+app.settings.databases.import.from:
+  title: From
+  text: >-
+    Where the data comes from: another Postgres Gitberth can reach, by its connection string, or a dump of it uploaded
+    here, for a database that can't be reached from this host.
+  more: guides/databases#import-data
+
+app.settings.databases.import.from-url:
+  title: Connection string
+  text: >-
+    Gitberth reaches the other database itself and copies it: it has to be reachable from this host.
+  more: guides/databases#from-a-connection-string
+
+app.settings.databases.import.from-dump:
+  title: Upload a dump
+  text: >-
+    A dump made where the database is (pg_dump, or the host's own backup), uploaded from this browser.
+  more: guides/databases#from-an-uploaded-dump
+
+app.settings.databases.import.file:
+  title: Dump
+  text: >-
+    Plain SQL (.sql) or gzipped SQL (.sql.gz) goes to psql, which goes on past each error and lists them after; pg_dump's
+    custom (.dump, .backup) or tar (.tar) format goes to pg_restore. Either runs as the database's own role, and the
+    file is removed from Gitberth once it's loaded or failed.
+  more: guides/databases#from-an-uploaded-dump
+
+app.settings.databases.import.choose:
+  title: Choose a dump file
+  text: >-
+    The file goes straight to Gitberth's data folder, with its progress shown; nothing is loaded until Import. At most
+    2 GiB, as for every upload: a bigger database comes over by its connection string.
+  more: guides/databases#from-an-uploaded-dump
 
 # ---- Settings: Command ----
 

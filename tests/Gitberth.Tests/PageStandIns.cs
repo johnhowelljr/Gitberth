@@ -248,6 +248,10 @@ internal sealed class RestoreStandIn : IRestoreService
         return Starts(passphrase, picks);
     }
 
+    /// <summary>How many times the owner said an unmarked file is theirs.</summary>
+    public int Trusted { get; private set; }
+
+    public void TrustUnmarked() => Trusted++;
     public RestoreStatus? Status() => Says();
     public IReadOnlyList<string> LogLines(int from) => Log(from);
     public Task DiscardUploadAsync(CancellationToken ct = default) => Discards();

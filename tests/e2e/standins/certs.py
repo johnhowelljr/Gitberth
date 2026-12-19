@@ -26,6 +26,8 @@ HOSTS = [
     "bitbucket.org", "api.bitbucket.org", "git.e2e.test",
     # [B6] Telegram's Bot API and Pushover's messages API, for scenario 50: never the real ones.
     "api.telegram.org", "api.pushover.net",
+    # Move in: the hosts' APIs (hosts.py), never the real ones.
+    "api.vercel.com", "api.netlify.com", "api.heroku.com", "api.render.com", "backboard.railway.com", "api.fly.io", "api.machines.dev",
 ]
 
 

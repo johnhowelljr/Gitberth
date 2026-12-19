@@ -22,7 +22,7 @@ namespace Gitberth.Backup;
 /// <param name="home">This host's engine, which a save is of; an app on a server has its data read there (<paramref name="servers"/>).</param>
 /// <param name="servers">Apps on servers: each one's data is read through its containers' agents there; none, and only their settings are saved.</param>
 /// <param name="protector">Reads the password a server app's Postgres is dumped with (its environment, never its command line).</param>
-public sealed class BackupService(Engines.HomeEngine home, IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, ILogger<BackupService> logger,
+public sealed partial class BackupService(Engines.HomeEngine home, IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, ILogger<BackupService> logger,
     Audit.AuditLog? audit = null, Deploy.ServerApps? servers = null, Security.SecretProtector? protector = null)
     : IBackupService
 {
@@ -52,6 +52,9 @@ public sealed class BackupService(Engines.HomeEngine home, IDbContextFactory<Git
     internal int ChunkSize { get; init; } = BackupFormat.ChunkBytes;
 
     internal TimeProvider Time { get; init; } = TimeProvider.System;
+
+    /// <summary>Whether a file opened for a save is another than its folder's (<see cref="OpenedElsewhere"/>); a stand-in in tests.</summary>
+    internal Func<FileStream, string, bool> Elsewhere { get; init; } = OpenedElsewhere;
 
     public async Task<IReadOnlyList<BackupItem>> ItemsAsync(CancellationToken ct = default)
     {
@@ -215,9 +218,12 @@ public sealed class BackupService(Engines.HomeEngine home, IDbContextFactory<Git
                 logger.LogWarning("Save: {Problem}", problem);
             }
 
+            // Postgres servers are saved a database at a time: what each holds, and who dumps each, is read before the manifest says it.
+            var apart = await PostgresApartAsync(dumps, job, ct);
+
             // ---- The manifest: everything the restore needs to know, first.
-            var manifest = await ManifestAsync(inventory, chosen, containers, dumps, volumes, images, stopAll, ct);
-            manifest.Format = key.Header.Version;
+            var manifest = await ManifestAsync(inventory, chosen, containers, dumps, apart, volumes, images, stopAll, ct);
+            manifest.Format = manifest.Databases.Any(d => d.Apart is not null) ? BackupFormat.DatabasesApart : key.Header.Version;
             manifest.HostFolders = folders;
             var dataParts = DataParts(chosen.Contains(BackupInventory.LogsItem));
             manifest.DataParts = dataParts.Select(p => p.Part).ToList();
@@ -265,15 +271,25 @@ public sealed class BackupService(Engines.HomeEngine home, IDbContextFactory<Git
             foreach (var (part, path, folder) in dataParts)
             {
                 job.Report("Gitberth's data", part);
-                if (folder) await writer.WritePartAsync(BackupPartKind.DataFolder, part, 0, (sink, token) => TarFolderAsync(path, sink, token), ct);
+                // Compose's folders hold its apps' relative binds, which their containers write: those are paused while
+                // they're walked, so none can swap a folder for a link to Gitberth's own data on the way.
+                if (folder && part == "data/compose")
+                    await writer.WritePartAsync(BackupPartKind.DataFolder, part, 0, (sink, token) => TarComposeAsync(inventory, path, sink, token), ct);
+                else if (folder) await writer.WritePartAsync(BackupPartKind.DataFolder, part, 0, (sink, token) => TarFolderAsync(path, sink, token), ct);
                 else await WriteSnapshotAsync(writer, part, path, ct);
                 job.Done++;
             }
 
-            // ---- Database servers, dumped with their own tools while they keep serving.
+            // ---- Database servers, dumped with their own tools while they keep serving: a Postgres a database at a time.
             foreach (var dump in dumps)
             {
                 job.Report("Databases", "database " + dump.Container);
+                if (apart.TryGetValue(dump.Container, out var server) && server.Apart is { } each)
+                {
+                    await WriteApartAsync(writer, dump, server, each, job, ct);
+                    job.Done++;
+                    continue;
+                }
                 await writer.WritePartAsync(BackupPartKind.Dump, "dump/" + dump.Container, 0, async (sink, token) =>
                 {
                     var r = await _engine.ExecAsync(dump.Container, BackupInventory.DumpCommand(dump), BackupInventory.DumpEnv(dump), null, sink, token);
@@ -495,7 +511,8 @@ public sealed class BackupService(Engines.HomeEngine home, IDbContextFactory<Git
     }
 
     private async Task<BackupManifest> ManifestAsync(BackupInventory inventory, HashSet<string> chosen, List<SavedContainer> containers,
-        List<DatabasePlan> dumps, List<SavedVolume> volumes, List<SavedImage> images, bool stopAll, CancellationToken ct)
+        List<DatabasePlan> dumps, IReadOnlyDictionary<string, SavedDatabase> apart, List<SavedVolume> volumes, List<SavedImage> images, bool stopAll,
+        CancellationToken ct)
     {
         var info = await _engine.InfoAsync(ct);
         string? migration;
@@ -529,7 +546,8 @@ public sealed class BackupService(Engines.HomeEngine home, IDbContextFactory<Git
             Volumes = inventory.Volumes.Values.Select(v => v.Volume)
                 .Where(v => volumes.Contains(v) || dumps.Any(d => d.DataVolumes.Contains(v.Name)) || v.Users.Any(saved.Contains))
                 .OrderBy(v => v.Name, StringComparer.Ordinal).ToList(),
-            Databases = dumps.Select(d => new SavedDatabase(d.Container, d.Engine, d.User, string.Join(' ', BackupInventory.DumpCommand(d)), "dump/" + d.Container, d.DataVolumes)).ToList(),
+            Databases = dumps.Select(d => apart.GetValueOrDefault(d.Container)
+                ?? new SavedDatabase(d.Container, d.Engine, d.User, string.Join(' ', BackupInventory.DumpCommand(d)), "dump/" + d.Container, d.DataVolumes)).ToList(),
             Images = inventory.Images.Values.Select(i => i.Image).Where(i => created.Contains(i.Id)).ToList(),
             Networks = inventory.Networks.Where(n => networks.Contains(n.Name)).ToList(),
         };
@@ -584,35 +602,172 @@ public sealed class BackupService(Engines.HomeEngine home, IDbContextFactory<Git
         }
     }
 
+    // A path's name in a save: under the data folder, with / between its parts. On Linux a \\ is a character of a name like
+    // any other, so it stays one: made a /, a file a container named ..\\..\\gitberth.db would climb out of its folder in a
+    // restore (the security review of 2026-12-17).
+    private string EntryName(string path)
+    {
+        var name = Path.GetRelativePath(options.DataDir, path);
+        return OperatingSystem.IsWindows() ? name.Replace('\\', '/') : name;
+    }
+
     // A folder as a tar, its entries named under the data folder (keys/…, compose/…), modes kept. Each file is read for the
     // length it had when its entry began (a deploy log still being written can't spoil the tar). Compose's empty working
     // folder (.run) isn't data.
     private async Task TarFolderAsync(string folder, Stream sink, CancellationToken ct)
     {
         await using var tar = new TarWriter(sink, TarEntryFormat.Pax, leaveOpen: true);
-        var stack = new Stack<DirectoryInfo>([new DirectoryInfo(folder)]);
+        var root = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar);
+        await WalkAsync(tar, root, RealPath(root), new DirectoryInfo(folder), ct);
+    }
+
+    /// <summary>
+    /// Compose's folders (data/compose) as a tar, an app's folder at a time, with the running containers that write into
+    /// that folder through a bind paused for its walk alone (<see cref="WhileWritersStillAsync"/>): a huge file in one app's
+    /// folder keeps no other app paused (the security review of 2026-12-17). Its relative binds (./uploads) are folders of
+    /// Gitberth's own data, which the walk reads in Gitberth's container: a container that swapped one of its folders for a
+    /// link to /data on the way would put Gitberth's keys and database in the save, under its own folder, for a restore to
+    /// give it. A paused one can't.
+    /// </summary>
+    private async Task TarComposeAsync(BackupInventory inventory, string folder, Stream sink, CancellationToken ct)
+    {
+        await using var tar = new TarWriter(sink, TarEntryFormat.Pax, leaveOpen: true);
+        var root = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar);
+        var real = RealPath(root);
+        var dir = new DirectoryInfo(root);
+        await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.Directory, EntryName(dir.FullName) + "/") { Mode = ModeOf(dir, "755"), ModificationTime = dir.LastWriteTimeUtc }, ct);
+        foreach (var entry in dir.EnumerateFileSystemInfos())
+        {
+            if (entry is not DirectoryInfo { LinkTarget: null } app) await EntryAsync(tar, real, entry, ct);
+            else if (EntryName(app.FullName) != "compose/.run") await WhileWritersStillAsync(inventory, "compose/" + app.Name, () => WalkAsync(tar, root, real, app, ct), ct);
+        }
+    }
+
+    // A folder's tree into the tar, from start (under root, whose real path is real).
+    private async Task WalkAsync(TarWriter tar, string root, string real, DirectoryInfo start, CancellationToken ct)
+    {
+        var stack = new Stack<DirectoryInfo>([start]);
         while (stack.Count > 0)
         {
             var dir = stack.Pop();
-            var name = Path.GetRelativePath(options.DataDir, dir.FullName).Replace('\\', '/');
+            // A folder that became a link since it was listed isn't walked into: it would lead out of this one.
+            if (dir.FullName.TrimEnd(Path.DirectorySeparatorChar) != root && dir.LinkTarget is not null) continue;
+            var name = EntryName(dir.FullName);
             if (name == "compose/.run") continue;
             await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.Directory, name + "/") { Mode = ModeOf(dir, "755"), ModificationTime = dir.LastWriteTimeUtc }, ct);
             foreach (var entry in dir.EnumerateFileSystemInfos())
+                if (entry is DirectoryInfo { LinkTarget: null } sub) stack.Push(sub);
+                else await EntryAsync(tar, real, entry, ct);
+        }
+    }
+
+    // One entry that isn't a folder walked into: a link as a link, an empty file never opened (a pipe, a device or a socket
+    // says 0 too, and opening a pipe nobody writes to never returns), a file read for the length it had when its entry began,
+    // once what was opened is sure to be under the folder (real, its real path).
+    private async Task EntryAsync(TarWriter tar, string real, FileSystemInfo entry, CancellationToken ct)
+    {
+        var entryName = EntryName(entry.FullName);
+        if (entry.LinkTarget is { } target)
+            await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.SymbolicLink, entryName) { LinkName = target, Mode = ModeOf(entry, "777") }, ct);
+        else if (entry is FileInfo { Length: 0 } empty)
+            await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.RegularFile, entryName) { Mode = ModeOf(empty, "644"), ModificationTime = empty.LastWriteTimeUtc }, ct);
+        else if (entry is FileInfo file)
+        {
+            await using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 128 * 1024, useAsync: true);
+            // The file, or a folder on its way, swapped for a link since it was listed: what was opened is another's (Gitberth's
+            // keys, say), and isn't saved (the security review of 2026-12-17).
+            if (Elsewhere(stream, real))
             {
-                var entryName = Path.GetRelativePath(options.DataDir, entry.FullName).Replace('\\', '/');
-                if (entry.LinkTarget is { } target)
-                    await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.SymbolicLink, entryName) { LinkName = target, Mode = ModeOf(entry, "777") }, ct);
-                else if (entry is DirectoryInfo sub)
-                    stack.Push(sub);
-                else if (entry is FileInfo file)
-                {
-                    await using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 128 * 1024, useAsync: true);
-                    await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.RegularFile, entryName)
-                    {
-                        Mode = ModeOf(file, "644"), ModificationTime = file.LastWriteTimeUtc, DataStream = new FixedLengthStream(stream, stream.Length),
-                    }, ct);
-                }
+                logger.LogWarning("Save: {File} led out of its folder when it was opened (a link put in its place since it was listed), so it isn't saved", file.FullName);
+                return;
             }
+            await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.RegularFile, entryName)
+            {
+                Mode = ModeOf(file, "644"), ModificationTime = file.LastWriteTimeUtc, DataStream = new FixedLengthStream(stream, stream.Length),
+            }, ct);
+        }
+    }
+
+    /// <summary>
+    /// Whether a file opened for a save is another than the folder's: the path the kernel has for it (/proc/self/fd) isn't
+    /// under <paramref name="real"/>, the folder's real path. Linux's alone, where Gitberth runs.
+    /// </summary>
+    internal static bool OpenedElsewhere(FileStream stream, string real)
+    {
+        if (!OperatingSystem.IsLinux()) return false;
+        var opened = new FileInfo("/proc/self/fd/" + stream.SafeFileHandle.DangerousGetHandle().ToInt64().ToString(CultureInfo.InvariantCulture)).LinkTarget;
+        return opened is null || !(opened == real || opened.StartsWith(real.TrimEnd('/') + "/", StringComparison.Ordinal));
+    }
+
+    /// <summary>A path with each link on its way followed, as realpath(3) gives it (what the kernel names a file opened under it by).</summary>
+    internal static string RealPath(string path)
+    {
+        var pending = new Stack<string>(path.Split('/', StringSplitOptions.RemoveEmptyEntries).Reverse());
+        var at = "";
+        var hops = 0;
+        while (pending.Count > 0)
+        {
+            var part = pending.Pop();
+            if (part == ".") continue;
+            if (part == "..")
+            {
+                at = at.Length == 0 ? "" : at[..at.LastIndexOf('/')];
+                continue;
+            }
+            var next = at + "/" + part;
+            // A link: what it leads to goes in its place (40 at most, as the kernel's own limit for a path).
+            if (new FileInfo(next).LinkTarget is { } target && ++hops <= 40)
+            {
+                foreach (var p in target.Split('/', StringSplitOptions.RemoveEmptyEntries).Reverse()) pending.Push(p);
+                if (target.StartsWith('/')) at = "";
+                continue;
+            }
+            at = next;
+        }
+        return at.Length == 0 ? "/" : at;
+    }
+
+    /// <summary>
+    /// A walk of a folder of Gitberth's data (<paramref name="under"/>, compose/&lt;app&gt;), with every running container that
+    /// writes into it through a bind paused for exactly that walk, and unpaused whatever happens.
+    /// </summary>
+    private async Task WhileWritersStillAsync(BackupInventory inventory, string under, Func<Task> save, CancellationToken ct)
+    {
+        var own = (inventory.SelfName is { } self ? BackupInventory.DataSource(inventory.Inspects[self], options.DataDir) : null) ?? options.DataDir;
+        var compose = own.TrimEnd('/') + "/" + under.Trim('/') + "/";
+        bool Writes(JsonObject inspect) => (inspect["Mounts"] as JsonArray ?? []).OfType<JsonObject>().Any(m =>
+            BackupInventory.Str(m, "Type") == "bind" && m["RW"]?.GetValueKind() != System.Text.Json.JsonValueKind.False
+            && (BackupInventory.Str(m, "Source").TrimEnd('/') + "/").StartsWith(compose, StringComparison.Ordinal));
+        var writers = new List<string>();
+        foreach (var name in inventory.Inspects.Where(c => c.Key != inventory.SelfName && Writes(c.Value)).Select(c => c.Key))
+            if (await _engine.InspectContainerAsync(name, ct) is { } now && BackupInventory.Running(now) && !BackupInventory.Paused(now))
+            {
+                // One in Docker's restart back-off can't be paused: the save goes on without, as it did before the pause.
+                if (BackupInventory.Restarting(now)) logger.LogWarning("{Container} is restarting, so it isn't paused while Compose's folders are saved", name);
+                else writers.Add(name);
+            }
+        if (writers.Count == 0)
+        {
+            await save();
+            return;
+        }
+        var paused = new List<string>();
+        await WriteListAsync(_paths.PausedList, writers, ct);
+        try
+        {
+            foreach (var writer in writers)
+            {
+                // On the list before Docker is asked, and asked to the end: a pause cut short is undone too.
+                paused.Add(writer);
+                await _engine.PauseContainerAsync(writer, CancellationToken.None);
+                ct.ThrowIfCancellationRequested();
+            }
+            await save();
+        }
+        finally
+        {
+            // The list goes once every container on it runs again; one that won't unpause stays on it for the next start.
+            if (await BringBackAsync(paused, start: false)) TryDelete(_paths.PausedList);
         }
     }
 
@@ -638,7 +793,11 @@ public sealed class BackupService(Engines.HomeEngine home, IDbContextFactory<Git
             var users = new List<string>();
             foreach (var name in inventory.Inspects.Where(c => c.Key != inventory.SelfName && uses(c.Value)).Select(c => c.Key))
                 if (await _engine.InspectContainerAsync(name, ct) is { } now && BackupInventory.Running(now) && !BackupInventory.Paused(now))
-                    users.Add(name);
+                {
+                    // One in Docker's restart back-off can't be paused (Docker refuses): copied as it is, not failing every save.
+                    if (BackupInventory.Restarting(now)) logger.LogWarning("{Container} is restarting, so it isn't paused while {Part} is copied", name, part);
+                    else users.Add(name);
+                }
             if (users.Count > 0)
             {
                 await WriteListAsync(_paths.PausedList, users, ct);
@@ -741,7 +900,7 @@ public sealed class BackupService(Engines.HomeEngine home, IDbContextFactory<Git
                 {
                     logger.LogWarning(ex, "Couldn't remove the helper {Helper} a save or restore left", c.Name);
                 }
-        foreach (var (list, start) in new[] { (_paths.PausedList, false), (_paths.StoppedList, true) })
+        foreach (var (list, start) in new[] { (_paths.PausedList, false), (_paths.RestorePausedList, false), (_paths.StoppedList, true) })
         {
             if (!File.Exists(list)) continue;
             List<string> names;
@@ -773,7 +932,7 @@ public sealed class BackupService(Engines.HomeEngine home, IDbContextFactory<Git
         }
     }
 
-    private static async Task WriteListAsync(string path, IReadOnlyList<string> names, CancellationToken ct)
+    internal static async Task WriteListAsync(string path, IReadOnlyList<string> names, CancellationToken ct)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         await File.WriteAllTextAsync(path, JsonSerializer.Serialize(names), ct);

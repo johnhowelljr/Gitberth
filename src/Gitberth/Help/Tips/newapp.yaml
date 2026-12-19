@@ -66,6 +66,14 @@ newapp.source.hand:
     only an image.
   more: guides/paste-docker-run-or-compose
 
+newapp.source.move-in:
+  title: Move in from another host
+  text: >-
+    Pick the host your apps are on now: Gitberth brings them over with their repos, variables, databases with their
+    data, and domains, and leaves DNS alone until you switch it. No token? A repo's own host files (render.yaml,
+    fly.toml, a Procfile, netlify.toml or vercel.json) work too.
+  more: guides/move-in
+
 # ---- Fields more than one source has ----
 
 newapp.name:

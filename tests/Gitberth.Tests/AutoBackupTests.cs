@@ -11,7 +11,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Gitberth.Tests;
 
 /// <summary>
-/// Automatic backups: format 2 (sealed to a key pair, opened by the passphrase alone), the schedule and its missed run,
+/// Automatic backups: formats 2 and 3 (sealed to a key pair, opened by the passphrase alone; MarkedBackupTests has what
+/// format 3 adds), the schedule and its missed run,
 /// what's saved (left-out items kept), keep-N (only this host's own files), the destinations' checks (SMB names, S3's
 /// signature), host folders saved and restored, and a run end to end: written, pruned, recorded, told and shown.
 /// </summary>
@@ -50,7 +51,7 @@ public sealed class AutoBackupTests
         return content.ToArray();
     }
 
-    // ---- format 2 ----
+    // ---- formats 2 and 3 ----
 
     [Fact]
     public async Task A_sealed_file_opens_with_its_passphrase_alone_and_holds_no_plaintext()
@@ -63,7 +64,7 @@ public sealed class AutoBackupTests
         Assert.Equal(-1, file.AsSpan().IndexOf("s3cr3t-api-key"u8));
         Assert.Equal(-1, file.AsSpan().IndexOf("dump/db"u8));
         var (header, _) = await BackupReader.ReadHeaderAsync(new MemoryStream(file));
-        Assert.Equal(BackupFormat.Sealed, header.Version);
+        Assert.Equal(BackupFormat.Marked, header.Version);
         Assert.Equal(pair.ShortId, header.ShortKeyId);
         Assert.Equal(content, await ReadAsync(file, Passphrase));
 
@@ -101,7 +102,7 @@ public sealed class AutoBackupTests
         Assert.DoesNotContain(Passphrase, settings, StringComparison.Ordinal);
 
         // What's kept is a public key and a sealed blob: neither is a private key.
-        foreach (var blob in new[] { pair.PublicKey, pair.SealedPrivateKey, pair.Salt })
+        foreach (var blob in new[] { pair.PublicKey, pair.SealedWithMark!, pair.Salt })
         {
             using var ecdh = ECDiffieHellman.Create();
             Assert.ThrowsAny<CryptographicException>(() => ecdh.ImportPkcs8PrivateKey(Convert.FromBase64String(blob), out _));

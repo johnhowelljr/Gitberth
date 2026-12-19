@@ -354,7 +354,10 @@ runner() {
   hosts=""
   for h in github.com www.github.com api.github.com codeload.github.com uploads.github.com raw.githubusercontent.com \
            objects.githubusercontent.com api.cloudflare.com gitlab.e2e.test gitlab.com \
-           bitbucket.org api.bitbucket.org git.e2e.test; do hosts="$hosts --add-host $h:$STANDIN_IP"; done
+           bitbucket.org api.bitbucket.org git.e2e.test \
+           api.vercel.com api.netlify.com api.heroku.com api.render.com backboard.railway.com api.fly.io api.machines.dev; do
+    hosts="$hosts --add-host $h:$STANDIN_IP"
+  done
   # The tree's own docs pictures, read-only: the docs' screenshots keep only a picture that looks different.
   docs=""
   [ ! -d "$SRC/docs/images" ] || docs="-v $SRC/docs/images:/docs-images:ro -e E2E_DOCS_IMAGES=/docs-images"

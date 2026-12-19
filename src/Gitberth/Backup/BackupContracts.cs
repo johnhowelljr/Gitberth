@@ -84,6 +84,13 @@ public enum RestoreWarningKind
 
     /// <summary>There isn't enough free disk space for what the backup holds.</summary>
     NeedsSpace,
+
+    /// <summary>
+    /// An automatic backup sealed to a key from before Gitberth marked the ones it makes (format 2): someone with a copy of
+    /// Gitberth's settings could have made a file like it. It's restored only once the owner says it's theirs
+    /// (<see cref="IRestoreService.TrustUnmarked"/>).
+    /// </summary>
+    Unmarked,
 }
 
 /// <summary>One warning before a restore. Blocks: the restore can't start while it stands.</summary>
@@ -113,6 +120,9 @@ public enum UploadProblem
 
     /// <summary>A restore can't start here now (one is running): the message says why.</summary>
     NotEmpty,
+
+    /// <summary>It opens, but Gitberth didn't make it: an automatic backup whose key pair marks its files, without the mark.</summary>
+    Forged,
 }
 
 /// <summary>
@@ -216,6 +226,13 @@ public interface IRestoreService
     /// <exception cref="InvalidOperationException">CantRestore says why, the check didn't pass, or a pick doesn't fit (unknown
     /// item, Restore of one that's here, Copy without a free name).</exception>
     Task StartAsync(string passphrase, IReadOnlyList<RestorePick> picks, CancellationToken ct = default);
+
+    /// <summary>
+    /// The owner says the uploaded file, an automatic backup Gitberth can't tell from a forgery (sealed to a key from before
+    /// it marked its files: <see cref="RestoreWarningKind.Unmarked"/>), is theirs: a restore of it may start. Forgotten when
+    /// another file is uploaded or this one goes.
+    /// </summary>
+    void TrustUnmarked();
 
     /// <summary>The restore running or last finished; null when none was ever started.</summary>
     RestoreStatus? Status();

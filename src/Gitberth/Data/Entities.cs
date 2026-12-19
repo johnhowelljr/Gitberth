@@ -274,6 +274,17 @@ public partial class AppDefinition
     /// <summary>It runs on a server, rather than on the engine Gitberth itself runs on.</summary>
     public bool OnServer => EngineId is not null;
     // ---- Engines end ----
+
+    // ---- Move in ----
+    /// <summary>
+    /// A Git app's build settings (<see cref="Apps.BuildSettings"/> as JSON): its install, build and start commands, output
+    /// folder and the rest, used on every deploy where the repo doesn't say. A preview takes its parent's. Null: none.
+    /// </summary>
+    public string? BuildSettings { get; set; }
+
+    /// <summary>Where the app was moved in from (<see cref="MoveIn.MovedFrom"/> as JSON), for its page's line; null when it wasn't.</summary>
+    public string? MovedFrom { get; set; }
+    // ---- Move in end ----
 }
 
 /// <summary>A port of an app: the container port, who reaches it (its Access), and the host port that leads to it when it's published.</summary>

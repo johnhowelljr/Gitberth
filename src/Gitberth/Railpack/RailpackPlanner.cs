@@ -12,7 +12,7 @@ namespace Gitberth.Railpack;
 /// secret value reaches it: a secret is given as a placeholder (the plan records names only), and a RAILPACK_ value that's
 /// secret isn't given at all, since Railpack would write it into the plan (<see cref="RailpackSettings"/>). Gitberth sets
 /// neither CI nor MISE_YES for it: either turns on mise's "yes", which installs a plugin that mise's paranoid mode would
-/// refuse, should a Railpack ever pass its environment on to mise (0.43.0 gives mise one of its own). Outside a container
+/// refuse, should a Railpack ever pass its environment on to mise (0.43.0 to 0.46.1 give mise one of their own). Outside a container
 /// (a developer's machine) the CLI runs as it is. Its throwaway container runs on this host's engine (<paramref name="home"/>).
 /// </summary>
 public sealed partial class RailpackPlanner(Engines.HomeEngine home, SelfContainer self, GitberthOptions options, ILogger<RailpackPlanner> logger) : IRailpackPlanner
@@ -80,7 +80,7 @@ public sealed partial class RailpackPlanner(Engines.HomeEngine home, SelfContain
 
     public Task<string?> VersionAsync(CancellationToken ct) => _version ??= ReadVersionAsync();
 
-    // `railpack --version` ("railpack version 0.43.0"), run in Gitberth's own container: it reads nothing of a repo's.
+    // `railpack --version` ("railpack version 0.46.1"), run in Gitberth's own container: it reads nothing of a repo's.
     private async Task<string?> ReadVersionAsync()
     {
         try

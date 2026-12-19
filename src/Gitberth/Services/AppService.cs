@@ -211,7 +211,8 @@ public sealed partial class AppService(
         {
             var key = e.Key.Trim();
             if (!EnvRules.IsValidKey(key)) errors.Add($"'{key}' isn't a valid variable name (letters, digits and _; it can't start with a digit).");
-            else if (!keys.Add(key)) errors.Add($"The variable {key} is listed twice.");
+            // A name once per scope: Move in's new apps can have a production and a preview value of one.
+            else if (!keys.Add(e.Scope == EnvScope.All ? key : $"{key}#{e.Scope}")) errors.Add($"The variable {key} is listed twice.");
             else if (newOnServer is { } on && VariableProblem(on, key, e.Value ?? "") is { } variable) errors.Add(variable);
             // New app's and create_app's: a RAILPACK_ value goes into Railpack's plan and the image, so it can't be secret.
             if (Railpack.RailpackSettings.IsSecret(key, e.Value ?? "", e.IsSecret)) errors.Add(Railpack.RailpackText.SecretSetting(key));
@@ -373,6 +374,18 @@ public sealed partial class AppService(
     private async Task<string?> ServerOfAsync(AppSettingsModel m, CancellationToken ct) =>
         m.EngineId is not { } id ? null : await ServerProblemAsync(id, ct) is { } problem ? throw new InvalidOperationException(problem) : id;
 
+    /// <summary>
+    /// A Git app made without its first deploy (Move in deploys it last, once its data is in): the commit it was made from
+    /// counts as tried, so the repo watcher doesn't deploy it by itself meanwhile (<see cref="Deploy.RepoWatcher.ShouldDeploy"/>),
+    /// and an app the move holds back waits for its owner. A newer commit on its branch is deployed as usual.
+    /// </summary>
+    public async Task LeaveToMakerAsync(int appId, string commit, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await db.Apps.Where(a => a.Id == appId && a.LastAttemptedCommit == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.LastAttemptedCommit, commit), ct).InPlainWords();
+    }
+
     /// <summary>Adds the app with its settings and ports, under the network name <see cref="ChooseSlugAsync"/> gives it.</summary>
     /// <param name="repo">A GitHub repository, or a project on Gitberth's GitLab.</param>
     public async Task<int> CreateAsync(RepoRef repo, AppSettingsModel m, DetectionResult? detection, CancellationToken ct = default)
@@ -402,7 +415,16 @@ public sealed partial class AppService(
             app.Container = Compose.ComposeNames.Member(slug, web);
         }
         // The limits beyond memory and CPUs (their priority, processes, shared memory) go where the Settings tab keeps them.
-        else if (m.Limits is { } limits) GitAppSettings.Apply(app, limits, GitAppSettings.Resources, protector);
+        else
+        {
+            if (m.Limits is { } limits) GitAppSettings.Apply(app, limits, GitAppSettings.Resources, protector);
+            // A command in place of the image's (Move in: a repo's own Dockerfile that its host started another way).
+            if (m.Command is { Count: > 0 } command)
+                GitAppSettings.Apply(app, new ContainerSettings { Command = command }, new HashSet<SettingField> { SettingField.Command }, protector);
+        }
+        // Its build filters, as a Git app's Settings tab keeps them (Move in brings a host's over).
+        if (m.WatchPaths is not null) app.WatchPaths = Deploy.BuildFilters.Normalize(m.WatchPaths);
+        if (m.IgnoredPaths is not null) app.IgnoredPaths = Deploy.BuildFilters.Normalize(m.IgnoredPaths);
         app.Ports.AddRange(PortRules.ToMappings(m.Ports));
         db.Apps.Add(app);
         await db.SaveChangesAsync(ct);
@@ -620,6 +642,8 @@ public sealed partial class AppService(
         app.DockerfileMode = m.DockerfileMode;
         if (m.CustomDockerfile is not null) app.CustomDockerfile = m.CustomDockerfile;
         app.ProjectHint = NullIfBlank(m.ProjectHint);
+        if (m.Build is not null) app.BuildSettings = Gitberth.Apps.BuildSettings.ToJson(m.Build);
+        if (m.MovedFrom is not null) app.MovedFrom = Gitberth.MoveIn.MovedFrom.ToJson(m.MovedFrom);
         app.RestartPolicy = m.RestartPolicy;
         app.MemoryLimitMb = m.MemoryLimitMb;
         app.CpuLimit = m.CpuLimit;
@@ -628,17 +652,17 @@ public sealed partial class AppService(
         app.VercelVariables = m.VercelVariables;
 
         // Update env vars in place (the (AppId, Key, Scope) index is unique). This form edits the ones every deploy gets;
-        // a production or preview value stays as it is.
+        // a production or preview value stays as it is. Only a new app's rows (Move in's) have another scope.
         var rows = m.Env.Where(e => !string.IsNullOrWhiteSpace(e.Key)).ToList();
-        var keep = rows.Select(r => r.Key.Trim()).ToHashSet(StringComparer.Ordinal);
+        var keep = rows.Where(r => r.Scope == EnvScope.All).Select(r => r.Key.Trim()).ToHashSet(StringComparer.Ordinal);
         app.EnvVars.RemoveAll(v => v.Scope == EnvScope.All && !keep.Contains(v.Key));
         foreach (var row in rows)
         {
             var key = row.Key.Trim();
-            var existing = app.EnvVars.FirstOrDefault(v => v.Key == key && v.Scope == EnvScope.All);
+            var existing = app.EnvVars.FirstOrDefault(v => v.Key == key && v.Scope == row.Scope);
             if (existing is null)
             {
-                existing = new EnvVar { Key = key };
+                existing = new EnvVar { Key = key, Scope = row.Scope };
                 app.EnvVars.Add(existing);
             }
             existing.ProtectedValue = protector.Protect(row.Value ?? "");
@@ -671,7 +695,9 @@ public sealed partial class AppService(
         // Vercel's variables go into the build too (front ends build them in).
         var build = $"{a.Branch}#{a.Subdirectory}#{a.DockerfileMode}#{(a.DockerfileMode == DockerfileMode.Custom ? a.CustomDockerfile : "")}#{a.ProjectHint}#{a.VercelVariables}"
             + "#" + string.Join('|', env.Where(e => e.BuildTime).Select(e => $"{e.Key}={e.Value}"))
-            + "#" + string.Join('|', a.Volumes.Select(v => v.Target).Order());
+            + "#" + string.Join('|', a.Volumes.Select(v => v.Target).Order())
+            // Its build settings only count once there are some: an app without any keeps the key it had.
+            + (a.BuildSettings is { } settings ? "#build:" + settings : "");
         return (runtime, build);
     }
 

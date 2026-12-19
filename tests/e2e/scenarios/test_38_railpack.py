@@ -46,7 +46,7 @@ from test_29_mcp import make_token, tool
 
 TEMPLATE = "railpack-shell"
 MARKER = "railpack v1"
-RAILPACK = "0.43.0"
+RAILPACK = "0.46.1"
 SUMMARY = "Shell script with Railpack"
 PORT = "8080"
 NETWORK = "gitberth"

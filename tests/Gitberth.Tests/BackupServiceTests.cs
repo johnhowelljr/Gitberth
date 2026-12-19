@@ -94,6 +94,122 @@ public sealed class BackupServiceTests
     }
 
     [Fact]
+    public async Task A_compose_apps_services_that_write_into_its_kept_folder_are_paused_while_gitberths_data_is_saved()
+    {
+        // A Compose service's relative bind (./uploads) is a folder of Gitberth's own data, which a save walks in-process: a
+        // container swapping one of its folders for a link to /data while the walk was on its way put Gitberth's keys and
+        // database in the save, under its own folder, for a restore to give it (the security review, 2026-12-17). Its
+        // writers are paused for that walk alone; a container that doesn't write there runs on.
+        using var host = new BackupHost();
+        var engine = host.Engine;
+        var uploads = Path.Combine(host.Options.DataDir, "compose", "shop", "data", "uploads");
+        Directory.CreateDirectory(uploads);
+        await File.WriteAllTextAsync(Path.Combine(uploads, "photo.txt"), "a photo");
+        engine.AddImage("sha256:pg", "postgres:18", "postgres@sha256:" + new string('a', 64));
+        engine.Registry["postgres:18"] = "sha256:" + new string('a', 64);
+        engine.AddImage("sha256:shop", "acme/shop:1", "acme/shop@sha256:" + new string('c', 64));
+        engine.Registry["acme/shop:1"] = "sha256:" + new string('c', 64);
+        engine.AddContainer("db", "postgres:18", "sha256:pg", env: ["POSTGRES_PASSWORD=s3cr3t-api-key"], volumes: ["db-data:/var/lib/postgresql"]);
+        engine.AddContainer("gb-shop-web", "acme/shop:1", "sha256:shop", folders: [uploads + ":/app/uploads"]);
+
+        var service = host.Backup();
+        var items = await service.ItemsAsync();
+        var ticket = await service.StartSaveAsync(new BackupChoice(items.Select(i => i.Id).ToHashSet(), StopEverything: false), BackupHost.Passphrase);
+        await service.WriteAsync(service.Claim(ticket.Id)!, new MemoryStream(), default);
+
+        var calls = engine.Calls;
+        var (pause, unpause, dump) = (calls.IndexOf("pause gb-shop-web"), calls.IndexOf("unpause gb-shop-web"), calls.IndexOf("exec db pg_dumpall"));
+        Assert.True(pause >= 0 && pause < unpause && unpause < dump, string.Join(" | ", calls));
+        Assert.DoesNotContain("pause db", calls);
+        Assert.False(File.Exists(host.Paths.PausedList));
+    }
+
+    [Fact]
+    public async Task Each_compose_apps_kept_folder_is_saved_with_its_own_writers_paused_alone()
+    {
+        // One walk with every app's writers paused kept them all paused while a huge file in one app's folder was read (the
+        // security review of 2026-12-17): each app's folder is walked with its own writers paused, the others running.
+        using var host = new BackupHost();
+        var engine = host.Engine;
+        string Uploads(string app)
+        {
+            var path = Path.Combine(host.Options.DataDir, "compose", app, "data", "uploads");
+            Directory.CreateDirectory(path);
+            File.WriteAllText(Path.Combine(path, "f.txt"), "a file of " + app);
+            return path;
+        }
+        engine.AddImage("sha256:shop", "acme/shop:1", "acme/shop@sha256:" + new string('c', 64));
+        engine.Registry["acme/shop:1"] = "sha256:" + new string('c', 64);
+        engine.AddContainer("gb-shop-web", "acme/shop:1", "sha256:shop", folders: [Uploads("shop") + ":/app/uploads"]);
+        engine.AddContainer("gb-blog-web", "acme/shop:1", "sha256:shop", folders: [Uploads("blog") + ":/app/uploads"]);
+
+        var service = host.Backup();
+        var items = await service.ItemsAsync();
+        var ticket = await service.StartSaveAsync(new BackupChoice(items.Select(i => i.Id).ToHashSet(), StopEverything: false), BackupHost.Passphrase);
+        var file = new MemoryStream();
+        await service.WriteAsync(service.Claim(ticket.Id)!, file, default);
+
+        // Each paused and unpaused on its own, never two at once (Gitberth's data first; their folders as host folders after).
+        var pauses = engine.Calls.Where(c => c.StartsWith("pause ", StringComparison.Ordinal) || c.StartsWith("unpause ", StringComparison.Ordinal)).Take(4).ToList();
+        Assert.Equal(4, pauses.Count);
+        Assert.Equal("un" + pauses[0], pauses[1]);
+        Assert.Equal("un" + pauses[2], pauses[3]);
+        Assert.Equal(["pause gb-blog-web", "pause gb-shop-web"], new[] { pauses[0], pauses[2] }.Order(StringComparer.Ordinal));
+        Assert.False(File.Exists(host.Paths.PausedList));
+        // And both folders are in the save, as one part.
+        using var reader = await BackupReader.OpenAsync(new MemoryStream(file.ToArray()), BackupHost.Passphrase);
+        while (await reader.NextPartAsync() is { } part)
+        {
+            if (part.Name != "data/compose") continue;
+            var names = new List<string>();
+            using var tar = new System.Formats.Tar.TarReader(part.Content);
+            while (tar.GetNextEntry() is { } entry) names.Add(entry.Name);
+            Assert.Contains("compose/shop/data/uploads/f.txt", names);
+            Assert.Contains("compose/blog/data/uploads/f.txt", names);
+            Assert.Equal("compose/", names[0]);
+        }
+    }
+
+    [Fact]
+    public async Task A_file_that_leads_out_of_its_folder_when_its_opened_isnt_saved_and_the_rest_is()
+    {
+        // A container swapped a file of its kept folder (or a folder on its way) for a link to Gitberth's keys between the
+        // listing and the open: what was opened isn't the folder's (BackupService.OpenedElsewhere), and isn't saved.
+        using var host = new BackupHost();
+        var uploads = Path.Combine(host.Options.DataDir, "compose", "shop", "data", "uploads");
+        Directory.CreateDirectory(uploads);
+        File.WriteAllText(Path.Combine(uploads, "photo.txt"), "a photo");
+        File.WriteAllText(Path.Combine(uploads, "swapped.txt"), "now Gitberth's keys");
+        var opened = new List<string>();
+        var service = new BackupService(host.Home(), host.Db, host.Options, Microsoft.Extensions.Logging.Abstractions.NullLogger<BackupService>.Instance)
+        {
+            Iterations = 1000, ChunkSize = 4096,
+            Elsewhere = (stream, real) =>
+            {
+                opened.Add(Path.GetFileName(stream.Name) + " under " + Path.GetRelativePath(host.Options.DataDir, real));
+                return stream.Name.EndsWith("swapped.txt", StringComparison.Ordinal);
+            },
+        };
+        var items = await service.ItemsAsync();
+        var ticket = await service.StartSaveAsync(new BackupChoice(items.Select(i => i.Id).ToHashSet(), StopEverything: false), BackupHost.Passphrase);
+        var file = new MemoryStream();
+        await service.WriteAsync(service.Claim(ticket.Id)!, file, default);
+
+        Assert.Contains("photo.txt under compose", opened);
+        Assert.Contains("swapped.txt under compose", opened);
+        using var reader = await BackupReader.OpenAsync(new MemoryStream(file.ToArray()), BackupHost.Passphrase);
+        var names = new List<string>();
+        while (await reader.NextPartAsync() is { } part)
+        {
+            if (part.Name != "data/compose") continue;
+            using var tar = new System.Formats.Tar.TarReader(part.Content);
+            while (tar.GetNextEntry() is { } entry) names.Add(entry.Name);
+        }
+        Assert.Contains("compose/shop/data/uploads/photo.txt", names);
+        Assert.DoesNotContain("compose/shop/data/uploads/swapped.txt", names);
+    }
+
+    [Fact]
     public async Task A_save_is_compressed_and_encrypted_and_pauses_each_volumes_users_for_its_copy_alone()
     {
         using var host = new BackupHost();
@@ -163,10 +279,11 @@ public sealed class BackupServiceTests
                 manifest = BackupManifest.Parse(json.ToArray());
             }
         }
-        Assert.Equal(["manifest.json", "data/gitberth.db", "data/keys", "data/compose", "data/logs", "dump/db", "volume/web-data", "image/sha256:tool"],
+        // db's dump a database at a time: its roles, then postgres, shop and site.
+        Assert.Equal(["manifest.json", "data/gitberth.db", "data/keys", "data/compose", "data/logs", "dump/db", "dump/db/1", "dump/db/2", "dump/db/3", "volume/web-data", "image/sha256:tool"],
             parts.Select(p => p.Name));
-        // Every part that shrinks is compressed: the manifest, the database, the dump, the volume's tar.
-        Assert.All(parts.Where(p => p.Name is "manifest.json" or "data/gitberth.db" or "dump/db" or "volume/web-data"), p => Assert.Equal(BackupCodec.Brotli, p.Codec));
+        // Every part that shrinks is compressed: the manifest, the database, a dump, the volume's tar.
+        Assert.All(parts.Where(p => p.Name is "manifest.json" or "data/gitberth.db" or "dump/db/2" or "volume/web-data"), p => Assert.Equal(BackupCodec.Brotli, p.Codec));
 
         Assert.NotNull(manifest);
         Assert.Equal("homelab", manifest.Host);

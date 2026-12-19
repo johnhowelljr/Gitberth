@@ -36,13 +36,15 @@ public sealed partial class DeployPipeline
     /// <param name="railpackValues">The app's RAILPACK_ values, which reach the build whatever their mark.</param>
     /// <param name="unrecognized">The analyzer's result when it found nothing it knows (a fallback); null when the app's Build is Railpack.</param>
     /// <param name="routesLabel">vercel.json's routing for the image's label (<see cref="RoutesLabel"/>), or null.</param>
+    /// <param name="files">The app's config files its build-time values name (<see cref="BuildFilesAsync"/>): each step that runs a command gets them.</param>
     private async Task<Prepared> BuildWithRailpackAsync(GitberthDb db, AppDefinition app, Deployment dep, CommitInfo commit, string srcDir, string appDir,
         string folder, AppTraits traits, IReadOnlyList<EnvValue> buildEnv, IReadOnlyList<EnvValue> railpackValues, string? cronLabel,
-        DetectionResult? unrecognized, string buildDir, DeployLog log, CancellationToken ct, string? routesLabel = null)
+        DetectionResult? unrecognized, string buildDir, DeployLog log, CancellationToken ct, string? routesLabel = null,
+        IReadOnlyList<Workbench.BuildConfigFile>? files = null)
     {
         var railpackDir = Path.Combine(Path.GetDirectoryName(buildDir)!, "railpack");
         Directory.CreateDirectory(railpackDir);
-        var values = RailpackValues(buildEnv, railpackValues);
+        var values = WithBuildSettings(RailpackValues(buildEnv, railpackValues), BuildSettings.FromJson(app.BuildSettings), folder, appDir, log);
         var leftOut = values.Select(v => v.Key).Where(RailpackPlanner.NotPassed.Contains).Distinct(StringComparer.Ordinal).ToList();
         if (leftOut.Count > 0) log.Line(RailpackText.NotPassed(leftOut));
         values = values.Where(v => !RailpackPlanner.NotPassed.Contains(v.Key)).ToList();
@@ -76,6 +78,13 @@ public sealed partial class DeployPipeline
         // Gitberth's edits: .git left out, secret subsets made "*", and without the cache every command step "*".
         var edited = RailpackPlanFile.Parse(plan.PlanJson) ?? throw new DeployException(RailpackText.CantBuild("its plan isn't JSON."));
         RailpackPlanFile.Adjust(edited, dep.NoCache, RailpackPlanner.NotPassed.ToList());
+        // The config files its build-time values name (NODE_EXTRA_CA_CERTS…): written at their paths in each step that runs
+        // a command, before its commands. Railpack's steps see secrets only as variables, so a file goes in as a step's own.
+        if (files is { Count: > 0 })
+        {
+            RailpackPlanFile.AddFiles(edited, files.Select((f, i) => new RailpackPlanFile.PlanFile(DockerfileMarkers.FileId(i), f.Path, f.Content, f.Mode)).ToList());
+            log.Line(BuildFilesLine(files));
+        }
         var planPath = Path.Combine(railpackDir, RailpackPlanner.PlanFile);
         var planText = RailpackPlanFile.Write(edited);
         await File.WriteAllTextAsync(planPath, planText, CancellationToken.None);
@@ -192,6 +201,40 @@ public sealed partial class DeployPipeline
             _buildGate.Release();
         }
         return new Prepared(tag, null, null, traits, Railpack: true);
+    }
+
+    /// <summary>Railpack's own settings for the commands (Railpack 0.43's names), which the app's build settings fill in.</summary>
+    internal const string InstallCmd = "RAILPACK_INSTALL_CMD", BuildCmd = "RAILPACK_BUILD_CMD", StartCmd = "RAILPACK_START_CMD";
+
+    /// <summary>
+    /// The app's build settings as Railpack's own settings: its install, build and start commands (the start command, or
+    /// the line of the Procfile process they name) go in as RAILPACK_INSTALL_CMD, RAILPACK_BUILD_CMD and RAILPACK_START_CMD,
+    /// unless the app sets that variable itself, which wins. A Procfile without the process they name stops the deploy, as
+    /// it does for a Dockerfile Gitberth makes. The repo's railpack.json still wins over them all, as it does in Railpack.
+    /// </summary>
+    internal static List<EnvValue> WithBuildSettings(List<EnvValue> values, BuildSettings settings, string folder, string appDir, DeployLog log)
+    {
+        var (start, _, problem) = settings.StartCommand is not null || settings.Process is not null
+            ? ProjectAnalyzer.StartFor(folder, appDir, settings) : (null, null, null);
+        if (problem is not null) throw new DeployException(problem);
+        var startWords = settings.StartCommand is not null ? "the start command in its build settings" : $"the Procfile's {settings.Process} line (the process in its build settings)";
+        foreach (var (key, value, what) in new[]
+        {
+            (InstallCmd, settings.InstallCommand, "the install command in its build settings"),
+            (BuildCmd, settings.BuildCommand, "the build command in its build settings"),
+            (StartCmd, start, startWords),
+        })
+        {
+            if (value is null) continue;
+            if (values.Any(v => v.Key == key))
+            {
+                log.Line($"Its {key} variable wins over {what}.");
+                continue;
+            }
+            values.Add(new EnvValue(key, value, false));
+            log.Line($"Railpack gets {what} as {key}.");
+        }
+        return values;
     }
 
     /// <summary>

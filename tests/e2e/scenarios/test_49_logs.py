@@ -18,7 +18,7 @@ import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 from e2e import config
 from e2e.engine import docker
@@ -126,17 +126,22 @@ def test_an_apps_history_lasts_through_a_redeploy_and_a_restart_with_markers_sea
     page.locator(".gb-seg[aria-label='Streams'] .gb-seg-btn", has_text="stderr").click()
     until(lambda: "No kept line in this range has those words." in lines.inner_text(), 30, "stderr to have no such line", seen=lines.inner_text)
 
-    # ---- Download: every line of the range as text, the markers too, oldest first.
+    # ---- Download: every line of the range as text, the markers too, oldest first. It's the page's own: its address
+    # follows the filters and carries a one-time ticket the page gives (ExportTickets), which the sign-in's cookie alone
+    # never gets; the same address again is refused.
     search.fill("")
     search.press("Enter")
     page.locator(".gb-seg[aria-label='Streams'] .gb-seg-btn", has_text="Both").click()
-    link = page.locator("#logs-history a", has_text="Download")
-    href = until(lambda: (lambda h: h if h and "stream=" not in h and "q=" not in h else None)(link.get_attribute("href")), 15,
-                 "Download's link to follow the filters", seen=lambda: link.get_attribute("href"))
-    answer = page.request.get(gitberth.url(href))
-    assert answer.status == 200, (answer.status, answer.text()[:300])
-    assert "attachment" in (answer.headers.get("content-disposition") or ""), answer.headers
-    body = answer.text()
+    until(lambda: f"first-{tag}" in lines.inner_text(), 30, "the History to show every line again", seen=lines.inner_text)
+    with page.expect_download(timeout=60_000) as download:
+        page.locator('#logs-history button[data-tip="logs.download"]').click()
+    assert download.value.failure() is None, download.value.failure()
+    asked = parse_qs(urlsplit(download.value.url).query)
+    assert "stream" not in asked and "q" not in asked and len(asked.get("ticket", [])) == 1, download.value.url
+    with open(download.value.path(), encoding="utf-8") as f:
+        body = f.read()
+    again = page.request.get(download.value.url)
+    assert again.status == 403 and "for one use" in again.text(), (again.status, again.text()[:300])
     got = [body.index(f"{w}-{tag}") for w in ("first", "second", "third")]
     assert got == sorted(got), body[-2000:]
     assert re.search(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z stdout .*GET /\?first-", body, re.M), body[:2000]

@@ -176,6 +176,18 @@ factor = 0.75
 # Match my device following the browser's own light or dark setting. No app, no build.
 "57" = { file = "test_57_themes.py", minutes = 1, test_minutes = 1 }
 "58" = { file = "test_58_guest_passes.py", minutes = 2, test_minutes = 2 }
+# Move in: Vercel the whole way through the page (a provider's Postgres on Gitberth's network copied into one of Gitberth's,
+# a domain and its www redirect added with their DNS left at the Cloudflare stand-in, the first deploy answering), an app on
+# Neon's own driver copied through Gitberth's Neon stand-in (tests/e2e/apps/neon-driver, its build reading the rows too), a
+# wrong token, each other host (Heroku, Netlify, Render, Railway, Fly.io) and A repository. test_minutes measured on rig c
+# (2026-12-17, its 9 tests in 182 s with node:22 and postgres:18 already pulled; a fresh rig volume adds those pulls
+# once); minutes adds production's stay-up checks (eleven first deploys).
+"59" = { file = "test_59_move_in.py", minutes = 6, test_minutes = 3.04 }
+# Neon's own driver through Gitberth's Neon stand-in: a Postgres with rows, its stand-in made as a move makes it (Gitberth's
+# own image, from Gitberth's container), a Node app built from tests/e2e/apps/neon-driver (node:22-slim and npm) reading
+# the rows over HTTP and WebSockets with nothing but its connection strings and NODE_EXTRA_CA_CERTS, and psql on 5432 with
+# TLS checked (postgres:18).
+"60" = { file = "test_60_neon_standin.py", minutes = 3, test_minutes = 3 }
 
 [aliases]
 # The core smoke: sign in, and one app from GitHub deployed and answering. Always in an impact pass of a change outside
@@ -194,7 +206,8 @@ factor = 0.75
 # Every group, slow tests included, but the template smoke: ≈2 h 40-50 min serial.
 "@full" = ["00", "01", "02", "03", "04", "05", "06", "07", "09", "10", "11", "12+slow", "13", "14+slow", "15",
            "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "32", "33", "34",
-           "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "52", "56", "57", "58"]
+           "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "52", "56", "57", "58", "59",
+           "60"]
 "@release" = ["@full", "31"]  # and every template: + 35-60 min
 "@none" = []
 # Single tests the rules name.
@@ -353,6 +366,7 @@ refine = [
     { match = 'expires_on', groups = ["00", "37"] },   # a Cloudflare token's end date (standin.py's helpers)
     { match = '[Dd]ocker ?[Hh]ub|dockerhub|registry\.e2e', groups = ["@t00-dockerhub", "39"] },   # the Docker Hub stand-in's client
     { match = 'fork_secrets|previews get secrets', groups = ["03", "47"] },   # [lo-G] set_previews' Forks' previews get secrets
+    { match = 'class Hosts|def hosts|Hosts\(|host-', groups = ["59"] },   # the hosts' stand-in's client (Move in)
 ]
 
 [[rule]]
@@ -394,6 +408,8 @@ refine = [
     { match = 'github/releases', groups = ["44"] },   # Gitberth's own newest release, as a scenario sets it (builder A)
     # Bitbucket's and the plain Git server's dispatch (bb.py), builder A.
     { match = '[Bb]itbucket|\bBB\b|PLAIN|[Pp]lain[Gg]it', groups = ["00", "47"] },
+    # The hosts' dispatch (hosts.py): Move in's scenario.
+    { match = 'MOVE_HOSTS|[Hh]osts\b|host-', groups = ["00", "59"] },
 ]
 
 # The Docker Hub stand-in (hub.docker.com, index.docker.io) and registry.e2e.test: its self-tests and the one scenario
@@ -401,6 +417,11 @@ refine = [
 [[rule]]
 globs = ["tests/e2e/standins/dh.py"]
 groups = ["@t00-dockerhub", "39"]
+
+# The hosts Move in reads (Vercel, Netlify, Heroku, Render, Railway, Fly.io): their stand-in and its self-test.
+[[rule]]
+globs = ["tests/e2e/standins/hosts.py", "tests/e2e/standins/hosts_test.py"]
+groups = ["59"]
 
 [[rule]]
 globs = ["tests/e2e/standins/**", "tests/e2e/rig/**", "tests/e2e/run.sh"]
@@ -412,11 +433,17 @@ refine = [
     { match = 'docker\.io|[Dd]ocker ?[Hh]ub|registry\.e2e', groups = ["00", "39"] },
     # Bitbucket's names and git.e2e.test (certs.py, compose.e2e.yml, inner.sh), builder A.
     { match = 'bitbucket|git\.e2e', groups = ["00", "47"] },
+    # The hosts' API names (certs.py, compose.e2e.yml, inner.sh): Move in's scenario.
+    { match = 'vercel|netlify|heroku|render\.com|railway|fly\.io|machines\.dev', groups = ["00", "59"] },
 ]
 
 [[rule]]
 globs = ["tests/e2e/apps/testapp/**"]  # every Git-app scenario builds it; /cron, /build and the build step are 07, 10, 02
 groups = ["@wide", "02", "07", "10"]
+
+[[rule]]
+globs = ["tests/e2e/apps/neon-driver/**"]  # Neon's own driver, read through the Neon stand-in; moved in as a server (59)
+groups = ["59", "60"]
 
 
 # ===== C. Product-wide files =====
@@ -536,6 +563,9 @@ globs = ["src/Gitberth/Workbench/**", "src/Gitberth/Docker/DockerApi.Terminal.cs
          "src/Gitberth/Help/Tips/terminal.yaml", "src/Gitberth/Help/Tips/files.yaml", "src/Gitberth/Help/Tips/configs.yaml",
          "src/Gitberth/wwwroot/lib/xterm/**"]
 groups = ["43"]
+refine = [
+    { match = 'ForBuild|BuildConfigFile', groups = ["43", "59"] },   # the files a build gets (the Neon stand-in's CA, moved in)
+]
 
 # Builder B's script: uploads (B6), the terminal and the files (B3).
 [[rule]]
@@ -597,6 +627,7 @@ refine = [
     { match = 'Promot|GitRef|PromotedBranch|BuildSource', groups = ["10", "11"] },
     { match = 'DeclaredVolume|VolumeOwners|SharedVolume|TakenVolume|[Tt]mpfs|Mount', groups = ["06", "19"] },
     { match = 'Skip', groups = ["22", "29"] },
+    { match = 'BuildFiles|BuildConfigFile|fileMounts|mountsFiles|FileId', groups = ["10", "59"] },   # config files a build-time value names, in the build
     { match = 'BuildValues|BuildSecret|GITBERTH_SECRETS|DeclaredArgs|buildEnv|BuildAsync|BuildFetched|WriteDockerfile|DockerfileMarker|[Nn]oCache|BasePull', groups = ["10", "22"] },
     { match = 'Vercel|VERCEL_|MainDomain', groups = ["01", "02", "10", "@t12-domain"] },
     { match = 'Swap|Bridge|ComeHome|RoutedTo|Spare|HostTraits|DownPage|Tunnel|RouteDomains', groups = ["05", "12", "16", "25"] },
@@ -838,6 +869,10 @@ refine = [
     { match = '[Ss]ites?\b|SitesServer|SitesRoot|SitesVolume|SitesPlan|filesDomain|SitesDomain', groups = ["56"] },   # the sites at the edge
 ]
 
+[[rule]]
+globs = ["src/Gitberth/Detection/HostRouting.cs", "src/Gitberth/Detection/NetlifyConfig.cs"]
+groups = ["48", "59"]                          # Netlify's files at every deploy: routing with vercel.json's (48), a moved-in Netlify site (59)
+
 # Guest passes: the service, the gate at a pass's address, its route, Settings › Guest passes and what a guest can't do.
 [[rule]]
 globs = ["src/Gitberth/Guests/**", "src/Gitberth/Data/GuestPassEntities.cs", "src/Gitberth/Components/Shared/GuestPassesSection.razor",
@@ -962,6 +997,22 @@ refine = [
     { match = 'GitHost|Gitea|Bitbucket|Browse|SignInHint|Typed', groups = ["20", "47"] },
     { match = 'Secured|RepoVariableNames|RepoVariables\.Words', groups = ["20", "47"] },   # [lo-G] the repo's variables on any host
 ]
+
+# Move in: the mover and its job, the hosts' sources and their files' readers, the page and review, its styles and tips.
+[[rule]]
+globs = ["src/Gitberth/MoveIn/**", "src/Gitberth/Components/MoveIn/**", "src/Gitberth/wwwroot/css/movein.css",
+         "src/Gitberth/Help/Tips/movein.yaml"]
+groups = ["59"]
+
+# The Git app factory: create_app (over MCP and the API) and Move in make their apps through it.
+[[rule]]
+globs = ["src/Gitberth/Sources/GitAppFactory.cs"]
+groups = ["20", "29", "59"]
+
+# Build settings on every deploy (the Settings tab's Build and start, Move in's): Node's version, a Procfile process.
+[[rule]]
+globs = ["src/Gitberth/Detection/ProjectAnalyzer.Settings.cs", "src/Gitberth/Apps/BuildSettings.cs", "src/Gitberth/Apps/BuildSettingsRules.cs"]
+groups = ["@smoke", "59"]
 
 [[rule]]
 globs = ["src/Gitberth/Databases/DatabaseServers.cs", "src/Gitberth/Components/Shared/DatabaseServersSection.razor",
@@ -1149,6 +1200,7 @@ globs = ["src/Gitberth/Detection/DockerfileTemplates.cs"]
 groups = ["10", "20"]                          # the build-args marker the test app's Dockerfile uses
 refine = [
     { match = 'Routing|nginx', groups = ["48"] },   # a static site's nginx with vercel.json's routing (A5)
+    { match = 'BuildFileMount|FileId|Mountable', groups = ["10", "20", "59"] },   # a config file a build-time value names, in every build with the marker (the Neon stand-in's CA: 59)
 ]
 
 [[rule]]
@@ -1444,12 +1496,23 @@ refine = [
     { match = 'Routes', groups = ["48"] },   # [lo-E] the web service's routes label
 ]
 
+# The Neon stand-in: the service and its keeper, what runs in its container (Neon's SQL over HTTP, WebSockets, Postgres's
+# protocol), its certificates.
+[[rule]]
+globs = ["src/Gitberth/Databases/Neon*.cs"]
+groups = ["60"]
+refine = [
+    { match = 'EnsureAsync|MarkAsync|HostForAsync|NeonStandInUse|CaFile|CaPath', groups = ["59", "60"] },   # what a move sets up with it (59's Neon case)
+]
+
 [[rule]]
 globs = ["src/Gitberth/Databases/**"]
 groups = ["27", "32"]
 refine = [
     # [lo-fix] a fork's preview without the app's secrets gets an empty database, never a copy of production's.
     { match = 'ForkWithoutSecrets|TakeBackCopies|EmptyKey', groups = ["03", "27"] },
+    # Import data (connection string, Replace with a kept dump): Move in's copy of a project's Postgres.
+    { match = 'Import|SourceVersion|SourceProbe|KeepDump|Remake|Relations', groups = ["27", "59"] },
 ]
 
 [[rule]]

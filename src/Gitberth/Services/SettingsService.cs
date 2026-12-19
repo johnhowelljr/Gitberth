@@ -125,6 +125,9 @@ public static class SettingKeys
     // ---- Keep apps running (1.4) ----
     /// <summary>"false" when Gitberth doesn't bring apps that stopped by themselves back; on when unset.</summary>
     public const string KeepEnabled = "keep.enabled";
+
+    /// <summary>The hosts Move in offers (Settings › Features), by name, comma-separated: none until turned on (MoveInFeatures).</summary>
+    public const string MoveInHosts = "movein.hosts";
     /// <summary>
     /// The keep-running check's own record, as JSON by app: the tries of an app's last incident, when it gave up on one and
     /// when it tries again, so a restart of Gitberth neither forgets nor repeats them.

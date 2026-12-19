@@ -184,16 +184,17 @@ class Gitberth:
         self.wait_ready(page)
 
     def attempt_sign_in(self, page, password=None):
-        """Submits the sign-in form: True when it signed in, False when the sign-in page said why not."""
+        """Submits the sign-in form: True when it signed in, False when the sign-in page said why not. Signed in, the
+        page hands the sign-in's key to this site's storage first (key.js), on /login still, then goes on."""
         page.goto(self.url("/login"))
         page.fill("#username", "admin")
         page.fill("#password", password if password is not None else self.password)
         with page.expect_navigation(timeout=30_000):
             page.click("button[type=submit]")
-        if urlsplit(page.url).path != "/login":
-            return True
-        page.locator(".gb-auth-error").wait_for(timeout=10_000)
-        return False
+        said = page.locator(".gb-auth-error:visible")
+        until(lambda: urlsplit(page.url).path != "/login" or said.count() > 0, 30, "the sign-in to go on, or say why not",
+              seen=lambda: page.url)
+        return urlsplit(page.url).path != "/login"
 
     def sign_out(self, page):
         page.locator("button.gb-avatar").click()

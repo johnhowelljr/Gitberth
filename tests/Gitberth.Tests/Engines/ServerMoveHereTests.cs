@@ -115,7 +115,9 @@ public sealed class ServerMoveHereTests
         using var dump = new MemoryStream();
         var dumped = await here.ExecAsync("gb-shop", ["pg_dump", "-Fc", "-d", "shop"], null, dump, default);
         Assert.True(dumped.Ok);
-        Assert.Equal("PGDMP shop", Encoding.UTF8.GetString(dump.ToArray()));
+        // The dump as the engine wrote it, whole: the database's name, then what it holds.
+        Assert.StartsWith("PGDMP shop\nholds: shop\nINSERT INTO orders VALUES (1, 'row-7f3a');\n", Encoding.UTF8.GetString(dump.ToArray()), StringComparison.Ordinal);
+        Assert.EndsWith("INSERT INTO orders VALUES (301, 'note 0');\n", Encoding.UTF8.GetString(dump.ToArray()), StringComparison.Ordinal);
         var loaded = await here.LoadAsync("gb-shop", ["psql"], null, new MemoryStream("SELECT 1;"u8.ToArray()), default);
         Assert.Contains("role \"postgres\" already exists", loaded.StdErr, StringComparison.Ordinal);
         Assert.Contains(_backup.Calls, c => c == "exec gb-shop psql");

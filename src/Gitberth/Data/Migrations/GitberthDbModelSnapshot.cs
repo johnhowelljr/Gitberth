@@ -112,6 +112,9 @@ namespace Gitberth.Data.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("BuildSettings")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("ComposeFile")
                         .HasColumnType("TEXT");
 
@@ -185,6 +188,9 @@ namespace Gitberth.Data.Migrations
 
                     b.Property<int?>("MemoryLimitMb")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("MovedFrom")
+                        .HasColumnType("TEXT");
 
                     b.Property<string>("Name")
                         .IsRequired()

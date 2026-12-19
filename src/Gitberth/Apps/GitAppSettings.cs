@@ -238,7 +238,7 @@ public static class GitAppSettings
 
     public static GitOptions ToGit(AppDefinition app) =>
         new(app.Branch, app.Subdirectory, app.DockerfileMode, app.CustomDockerfile, app.ProjectHint, app.AutoDeploy, app.VercelVariables,
-            Deploy.BuildFilters.Normalize(app.WatchPaths), Deploy.BuildFilters.Normalize(app.IgnoredPaths));
+            Deploy.BuildFilters.Normalize(app.WatchPaths), Deploy.BuildFilters.Normalize(app.IgnoredPaths), BuildSettings.FromJson(app.BuildSettings));
 
     public static AppOptions ToOptions(AppDefinition app, HealthSettings health, RestartSchedules restarts) => new()
     {
@@ -351,6 +351,8 @@ public static class GitAppSettings
         // Build filters only decide whether a new commit deploys by itself: nothing that runs or builds changes with them.
         app.WatchPaths = Deploy.BuildFilters.Normalize(git.WatchPaths);
         app.IgnoredPaths = Deploy.BuildFilters.Normalize(git.IgnoredPaths);
+        // Its build settings: the next deploy builds with them (the build fingerprint holds them).
+        if (git.Build is not null) app.BuildSettings = BuildSettings.ToJson(git.Build);
     }
 
     /// <summary>

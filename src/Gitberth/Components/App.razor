@@ -38,9 +38,17 @@
     <link rel="stylesheet" href="@Assets["css/engines.css"]" />
     @* Sites (Pages/Sites.razor, Pages/SitePage.razor, Apps/SiteNameCard.razor). *@
     <link rel="stylesheet" href="@Assets["css/sites.css"]" />
+    @* Move in (Components/MoveIn) and New app's Another host card. *@
+    <link rel="stylesheet" href="@Assets["css/movein.css"]" />
     <link rel="stylesheet" href="@Assets["Gitberth.styles.css"]" />
     <ImportMap />
     <link rel="icon" type="image/svg+xml" href="@Assets["favicon.svg"]" />
+    @if (PageRenderMode is not null && KeyId is { } keyId)
+    {
+        @* An interactive page's name of the sign-in's key (not the key): a browser that doesn't hold it signs in again
+           (key.js). Never the sign-in page's, which takes a new one. *@
+        <meta name="gitberth-key" content="@keyId" />
+    }
     <HeadOutlet @rendermode="PageRenderMode" />
 </head>
 
@@ -69,8 +77,10 @@
     <script src="@Assets["js/workbench.js"]"></script>
     @* The tips' cards, for any [data-tip] on any page; the catalog comes once per version. *@
     <script src="@Assets["js/tips.js"]" data-catalog="@Gitberth.Help.HelpEndpoints.TipsUrl(Tips)" defer></script>
-    <script src="@Assets["_framework/blazor.web.js"]"></script>
+    @* Started by key.js, with the sign-in's key for its live connection. *@
+    <script src="@Assets["_framework/blazor.web.js"]" autostart="false"></script>
     <script src="@Assets["_content/MudBlazor/MudBlazor.min.js"]"></script>
+    <script src="@Assets["js/key.js"]"></script>
 </body>
 
 </html>
@@ -85,5 +95,7 @@
     protected override async Task OnInitializedAsync() => theme = await Themes.GetAsync();
 
     // Every page is interactive except those marked [ExcludeFromInteractiveRouting] (sign-in, error).
+    private string? KeyId => HttpContext.User.FindFirst(Gitberth.Security.AdminAuthService.KeyIdClaim)?.Value;
+
     private IComponentRenderMode? PageRenderMode => HttpContext.AcceptsInteractiveRouting() ? RenderModes.Server : null;
 }

@@ -55,6 +55,50 @@ public sealed class RegistryTagsTests : IDisposable
     }
 
     [Fact]
+    public async Task A_registry_cant_send_gitberth_to_a_plain_http_service_for_its_token()
+    {
+        // list_image_tags takes any registry, an API token with Read access's too: one answering 401 with a realm on the LAN
+        // (an IoT relay, an app's unpublished port) had Gitberth GET it, and told what came back (the security review,
+        // 2026-12-17). A token service is asked over HTTPS only, unless the registry is this machine's own plain-HTTP one and
+        // the service is on its host.
+        foreach (var realm in new[] { "http://192.168.1.50/relay/0?turn=on", "http://gb-someapp:8080/internal/x", "ftp://registry.e2e.test/token" })
+        {
+            _http.Calls.Clear();
+            _http.Answer = _ => FakeHttp.Challenge(realm, "registry.e2e.test", "repository:team/api:pull");
+            var list = await ListAsync("registry.e2e.test/team/api:1.27");
+            Assert.NotEqual(LookupProblem.None, list.Problem);
+            Assert.NotEmpty(_http.Calls);
+            Assert.All(_http.Calls, c => Assert.StartsWith($"{Api}?n=1000 ", c, StringComparison.Ordinal));
+        }
+
+        // A local registry over plain HTTP, its token service beside it: as Docker allows.
+        _http.Calls.Clear();
+        _http.Answer = r => (r.RequestUri!.AbsolutePath, Auth(r)) switch
+        {
+            ("/token", null) => FakeHttp.Json("""{"token":"local-t0k3n"}"""),
+            ("/v2/team/api/tags/list", "Bearer local-t0k3n") => Tags("1.0.0"),
+            _ => FakeHttp.Challenge("http://localhost:5000/token", "localhost:5000", "repository:team/api:pull"),
+        };
+        Assert.Equal(["1.0.0"], (await ListAsync("localhost:5000/team/api")).Tags);
+
+        // An HTTPS registry whose token service is plain HTTP on its own host (a homelab GitLab): the host it asked already.
+        _http.Calls.Clear();
+        _http.Answer = r => (r.RequestUri!.AbsoluteUri, Auth(r)) switch
+        {
+            ("http://registry.e2e.test/jwt/auth?service=registry.e2e.test&scope=repository%3Ateam%2Fapi%3Apull", null) => FakeHttp.Json("""{"token":"lab-t0k3n"}"""),
+            (_, "Bearer lab-t0k3n") => Tags("2.0.0"),
+            _ => FakeHttp.Challenge("http://registry.e2e.test/jwt/auth", "registry.e2e.test", "repository:team/api:pull"),
+        };
+        Assert.Equal(["2.0.0"], (await ListAsync("registry.e2e.test/team/api:1.27")).Tags);
+
+        // Plain HTTP is for this machine alone: a name that only starts like it isn't.
+        Assert.Equal("https://localhost.attacker.example", RegistryClient.BaseOf(Ref("localhost.attacker.example/team/api")));
+        Assert.Equal("https://127.0.0.1.attacker.example", RegistryClient.BaseOf(Ref("127.0.0.1.attacker.example/team/api")));
+        Assert.Equal(("http://localhost:5000", "http://127.0.0.1:5000", "http://[::1]:5000"),
+            (RegistryClient.BaseOf(Ref("localhost:5000/team/api")), RegistryClient.BaseOf(Ref("127.0.0.1:5000/team/api")), RegistryClient.BaseOf(Ref("[::1]:5000/team/api"))));
+    }
+
+    [Fact]
     public async Task A_token_serves_one_listing_only()
     {
         _http.Answer = r => r.RequestUri!.AbsolutePath == "/token" ? FakeHttp.Json("""{"access_token":"anon-t0k3n"}""")

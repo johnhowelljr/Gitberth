@@ -23,7 +23,8 @@ internal sealed class PackageJson
 
     public static PackageJson Load(string path)
     {
-        using var doc = JsonDocument.Parse(File.ReadAllText(path), new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+        var text = RepoFiles.ReadBounded(path, RepoFiles.MaxJson) ?? throw new JsonException("package.json is too big, or a link Gitberth doesn't read through.");
+        using var doc = JsonDocument.Parse(text, new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
         var root = doc.RootElement;
         if (root.ValueKind != JsonValueKind.Object) throw new JsonException("package.json isn't a JSON object.");
         var engines = root.TryGetProperty("engines", out var e) && e.ValueKind == JsonValueKind.Object ? e : (JsonElement?)null;
@@ -89,6 +90,12 @@ internal sealed record NodeBuild(PackageManager Pm, string AppDir, IReadOnlyList
 
     /// <summary>The app runs on Bun rather than Node (Elysia, Bun.serve), so the image is oven/bun's.</summary>
     public bool OnBun { get; init; }
+
+    /// <summary>
+    /// Its build settings start it (a start command, or a Procfile process): the image is built in one stage, so the
+    /// command has everything it was built with, rather than only the files a last stage copies.
+    /// </summary>
+    public bool OwnStart { get; init; }
 }
 
 internal sealed record PackageManager(string Name, bool HasLockfile, bool YarnBerry = false)
@@ -406,7 +413,7 @@ public static partial class NodeVersions
         {
             var path = Path.Combine(root, file);
             if (!File.Exists(path)) continue;
-            var spec = File.ReadAllText(path).Trim();
+            var spec = (RepoFiles.ReadBounded(path, 4096) ?? "").Trim();
             if (FromSpec(spec, defaultMajor) is int fromFile) return (fromFile, $"{file}: {spec}");
         }
         if (!string.IsNullOrWhiteSpace(engines) && FromSpec(engines, defaultMajor) is int fromEngines)

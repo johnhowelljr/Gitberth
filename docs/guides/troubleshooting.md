@@ -13,7 +13,7 @@ docker compose logs --tail 200 gitberth
 
 | Message or symptom | Cause | Fix |
 |---|---|---|
-| "Wrong username or password." | The user name is always `admin`. The password is the one you set in `GITBERTH_ADMIN_PASSWORD` before the first start, the one Gitberth generated then, or the one you changed it to in **Settings › Admin password**. | Find a generated password with `docker compose logs gitberth \| grep "generated password"`. `GITBERTH_ADMIN_PASSWORD` is only read on the first start: changing it later does nothing. If you've lost the password, see [Forgot the admin password](#forgot-the-admin-password). |
+| "Wrong username or password." | The user name is always `admin`. The password is the one you set in `GITBERTH_ADMIN_PASSWORD` before the first start, the one Gitberth generated then, or the one you changed it to in **Settings › Admin password**. | Read a password Gitberth made with `docker exec gitberth cat /data/initial-admin-password` (until you change it). `GITBERTH_ADMIN_PASSWORD` is only read on the first start: changing it later does nothing. If you've lost the password, see [Forgot the admin password](#forgot-the-admin-password). |
 | "Too many failed attempts. Try again in a few minutes." | 5 failed sign-ins within 15 minutes from the same address lock that address out until 15 minutes after the first one. A correct password is refused too while it lasts. | Wait, or restart Gitberth (`docker compose restart gitberth`), which clears the count. |
 | Settings › Admin password: "The current password is wrong.", "Use at least 10 characters." or "The new passwords don't match." | What it says. | Type the current password again, and a new one of at least 10 characters twice. |
 | A browser that was signed in goes to the sign-in page | The admin password was changed in another browser. That signs every other browser out: on its next request, or within a minute for a page that's left open. | Sign in with the new password. |
@@ -38,7 +38,7 @@ Gitberth has no reset link. You can make it take a new password from `.env`, as 
    SQL
    ```
 
-3. Set `GITBERTH_ADMIN_PASSWORD` in `.env`, or leave it empty to have one generated and printed in the log.
+3. Set `GITBERTH_ADMIN_PASSWORD` in `.env`, or leave it empty to have one made and written to `/data/initial-admin-password` (`docker exec gitberth cat /data/initial-admin-password`).
 4. Start Gitberth with `docker compose up -d`, and sign in as `admin`.
 
 Nothing else is lost: apps, tokens and secrets stay as they were.

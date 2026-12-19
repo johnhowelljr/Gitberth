@@ -56,6 +56,14 @@
                     <span class="gb-help" id="ab-key">Set on @AutoBackupView.When(key.MadeAt, Zone) · key @key.ShortId. Each file shows the key it's locked with.</span>
                     <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Key" OnClick="() => changingPass = true" Tip="settings.backup.auto.change-passphrase">Change passphrase…</Btn>
                 </div>
+                @if (!key.Marks)
+                {
+                    <div class="gb-impact-row gb-tone-warn" id="ab-unmarked"><SvgIcon Icon="@Icons.Material.Outlined.Info" /><span>@AutoBackupView.UnmarkedKey</span></div>
+                }
+                else if (s.MarkMissing)
+                {
+                    <div class="gb-impact-row gb-tone-critical" id="ab-mark-missing"><SvgIcon Icon="@Icons.Material.Outlined.ErrorOutline" /><span>@AutoBackupView.MarkMissing</span></div>
+                }
             }
             else
             {

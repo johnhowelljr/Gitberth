@@ -18,6 +18,7 @@ sections:
       - guides/paste-docker-run-or-compose
       - guides/compose-apps
       - guides/templates
+      - guides/move-in
 
   - title: Run your apps
     pages:
@@ -93,6 +94,8 @@ routes:
     page: guides/manage-apps#the-apps-list
   - route: /apps/new
     page: guides/add-an-app
+  - route: /apps/move-in
+    page: guides/move-in
   - route: /apps/*/deployments/*
     page: guides/deploys-and-rollbacks#the-deploy-page
   - route: /apps/*/overview

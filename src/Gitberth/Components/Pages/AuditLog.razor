@@ -4,6 +4,8 @@
 @inject global::Gitberth.Audit.AuditLog Log
 @inject AuditSettings AuditOptions
 @inject NavigationManager Nav
+@inject Gitberth.Workbench.WorkbenchTickets Tickets
+@inject IJSRuntime JS
 @inject ISnackbar Snackbar
 
 <PageTitle>Audit log · Gitberth</PageTitle>
@@ -15,8 +17,8 @@
                 <Btn Icon="@Icons.Material.Outlined.Download" EndIcon="@Icons.Material.Outlined.ExpandMore" OnClick="context.ToggleAsync" Tip="audit.export">Export</Btn>
             </ActivatorContent>
             <ChildContent>
-                <MudMenuItem Icon="@Icons.Material.Outlined.TableChart" Href="@AuditEndpoints.ExportUrl(filter, AuditExportFormat.Csv)" data-tip="audit.export.csv">This view as CSV</MudMenuItem>
-                <MudMenuItem Icon="@Icons.Material.Outlined.DataObject" Href="@AuditEndpoints.ExportUrl(filter, AuditExportFormat.JsonLines)" data-tip="audit.export.json">This view as JSON Lines</MudMenuItem>
+                <MudMenuItem Icon="@Icons.Material.Outlined.TableChart" OnClick="() => DownloadAsync(AuditEndpoints.ExportUrl(filter, AuditExportFormat.Csv))" data-tip="audit.export.csv">This view as CSV</MudMenuItem>
+                <MudMenuItem Icon="@Icons.Material.Outlined.DataObject" OnClick="() => DownloadAsync(AuditEndpoints.ExportUrl(filter, AuditExportFormat.JsonLines))" data-tip="audit.export.json">This view as JSON Lines</MudMenuItem>
             </ChildContent>
         </MudMenu>
         <Btn Icon="@Icons.Material.Outlined.VerifiedUser" OnClick="VerifyAsync" Busy="verifying" Tip="audit.verify">Check the log's integrity</Btn>
@@ -354,6 +356,10 @@ else
 }
 
 @code {
+    // A download with a one-time ticket of its own (ExportTickets): the browser saves what its address answers.
+    private async Task DownloadAsync(string url) =>
+        await JS.InvokeVoidAsync("gitberthFiles.download", Gitberth.Security.ExportTickets.For(Tickets, Gitberth.Security.ExportTickets.User, url));
+
     [SupplyParameterFromQuery(Name = "range")] private string? RangeQuery { get; set; }
     [SupplyParameterFromQuery(Name = "who")] private string? WhoQuery { get; set; }
     [SupplyParameterFromQuery(Name = "app")] private string? AppQuery { get; set; }

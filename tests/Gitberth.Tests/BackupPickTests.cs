@@ -143,6 +143,60 @@ public sealed class BackupPickTests
         return temp;
     }
 
+    // The throwaway role a database's restore signs in as (a member of its role, nothing more).
+    private static string Loader(BackupHost host, string name)
+    {
+        var made = Assert.Single(host.Engine.Scripts, s => s.Contains("CREATE DATABASE", StringComparison.Ordinal));
+        var loader = Regex.Match(made, $"CREATE ROLE \"({name}_loading_[0-9a-f]{{6}})\" LOGIN").Groups[1].Value;
+        Assert.NotEmpty(loader);
+        return loader;
+    }
+
+    [Fact]
+    public async Task A_dump_that_makes_something_as_the_restores_own_role_isnt_restored()
+    {
+        // SQL in the dump (a CHECK's function, say) that RESETs the role pg_restore gave it: under the superuser that was
+        // everything; now it's the restore's own role, which can't be dropped once it owns something. The restore stops
+        // there: the database here untouched, the restored one and that role gone, the app running as it was.
+        using var old = new BackupHost(migrated: true);
+        var (file, item) = await SaveAsync(old);
+        var currentId = 0;
+        using var host = await HereAsync(async (db, here) => currentId = await SiteHereAsync(db, here));
+        var restore = host.Restore();
+        await restore.ReceiveAsync(new MemoryStream(file), default);
+        host.Engine.ScriptFails["DROP ROLE \"site_loading_"] = "role \"site_loading\" cannot be dropped because some objects depend on it";
+
+        var (status, log) = await RunAsync(restore, 1, new RestorePick(item, RestoreAction.Replace));
+        Assert.Equal(RestoreStepState.Failed, status.Steps.Single(s => s.Id == $"{item}:database").State);
+        Assert.Contains("site's dump made something of its own beyond its role, so it wasn't restored", log, StringComparison.Ordinal);
+        var (temp, loader) = (Aside(host, "site"), Loader(host, "site"));
+        Assert.DoesNotContain(host.Engine.Scripts, s => s.Contains("RENAME", StringComparison.Ordinal) || s.Contains("ALTER ROLE \"site\"", StringComparison.Ordinal));
+        var gone = host.Engine.Scripts.FindIndex(s => s.Contains($"DROP DATABASE IF EXISTS \"{temp}\";", StringComparison.Ordinal));
+        Assert.True(gone >= 0 && host.Engine.Scripts.FindIndex(gone, s => s.Contains($"DROP ROLE IF EXISTS \"{loader}\";", StringComparison.Ordinal)) > gone);
+        Assert.Contains("site: gb-site is started again, as it was.", log, StringComparison.Ordinal);
+        NoHelperLeft(host);
+    }
+
+    [Fact]
+    public async Task A_role_here_with_more_than_an_apps_rights_is_never_restored_as()
+    {
+        // site's role here is a superuser (or may make roles, read the server's files…): a dump restored as it could do
+        // anything on db. Refused before anything is made.
+        using var old = new BackupHost(migrated: true);
+        var (file, item) = await SaveAsync(old);
+        using var host = await HereAsync(async (db, here) => await SiteHereAsync(db, here));
+        var restore = host.Restore();
+        await restore.ReceiveAsync(new MemoryStream(file), default);
+        host.Engine.PrivilegedRoles.Add("site");
+
+        var (status, log) = await RunAsync(restore, 1, new RestorePick(item, RestoreAction.Replace));
+        Assert.Equal(RestoreStepState.Failed, status.Steps.Single(s => s.Id == $"{item}:database").State);
+        Assert.Contains("The role site on db has more than an app's rights", log, StringComparison.Ordinal);
+        Assert.DoesNotContain(host.Engine.Scripts, s => s.Contains("CREATE DATABASE", StringComparison.Ordinal) || s.Contains("GRANT", StringComparison.Ordinal));
+        Assert.Empty(host.Engine.Restored);
+        NoHelperLeft(host);
+    }
+
     [Fact]
     public async Task A_deleted_app_comes_back_as_it_was_with_its_files_secrets_database_and_deploys()
     {
@@ -187,25 +241,89 @@ public sealed class BackupPickTests
         Assert.Equal(("db", "site", "site", "DATABASE_URL"), (database.Server, database.Name, database.Role, database.Variable));
         Assert.Equal(Secret, host.Protector.TryUnprotect(database.ProtectedPassword));
 
-        // Its files in a new volume; its database made with its role, restored aside from db's dump by a throwaway server,
-        // then given its name.
+        // Its files in a new volume; its database made with its role, restored aside from its own part of db's dump (db was
+        // saved a database at a time, site's dumped signed in as site: no throwaway server), then given its name.
         Assert.Equal(old.Engine.Files["gb-site-data"], host.Engine.Files["gb-site-data"]);
+        Assert.Contains(("site", "site", false), old.Engine.Dumped);
         var temp = Aside(host, "site");
         var made = host.Engine.Scripts.Single(s => s.Contains("CREATE DATABASE", StringComparison.Ordinal));
         Assert.StartsWith("db: CREATE ROLE \"site\" LOGIN PASSWORD 'SCRAM-SHA-256$", made, StringComparison.Ordinal);
-        Assert.Contains($"CREATE DATABASE \"{temp}\" OWNER \"site\";", made, StringComparison.Ordinal);
+        Assert.Contains($"CREATE DATABASE \"{temp}\" TEMPLATE template0;", made, StringComparison.Ordinal);
+        // The superuser's while it's made, site's just before its load.
+        Assert.True(host.Engine.Scripts.IndexOf($"db: ALTER DATABASE \"{temp}\" OWNER TO \"site\";\n") > host.Engine.Scripts.IndexOf(made));
         var swap = Assert.Single(host.Engine.Scripts, s => s.Contains("BEGIN;", StringComparison.Ordinal));
         Assert.Contains($"ALTER DATABASE \"{temp}\" RENAME TO \"site\";", swap, StringComparison.Ordinal);
         Assert.DoesNotContain("_before_", string.Concat(host.Engine.Scripts), StringComparison.Ordinal);
-        Assert.Equal(old.Engine.Dump, Assert.Single(host.Engine.Loaded));
-        Assert.Equal(KeyValuePair.Create($"db/{temp}", "PGDMP site --role=site"), Assert.Single(host.Engine.Restored));
-        var helper = host.Engine.Calls.Single(c => c.StartsWith("create gitberth-helper-restore-db-", StringComparison.Ordinal))["create ".Length..];
-        Assert.Contains($"exec {helper} pg_dump", host.Engine.Calls);
-        Assert.Contains($"rm {helper}", host.Engine.Calls);
-        Assert.Contains($"volume-rm {helper}-data", host.Engine.Calls);
+        Assert.Empty(host.Engine.Loaded);
+        Assert.Equal(KeyValuePair.Create($"db/{temp}", "PGDMP site\nholds: site\nINSERT INTO pages VALUES (1, 'page-4c1e');\n --role=site"), Assert.Single(host.Engine.Restored));
+        // pg_restore signed in as a throwaway role of the restore's own that may act only as site's, never as db's superuser
+        // (whose --role is only a SET ROLE, which SQL in the dump can RESET); that role gone again before the swap.
+        var loader = Loader(host, "site");
+        Assert.Contains($"GRANT \"site\" TO \"{loader}\";", made, StringComparison.Ordinal);
+        var (user, password) = host.Engine.RestoredBy[$"db/{temp}"];
+        Assert.Equal(loader, user);
+        Assert.False(string.IsNullOrEmpty(password));
+        Assert.All(host.Engine.ScriptsBy, s => Assert.NotEqual(password, s.Password));
+        var dropped = host.Engine.Scripts.IndexOf($"db: DROP ROLE \"{loader}\";\n");
+        Assert.InRange(dropped, 1, host.Engine.Scripts.FindIndex(s => s.Contains("BEGIN;", StringComparison.Ordinal)) - 1);
+        var disarmed = host.Engine.Scripts.FindIndex(s => s.Contains($"NOLOGIN PASSWORD NULL", StringComparison.Ordinal) && s.Contains(loader, StringComparison.Ordinal));
+        Assert.InRange(disarmed, 1, dropped - 1);
+        Assert.Contains($"REVOKE \"site\" FROM \"{loader}\"", host.Engine.Scripts[disarmed], StringComparison.Ordinal);
+        Assert.DoesNotContain(host.Engine.Calls, c => c.StartsWith("create gitberth-helper-restore-db-", StringComparison.Ordinal));
         NoHelperLeft(host);
         // Nothing else was touched: no container stopped or removed but the helpers.
         Assert.DoesNotContain(host.Engine.Calls, c => c.StartsWith("stop ", StringComparison.Ordinal) || c.StartsWith("rm ", StringComparison.Ordinal) && !c.StartsWith("rm gitberth-helper", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_picked_database_gets_the_extensions_a_superuser_made_in_it_before_its_role_does()
+    {
+        // pgcrypto was made in site by db's superuser, and site's role can't make an extension that needs one: the superuser
+        // makes it in the database restored aside while that's still the superuser's, then site's role gets it and loads it.
+        using var old = new BackupHost(migrated: true);
+        old.Engine.PgDatabases[2] = old.Engine.PgDatabases[2] with { Extensions = ["pgcrypto"] };
+        var (file, item) = await SaveAsync(old);
+        using var host = await HereAsync();
+        var restore = host.Restore();
+        await restore.ReceiveAsync(new MemoryStream(file), default);
+        await RunAsync(restore, 0, new RestorePick(item, RestoreAction.Restore));
+
+        var temp = Aside(host, "site");
+        var scripts = host.Engine.Scripts;
+        var made = scripts.FindIndex(s => s.Contains("CREATE DATABASE", StringComparison.Ordinal));
+        var extension = scripts.IndexOf("db: CREATE EXTENSION IF NOT EXISTS \"pgcrypto\" WITH SCHEMA \"public\";\n");
+        var owned = scripts.IndexOf($"db: ALTER DATABASE \"{temp}\" OWNER TO \"site\";\n");
+        Assert.True(made >= 0 && made < extension && extension < owned, string.Join(" | ", scripts));
+        Assert.Equal("postgres", host.Engine.ScriptsBy[extension].User);
+        Assert.StartsWith("PGDMP site\n", host.Engine.Restored[$"db/{temp}"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task An_app_saved_by_a_Gitberth_before_databases_were_saved_apart_comes_back_through_a_throwaway_server()
+    {
+        // db was dumped whole (pg_dumpall): only site's database is taken out of it, in a throwaway server of its image (no
+        // network), and loaded here as the restore's own role that may act only as site's.
+        using var old = new BackupHost(migrated: true);
+        old.Engine.PgListFails = true;
+        var (file, item) = await SaveAsync(old);
+        Assert.Contains("exec db pg_dumpall", old.Engine.Calls);
+        Assert.Empty(old.Engine.Dumped);
+        using var host = await HereAsync();
+        var restore = host.Restore();
+        await restore.ReceiveAsync(new MemoryStream(file), default);
+        await RunAsync(restore, 0, new RestorePick(item, RestoreAction.Restore));
+
+        var temp = Aside(host, "site");
+        var loader = Loader(host, "site");
+        Assert.Equal(old.Engine.Dump, Assert.Single(host.Engine.Loaded));
+        Assert.Equal(KeyValuePair.Create($"db/{temp}", "PGDMP site --role=site"), Assert.Single(host.Engine.Restored));
+        Assert.Equal(loader, host.Engine.RestoredBy[$"db/{temp}"].User);
+        var helper = host.Engine.Calls.Single(c => c.StartsWith("create gitberth-helper-restore-db-", StringComparison.Ordinal))["create ".Length..];
+        Assert.True(host.Engine.Calls.IndexOf($"exec {helper} psql") < host.Engine.Calls.IndexOf($"exec {helper} pg_dump"));
+        Assert.Contains($"rm {helper}", host.Engine.Calls);
+        Assert.Contains($"volume-rm {helper}-data", host.Engine.Calls);
+        Assert.Contains($"ALTER DATABASE \"{temp}\" RENAME TO \"site\";", Assert.Single(host.Engine.Scripts, s => s.Contains("BEGIN;", StringComparison.Ordinal)), StringComparison.Ordinal);
+        NoHelperLeft(host);
     }
 
     [Fact]
@@ -233,15 +351,18 @@ public sealed class BackupPickTests
 
         // Restored aside (its role is there: not touched yet), then in one transaction: the database here kept under its
         // _before_ name, the restored one under its name, its role's password the saved one. The log says what was kept.
-        var temp = Aside(host, "site");
-        Assert.Equal($"db: CREATE DATABASE \"{temp}\" OWNER \"site\";\nREVOKE CONNECT, TEMPORARY ON DATABASE \"{temp}\" FROM PUBLIC;\n",
+        var (temp, loader) = (Aside(host, "site"), Loader(host, "site"));
+        Assert.Matches($"^db: CREATE ROLE \"{loader}\" LOGIN PASSWORD 'SCRAM-SHA-256\\$[^']+';\nGRANT \"site\" TO \"{loader}\";\n"
+            + $"CREATE DATABASE \"{temp}\" TEMPLATE template0;\nREVOKE CONNECT, TEMPORARY ON DATABASE \"{temp}\" FROM PUBLIC;\n$",
             host.Engine.Scripts.Single(s => s.Contains("CREATE DATABASE", StringComparison.Ordinal)));
+        Assert.Contains($"db: ALTER DATABASE \"{temp}\" OWNER TO \"site\";\n", host.Engine.Scripts);
+        Assert.Equal(loader, host.Engine.RestoredBy[$"db/{temp}"].User);
         var swap = Assert.Single(host.Engine.Scripts, s => s.Contains("BEGIN;", StringComparison.Ordinal));
         var before = Regex.Match(swap, "BEGIN;\nALTER DATABASE \"site\" RENAME TO \"(site_before_[0-9]{12})\";\n"
             + $"ALTER DATABASE \"{temp}\" RENAME TO \"site\";\nALTER ROLE \"site\" LOGIN PASSWORD 'SCRAM-SHA-256\\$[^']+';\nCOMMIT;\n$").Groups[1].Value;
         Assert.NotEmpty(before);
         Assert.Contains($"site: the database site here is kept as {before}.", log, StringComparison.Ordinal);
-        Assert.Equal("PGDMP site --role=site", host.Engine.Restored[$"db/{temp}"]);
+        Assert.Equal("PGDMP site\nholds: site\nINSERT INTO pages VALUES (1, 'page-4c1e');\n --role=site", host.Engine.Restored[$"db/{temp}"]);
 
         // Its rows: the same ID, the saved settings in place of its own, the saved deploys added to its history.
         await using var db = host.Db.CreateDbContext();
@@ -277,9 +398,13 @@ public sealed class BackupPickTests
 
         // Its database here wasn't touched (no rename, no password changed); the one restored aside went; its files are as
         // they were, and it runs again.
-        var temp = Aside(host, "site");
-        Assert.DoesNotContain(host.Engine.Scripts, s => s.Contains("RENAME", StringComparison.Ordinal) || s.Contains("ALTER ROLE", StringComparison.Ordinal));
-        Assert.Contains(host.Engine.Scripts, s => s.Contains($"DROP DATABASE IF EXISTS \"{temp}\";", StringComparison.Ordinal) && !s.Contains("DROP ROLE", StringComparison.Ordinal));
+        var (temp, loader) = (Aside(host, "site"), Loader(host, "site"));
+        Assert.DoesNotContain(host.Engine.Scripts, s => s.Contains("RENAME", StringComparison.Ordinal) || s.Contains("ALTER ROLE \"site\"", StringComparison.Ordinal));
+        // The restore's own role goes with it, made harmless first; site's own role, which was here, never does.
+        var gone = host.Engine.Scripts.FindIndex(s => s.Contains($"DROP DATABASE IF EXISTS \"{temp}\";", StringComparison.Ordinal));
+        Assert.True(gone >= 0 && host.Engine.Scripts.FindIndex(gone, s => s.Contains($"DROP ROLE IF EXISTS \"{loader}\";", StringComparison.Ordinal)) > gone);
+        Assert.Contains(host.Engine.Scripts, s => s.Contains("NOLOGIN PASSWORD NULL", StringComparison.Ordinal) && s.Contains(loader, StringComparison.Ordinal));
+        Assert.DoesNotContain(host.Engine.Scripts, s => s.Contains("DROP ROLE IF EXISTS \"site\"", StringComparison.Ordinal));
         Assert.Same(files, host.Engine.Files["gb-site-data"]);
         Assert.True(host.Engine.Calls.IndexOf("start gb-site") > host.Engine.Calls.IndexOf("stop gb-site"));
         Assert.Contains("site: gb-site is started again, as it was.", log, StringComparison.Ordinal);
@@ -340,7 +465,7 @@ public sealed class BackupPickTests
         var temp = Aside(host, "site2");
         Assert.StartsWith("db: CREATE ROLE \"site2\" LOGIN", host.Engine.Scripts.Single(s => s.Contains("CREATE DATABASE", StringComparison.Ordinal)), StringComparison.Ordinal);
         Assert.Contains($"ALTER DATABASE \"{temp}\" RENAME TO \"site2\";", host.Engine.Scripts.Single(s => s.Contains("BEGIN;", StringComparison.Ordinal)), StringComparison.Ordinal);
-        Assert.Equal(KeyValuePair.Create($"db/{temp}", "PGDMP site --role=site2"), Assert.Single(host.Engine.Restored));
+        Assert.Equal(KeyValuePair.Create($"db/{temp}", "PGDMP site\nholds: site\nINSERT INTO pages VALUES (1, 'page-4c1e');\n --role=site2"), Assert.Single(host.Engine.Restored));
         Assert.DoesNotContain("_before_", string.Concat(host.Engine.Scripts), StringComparison.Ordinal);
 
         // Its files in a volume of its own; the original's volume, container and rows as they were.

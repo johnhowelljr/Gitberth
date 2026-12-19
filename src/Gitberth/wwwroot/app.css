@@ -724,7 +724,8 @@ h1:focus { outline: none; }
     text-decoration: none !important;
 }
 
-.gb-auth-error {
+.gb-auth-error,
+.gb-auth-note {
     background: rgba(var(--gb-critical-rgb), .1);
     border: 1px solid rgba(var(--gb-critical-rgb), .4);
     color: var(--gb-critical-text);

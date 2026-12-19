@@ -21,7 +21,7 @@ from e2e import config, jscov
 from e2e.engine import Engine, gitberth_logs
 from e2e.gitberth import Gitberth
 from e2e.gitlab import GitLab
-from e2e.standin import Cloudflare, DockerHub, GitHub, StandIns
+from e2e.standin import Cloudflare, DockerHub, GitHub, Hosts, StandIns
 
 WATCH_SECONDS = 10
 
@@ -71,6 +71,13 @@ def dockerhub(standins):
     registry.e2e.test: seeded repositories, answers on demand (a 429, a 5xx, a dropped connection), and what Gitberth
     asked of them."""
     return DockerHub(standins)
+
+
+@pytest.fixture(scope="session")
+def hosts(standins):
+    """The hosts Move in brings apps from (Vercel, Netlify, Heroku, Render, Railway, Fly.io): what each knows, as a scenario
+    loads it in the host's own shapes, and what Gitberth asked of them."""
+    return Hosts(standins)
 
 
 @pytest.fixture(scope="session")

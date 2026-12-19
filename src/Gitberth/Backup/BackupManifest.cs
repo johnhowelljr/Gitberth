@@ -22,6 +22,11 @@ public enum ComesBack
 /// </summary>
 public sealed class BackupManifest
 {
+    /// <summary>
+    /// The file's format (<see cref="BackupHeader"/>'s), or <see cref="BackupFormat.DatabasesApart"/> when it holds a Postgres
+    /// saved a database at a time, which a Gitberth before it would restore as nothing but its roles: such a Gitberth refuses
+    /// it, as made by a newer one (it reads manifests up to its own newest format).
+    /// </summary>
     public int Format { get; set; } = BackupFormat.Version;
     public string GitberthVersion { get; set; } = "";
 
@@ -120,7 +125,16 @@ public sealed class SavedVolume
 /// <summary>A database server's dump.</summary>
 /// <param name="Engine">postgres or mysql.</param>
 /// <param name="Command">How it was dumped (no secret in it).</param>
-public sealed record SavedDatabase(string Container, string Engine, string User, string Command, string Part, IReadOnlyList<string> DataVolumes);
+/// <param name="Part">Its dump: pg_dumpall's or mysqldump's of the whole server; a Postgres's roles alone when <see cref="Apart"/> holds its databases.</param>
+public sealed record SavedDatabase(string Container, string Engine, string User, string Command, string Part, IReadOnlyList<string> DataVolumes)
+{
+    /// <summary>
+    /// A Postgres saved a database at a time (since 2026-12-18; the manifest's format is then
+    /// <see cref="BackupFormat.DatabasesApart"/>): each in a part of its own, dumped signed in as its owner. Null for a
+    /// pg_dumpall of the whole server (older backups, and a Postgres older than 10), and for MySQL.
+    /// </summary>
+    public IReadOnlyList<SavedPostgresDatabase>? Apart { get; init; }
+}
 
 /// <summary>An image the saved containers run: saved whole (only this host had it), or pulled again.</summary>
 public sealed class SavedImage

@@ -1,5 +1,6 @@
 # The GitHub and Cloudflare stand-ins: Python's standard library, the git CLI (http-backend serves the repos) and openssl
-# (the cert maker). Built from tests/e2e, so the app templates come along: docker build -f standins/Dockerfile tests/e2e
+# (the cert maker).
+# Built from tests/e2e, so the app templates come along: docker build -f standins/Dockerfile tests/e2e
 FROM python:3.12-alpine
 RUN apk add --no-cache git git-daemon openssl \
     && git config --system uploadpack.allowAnySHA1InWant true \

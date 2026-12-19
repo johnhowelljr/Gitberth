@@ -95,7 +95,7 @@ If Railpack can't plan the build while it's on, the card says why, and **Create 
 
 When Gitberth finds nothing it knows how to build, it asks Railpack, Railway's open-source builder (**Asking
 Railpack…**). The card then says what Railpack found, such as **How it will run: Shell script with Railpack**, with a
-tick for each file it went by, **Railpack 0.43.0 plans the build: no Dockerfile needed**, the command that starts the
+tick for each file it went by, **Railpack 0.46.1 plans the build: no Dockerfile needed**, the command that starts the
 app, and **Gets PORT=8080, the port Gitberth publishes**. **Railpack's plan** shows the steps Railpack will run, as it
 prints them. Railpack plans the build again on every deploy. See [Railpack builds](../reference/railpack.md).
 
@@ -174,7 +174,7 @@ deploy. A Git app, an uploaded folder and a preview read it alike.
 | Key | What Gitberth does |
 |---|---|
 | `redirects` | The first that matches answers: `308` when `permanent` (the default), `307` when it's `false`, or its `statusCode` (301, 302, 303, 307 or 308). The query is kept. |
-| `rewrites` | The first that matches serves its destination. A destination that's a URL (`https://api.example.com/:path*`) is proxied there. As on Vercel, a rewrite applies only to an address that the site's own files (or the app's own server) don't answer. A `statusCode` of its own is the status the answer goes out with, like `404` for a custom not-found page. |
+| `rewrites` | The first that matches serves its destination. A destination that's a URL (`https://api.example.com/:path*`) is proxied there, if it names a public site the rule itself says: a rewrite to an IP address, to a name only a private network has (`localhost`, a container's name, `nas.lan`), or to a site the request picks (`https://:sub.example.com/`) is skipped, as the edge would reach it for anyone. Gitberth looks the other site up itself and keeps only its public addresses, and nginx connects to those alone, with the site's own name in the request and for TLS, and looks no name up itself: so a public name that leads to an address on your network (a machine on your LAN, a container, the host) reaches nothing. For an app that serves itself, that's Gitberth's edge, on the app's domains; a static site's own nginx does it on its domains and its LAN port alike, with the addresses its deploy found built in. Each site is looked up again every 5 minutes, so one switched to a private address later stops being proxied then (a static site on a [Proxmox server](../concepts/engines.md#proxmox-ve-servers) keeps the addresses of its last deploy: redeploy it when the other site moves). A site with no public address isn't proxied (its rewrite answers `502`), and the deploy's log says so in a warning. A static site built before Gitberth checked these addresses still looks the other site up itself: the dashboard shows a banner for it until it's redeployed. As on Vercel, a rewrite applies only to an address that the site's own files (or the app's own server) don't answer. A `statusCode` of its own is the status the answer goes out with, like `404` for a custom not-found page. |
 | `headers` | Every rule that matches adds its headers. The last one wins for a header two rules set. `Content-Type` takes the place of the one nginx would send. |
 | `cleanUrls` | `/about` serves `about.html`, and `/about.html` and `/about/index.html` redirect to `/about`. |
 | `trailingSlash` | `true` adds a slash to addresses without a file extension, `false` takes it off, with a `308`. |

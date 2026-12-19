@@ -200,6 +200,10 @@ public sealed class ComposeDeployTests : IDisposable
     private Task<ProcessResult> GitAsync(IReadOnlyList<string> args, ProcessOptions options, CancellationToken ct) => Task.FromResult(args switch
     {
         ["clone", .., var dir] => Checkout(dir),
+        // A pull request's ref (a preview of one): made empty, fetched, then checked out.
+        ["init", "--quiet", var dir] => Checkout(dir),
+        ["fetch", .., var gitRef] when gitRef.StartsWith("refs/pull/", StringComparison.Ordinal) => Ok(),
+        ["checkout", "--quiet", "--detach", ..] => Ok(),
         ["log", ..] => Ok($"{Sha}\u001fAda\u001f2026-12-05T10:00:00+00:00\u001fCommit {Sha[..7]}\u001fCommit {Sha[..7]}\n"),
         _ => Fail("fatal: the test's git reaches no server"),
     });
@@ -232,13 +236,21 @@ public sealed class ComposeDeployTests : IDisposable
         return _db.AddAsync(app);
     }
 
+    // Who asked, as a deploy keeps it: the admin on Gitberth's page.
+    private const string Admin = "User|UI|10.1.1.5|admin";
+
+    /// <param name="requestedBy">Who asked: the admin on Gitberth's page for what the admin starts (Deploy, the first, an upload), else nobody (Gitberth's own).</param>
     private async Task<(Deployment Dep, string Log)> DeployAsync(AppDefinition app, bool build = true, int? from = null, DeployTrigger trigger = DeployTrigger.Manual,
-        DeployPipeline? pipeline = null)
+        DeployPipeline? pipeline = null, string? requestedBy = null)
     {
         int id;
         await using (var db = _db.CreateDbContext())
         {
-            var dep = new Deployment { AppId = app.Id, Trigger = trigger };
+            var dep = new Deployment
+            {
+                AppId = app.Id, Trigger = trigger,
+                RequestedBy = requestedBy ?? (trigger is DeployTrigger.Manual or DeployTrigger.Created or DeployTrigger.Upload ? Admin : null),
+            };
             db.Deployments.Add(dep);
             await db.SaveChangesAsync();
             id = dep.Id;
@@ -262,6 +274,142 @@ public sealed class ComposeDeployTests : IDisposable
     {
         ["type"] = "bind", ["source"] = Path.Combine(dir, relative), ["target"] = target, ["bind"] = new JsonObject { ["create_host_path"] = true },
     };
+
+    [Fact]
+    public async Task A_commit_that_gives_its_app_more_of_the_host_is_deployed_only_by_the_admin()
+    {
+        // Whoever could push to the branch decided what a Compose app's file asked of the host (privileged mode, the Docker
+        // socket, Gitberth's own data volume), and the next poll deployed it: its container had the host (the security
+        // review, 2026-12-17). A push, a poll or a hook deploys no more of the host than the release that runs has; the
+        // admin's own deploy takes it, and after that the same file deploys by itself.
+        Files["compose.yaml"] = "services:\n  web:\n    image: nginx:1.27-alpine\n";
+        _docker.Config = _ => Model(("web", Service("nginx:1.27-alpine")));
+        var app = await GitAppAsync();
+        var (first, _) = await DeployAsync(app);
+        Assert.True(first.Status == DeployStatus.Succeeded, first.Error);
+
+        Sha = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
+        _docker.Config = _ => Model(("web", Service("nginx:1.27-alpine", ("privileged", true),
+            ("volumes", new JsonArray(new JsonObject { ["type"] = "bind", ["source"] = "/var/run/docker.sock", ["target"] = "/var/run/docker.sock" })))));
+        var (polled, _) = await DeployAsync(app, trigger: DeployTrigger.Poll);
+        Assert.Equal((DeployStatus.Failed, "This commit gives shop more of this host than the release that runs has: web: privileged mode; "
+            + "web: the host folder /var/run/docker.sock. Gitberth deploys that only when you do: press Deploy on its page."), (polled.Status, polled.Error));
+        Assert.DoesNotContain(_docker.All(c => c is ["compose", ..] && c.Contains("up")), c => c.Contains("b2b2b2b"));
+
+        var (manual, _) = await DeployAsync(app, trigger: DeployTrigger.Manual);
+        Assert.True(manual.Status == DeployStatus.Succeeded, manual.Error);
+        Sha = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
+        var (again, _) = await DeployAsync(app, trigger: DeployTrigger.Webhook);
+        Assert.True(again.Status == DeployStatus.Succeeded, again.Error);
+    }
+
+    [Fact]
+    public async Task Every_way_a_file_takes_more_of_the_host_is_held_for_the_admin_whatever_deploys_it()
+    {
+        // The verification of the guard found more ways than privileged mode and a host folder (the security review of
+        // 2026-12-17): another container's volumes, a volume bound to the host or named like Gitberth's own, a device rule, a
+        // network named like another app's, a path that climbs out of the app's own folder, a writable folder above another
+        // mount, a build that takes Gitberth's SSH or the host's network, a key Gitberth doesn't know; and the watcher's retry,
+        // a promote, a token's deploy, or an app with no release that ran, deployed them all the same.
+        const string data = "/var/lib/docker/volumes/gitberth-data/_data/compose/shop/data";
+        Files["compose.yaml"] = "services:\n  web:\n    image: nginx:1.27-alpine\n";
+        _docker.Config = _ => Model(("web", Service("nginx:1.27-alpine")));
+        var app = await GitAppAsync();
+        Assert.True((await DeployAsync(app)).Dep.Status == DeployStatus.Succeeded);
+
+        static JsonObject With(JsonObject model, string key, JsonNode node)
+        {
+            model[key] = node;
+            return model;
+        }
+        (Func<string, JsonObject> File, string Said)[] cases =
+        [
+            (_ => Model(("web", Service("nginx:1.27-alpine", ("volumes_from", new JsonArray("container:gitberth"))))), "web: the volumes of container:gitberth"),
+            (_ => With(Model(("web", Service("nginx:1.27-alpine", ("volumes", new JsonArray(new JsonObject { ["type"] = "volume", ["source"] = "root", ["target"] = "/host" }))))),
+                "volumes", new JsonObject { ["root"] = new JsonObject { ["driver"] = "local", ["driver_opts"] = new JsonObject { ["type"] = "none", ["o"] = "bind", ["device"] = "/" } } }),
+                "the volume root's driver_opts {\"type\":\"none\",\"o\":\"bind\",\"device\":\"/\"}"),
+            (_ => With(Model(("web", Service("nginx:1.27-alpine"))), "volumes", new JsonObject { ["d"] = new JsonObject { ["name"] = "gitberth_gitberth-data" } }),
+                "the volume d, named gitberth_gitberth-data"),
+            (_ => Model(("web", Service("nginx:1.27-alpine", ("device_cgroup_rules", new JsonArray("b *:* rwm"))))), "web: device_cgroup_rules [\"b *:* rwm\"]"),
+            (_ => With(Model(("web", Service("nginx:1.27-alpine"))), "networks", new JsonObject { ["default"] = new JsonObject { ["name"] = "gb-other_default" } }),
+                "the network default, named gb-other_default"),
+            (_ => Model(("web", Service("nginx:1.27-alpine", ("volumes", new JsonArray(new JsonObject { ["type"] = "bind", ["source"] = data + "/../../../../..", ["target"] = "/host" }))))),
+                $"web: the host folder {data}/../../../../.."),
+            (dir => Model(("web", Service("nginx:1.27-alpine", ("volumes", new JsonArray(Bind(dir, "state", "/state"))))),
+                ("db", Service("postgres:17", ("volumes", new JsonArray(Bind(dir, "state/db", "/var/lib/postgresql/data")))))),
+                $"web: the folder {data}/state, writable, above {data}/state/db (db)"),
+            (dir => Model(("web", Service("nginx:1.27-alpine")), ("worker", Service(null, ("build", new JsonObject { ["context"] = dir, ["network"] = "host" })))),
+                "worker: its build's network host"),
+            (_ => With(Model(("web", Service("nginx:1.27-alpine"))), "models", new JsonObject { ["m"] = new JsonObject { ["model"] = "ai/x" } }),
+                "the file's models {\"m\":{\"model\":\"ai/x\"}}"),
+        ];
+        var n = 0;
+        foreach (var (file, said) in cases)
+        {
+            Sha = $"{++n:x}".PadLeft(40, 'd');
+            _docker.Config = file;
+            var (polled, _) = await DeployAsync(app, trigger: DeployTrigger.Poll);
+            Assert.True(polled.Status == DeployStatus.Failed && polled.Error!.Contains(said, StringComparison.Ordinal), $"{said} | {polled.Status} | {polled.Error}");
+        }
+
+        // Privileged mode, by whatever isn't the admin on Gitberth's page.
+        _docker.Config = _ => Model(("web", Service("nginx:1.27-alpine", ("privileged", true))));
+        foreach (var (trigger, by) in new (DeployTrigger, string?)[] { (DeployTrigger.Retry, null), (DeployTrigger.Promote, null), (DeployTrigger.Restart, null),
+            (DeployTrigger.Manual, "ApiToken|Api|10.1.1.9|ci"), (DeployTrigger.Upload, "ApiToken|Api|10.1.1.9|ci") })
+        {
+            Sha = $"{++n:x}".PadLeft(40, 'e');
+            var (dep, _) = await DeployAsync(app, trigger: trigger, requestedBy: by);
+            Assert.True(dep.Status == DeployStatus.Failed && dep.Error!.Contains("web: privileged mode", StringComparison.Ordinal), $"{trigger} {by}: {dep.Status} {dep.Error}");
+        }
+
+        // An app with no release that ran: nothing more than an app gets without the admin.
+        var fresh = await GitAppAsync(a => { a.Name = "Fresh"; a.Slug = "fresh"; a.Container = "gb-fresh_web"; a.Ports[0].HostPort = 3008; });
+        _docker.Config = _ => new JsonObject
+        {
+            ["name"] = "gb-fresh", ["services"] = new JsonObject { ["web"] = Service("nginx:1.27-alpine", ("privileged", true)) },
+            ["networks"] = new JsonObject { ["default"] = new JsonObject { ["name"] = "gb-fresh_default" } },
+        };
+        var (first, _) = await DeployAsync(fresh, trigger: DeployTrigger.Poll);
+        Assert.Equal((DeployStatus.Failed, "This commit gives fresh more of this host than an app gets without you: web: privileged mode. "
+            + "Gitberth deploys that only when you do: press Deploy on its page."), (first.Status, first.Error));
+        // The admin's own Deploy takes it.
+        Assert.True((await DeployAsync(fresh)).Dep.Status == DeployStatus.Succeeded);
+    }
+
+    [Fact]
+    public async Task A_tokens_first_deploy_of_a_file_that_asks_nothing_of_the_host_runs_as_docker_compose_config_writes_it()
+    {
+        // docker compose config writes an empty ipam on every network, the default one too, and the guard took it for more of
+        // the host: an agent's template (Miniflux in the regression run of 2026-12-19), or any first deploy that wasn't the
+        // admin's, was held. An empty ipam, or the default driver alone, is nothing of the host; an address range is.
+        const string token = "ApiToken|Mcp|10.1.1.9|agent";
+        static JsonObject File(string project, JsonObject ipam) => new()
+        {
+            ["name"] = project,
+            ["services"] = new JsonObject { ["web"] = Service("nginx:1.27-alpine", ("networks", new JsonObject { ["default"] = null })) },
+            ["networks"] = new JsonObject { ["default"] = new JsonObject { ["name"] = project + "_default", ["ipam"] = ipam } },
+        };
+        Files["compose.yaml"] = "services:\n  web:\n    image: nginx:1.27-alpine\n";
+        var app = await GitAppAsync();
+        _docker.Config = _ => File("gb-shop", new JsonObject());
+
+        var (first, _) = await DeployAsync(app, trigger: DeployTrigger.Created, requestedBy: token);
+
+        Assert.True(first.Status == DeployStatus.Succeeded, first.Error);
+
+        // The default driver alone, on an app with no release that ran.
+        var plain = await GitAppAsync(a => { a.Name = "Plain"; a.Slug = "plain"; a.Container = "gb-plain_web"; a.Ports[0].HostPort = 3008; });
+        _docker.Config = _ => File("gb-plain", new JsonObject { ["driver"] = "default" });
+        var (driver, _) = await DeployAsync(plain, trigger: DeployTrigger.Created, requestedBy: token);
+        Assert.True(driver.Status == DeployStatus.Succeeded, driver.Error);
+
+        // An address range of its own is still the admin's to give.
+        var ranged = await GitAppAsync(a => { a.Name = "Ranged"; a.Slug = "ranged"; a.Container = "gb-ranged_web"; a.Ports[0].HostPort = 3009; });
+        _docker.Config = _ => File("gb-ranged", new JsonObject { ["config"] = new JsonArray(new JsonObject { ["subnet"] = "10.1.1.0/24" }) });
+        var (held, _) = await DeployAsync(ranged, trigger: DeployTrigger.Created, requestedBy: token);
+        Assert.Equal((DeployStatus.Failed, "This commit gives ranged more of this host than an app gets without you: the network default's ipam {\"config\":[{\"subnet\":\"10.1.1.0/24\"}]}. "
+            + "Gitberth deploys that only when you do: press Deploy on its page."), (held.Status, held.Error));
+    }
 
     private static JsonObject Model(params (string Name, JsonObject Service)[] services)
     {
@@ -464,6 +612,12 @@ public sealed class ComposeDeployTests : IDisposable
         Assert.Equal("worker", composeBuild[^1]);
         Assert.Contains("==> Building worker with docker compose build", log);
         Assert.Empty(Directory.EnumerateFiles(Releases.Dir("a1a1a1a"), "*.build.json"));
+        // Every build's cache mounts under the app's own scope (BuildKit's namespace), after the file's own args, so a
+        // repo's build (a fork's preview) can't leave files in another app's caches; docker compose build's the same.
+        var ns = "BUILDKIT_CACHE_MOUNT_NS=" + Deploy.CacheMounts.Scope(await Deploy.BuildSecrets.KeyAsync(_db, _protector), app.Id);
+        foreach (var built in new[] { web, jobs, composeBuild })
+            Assert.Equal("--build-arg", built[built.IndexOf(ns) - 1]);
+        Assert.True(web.IndexOf(ns) > web.IndexOf("GIT_SHA=abc123"));
 
         // The web image doesn't build: nothing else happens.
         Sha = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
@@ -480,6 +634,48 @@ public sealed class ComposeDeployTests : IDisposable
         Assert.Equal((DeployStatus.Failed, "docker compose build failed; the log above shows why. The running services weren't touched."),
             (composeFailed.Status, composeFailed.Error));
         Assert.Empty(Directory.EnumerateFiles(Releases.Dir("c3c3c3c"), "*.build.json"));
+    }
+
+    [Fact]
+    public async Task A_forks_compose_builds_run_the_official_frontend_and_fetch_nothing_from_the_network()
+    {
+        // A pull request from a fork: its # syntax= frontend ignored --pull and read this host's images, and its ADD of a URL
+        // was fetched by Docker's daemon from the host's own network (the verification of the security fixes, 2026-12-18).
+        Files["compose.yaml"] = "services:\n  web:\n    build:\n      context: .\n  jobs:\n    build:\n      context: .\n";
+        Files["Dockerfile"] = "FROM nginx:1.27-alpine\n";
+        _docker.Config = dir => Model(
+            ("web", Service(null, ("build", new JsonObject { ["context"] = dir, ["dockerfile"] = "Dockerfile" }))),
+            ("jobs", Service(null, ("build", new JsonObject { ["context"] = dir, ["dockerfile"] = "Dockerfile", ["platforms"] = new JsonArray("linux/amd64", "linux/arm64") }))));
+        var parent = await GitAppAsync(a => (a.PreviewMode, a.PreviewForks) = (PreviewMode.PullRequests, true));
+        var preview = await GitAppAsync(a => { a.Name = "Shop · PR #12"; a.Slug = "shop-pr-12"; a.Container = "gb-shop-pr-12_web"; a.ParentAppId = parent.Id; a.Ports[0].HostPort = 3012; });
+        await using (var db = _db.CreateDbContext())
+        {
+            db.Previews.Add(new PreviewInfo
+            {
+                AppId = preview.Id, ParentAppId = parent.Id, Kind = PreviewKind.PullRequest, PullRequest = 12, Branch = "patch-1", Ref = "refs/pull/12/head", FromFork = true,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var (dep, log) = await DeployAsync(preview, trigger: DeployTrigger.Poll);
+
+        Assert.True(dep.Status == DeployStatus.Succeeded, dep.Error);
+        Assert.Contains(DeployPipeline.ForkBuildLine, log);
+        var web = Assert.Single(_docker.All(c => c is ["build", ..] && c.Contains("gitberth/shop-pr-12/web:a1a1a1a")));
+        var syntax = web.IndexOf("BUILDKIT_SYNTAX=" + ForkBuilds.Frontend);
+        Assert.True(syntax > 0 && web[syntax - 1] == "--build-arg" && syntax < web.Count - 1, string.Join(' ', web));
+        Assert.Contains("--pull", web);
+        var composeBuild = Assert.Single(_docker.All(c => c is ["compose", ..] && c.Contains("build")));
+        Assert.Contains("BUILDKIT_SYNTAX=" + ForkBuilds.Frontend, composeBuild);
+
+        // A Dockerfile that ADDs from the network: nothing is built.
+        Sha = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
+        Files["Dockerfile"] = "FROM nginx:1.27-alpine\nADD http://127.0.0.1:9000/api/export /usr/share/nginx/html/x\n";
+        var builds = _docker.All(c => c is ["build", ..] || c is ["compose", ..] && c.Contains("build")).Count;
+        var (refused, _) = await DeployAsync(preview, trigger: DeployTrigger.Poll);
+        Assert.Equal(DeployStatus.Failed, refused.Status);
+        Assert.StartsWith("A pull request from a fork doesn't fetch from the network in its build: the service ", refused.Error, StringComparison.Ordinal);
+        Assert.Equal(builds, _docker.All(c => c is ["build", ..] || c is ["compose", ..] && c.Contains("build")).Count);
     }
 
     // ---- Up, Gitberth's network and the checks ----
@@ -609,7 +805,8 @@ public sealed class ComposeDeployTests : IDisposable
 
         var (dep, _) = await DeployAsync(app, pipeline: pipeline);
 
-        Assert.Equal((DeployStatus.Failed, "Gitberth couldn't find where its data folder is on the Docker host, so the Compose file's bind mounts can't be given their host paths."),
+        // Every Compose file is read in a helper that has the release alone, which needs that place too.
+        Assert.Equal((DeployStatus.Failed, "Compose couldn't read compose.yaml: Gitberth couldn't find where its data folder is on the Docker host."),
             (dep.Status, dep.Error));
     }
 

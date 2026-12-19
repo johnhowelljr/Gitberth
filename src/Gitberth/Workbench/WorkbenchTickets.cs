@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 namespace Gitberth.Workbench;
 
 /// <summary>What a one-time ticket is for.</summary>
-public enum TicketKind { Terminal, Download, Upload }
+public enum TicketKind { Terminal, Download, Upload, Export }
 
 /// <summary>
 /// A one-time ticket (B3): who it was given to (the signed-in person, as the audit log names them), for what, and what it

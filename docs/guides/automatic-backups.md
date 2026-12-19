@@ -74,9 +74,15 @@ Automatic backups are encrypted with your passphrase, which Gitberth never keeps
 
 - When you set it, Gitberth makes a key pair. It keeps the public key, which can lock files but never open them, and the private key sealed with your passphrase (PBKDF2-HMAC-SHA256, 600,000 rounds, then AES-256-GCM).
 - Each backup gets a random key of its own, which only the private key can unlock (ECDH on P-256, then HKDF-SHA256). The body is compressed and encrypted as a saved file's is (AES-256-GCM, in 1 MiB chunks).
+- It also makes a mark key: 32 random bytes, sealed with your passphrase next to the private key, and kept in `/data/backup-mark.key`, a file only Gitberth reads and never part of a backup. Each backup's key is mixed with it (HKDF-SHA256), so a file opens only if this Gitberth made it. Every backup holds a copy of Gitberth's settings, the public key included, but someone with that copy still can't make a file that opens with your passphrase.
 - The file carries what it needs: the sealed private key and the locked file key. The file and its passphrase are enough to open it on any Gitberth; Gitberth's own settings can't open it without the passphrase.
 
 **Change passphrase…** makes a new key pair for new backups. Backups made before still open with the passphrase they were made with: the card and the restore list show each file's key ID, so you know which passphrase opens it. Keep your passphrases in a password manager: nobody can recover one, Gitberth included.
+
+Two notes can show under the key:
+
+- **Set a new passphrase**: the key was made before Gitberth marked its backups. Its files can't be told from one someone made with a copy of Gitberth's settings, so a restore of one asks you first. The dashboard says so too, until you set a new passphrase: new backups are then marked. It must be another passphrase than the old key's, so that a file made from a copy of the old key never opens with it; files made before keep opening with the old one.
+- **This key's mark isn't on this machine**: Gitberth's data came back from a backup you saved by hand, or from another machine. Automatic backups don't run until you set the passphrase again. Restoring a whole automatic backup brings its mark key back with it.
 
 ## What's saved
 
@@ -95,6 +101,8 @@ When an app comes back from a backup, its folders come back too:
 | **Comes back as it was** | A missing or empty folder is filled. One that holds files is kept as it is, and the restore's log says so. |
 | **Replace it** | The folder's files as they are now move to `<folder>.before-<date and time>`, then it's filled from the file. |
 | **Restore as a copy named …** | The copy gets a folder of its own next to it, `<folder>-<copy's name>`, filled from the file: a copy shares no folder with the original. |
+
+When another container can write in a folder above it (a file manager on `/srv`, next to `/srv/photos`, by a bind or a volume bound to it), running or not, under any spelling of that folder's path (a link to it such as `/mnt/media` for `/srv`, a bind mount of the host's, or `/srv/photos/..`: Gitberth asks the host what each path really is), Gitberth first checks that neither the folder nor one on the way to it has become a link: it could point anywhere on the host, and the backup's files would go there. If running, that container is paused while the folder is filled. The folder isn't restored, and the restore's log says why, when a link is on the way, when Gitberth can't look into a folder on the way, when the host can't say which containers can write above it, or when such a container is restarting (stop it, then restore the folder again). **Replace it** then keeps the old files in `<folder>.before-<date and time>-<six letters>`, a name that container couldn't have made ready.
 
 ## Keep the last N
 
@@ -116,6 +124,10 @@ Gitberth tries again at the next scheduled time. Click **Test the destination** 
 3. Type its passphrase and click **Open the file**, then pick what comes back, as in [Restore a backup](backups-and-restore.md#restore-a-backup).
 
 On a new machine, set up **Automatic backups** with the same destination first (no passphrase needed to list and fetch), then restore from it.
+
+A file locked with a marked key but not marked itself is refused with **Not made by Gitberth**: someone made it from a copy of Gitberth's settings. A backup locked with a key from before Gitberth marked them still opens, with the warning **Can't be told from a forgery**, and is restored only once you tick **It's one of mine**: do that only if you know where the file comes from.
+
+Gitberth's own copies of its data from before an update (`gitberth-data-before-<version>`) are never in a backup: they hold an old key and old settings.
 
 ## Related
 

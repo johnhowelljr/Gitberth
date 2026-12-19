@@ -70,6 +70,9 @@ public static class HostFolders
         var list = binds.ToList();
         var host = new JsonObject { ["Binds"] = new JsonArray([.. list.Select(b => (JsonNode?)b)]), ["NetworkMode"] = "none" };
         if (OwnDataTmpfs(list) is { } tmpfs) host["Tmpfs"] = tmpfs;
+        // No SELinux label of its own: one would keep it out of folders a container labelled as its own (:Z), so a way check
+        // there would see nothing and pass.
+        host["SecurityOpt"] = new JsonArray("label=disable");
         var body = new JsonObject
         {
             ["Image"] = image,
@@ -220,6 +223,103 @@ public static class HostFolders
         }
     }
 
+    /// <summary>
+    /// What a way check runs (<see cref="CheckWayAsync"/>), its folder mounted at /a: each argument "d:a/b/c" is a folder
+    /// to bind (none on the way to it may be a link, nor anything but a folder; a missing one is made under real folders),
+    /// and "n:a/b/c" one that mustn't be there yet. Exit 3: a link; 4: not a folder; 5: there already; 6: a folder on the
+    /// way it can't look into (its answers about what's below would mean nothing).
+    /// </summary>
+    internal const string WayScript =
+        "for spec in \"$@\"; do kind=${spec%%:*}; rest=${spec#*:}; p=/a; " +
+        "while [ -n \"$rest\" ]; do [ -x \"$p\" ] || exit 6; part=${rest%%/*}; if [ \"$part\" = \"$rest\" ]; then rest=; else rest=${rest#*/}; fi; p=\"$p/$part\"; " +
+        "if [ -L \"$p\" ]; then exit 3; fi; if [ ! -e \"$p\" ]; then break; fi; if [ ! -d \"$p\" ]; then exit 4; fi; done; " +
+        "if [ \"$kind\" = n ] && [ -z \"$rest\" ] && { [ -e \"$p\" ] || [ -L \"$p\" ]; }; then exit 5; fi; done";
+
+    /// <summary>
+    /// The way down to <paramref name="path"/> (and to <paramref name="beside"/>, which mustn't be there yet) from
+    /// <paramref name="above"/>, a folder another container can write in, has no link: Docker follows one in a bind's
+    /// source, so a container that swapped the folder (or one on its way) for a link to /etc would have the backup's files
+    /// written there as root (the security review of 2026-12-17). A helper with <paramref name="above"/> mounted read-only
+    /// looks, while the containers that write in it are paused (<c>RestoreService.FillFolderAsync</c>).
+    /// </summary>
+    public static Task CheckWayAsync(IBackupEngine engine, string image, string above, string path, string? beside, CancellationToken ct) =>
+        CheckWayAsync(engine, image, above, path, Below(above, path), beside, beside is null ? null : Below(above, beside), ct);
+
+    /// <summary>
+    /// <see cref="CheckWayAsync(IBackupEngine, string, string, string, string?, CancellationToken)"/>, the way given below
+    /// <paramref name="above"/> as the host has it (<paramref name="below"/>, <paramref name="besideBelow"/>): for a folder
+    /// another container reaches by another spelling of its path (<see cref="RealAsync"/>).
+    /// </summary>
+    internal static async Task CheckWayAsync(IBackupEngine engine, string image, string above, string path, string below, string? beside, string? besideBelow,
+        CancellationToken ct)
+    {
+        var helper = HelperName("restore");
+        List<string> specs = ["d:" + below];
+        if (besideBelow is not null) specs.Add("n:" + besideBelow);
+        await engine.CreateContainerAsync(helper, Body(image, [$"{above}:/a:ro"], "restore", ["sh", "-c", WayScript, "sh", .. specs]), ct);
+        try
+        {
+            await engine.StartContainerAsync(helper, ct);
+            var exit = await engine.WaitContainerAsync(helper, ct);
+            if (exit == 5) throw new InvalidOperationException($"{beside} is there already, so {path}'s files can't be kept in it.");
+            if (exit != 0)
+                throw new InvalidOperationException($"{path}, or a folder on the way to it, is {exit switch { 3 => "a link", 6 => "a folder Gitberth can't look into", _ => "something but a folder" }} now. "
+                    + $"A container that can write in {above} could point it anywhere on this host, so the backup's files aren't put there: look at it on the host first.");
+        }
+        finally
+        {
+            await RemoveQuietlyAsync(engine, helper);
+        }
+    }
+
+    // A path below a folder, without the folder: "photos/2026" below /srv for /srv/photos/2026.
+    internal static string Below(string above, string path) => path[(above == "/" ? 1 : above.TrimEnd('/').Length + 1)..];
+
+    /// <summary>
+    /// What <see cref="RealAsync"/>'s helper runs, the host's root at /host (read-only): its first argument's real path, with
+    /// each link on the way followed in the host's own tree (as Docker's binds follow them), then that path's and each folder
+    /// above it's identity (device and inode) as "a	dev:ino	path" lines, root last; then each other argument's as an
+    /// "s	dev:ino	path" line, in order ("-" for one that isn't there).
+    /// </summary>
+    internal const string RealScript =
+        "real() { p=$1; n=0; while :; do out=; rest=${p#/}; again=; while [ -n \"$rest\" ]; do " +
+        "case $rest in */*) part=${rest%%/*}; rest=${rest#*/};; *) part=$rest; rest=;; esac; " +
+        "case $part in ''|.) continue;; ..) out=${out%/*}; continue;; esac; " +
+        "if [ -L \"/host$out/$part\" ] && [ \"$n\" -lt 40 ]; then n=$((n+1)); l=$(readlink -- \"/host$out/$part\"); " +
+        "case $l in /*) p=$l;; *) p=$out/$l;; esac; [ -n \"$rest\" ] && p=$p/$rest; again=1; break; fi; out=$out/$part; done; " +
+        "[ -z \"$again\" ] && break; done; printf '%s' \"${out:-/}\"; }; " +
+        "ino() { stat -c %d:%i -- \"/host$1\" 2>/dev/null || printf -; }; " +
+        "t=$(real \"$1\"); shift; a=$t; " +
+        "while :; do printf 'a\\t%s\\t%s\\n' \"$(ino \"$a\")\" \"$a\"; [ \"$a\" = / ] && break; a=${a%/*}; [ -n \"$a\" ] || a=/; done; " +
+        "for s in \"$@\"; do c=$(real \"$s\"); printf 's\\t%s\\t%s\\n' \"$(ino \"$c\")\" \"$c\"; done";
+
+    /// <summary>
+    /// A folder (<paramref name="target"/>) and the folders other containers can write in (<paramref name="sources"/>) as
+    /// the host has them, through a helper with the host's root mounted read-only: each one's real path and identity. A
+    /// source is above the target when it's one of the folders the target really is under (a link on the way, a .. in it,
+    /// a bind mount of the host's of the same folder: another spelling of its path, which a writer reaches it by all the
+    /// same). Throws when the helper can't say, so a folder isn't filled without the check.
+    /// </summary>
+    public static async Task<RealFolders> RealAsync(IBackupEngine engine, string image, string target, IReadOnlyList<string> sources, CancellationToken ct)
+    {
+        var helper = HelperName("restore");
+        await engine.CreateContainerAsync(helper, Body(image, ["/:/host:ro"], "restore", ["sleep", "600"]), ct);
+        try
+        {
+            await engine.StartContainerAsync(helper, ct);
+            var output = new MemoryStream();
+            var r = await engine.ExecAsync(helper, ["sh", "-c", RealScript, "sh", target, .. sources], null, null, output, ct);
+            var real = RealFolders.Parse(Encoding.UTF8.GetString(output.ToArray()), sources);
+            if (!r.Ok || real is null)
+                throw new InvalidOperationException($"Gitberth couldn't tell which containers can write in a folder above {target}, so its files aren't put there.");
+            return real;
+        }
+        finally
+        {
+            await RemoveQuietlyAsync(engine, helper);
+        }
+    }
+
     private static async Task RemoveQuietlyAsync(IBackupEngine engine, string helper)
     {
         try
@@ -230,5 +330,46 @@ public static class HostFolders
         {
             // A helper left behind is removed at the next start (BackupService.RecoverAsync).
         }
+    }
+}
+
+/// <summary>
+/// A folder and the folders other containers can write in, as the host has them (<see cref="HostFolders.RealAsync"/>).
+/// </summary>
+/// <param name="Above">The identity (dev:ino) of each folder the target is really under, but itself, with its real path.</param>
+/// <param name="Sources">Each source's identity ("-" when it isn't there) and real path, by its spelling.</param>
+public sealed record RealFolders(string Target, IReadOnlyDictionary<string, string> Above, IReadOnlyDictionary<string, (string Id, string Real)> Sources)
+{
+    /// <summary>
+    /// The target's way below <paramref name="source"/>, as the host has it ("photos" for /srv/photos under a /mnt/srv that's
+    /// /srv), when the source is one of the folders the target is really under; null when it isn't.
+    /// </summary>
+    public string? Below(string source)
+    {
+        if (!Sources.TryGetValue(source, out var s) || s.Id == "-" || !Above.TryGetValue(s.Id, out var folder)) return null;
+        return HostFolders.Below(folder, Target);
+    }
+
+    /// <summary>The helper's lines; null when they aren't a whole answer.</summary>
+    public static RealFolders? Parse(string output, IReadOnlyList<string> sources)
+    {
+        string? target = null;
+        var above = new Dictionary<string, string>(StringComparer.Ordinal);
+        var real = new List<(string Id, string Real)>();
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var cols = line.Split('\t', 3);
+            if (cols.Length != 3 || !cols[2].StartsWith('/')) return null;
+            if (cols[0] == "a")
+            {
+                target ??= cols[2];
+                if (cols[2] != target && cols[1] != "-") above.TryAdd(cols[1], cols[2]);
+            }
+            else if (cols[0] == "s") real.Add((cols[1], cols[2]));
+            else return null;
+        }
+        if (target is null || real.Count != sources.Count) return null;
+        return new RealFolders(target, above, sources.Select((source, i) => (source, real[i])).GroupBy(x => x.source, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().Item2, StringComparer.Ordinal));
     }
 }

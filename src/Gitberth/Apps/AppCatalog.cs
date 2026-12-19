@@ -285,7 +285,8 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
             ImageRef = row.ImageRef,
             RegistryId = row.RegistryId,
             AutoDeploy = false,
-            DesiredState = DesiredState.Running,
+            DesiredState = row.Stopped ? DesiredState.Stopped : DesiredState.Running,
+            MovedFrom = row.MovedFrom,
             UpdatePolicy = row.Options.Updates,
             HealthCheckPath = string.IsNullOrWhiteSpace(row.Options.HealthCheckPath) ? null : row.Options.HealthCheckPath.Trim(),
             Pinned = row.Options.Pinned,
@@ -1174,4 +1175,11 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
 
 /// <param name="Container">The container's name when it isn't gb-&lt;slug&gt;; null for gb-&lt;slug&gt;.</param>
 public sealed record NewAppRow(string Name, string Slug, AppSource Source, string? ImageRef, int? RegistryId, AppSnapshot Snapshot, AppOptions Options,
-    string? Container = null);
+    string? Container = null)
+{
+    /// <summary>Made to be started later (Move in's image apps): its desired state is Stopped until it's started.</summary>
+    public bool Stopped { get; init; }
+
+    /// <summary>Where it came from (AppDefinition.MovedFrom's JSON), when it moved in from another host.</summary>
+    public string? MovedFrom { get; init; }
+}

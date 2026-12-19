@@ -18,7 +18,12 @@ public sealed record EnvSuggestion(string Key, string Value, bool IsSecret, bool
 
 /// <param name="ProjectHint">Which .NET project, or which Dockerfile variant (like "Dockerfile.prod"), when there are several.</param>
 /// <param name="AppDir">The app's folder in the repo, when it isn't at the root.</param>
-public sealed record AnalyzeOptions(string? ProjectHint = null, int DefaultNodeMajor = NodeVersions.DefaultMajor, string? AppDir = null);
+/// <param name="Build">
+/// The app's build settings (install, build and start commands, output folder, Dockerfile, process, Node version,
+/// routing): they fill in what the repo's own files don't say. Null or empty: detection alone, as before.
+/// </param>
+public sealed record AnalyzeOptions(string? ProjectHint = null, int DefaultNodeMajor = NodeVersions.DefaultMajor, string? AppDir = null,
+    Apps.BuildSettings? Build = null);
 
 /// <summary>Something in a repo that Gitberth can build and run, ranked by how likely it is the one wanted.</summary>
 /// <param name="Dir">Its folder ("" for the repo root); becomes the app's Subfolder.</param>
@@ -66,5 +71,18 @@ public sealed class DetectionResult
     /// <summary>Each rule of vercel.json's routing that the generated nginx can't do: "Skipped: …", one line each.</summary>
     public List<string> RoutingNotes { get; } = [];
 
-    public bool CanBuild => Kind != ProjectKind.Unknown;
+    /// <summary>
+    /// Why the repo can't be built as the app's build settings say (a Procfile without the process they name, a Dockerfile
+    /// that isn't there), in plain words: the deploy stops with it, and New app shows it. Null when nothing's wrong.
+    /// </summary>
+    public string? SettingsProblem { get; set; }
+
+    /// <summary>
+    /// The <see cref="Evidence"/> lines that say what came from the app's build settings, or from its netlify.toml (which
+    /// wins over them): the deploy log says them too.
+    /// </summary>
+    public List<string> SettingsUsed { get; } = [];
+
+    /// <summary>Something can be built, as the app's build settings say (none of them names what isn't there).</summary>
+    public bool CanBuild => Kind != ProjectKind.Unknown && SettingsProblem is null;
 }

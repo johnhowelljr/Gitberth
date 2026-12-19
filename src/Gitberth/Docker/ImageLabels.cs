@@ -19,6 +19,14 @@ public static class ImageLabels
     /// </summary>
     public const string Routes = "gitberth.routes";
 
+    /// <summary>
+    /// The other sites a static site's rewrites proxy to (https://api.example.com:443, a space between), on an image whose
+    /// own nginx has their upstreams (Detection.NginxRouting.ProxiesFile): Gitberth writes their checked addresses into its
+    /// container (Domains.StaticProxies). A static site's image whose nginx proxies rewrites without it was built before
+    /// Gitberth checked them, and Health says so.
+    /// </summary>
+    public const string Proxies = "gitberth.proxies";
+
     /// <summary>The prefix the app's framework gives Vercel's variables, like NEXT_PUBLIC_.</summary>
     public const string EnvPrefix = "gitberth.env-prefix";
 
@@ -34,7 +42,7 @@ public static class ImageLabels
     /// <summary>"railpack" on an image Railpack built: its container gets PORT, and a Command runs through its bash -c.</summary>
     public const string Builder = "gitberth.builder";
 
-    /// <summary>The Railpack release that built the image, like 0.43.0.</summary>
+    /// <summary>The Railpack release that built the image, like 0.46.1.</summary>
     public const string RailpackVersion = "gitberth.railpack";
 
     /// <summary>The tool versions Railpack resolved, as name@version pairs ("node@22.11.0 python@3.13.2"): a plain redeploy keeps them.</summary>

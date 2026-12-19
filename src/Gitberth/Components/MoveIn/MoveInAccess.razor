@@ -1,0 +1,242 @@
+@using Gitberth.MoveIn
+@inject MoveInService Mover
+@inject GitLabApi GitLab
+@*
+    Move in's review, above the projects: the repos the apps are made from that Gitberth can't read yet, and how to give it
+    access right here. GitHub's and GitLab's steps, each with a box for the token: Check and save tries it on those repos
+    first, then saves it as Settings saves it (kept, encrypted, for every deploy from then on), and every repo is read again.
+    Another Git host's sign-in is added in Settings › Git hosts. Once Gitberth can read them, one quiet line says so.
+*@
+@if (Unreadable.Count == 0)
+{
+    <p class="gb-mv-access-ok" role="status"><SvgIcon Icon="@Icons.Material.Outlined.CheckCircle" Size="sm" />@(saved is null ? "" : $"{Sentence(saved)} ")Gitberth can read @MoveInService.Join(NowReadable) now.</p>
+}
+else
+{
+    var names = Names(Unreadable);
+    <section class="gb-card gb-sec gb-mv-access" aria-labelledby="mv-access-t">
+        <div class="gb-sec-head">
+            <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.Lock" /></span>
+            <div style="min-width:0">
+                <div class="gb-h3"><span id="mv-access-t">Repository access</span><Tip Key="movein.access" /></div>
+                <p>@(names.Count == 1 ? $"Gitberth can't read {names[0]} yet." : $"Gitberth can't read {names.Count.ToString(CultureInfo.InvariantCulture)} repositories yet: {MoveInService.Join(names)}.")</p>
+            </div>
+        </div>
+        <div class="gb-sec-body">
+            @if (saved is not null)
+            {
+                <p class="gb-mv-access-saved"><SvgIcon Icon="@Icons.Material.Outlined.CheckCircle" Size="sm" />@Sentence(saved)</p>
+            }
+            @if (Others is { Count: > 0 } others)
+            {
+                @* What a token can't change: a host out of reach, a URL that isn't a repository's. *@
+                <ul class="gb-mv-access-other">
+                    @foreach (var other in others)
+                    {
+                        <li><span class="gb-mono">@other.Name</span>: @other.Why</li>
+                    }
+                </ul>
+            }
+            @if (Denied(GitHost.GitHub) is { Count: > 0 } github)
+            {
+                var repos = Names(github);
+                var them = repos.Count == 1 ? "it" : "them";
+                var owners = repos.Select(r => r.Split('/')[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                var has = github.Any(r => r.HadToken);
+                <div class="gb-mv-access-host">
+                    <div class="gb-mv-sub">GitHub</div>
+                    <p class="gb-help">
+                        @if (has)
+                        {
+                            @($"The GitHub token Gitberth has can't read {them}. Add {them} to that token on GitHub (Fine-grained tokens › the token › Edit), then press Check again; or make a new token, which takes its place:")
+                        }
+                        else
+                        {
+                            @($"Give Gitberth a GitHub token that can read {them}:")
+                        }
+                    </p>
+                    <div class="gb-mv-howto"><ol class="gb-mv-howto-steps">
+                        <li>
+                            Open GitHub's <a class="gb-ext" href="@GitHubNewToken" target="_blank" rel="noopener">fine-grained tokens page</a>, or your profile picture ›
+                            <strong>Settings</strong> › <strong>Developer settings</strong> › <strong>Personal access tokens</strong> › <strong>Fine-grained tokens</strong> ›
+                            <strong>Generate new token</strong>.
+                        </li>
+                        <li>
+                            @if (owners.Count == 1)
+                            {
+                                <text>Under <strong>Resource owner</strong> pick <strong>@owners[0]</strong>, then under</text>
+                            }
+                            else
+                            {
+                                <text>Under</text>
+                            }
+                            @* Its own space: Blazor drops the markup's whitespace beside a code block. *@
+                            @(" ")<strong>Repository access</strong> pick <strong>Only select repositories</strong> and choose @Strong(repos)@(has ? ", and every other repository you deploy" : "").
+                        </li>
+                        <li>
+                            Under <strong>Permissions</strong> › <strong>Repository permissions</strong> set <strong>Contents</strong> to <strong>Read-only</strong> and
+                            <strong>Variables</strong> to <strong>Read and write</strong>; for GitHub integration, <strong>Commit statuses</strong>, <strong>Pull requests</strong>
+                            and <strong>Webhooks</strong> to <strong>Read and write</strong> too.
+                        </li>
+                        <li><strong>Generate token</strong>, and copy it.</li>
+                    </ol></div>
+                    @if (owners.Count > 1)
+                    {
+                        <p class="gb-help">These are under several owners (@MoveInService.Join(owners)), and a fine-grained token reads one owner's: make a classic token with the <strong>repo</strong> scope instead, under Personal access tokens › Tokens (classic).</p>
+                    }
+                    @Box(GitHost.GitHub, "GitHub token", "mv-gh-token", "github_pat_…", Tip: "movein.access.github", key: ghBox, refused: ghError, kept: "Kept encrypted in Settings › GitHub access, for every deploy from GitHub after this.")
+                </div>
+            }
+            @if (Denied(GitHost.GitLab) is { Count: > 0 } gitlab)
+            {
+                var repos = Names(gitlab);
+                var them = repos.Count == 1 ? "it" : "them";
+                <div class="gb-mv-access-host">
+                    <div class="gb-mv-sub">GitLab</div>
+                    <p class="gb-help">
+                        @if (gitlab.Any(r => r.HadToken))
+                        {
+                            @($"The GitLab token Gitberth has can't read {them}. Add its user to {(repos.Count == 1 ? "the project" : "each project")} on GitLab, then press Check again; or make a new token, which takes its place:")
+                        }
+                        else
+                        {
+                            @($"Give Gitberth a GitLab token that can read {them}:")
+                        }
+                    </p>
+                    <div class="gb-mv-howto"><ol class="gb-mv-howto-steps">
+                        <li>
+                            Open GitLab's <a class="gb-ext" href="@Credentials.CredentialText.GitLabTokens(gitLabInstance)" target="_blank" rel="noopener">personal access tokens page</a>,
+                            or your avatar › <strong>Edit profile</strong> › <strong>Access tokens</strong> › <strong>Add new token</strong>.
+                        </li>
+                        <li>
+                            Name it, and tick the <strong>read_api</strong> and <strong>read_repository</strong> scopes (or <strong>api</strong>, for deploys reported on GitLab
+                            and its project hook too). Its user must be a member of @Strong(repos).
+                        </li>
+                        <li><strong>Create personal access token</strong>, and copy it.</li>
+                    </ol></div>
+                    @Box(GitHost.GitLab, "GitLab token", "mv-gl-token", "glpat-…", Tip: "movein.access.gitlab", key: glBox, refused: glError, kept: "Kept encrypted in Settings › GitLab, for every deploy from GitLab after this.")
+                </div>
+            }
+            @foreach (var group in Unreadable.Where(r => r is { Refusal: not null, Host: not (GitHost.GitHub or GitHost.GitLab or null) }).GroupBy(r => HostName(r)))
+            {
+                var repos = Names(group.ToList());
+                <p class="gb-mv-access-elsewhere">
+                    @Strong(repos) @(repos.Count == 1 ? "is" : "are") on @group.Key: add its token in
+                    <a class="gb-ext" href="settings#git-hosts" target="_blank" rel="noopener">Settings › Git hosts</a>, then press Check again.
+                </p>
+            }
+            <div class="gb-row">
+                <Btn Icon="@Icons.Material.Outlined.Refresh" OnClick="() => CheckAgain.InvokeAsync()" Busy="Checking" Disabled="@(saving is not null)" Tip="movein.access.check">Check again</Btn>
+            </div>
+        </div>
+    </section>
+}
+
+@code {
+    /// <summary>The review's repos Gitberth can't read, as it last read them.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<RepoAccess> Unreadable { get; set; } = [];
+    /// <summary>Repos it couldn't read before and can now, by name: with none left unreadable, the one line says so.</summary>
+    [Parameter] public IReadOnlyList<string> NowReadable { get; set; } = [];
+    /// <summary>The page is reading the repos now.</summary>
+    [Parameter] public bool Checking { get; set; }
+    /// <summary>Read every repo again: Check again, and after a token is saved.</summary>
+    [Parameter] public EventCallback CheckAgain { get; set; }
+
+    /// <summary>Where GitHub makes a fine-grained token: Settings › GitHub access's link.</summary>
+    internal const string GitHubNewToken = "https://github.com/settings/personal-access-tokens/new";
+
+    // What's typed in each box: never written back into the page, and emptied (its @key) once tried.
+    private string ghToken = "", glToken = "";
+    private int ghBox, glBox;
+    private string? ghError, glError, saved;
+    private GitHost? saving;
+    private string gitLabInstance = GitLabRepoRef.DefaultInstance;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Unreadable.Any(r => r.Host == GitHost.GitLab)) gitLabInstance = await GitLab.InstanceAsync();
+    }
+
+    // The host's repos it said no to: a token changes that.
+    private List<RepoAccess> Denied(GitHost host) => Unreadable.Where(r => r.Host == host && r.Refusal is not null).ToList();
+
+    // The ones no token changes: said with why.
+    private List<RepoAccess> Others => Unreadable.Where(r => r.Refusal is null).DistinctBy(r => r.Name).ToList();
+
+    private static List<string> Names(IEnumerable<RepoAccess> repos) => repos.Select(r => r.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    private static string HostName(RepoAccess r) => r.Host is { } host ? GitHostWords.Name(host) : "its host";
+
+    private static string Sentence(string text) => text.TrimEnd().EndsWith('.') ? text.TrimEnd() : text.TrimEnd() + ".";
+
+    // The names, each in bold: "a/b", "a/b and c/d", "a/b, c/d and e/f".
+    private static RenderFragment Strong(IReadOnlyList<string> names) => builder =>
+    {
+        for (var i = 0; i < names.Count; i++)
+        {
+            if (i > 0) builder.AddContent(0, i == names.Count - 1 ? " and " : ", ");
+            builder.OpenElement(1, "strong");
+            builder.AddContent(2, names[i]);
+            builder.CloseElement();
+        }
+    };
+
+    // A host's token box (a password field, as the host token's) with Check and save, why a token was refused under them,
+    // and where a token saved is kept.
+    private RenderFragment Box(GitHost host, string label, string id, string placeholder, string Tip, int key, string? refused, string kept) => @<div class="gb-mv-access-save">
+        <div class="gb-setrow">
+            <Field Label="@label" For="@id" Tip="@Tip">
+                <input @key="key" id="@id" type="password" class="gb-input gb-input--mono" autocomplete="off" spellcheck="false" placeholder="@placeholder"
+                       disabled="@(saving is not null)" @oninput="e => Type(host, e)" />
+            </Field>
+            <div class="gb-row">
+                <Btn Kind="BtnKind.Primary" OnClick="() => SaveAsync(host)" Busy="@(saving == host)" Disabled="@(Typed(host).Trim().Length == 0 || saving is not null || Checking)"
+                     Tip="movein.access.save">Check and save</Btn>
+            </div>
+        </div>
+        @if (refused is not null)
+        {
+            <div class="gb-field-error" role="alert">@refused</div>
+        }
+        <div class="gb-mv-once"><SvgIcon Icon="@Icons.Material.Outlined.Lock" /><span>@kept</span></div>
+    </div>;
+
+    private string Typed(GitHost host) => host == GitHost.GitLab ? glToken : ghToken;
+
+    private void Type(GitHost host, ChangeEventArgs e)
+    {
+        var value = e.Value?.ToString() ?? string.Empty;
+        if (host == GitHost.GitLab) glToken = value;
+        else ghToken = value;
+    }
+
+    // Check and save: tried on the host's repos first, saved as Settings saves it once it reads them all, then every repo is
+    // read again. What was typed goes either way; a refusal says why under the box.
+    private async Task SaveAsync(GitHost host)
+    {
+        if (saving is not null) return;
+        var typed = Typed(host);
+        (saving, saved) = (host, null);
+        if (host == GitHost.GitLab) glError = null;
+        else ghError = null;
+        TokenTried tried;
+        try
+        {
+            tried = await Mover.SaveTokenAsync(host, typed, Denied(host));
+        }
+        finally
+        {
+            saving = null;
+            if (host == GitHost.GitLab) (glToken, glBox) = ("", glBox + 1);
+            else (ghToken, ghBox) = ("", ghBox + 1);
+        }
+        if (!tried.Saved)
+        {
+            if (host == GitHost.GitLab) glError = tried.Message;
+            else ghError = tried.Message;
+            return;
+        }
+        saved = tried.Message;
+        await CheckAgain.InvokeAsync();
+    }
+}

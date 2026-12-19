@@ -118,7 +118,7 @@ _KEPT_HEADERS = ("User-Agent", "Content-Type", "Accept", "X-GitHub-Api-Version",
 
 
 def token_of(headers):
-    """The token in an Authorization header (Bearer, token, or git's Basic x-access-token:<token>), or None."""
+    """The token in an Authorization header (Bearer, token, Fly's FlyV1, or git's Basic x-access-token:<token>), or None."""
     auth = headers.get("Authorization") or headers.get("authorization")
     if not auth:
         return None
@@ -126,6 +126,9 @@ def token_of(headers):
     scheme = scheme.lower()
     if scheme in ("bearer", "token"):
         return cred.strip() or None
+    if scheme == "flyv1":
+        # Fly's own scheme: the token is the whole of what fly tokens create prints, FlyV1 and all.
+        return "FlyV1 " + cred.strip() if cred.strip() else None
     if scheme == "basic":
         import base64
         try:

@@ -145,7 +145,22 @@ public sealed class BackupRestoreTests
         Assert.Equal(old.Engine.Files["web-data"], host.Engine.Files["web-data"]);
         Assert.False(host.Engine.Files.ContainsKey("db-data"));
         Assert.True(host.Engine.Volumes.ContainsKey("db-data"));
-        Assert.Equal(old.Engine.Dump, Assert.Single(host.Engine.Loaded));
+        // Its dump a database at a time: its roles first, as the superuser (they hold no code); each app's database made fresh,
+        // loaded by a role of the restore's own that may act only as its owner, then given its name; postgres, which the
+        // fresh server has, in place as the superuser, as no app's role owns anything in it (its pg_restore -l says so).
+        Assert.Equal(old.Engine.Globals, Assert.Single(host.Engine.Loaded));
+        foreach (var name in new[] { "shop", "site" })
+        {
+            var (into, archive) = host.Engine.Restored.Single(r => r.Value.StartsWith($"PGDMP {name}\n", StringComparison.Ordinal));
+            Assert.Matches("^db/gitberth_restoring_[0-9a-f]{12}$", into);
+            Assert.EndsWith($" --role={name}", archive, StringComparison.Ordinal);
+            Assert.StartsWith("gitberth_loading_", host.Engine.RestoredBy[into].User, StringComparison.Ordinal);
+            Assert.Contains($"db: ALTER DATABASE \"{into["db/".Length..]}\" RENAME TO \"{name}\";\n", host.Engine.Scripts);
+            Assert.Contains($"{name}: restored with {name}'s rights.", status.Steps.Single(s => s.Id == "database:db").Note, StringComparison.Ordinal);
+        }
+        Assert.Contains("row-7f3a", host.Engine.Restored.Values.Single(v => v.StartsWith("PGDMP shop\n", StringComparison.Ordinal)), StringComparison.Ordinal);
+        Assert.Equal("PGDMP postgres\nholds: \n as postgres", host.Engine.Restored["db/postgres"]);
+        Assert.Empty(host.Engine.Spooled);
         var web = host.Engine.Containers["web"];
         Assert.Equal("nginx:1.29", (string?)web["Config"]!["Image"]);
         Assert.Equal("8081", (string?)web["HostConfig"]!["PortBindings"]!["80/tcp"]![0]!["HostPort"]);

@@ -121,20 +121,26 @@ public sealed partial class DomainService
 
         // Where the edge looks the apps up: Docker's own DNS, or Gitberth's network's where the engine has none.
         var dns = await edge.DnsAsync(ct);
-        var (port, error) = await edge.ApplyAsync(NginxRouting.EdgeConfig(sites, dns, filesDomains), ct, sitesOn);
+        // The other sites rewrites proxy to, looked up and checked here: the edge connects to their public addresses alone.
+        var hosts = sites.SelectMany(s => s.Rules?.Rewrites ?? []).Where(r => r.External).Select(r => NginxRouting.TargetOf(r.Destination)?.Host).OfType<string>()
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+        IReadOnlyDictionary<string, IReadOnlyList<System.Net.IPAddress>>? proxies = hosts.Count == 0 ? null : rewrites is null ? null : await rewrites.AddressesAsync(hosts, ct);
+        foreach (var host in hosts.Where(h => proxies?.GetValueOrDefault(h) is not { Count: > 0 }))
+            notes.Add(new DomainNote(null, $"Rewrites to {host} aren't proxied: Gitberth finds no public address for it, and the edge reaches no other.", Problem: true));
+        var (port, error) = await edge.ApplyAsync(NginxRouting.EdgeConfig(sites, dns, filesDomains, proxies), ct, sitesOn);
         if (error is not null && error.StartsWith(EdgeService.Refused, StringComparison.Ordinal) && edgeApps.Count > 0 && port is not null)
         {
             // nginx refused the file: each app's rules are checked on their own, and only the ones nginx refuses are left
             // out. Every other app keeps its rules, and the www redirects stay.
             var ids = edgeApps.Order().ToList();
-            var verdicts = await edge.CheckAsync(ids.Select(id => NginxRouting.EdgeConfig(appSites[id], dns, filesDomains)).ToList(), ct);
+            var verdicts = await edge.CheckAsync(ids.Select(id => NginxRouting.EdgeConfig(appSites[id], dns, filesDomains, proxies)).ToList(), ct);
             var refused = new Dictionary<int, string>();
             for (var n = 0; verdicts is not null && n < ids.Count; n++)
                 if (verdicts[n] is { } why) refused[ids[n]] = why;
             if (refused.Count > 0)
             {
                 var kept = appSites.Where(s => !refused.ContainsKey(s.Key)).SelectMany(s => s.Value).Concat(twinSites).Concat(siteAppsBare).ToList();
-                var (_, again) = kept.Count == 0 && !sitesOn ? (port, (string?)null) : await edge.ApplyAsync(NginxRouting.EdgeConfig(kept, dns, filesDomains), ct, sitesOn);
+                var (_, again) = kept.Count == 0 && !sitesOn ? (port, (string?)null) : await edge.ApplyAsync(NginxRouting.EdgeConfig(kept, dns, filesDomains, proxies), ct, sitesOn);
                 if (again is null)
                 {
                     edgeApps.ExceptWith(refused.Keys);

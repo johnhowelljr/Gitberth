@@ -36,6 +36,8 @@ public static class PreviewCopy
         preview.DockerfileMode = parent.DockerfileMode;
         preview.CustomDockerfile = parent.CustomDockerfile;
         preview.ProjectHint = parent.ProjectHint;
+        // Its install, build and start commands and the rest: built as production is.
+        preview.BuildSettings = parent.BuildSettings;
         preview.RestartPolicy = parent.RestartPolicy;
         preview.MemoryLimitMb = parent.MemoryLimitMb;
         preview.CpuLimit = parent.CpuLimit;
@@ -59,7 +61,9 @@ public static class PreviewCopy
         SyncVolumes(preview.Volumes, parent.Volumes);
         // After the volumes: a tmpfs the parent has where the preview keeps a volume isn't copied (Docker mounts one thing at a path).
         preview.RuntimeExtras = GitExtras.Write(WithoutTmpfsUnder(Extras(GitExtras.Parse(parent.RuntimeExtras), info.FromFork), preview.Volumes));
-        var networks = Networks(parent.Networks);
+        // A fork's code joins none of the parent's networks, where its other services (a database that trusts its network)
+        // wait: only Gitberth's own, which every app is on.
+        var networks = info.FromFork ? [] : Networks(parent.Networks);
         if (!networks.Select(n => n.Network).SequenceEqual(preview.Networks.OrderBy(n => n.Id).Select(n => n.Network), StringComparer.Ordinal)
             || preview.Networks.Any(n => n.Alias is not null || n.IPv4Address is not null))
         {

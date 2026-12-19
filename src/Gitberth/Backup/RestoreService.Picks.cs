@@ -583,6 +583,7 @@ public sealed partial class RestoreService
         var key = await KeyAsync(passphrase, ct);
         try
         {
+            if (!_unmarkedTrusted && key.Header.Version == BackupFormat.Sealed) throw new InvalidOperationException(UnmarkedRefused);
             var manifest = await ReadManifestAsync(key, ct);
             if (await TooNewAsync(manifest, ct) is { } newer) throw new InvalidOperationException(newer);
             var saved = await SavedAppsAsync(manifest, key, ct);
@@ -996,6 +997,10 @@ public sealed partial class RestoreService
         var dump = manifest.Databases.FirstOrDefault(d => d.Container == saved.Server)
             ?? throw new InvalidOperationException($"The backup has no dump of {saved.Server}, so its database can't come back.");
         var server = manifest.Containers.First(c => c.Name == saved.Server);
+        // A backup that saved its server a database at a time has the database's own part; an older one, the server's whole dump.
+        var part = dump.Apart is { } apart
+            ? apart.FirstOrDefault(d => d.Name == saved.Name) ?? throw new InvalidOperationException($"The backup has no dump of {saved.Name} on {saved.Server}, so it can't come back.")
+            : null;
         var login = BackupInventory.DatabasePlanOf(live, await _engine.InspectImageAsync(BackupInventory.Str(live, "Image"), ct), [])
             ?? throw new InvalidOperationException($"{saved.Server} isn't a Postgres server here.");
         var (databases, roles) = await PgNamesAsync(login, ct);
@@ -1015,13 +1020,24 @@ public sealed partial class RestoreService
         }
 
         // Restored into a database of its own first (its role made when there's none): nothing here changes until that worked,
-        // and it goes again when it didn't.
-        var temp = DatabaseNames.Shorten($"{name}_restoring_{Convert.ToHexString(RandomNumberGenerator.GetBytes(3)).ToLowerInvariant()}");
+        // and it goes again when it didn't. pg_restore signs in as a throwaway role of the restore's own, a member of the
+        // database's role and nothing more, never as the server's superuser: under the superuser, --role is only a SET ROLE,
+        // which SQL in the dump (a CHECK's function, say) can RESET, and then do anything on the server. As the throwaway
+        // role it can do no more than the app's role, and a dump that made something of that role's own isn't restored.
+        var hex = Convert.ToHexString(RandomNumberGenerator.GetBytes(3)).ToLowerInvariant();
+        var temp = DatabaseNames.Shorten($"{name}_restoring_{hex}");
+        var loader = (Name: DatabaseNames.Shorten($"{name}_loading_{hex}"), Password: DatabaseService.NewPassword());
         var newRole = !roles.Contains(role);
+        // A role that's already here is restored as only when it has no more than an app's rights.
+        if (!newRole && (await PgAsync(login, "postgres", PostgresSql.Privileged(role), ct)).Trim() != "f")
+            throw new InvalidOperationException($"The role {role} on {saved.Server} has more than an app's rights (a superuser's, say), so Gitberth won't restore a dump as it.");
         var verifier = PostgresSql.Literal(Scram.Verifier(password));
         var make = new StringBuilder();
         if (newRole) make.Append("CREATE ROLE ").Append(PostgresSql.Ident(role)).Append(" LOGIN PASSWORD ").Append(verifier).Append(";\n");
-        make.Append("CREATE DATABASE ").Append(PostgresSql.Ident(temp)).Append(" OWNER ").Append(PostgresSql.Ident(role)).Append(";\n");
+        make.Append("CREATE ROLE ").Append(PostgresSql.Ident(loader.Name)).Append(" LOGIN PASSWORD ").Append(PostgresSql.Literal(Scram.Verifier(loader.Password))).Append(";\n");
+        make.Append("GRANT ").Append(PostgresSql.Ident(role)).Append(" TO ").Append(PostgresSql.Ident(loader.Name)).Append(";\n");
+        // The superuser's until the load, so no role but it may connect while the extensions a superuser made are made again.
+        make.Append("CREATE DATABASE ").Append(PostgresSql.Ident(temp)).Append(PostgresSql.FromClean).Append(";\n");
         make.Append("REVOKE CONNECT, TEMPORARY ON DATABASE ").Append(PostgresSql.Ident(temp)).Append(" FROM PUBLIC;\n");
 
         // Then, in one transaction: what's here under the names it takes kept under _before_ ones (the current database of
@@ -1049,12 +1065,29 @@ public sealed partial class RestoreService
         try
         {
             await PgAsync(login, "postgres", make.ToString(), ct);
-            await CopyOutOfDumpAsync(server, dump, saved.Name, login, temp, role, key, ct);
+            if (part?.Extensions is { Count: > 0 } extensions)
+                foreach (var said in await PgEachAsync(login, temp, PostgresApart.Extensions(extensions, role), ct))
+                    Log.Line($"{plan.Name}: making its database's extensions said: {said}");
+            await PgAsync(login, "postgres", $"ALTER DATABASE {PostgresSql.Ident(temp)} OWNER TO {PostgresSql.Ident(role)};\n", ct);
+            if (part is not null) await RestorePartAsync(part, login, temp, role, loader, key, ct);
+            else await CopyOutOfDumpAsync(server, dump, saved.Name, login, temp, role, loader, key, ct);
+            // The throwaway role goes before anything is swapped in: first it can't sign in or act as the app's role, and what
+            // it was granted (a database's CONNECT, say) goes. It owns nothing unless SQL in the dump stepped out of the
+            // database's role and made something as it: then it can't be dropped, and the restore stops here.
+            await PgAsync(login, "postgres", Disarm(loader.Name, role), ct);
+            try
+            {
+                await PgAsync(login, "postgres", $"DROP ROLE {PostgresSql.Ident(loader.Name)};\n", ct);
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("depend on it", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"{saved.Name}'s dump made something of its own beyond its role, so it wasn't restored.");
+            }
             await PgAsync(login, "postgres", swap.ToString(), ct);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            await DropQuietlyAsync(login, temp, newRole ? role : null);
+            await DropQuietlyAsync(login, temp, loader.Name, newRole ? role : null);
             throw;
         }
         foreach (var (old, before) in kept) Log.Line($"{plan.Name}: the database {old} here is kept as {before}.");
@@ -1067,12 +1100,31 @@ public sealed partial class RestoreService
         return $"{name}: restored from {saved.Server}'s dump" + (kept.Count > 0 ? $" ({string.Join("; ", kept.Select(k => $"{k.Old} is kept as {k.Before}"))})." : ".");
     }
 
-    // A restore into a database of its own that didn't work: that database goes, and the role it made for it.
-    private async Task DropQuietlyAsync(DatabasePlan login, string temp, string? role)
+    // The restore's own role, made harmless whatever's left of it: no sign-in, no password, not the app's role, and nothing it
+    // was granted on this server's databases. Each statement on its own, so one that fails (the role's gone) stops nothing.
+    private static string Disarm(string loader, string role)
     {
+        var who = PostgresSql.Ident(loader);
+        return $"DO $gb$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = {PostgresSql.Literal(loader)}) THEN "
+            + $"EXECUTE 'ALTER ROLE {who.Replace("'", "''", StringComparison.Ordinal)} NOLOGIN PASSWORD NULL'; "
+            + $"EXECUTE 'REVOKE {PostgresSql.Ident(role).Replace("'", "''", StringComparison.Ordinal)} FROM {who.Replace("'", "''", StringComparison.Ordinal)}'; "
+            + $"EXECUTE 'DROP OWNED BY {who.Replace("'", "''", StringComparison.Ordinal)}'; END IF; END $gb$;\n";
+    }
+
+    // A restore into a database of its own that didn't work: that database goes, then the restore's own role (made harmless
+    // first, and said when it stays), and the role it made for it.
+    private async Task DropQuietlyAsync(DatabasePlan login, string temp, string loader, string? role)
+    {
+        try
+        {
+            await PgAsync(login, "postgres", Disarm(loader, role ?? loader), CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _logger.LogWarning(ex, "Couldn't take the rights of the restore's role {Role}", loader);
+        }
         var sql = $"SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = {PostgresSql.Literal(temp)} AND pid <> pg_backend_pid();\n"
-            + $"DROP DATABASE IF EXISTS {PostgresSql.Ident(temp)};\n"
-            + (role is null ? "" : $"DROP ROLE IF EXISTS {PostgresSql.Ident(role)};\n");
+            + $"DROP DATABASE IF EXISTS {PostgresSql.Ident(temp)};\n";
         try
         {
             await PgAsync(login, "postgres", sql, CancellationToken.None);
@@ -1082,12 +1134,82 @@ public sealed partial class RestoreService
             _logger.LogWarning(ex, "Couldn't drop the restore's database {Database}", temp);
             Log.Line($"The database {temp} a restore made couldn't be removed: remove it on {login.Container}.");
         }
+        try
+        {
+            await PgAsync(login, "postgres", $"DROP ROLE IF EXISTS {PostgresSql.Ident(loader)};\n" + (role is null ? "" : $"DROP ROLE IF EXISTS {PostgresSql.Ident(role)};\n"),
+                CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _logger.LogWarning(ex, "Couldn't drop the restore's role {Role}", loader);
+            Log.Line($"The role {loader} a restore made couldn't be removed (it can't sign in or act as the app's role any more): remove it on {login.Container}.");
+        }
     }
 
-    // The saved server's dump loaded into a throwaway server of its image (its own volume, no network), and only the one
-    // database copied out of it into the live server: pg_dump -Fc there, pg_restore here as the target's role.
-    private async Task CopyOutOfDumpAsync(SavedContainer server, SavedDatabase dump, string savedName, DatabasePlan live, string target, string role,
+    // A database's own part of a backup that saved its server a database at a time, straight into pg_restore signed in as the
+    // restore's own role (<paramref name="loader"/>, with its password), acting as the target's role, without the dump's
+    // owners or privileges: no throwaway server.
+    private async Task RestorePartAsync(SavedPostgresDatabase part, DatabasePlan live, string target, string role, (string Name, string Password) loader,
         BackupKey key, CancellationToken ct)
+    {
+        await using var file = OpenUpload();
+        using var reader = await BackupReader.OpenAsync(file, key, ct);
+        while (await reader.NextPartAsync(ct) is { } p)
+        {
+            if (p.Kind != BackupPartKind.Dump || p.Name != part.Part) continue;
+            var (read, archive) = await PeekAsync(p.Content, ct);
+            if (read == 0) throw new InvalidOperationException($"{part.Name} was dropped while the backup was saved, so it isn't in the file.");
+            var restored = await _engine.ExecAsync(live.Container, ["pg_restore", "-w", "-U", loader.Name, "-d", target, "--no-owner", "--no-privileges", "--role=" + role],
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["PGPASSWORD"] = loader.Password }, archive, Stream.Null, ct);
+            if (PostgresApart.Problems(restored, out _) is [var first, ..]) throw new InvalidOperationException($"Restoring {target} failed: {first}");
+            return;
+        }
+        throw new InvalidOperationException($"{part.Name}'s dump isn't in the file.");
+    }
+
+    // The saved server's dump loaded into a throwaway server of its image (InThrowawayAsync), and only the one database copied
+    // out of it into the live server: pg_dump -Fc there, pg_restore here signed in as the restore's own role
+    // (<paramref name="loader"/>, with its password), acting as the target's role.
+    private async Task CopyOutOfDumpAsync(SavedContainer server, SavedDatabase dump, string savedName, DatabasePlan live, string target, string role,
+        (string Name, string Password) loader, BackupKey key, CancellationToken ct)
+    {
+        Log.Line($"Loading {server.Name}'s dump into a throwaway server, to take {savedName} out of it: this takes as long as the whole dump's load.");
+        await InThrowawayAsync(server, dump, key, async plan =>
+        {
+            // pg_dump's output straight into pg_restore's input.
+            var pipe = new Pipe();
+            var restoring = Task.Run(async () =>
+            {
+                try
+                {
+                    return await _engine.ExecAsync(live.Container,
+                        ["pg_restore", "-w", "-U", loader.Name, "-d", target, "--no-owner", "--no-privileges", "--role=" + role],
+                        new Dictionary<string, string>(StringComparer.Ordinal) { ["PGPASSWORD"] = loader.Password }, pipe.Reader.AsStream(), Stream.Null, ct);
+                }
+                finally
+                {
+                    await pipe.Reader.CompleteAsync();
+                }
+            }, CancellationToken.None);
+            ExecResult dumped;
+            try
+            {
+                await using var output = pipe.Writer.AsStream();
+                dumped = await _engine.ExecAsync(plan.Container, ["pg_dump", "-Fc", "-U", plan.User, "-d", savedName], BackupInventory.DumpEnv(plan), null, output, ct);
+            }
+            catch (InvalidOperationException) when (restoring.IsCompleted)
+            {
+                dumped = new ExecResult(1, "");
+            }
+            var restored = await restoring;
+            if (!dumped.Ok && restored.Ok) throw new InvalidOperationException($"Taking {savedName} out of the dump failed: {FirstLine(dumped.StdErr) ?? "it said nothing"}");
+            if (PostgresApart.Problems(restored, out _) is [var first, ..]) throw new InvalidOperationException($"Restoring {target} failed: {first}");
+        }, ct);
+    }
+
+    // An older backup's server dump (pg_dumpall's) loaded into a throwaway server of the saved server's image (a volume of
+    // its own, no network), as its superuser, for <paramref name="use"/> to read: removed after, volume and all.
+    private async Task InThrowawayAsync(SavedContainer server, SavedDatabase dump, BackupKey key, Func<DatabasePlan, Task> use, CancellationToken ct)
     {
         var helper = Helper("restore-db");
         var volume = helper + "-data";
@@ -1096,7 +1218,6 @@ public sealed partial class RestoreService
         var image = BackupInventory.Str(server.Inspect, "Image");
         var paths = (server.Image?["Config"]?["Volumes"] as JsonObject ?? []).Select(v => v.Key).ToList();
         if (paths.Count == 0) paths.Add("/var/lib/postgresql");
-        Log.Line($"Loading {server.Name}'s dump into a throwaway server, to take {savedName} out of it: this takes as long as the whole dump's load.");
         await _engine.CreateVolumeAsync(new JsonObject { ["Name"] = volume, ["Labels"] = new JsonObject { [HostScanHelper.Label] = "restore" } }, ct);
         try
         {
@@ -1130,36 +1251,7 @@ public sealed partial class RestoreService
                     }
                     if (!loaded) throw new InvalidOperationException($"{server.Name}'s dump isn't in the file.");
                 }
-
-                // pg_dump's output straight into pg_restore's input.
-                var pipe = new Pipe();
-                var restoring = Task.Run(async () =>
-                {
-                    try
-                    {
-                        return await _engine.ExecAsync(live.Container,
-                            ["pg_restore", "-U", live.User, "-d", target, "--no-owner", "--no-privileges", "--role=" + role],
-                            BackupInventory.DumpEnv(live), pipe.Reader.AsStream(), Stream.Null, ct);
-                    }
-                    finally
-                    {
-                        await pipe.Reader.CompleteAsync();
-                    }
-                }, CancellationToken.None);
-                ExecResult dumped;
-                try
-                {
-                    await using var output = pipe.Writer.AsStream();
-                    dumped = await _engine.ExecAsync(helper, ["pg_dump", "-Fc", "-U", user, "-d", savedName], BackupInventory.DumpEnv(plan), null, output, ct);
-                }
-                catch (InvalidOperationException) when (restoring.IsCompleted)
-                {
-                    dumped = new ExecResult(1, "");
-                }
-                var restored = await restoring;
-                if (!dumped.Ok && restored.Ok) throw new InvalidOperationException($"Taking {savedName} out of the dump failed: {FirstLine(dumped.StdErr) ?? "it said nothing"}");
-                if (!restored.Ok && Errors(restored.StdErr) is { Count: > 0 } errors)
-                    throw new InvalidOperationException($"Restoring {target} failed: {errors[0]}");
+                await use(plan);
             }
             finally
             {
@@ -1190,11 +1282,15 @@ public sealed partial class RestoreService
         return (databases, roles);
     }
 
-    // psql as the server's superuser, the script on its standard input, stopping at the first error.
+    // psql as the server's superuser, the script on its standard input, stopping at the first error, its names pg_catalog's.
     private async Task<string> PgAsync(DatabasePlan login, string database, string sql, CancellationToken ct)
     {
         var output = new MemoryStream();
-        var r = await _engine.ExecAsync(login.Container, PostgresSql.Psql(login.User, database), BackupInventory.DumpEnv(login),
+        var env = new Dictionary<string, string>(BackupInventory.DumpEnv(login) ?? new Dictionary<string, string>(), StringComparer.Ordinal)
+        {
+            [PostgresSql.CatalogOnlyOptions.Key] = PostgresSql.CatalogOnlyOptions.Value,
+        };
+        var r = await _engine.ExecAsync(login.Container, PostgresSql.Psql(login.User, database), env,
             new MemoryStream(Encoding.UTF8.GetBytes(sql)), output, ct);
         if (!r.Ok) throw new InvalidOperationException($"{login.Container} refused it: {FirstLine(r.StdErr) ?? $"exit code {r.ExitCode.ToString(CultureInfo.InvariantCulture)}"}");
         return Encoding.UTF8.GetString(output.ToArray());
@@ -1429,6 +1525,8 @@ public sealed partial class RestoreService
         row.DockerfileMode = app.DockerfileMode;
         row.CustomDockerfile = app.CustomDockerfile;
         row.ProjectHint = app.ProjectHint;
+        row.BuildSettings = app.BuildSettings;
+        row.MovedFrom = app.MovedFrom;
         row.DetectedKind = app.DetectedKind;
         row.DetectedSummary = app.DetectedSummary;
         row.DetectedPort = app.DetectedPort;
@@ -1656,16 +1754,7 @@ public sealed partial class RestoreService
             if (!BackupInventory.Running(live)) await _engine.StartContainerAsync(name, ct);
             var server = (BackupInventory.DatabasePlanOf(live, saved.Image, []) ?? throw new InvalidOperationException($"{name} isn't a database Gitberth can load.")) with { Container = name };
             await WaitReadyAsync(server, ct);
-            await using var file = OpenUpload();
-            using var reader = await BackupReader.OpenAsync(file, key, ct);
-            while (await reader.NextPartAsync(ct) is { } part)
-            {
-                if (part.Kind != BackupPartKind.Dump || part.Name != dump.Part) continue;
-                var r = await _engine.ExecAsync(name, LoadCommand(server), BackupInventory.DumpEnv(server), part.Content, Stream.Null, ct);
-                if (!r.Ok) throw new InvalidOperationException($"Loading {name}'s dump failed (exit code {r.ExitCode.ToString(CultureInfo.InvariantCulture)}).");
-                said.Add($"{name}: its dump loaded.");
-                break;
-            }
+            said.Add($"{name}: " + (server.Engine == "postgres" ? await LoadPostgresAsync(server, dump, saved, key, ct) : await LoadDumpAsync(server, dump, key, ct)));
         }
         return said.Count == 0 ? Skip("It isn't a database server.") : string.Join(" ", said);
     }

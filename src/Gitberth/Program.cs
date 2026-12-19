@@ -37,6 +37,13 @@ if (args is ["--version"])
 }
 if (args is [UpdateGitberthRunner.Flag, var updatePlan])
     Environment.Exit(await UpdateGitberthRunner.RunAsync(updatePlan));
+// Move in: --neon-standin is the Neon stand-in, a container of Gitberth's own image in front of a Postgres server
+// (NeonStandIn makes it), and nothing else of Gitberth runs in it; --neon-standin-ensure <server> <database> <role>
+// [pooled] makes sure of one from Gitberth's own container (docker exec), as a move does, and prints what an app needs.
+if (args is [Gitberth.Databases.NeonStandInServer.Flag])
+    Environment.Exit(await Gitberth.Databases.NeonStandInServer.RunAsync());
+if (args is [Gitberth.Databases.NeonStandIn.EnsureFlag, var neonServer, var neonDatabase, var neonRole, .. var neonRest] && neonRest.Length <= 1)
+    Environment.Exit(await Gitberth.Databases.NeonStandIn.EnsureFromCommandLineAsync(neonServer, neonDatabase, neonRole, neonRest is ["pooled"]));
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -73,17 +80,7 @@ builder.Services.AddMudServices(config =>
 });
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
-    .AddCookie(o =>
-    {
-        o.LoginPath = "/login";
-        o.Cookie.Name = "gitberth.auth";
-        o.Cookie.HttpOnly = true;
-        o.Cookie.SameSite = SameSiteMode.Lax;
-        o.ExpireTimeSpan = TimeSpan.FromDays(14);
-        o.SlidingExpiration = true;
-        // A sign-in made before the admin password last changed is refused: changing it signs every other browser out.
-        o.Events.OnValidatePrincipal = AdminAuthService.ValidateCookieAsync;
-    });
+    .AddCookie(AdminAuthService.ConfigureCookie);
 builder.Services.AddAuthorization();
 // An open page checks the same every minute, so a browser left open is signed out too, not only on its next load.
 builder.Services.AddScoped<AuthenticationStateProvider, StampRevalidator>();
@@ -173,6 +170,8 @@ builder.Services.AddSingleton<GitHubIntegrationState>();
 builder.Services.AddSingleton<GitLabApi>();
 builder.Services.AddSingleton<GitLabIntegrationState>();
 builder.Services.AddSingleton<GitLabSettings>();
+// GitHub's and GitLab's tokens saved as Settings saves them, for Settings › GitHub access and Move in's review alike.
+builder.Services.AddSingleton<GitTokens>();
 // ---- (builder A) any Git host: Forgejo and Gitea instances, Bitbucket and plain Git servers (Settings › Git hosts), with
 // their own tokens, statuses, comments and webhooks. GitClient, GitHubReporter, WebhookKeeper, PreviewService and the
 // token watch take them as optional constructor parameters.
@@ -295,6 +294,19 @@ builder.Services.AddSingleton<IHookUpdates>(sp => sp.GetRequiredService<UpdateSe
 builder.Services.AddSingleton<UpdateGitberth>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<UpdateGitberth>());
 builder.Services.AddSingleton<AppCreator>();
+// ---- Move in, the page and the mover (1c1): the factory create_app and Move in make a repo's apps with, and the mover
+// the Move in page starts (apps/move-in). It reads the hosts through every IMoveSource registered (the hosts' own block).
+builder.Services.AddSingleton<GitAppFactory>();
+// What the move asks once a database an app reaches with its old host's own driver (Neon's) is made here: the Neon
+// stand-in, which makes its server's stand-in and points the app's variables at it (ComesUp.StandsIn says so on the review).
+builder.Services.AddSingleton<Gitberth.MoveIn.IHostDriverStandIn, Gitberth.MoveIn.NeonDriverStandIn>();
+builder.Services.AddSingleton<Gitberth.MoveIn.MoveInService>();
+// Settings › Features: the hosts Move in offers, each off until turned on.
+builder.Services.AddSingleton<Gitberth.MoveIn.MoveInFeatures>();
+// A repository (no host, no token): its host files read as the hosts' sources read their APIs.
+builder.Services.AddSingleton<Gitberth.MoveIn.RepoSource>();
+builder.Services.AddSingleton<Gitberth.MoveIn.IMoveSource>(sp => sp.GetRequiredService<Gitberth.MoveIn.RepoSource>());
+// ---- Move in, the page and the mover: end.
 // ---- Builder B: uploaded folders as apps (B6), release and scheduled commands (B2), terminal, files and config files (B3).
 builder.Services.AddSingleton<UploadStore>();
 builder.Services.AddSingleton<UploadApps>();
@@ -362,13 +374,29 @@ builder.Services.AddSingleton<Gitberth.Previews.PreviewService>();
 builder.Services.AddSingleton(sp => new Lazy<ImageService>(sp.GetRequiredService<ImageService>));
 builder.Services.AddSingleton(sp => new Lazy<AppCreator>(sp.GetRequiredService<AppCreator>));
 builder.Services.AddSingleton<Gitberth.Databases.DatabaseServers>();
+// Move in: the Neon stand-ins, for apps whose code reaches their copied database with Neon's own driver; their local CA
+// (kept in /data); and their keeper, which makes each again when it should and removes one no database goes through.
+builder.Services.AddSingleton<Gitberth.Databases.NeonCertificates>();
+builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<Gitberth.Databases.NeonStandIn>(sp, sp.GetRequiredService<Gitberth.Engines.HomeEngine>().Cli));
+builder.Services.AddHostedService<Gitberth.Databases.NeonStandInKeeper>();
 builder.Services.AddSingleton<Gitberth.Databases.DatabaseService>();
 builder.Services.AddSingleton(sp => new Lazy<Gitberth.Databases.DatabaseService>(sp.GetRequiredService<Gitberth.Databases.DatabaseService>));
+// Uploaded dumps no import came for, at startup and on a timer (not only by the next upload).
+builder.Services.AddHostedService<Gitberth.Databases.DumpSweeper>();
 // ---- App templates (1.3): a gallery of self-hosted apps, each installed as a Compose app with its databases, secrets and domain.
 builder.Services.AddSingleton(_ => Gitberth.Templates.TemplateCatalog.Bundled);
 builder.Services.AddSingleton<Gitberth.Templates.TemplateInstaller>();
 // Where a template's app is reached (APP_URL…), as each of its deploys tells it.
 builder.Services.AddSingleton<Gitberth.Templates.TemplateBuiltIns>();
+// ---- Move in: each host's source, reading its projects with the owner's token (a typed client: the host's API, 30 s,
+// Gitberth/<version>, nothing logged). One line per host.
+Gitberth.MoveIn.Hosts.MoveSources.AddMoveSource<Gitberth.MoveIn.Hosts.VercelSource>(builder.Services, Gitberth.MoveIn.Hosts.VercelSource.ApiBase);
+Gitberth.MoveIn.Hosts.MoveSources.AddMoveSource<Gitberth.MoveIn.Hosts.HerokuSource>(builder.Services, Gitberth.MoveIn.Hosts.HerokuSource.ApiBase);
+Gitberth.MoveIn.Hosts.MoveSources.AddMoveSource<Gitberth.MoveIn.Hosts.NetlifySource>(builder.Services, Gitberth.MoveIn.Hosts.NetlifySource.ApiBase);
+Gitberth.MoveIn.Hosts.MoveSources.AddMoveSource<Gitberth.MoveIn.Hosts.RenderSource>(builder.Services, Gitberth.MoveIn.Hosts.RenderSource.ApiBase);
+Gitberth.MoveIn.Hosts.MoveSources.AddMoveSource<Gitberth.MoveIn.Hosts.RailwaySource>(builder.Services, Gitberth.MoveIn.Hosts.RailwaySource.ApiBase);
+Gitberth.MoveIn.Hosts.MoveSources.AddMoveSource<Gitberth.MoveIn.Hosts.FlySource>(builder.Services, Gitberth.MoveIn.Hosts.FlySource.ApiBase);
+// ---- Move in: end of the hosts.
 // ---- Uptime checks, the status page and the down page (1.3) ----
 // Which apps' domains show the down page (DownWatcher decides, a deploy's swap too), read by every domain sync.
 builder.Services.AddSingleton<DownStates>();
@@ -401,6 +429,11 @@ builder.Services.AddHostedService<RepoWatcher>();
 // What a sync couldn't finish (the tunnel, a removed domain's route or DNS record, a protected domain not behind
 // Cloudflare Access yet, an Access application Cloudflare couldn't remove for the moment): tried again every 15 minutes.
 builder.Services.AddHostedService<RemovalRetry>();
+// The rewrites' other sites, looked up and checked by Gitberth (public addresses alone), and again every few minutes.
+builder.Services.AddSingleton<Gitberth.Domains.RewriteTargets>();
+builder.Services.AddHostedService<Gitberth.Domains.RewriteRecheck>();
+// The static sites' rewrites to other sites: their checked addresses written into each site's own nginx.
+builder.Services.AddHostedService<Gitberth.Domains.StaticProxies>();
 builder.Services.AddHostedService<Gitberth.Sites.SiteKeeper>();
 // Before the event watcher, so it hears the watcher's first events.
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ContainerAlerts>());
@@ -472,7 +505,10 @@ if (options.TestTimings is { } testTimings)
         TestTimings.Variable, testTimings);
 }
 
-// The very first: a request for one of Gitberth's marker hosts (a tunnel rule's httpHostHeader under gitberth.invalid) is
+// Before all: every response is never framed, and sends no Referer to other sites (a response with a policy of its own
+// replaces these).
+app.Use(Gitberth.Security.UiHeaders.Middleware);
+// The very first to answer: a request for one of Gitberth's marker hosts (a tunnel rule's httpHostHeader under gitberth.invalid) is
 // answered with a public page (a domain's down page, the status page) or a bare 404, and goes no further. Nothing else of
 // Gitberth's (sign-in, Blazor, the hooks, static files, the "not found" page) ever answers one.
 app.Use(Gitberth.Public.PublicPages.Middleware);
@@ -484,6 +520,8 @@ if (!app.Environment.IsDevelopment())
     app.UseExceptionHandler("/Error", createScopeForErrors: true);
 }
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
+// An upload's form that doesn't read is the client's 400, never the error page.
+app.Use(Gitberth.Security.UiHeaders.MalformedUploads);
 // /mcp and /api answer their own status codes and JSON (never the "not found" page), and refuse browser pages (an Origin header).
 app.Use(Gitberth.Agents.AgentPaths.Middleware);
 
@@ -494,6 +532,11 @@ app.UseAuthorization();
 // What an API token changes is the token's in the audit log.
 app.Use(Gitberth.Agents.AgentPaths.ActorMiddleware);
 app.UseAntiforgery();
+// The UI's live connection (/_blazor) answers Gitberth's own pages only: another site's page (an app on another port of
+// this host, a site under a guest pass's domain) is refused, though the browser sends the sign-in's cookie with it.
+app.Use(Gitberth.Security.LiveConnectionOrigin.Middleware);
+// The sign-in's key on the live connection and a backup's upload: a copy of the cookie alone opens nothing.
+app.Use(Gitberth.Security.LiveKey.Middleware);
 // [builder B, B3] The terminal's WebSocket (/terminal): it checks the sign-in, its Origin and its one-time ticket itself.
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
 
@@ -545,6 +588,8 @@ app.MapGet("/account/renew", AdminAuthService.RenewAsync);
 Gitberth.Audit.AuditEndpoints.Map(app);
 // Save and restore's file: the save's download, made while it's sent, and the restore's upload (signed in only).
 Gitberth.Backup.BackupEndpoints.Map(app);
+// Import data's uploaded dump, streamed to the data folder until the dialog loads it (signed in only).
+Gitberth.Databases.DumpEndpoints.Map(app);
 // The app templates' icons, for New app's gallery (signed in only).
 Gitberth.Templates.TemplateEndpoints.Map(app);
 // ---- Builder B: an uploaded folder or archive (New app's, an app's new version; and the API's, with a token).

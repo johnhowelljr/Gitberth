@@ -1096,16 +1096,19 @@ def audit_pick(entries):
 
 
 def test_audit_log(shooter):
-    """The Audit log page with one entry open. It's found in the log's own export and opened by its link
-    (/audit?entry=N, as the copy button by its number makes), so the list stays at its top, as the page opens. The list
-    behind the panel is blurred, so only the panel is read for values that aren't the docs' examples."""
+    """The Audit log page with one entry open. It's found in the log's own export (the page's Export, This view as JSON
+    Lines: its download carries a one-time ticket the page gives) and opened by its link (/audit?entry=N, as the copy
+    button by its number makes), so the list stays at its top, as the page opens. The list behind the panel is blurred,
+    so only the panel is read for values that aren't the docs' examples."""
     page = shooter.page()
-    shooter.open(page, "/audit")
+    shooter.open(page, "/audit?range=all")
     page.locator(".audit-row:not(.audit-row--skel)").first.wait_for()
-    export = page.evaluate("""async () => {
-        const r = await fetch('/audit/export?format=jsonl&range=all', {cache: 'no-store'});
-        return r.ok ? await r.text() : ''; }""")
-    entries = [json.loads(line) for line in export.splitlines() if line.strip()]
+    page.locator('button[data-tip="audit.export"]').click()
+    with page.expect_download(timeout=60_000) as download:
+        page.locator(".mud-menu-item").filter(has_text="This view as JSON Lines").click()
+    assert download.value.failure() is None, download.value.failure()
+    with open(download.value.path(), encoding="utf-8") as f:
+        entries = [json.loads(line) for line in f.read().splitlines() if line.strip()]
     entry = audit_pick(entries)
     assert entry, f"no change by admin with what changed among the log's {len(entries)} entries"
     shooter.open(page, f"/audit?entry={entry['id']}")

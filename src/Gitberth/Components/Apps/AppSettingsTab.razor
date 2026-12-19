@@ -108,7 +108,7 @@ else
 
             @if ((git || upload) && Git is not null && View.Row is { } row)
             {
-                <SettingsSection Id="sec-source" Title="Source" Icon="@(upload ? Icons.Material.Outlined.DriveFolderUpload : GitberthIcons.OfOwner(row.Owner))" Changed="Git.Dirty"
+                <SettingsSection Id="sec-source" Title="Source" Icon="@(upload ? Icons.Material.Outlined.DriveFolderUpload : GitberthIcons.OfOwner(row.Owner))" Changed="Git.SourceDirty"
                                  Description="@(upload ? "Where the code comes from and how it's built. A change of build needs a new build." : "Where the code comes from and how it's built. A change of branch, folder or build needs a new build.")" Tip="app.settings.source">
                     <div class="gb-ro-note">
                         <SvgIcon Icon="@(upload ? Icons.Material.Outlined.DriveFolderUpload : GitberthIcons.OfOwner(row.Owner))" Size="sm" />
@@ -204,6 +204,78 @@ else
                         </p>
                     }
                 </SettingsSection>
+
+                @* Saved with the page's other changes, as the Source section's are: the next deploy builds with them. A preview
+                   takes its parent's with every deploy; a Compose app's file says how its services are built. *@
+                @if (git && !compose && !row.IsPreview)
+                {
+                    var more = buildMore || Git.Framework.Length > 0 || Git.DockerfilePath.Length > 0 || Git.Process.Length > 0 || Git.NodeVersion.Length > 0;
+                    <SettingsSection Id="sec-build" Title="Build and start" Icon="@Icons.Material.Outlined.Handyman" Changed="Git.BuildChanged"
+                                     Description="How it's installed, built and started where the repository doesn't say. Its own files win: a vercel.json, a Procfile, a Dockerfile. A change needs a new build." Tip="app.settings.build-start">
+                        @if (Git.DockerfileMode == DockerfileMode.Custom)
+                        {
+                            <div class="gb-ro-note"><SvgIcon Icon="@Icons.Material.Outlined.Info" Size="sm" /><span>Your custom Dockerfile says how it's built and started, so these are used only under Detect automatically or Railpack.</span></div>
+                        }
+                        <div class="gb-fgrid">
+                            <Field Label="Install command" For="set-install" Tip="app.settings.build-start.install" Changed="@BuildFieldChanged(BuildSettingsRules.Install)"
+                                   Was="@BuildWas(BuildSettingsRules.Install)" OnUndo="() => Undo(() => Git.InstallCommand = Git.LoadedBuild.InstallCommand ?? string.Empty)"
+                                   Error="@Git.BuildProblem(BuildSettingsRules.Install)" Help="Empty: the one the lockfile says.">
+                                <input id="set-install" class="gb-input gb-input--mono @(BuildFieldChanged(BuildSettingsRules.Install) ? "gb-input--changed" : null)" placeholder="Detected"
+                                       spellcheck="false" @bind="Git.InstallCommand" @bind:event="oninput" @bind:after="Notify" />
+                            </Field>
+                            <Field Label="Build command" For="set-build-cmd" Tip="app.settings.build-start.build" Changed="@BuildFieldChanged(BuildSettingsRules.Build)"
+                                   Was="@BuildWas(BuildSettingsRules.Build)" OnUndo="() => Undo(() => Git.BuildCommand = Git.LoadedBuild.BuildCommand ?? string.Empty)"
+                                   Error="@Git.BuildProblem(BuildSettingsRules.Build)" Help="Empty: its build script, when it has one.">
+                                <input id="set-build-cmd" class="gb-input gb-input--mono @(BuildFieldChanged(BuildSettingsRules.Build) ? "gb-input--changed" : null)" placeholder="Detected"
+                                       spellcheck="false" @bind="Git.BuildCommand" @bind:event="oninput" @bind:after="Notify" />
+                            </Field>
+                            <Field Label="Start command" For="set-start" Tip="app.settings.build-start.start" Changed="@BuildFieldChanged(BuildSettingsRules.Start)"
+                                   Was="@BuildWas(BuildSettingsRules.Start)" OnUndo="() => Undo(() => Git.StartCommand = Git.LoadedBuild.StartCommand ?? string.Empty)"
+                                   Error="@Git.BuildProblem(BuildSettingsRules.Start)" Help="Run by a shell. It should listen on $PORT.">
+                                <input id="set-start" class="gb-input gb-input--mono @(BuildFieldChanged(BuildSettingsRules.Start) ? "gb-input--changed" : null)" placeholder="Detected"
+                                       spellcheck="false" @bind="Git.StartCommand" @bind:event="oninput" @bind:after="Notify" />
+                            </Field>
+                            <Field Label="Output folder" For="set-output" Tip="app.settings.build-start.output" Changed="@BuildFieldChanged(BuildSettingsRules.Output)"
+                                   Was="@BuildWas(BuildSettingsRules.Output)" OnUndo="() => Undo(() => Git.OutputDirectory = Git.LoadedBuild.OutputDirectory ?? string.Empty)"
+                                   Error="@Git.BuildProblem(BuildSettingsRules.Output)" Help="A site's built files, from the app's folder.">
+                                <input id="set-output" class="gb-input gb-input--mono @(BuildFieldChanged(BuildSettingsRules.Output) ? "gb-input--changed" : null)" placeholder="dist"
+                                       spellcheck="false" @bind="Git.OutputDirectory" @bind:event="oninput" @bind:after="Notify" />
+                            </Field>
+                        </div>
+                        @if (more)
+                        {
+                            <div class="gb-fgrid">
+                                <Field Label="Framework" For="set-framework" Tip="app.settings.build-start.framework" Changed="@BuildFieldChanged(BuildSettingsRules.Framework)"
+                                       Was="@BuildWas(BuildSettingsRules.Framework)" OnUndo="() => Undo(() => Git.Framework = Git.LoadedBuild.Framework ?? string.Empty)"
+                                       Error="@Git.BuildProblem(BuildSettingsRules.Framework)" Help="In Vercel's names: nextjs, vite, astro.">
+                                    <input id="set-framework" class="gb-input gb-input--mono @(BuildFieldChanged(BuildSettingsRules.Framework) ? "gb-input--changed" : null)" placeholder="Detected" spellcheck="false" @bind="Git.Framework" @bind:event="oninput" @bind:after="Notify" />
+                                </Field>
+                                <Field Label="Dockerfile" For="set-dockerfile-path" Tip="app.settings.build-start.dockerfile" Changed="@BuildFieldChanged(BuildSettingsRules.Dockerfile)"
+                                       Was="@BuildWas(BuildSettingsRules.Dockerfile)" OnUndo="() => Undo(() => Git.DockerfilePath = Git.LoadedBuild.DockerfilePath ?? string.Empty)"
+                                       Error="@Git.BuildProblem(BuildSettingsRules.Dockerfile)" Help="One of the repository's, from the app's folder.">
+                                    <input id="set-dockerfile-path" class="gb-input gb-input--mono @(BuildFieldChanged(BuildSettingsRules.Dockerfile) ? "gb-input--changed" : null)" placeholder="docker/Dockerfile" spellcheck="false" @bind="Git.DockerfilePath" @bind:event="oninput" @bind:after="Notify" />
+                                </Field>
+                                <Field Label="Process" For="set-process" Tip="app.settings.build-start.process" Changed="@BuildFieldChanged(BuildSettingsRules.Process)"
+                                       Was="@BuildWas(BuildSettingsRules.Process)" OnUndo="() => Undo(() => Git.Process = Git.LoadedBuild.Process ?? string.Empty)"
+                                       Error="@Git.BuildProblem(BuildSettingsRules.Process)" Help="Its Procfile line starts it: web, worker.">
+                                    <input id="set-process" class="gb-input gb-input--mono @(BuildFieldChanged(BuildSettingsRules.Process) ? "gb-input--changed" : null)" placeholder="web" spellcheck="false" @bind="Git.Process" @bind:event="oninput" @bind:after="Notify" />
+                                </Field>
+                                <Field Label="Node version" For="set-node" Tip="app.settings.build-start.node" Changed="@BuildFieldChanged(BuildSettingsRules.Node)"
+                                       Was="@BuildWas(BuildSettingsRules.Node)" OnUndo="() => Undo(() => Git.NodeVersion = Git.LoadedBuild.NodeVersion ?? string.Empty)"
+                                       Error="@Git.BuildProblem(BuildSettingsRules.Node)" Help="When the repository pins none.">
+                                    <input id="set-node" class="gb-input gb-input--mono @(BuildFieldChanged(BuildSettingsRules.Node) ? "gb-input--changed" : null)" placeholder="@NodeVersions.DefaultMajor.ToString(CultureInfo.InvariantCulture)" spellcheck="false"
+                                           @bind="Git.NodeVersion" @bind:event="oninput" @bind:after="Notify" />
+                                </Field>
+                            </div>
+                        }
+                        else
+                        {
+                            <div>
+                                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ExpandMore" OnClick="() => buildMore = true" Tip="app.settings.build-start.more">More</Btn>
+                            </div>
+                        }
+                    </SettingsSection>
+                }
 
                 @if (compose && !row.IsPreview)
                 {
@@ -604,11 +676,13 @@ else
         var compose = View.Row?.IsCompose == true;
         yield return ("sec-general", "General", Icons.Material.Outlined.Tune, o.Any(x => x is "name" or "pinned" or "stats" or "health URL"));
         yield return View.Summary.Source == AppSource.Git
-            ? ("sec-source", "Source", GitberthIcons.OfOwner(View.Row?.Owner), Git?.Dirty == true)
-            : View.Summary.Source == AppSource.Upload ? ("sec-source", "Source", Icons.Material.Outlined.DriveFolderUpload, Git?.Dirty == true)
+            ? ("sec-source", "Source", GitberthIcons.OfOwner(View.Row?.Owner), Git?.SourceDirty == true)
+            : View.Summary.Source == AppSource.Upload ? ("sec-source", "Source", Icons.Material.Outlined.DriveFolderUpload, Git?.SourceDirty == true)
             : compose ? ("sec-source", "Compose", Icons.Material.Outlined.AccountTree, false)
             : ("sec-source", "Image", Icons.Material.Outlined.Layers, c.Contains(SettingField.Image) || o.Contains("updates"));
         if (compose && View.Summary.Source is AppSource.Git or AppSource.Upload && View.Row is { IsPreview: false }) yield return ("sec-compose", "Compose", Icons.Material.Outlined.AccountTree, false);
+        if (!compose && View.Summary.Source == AppSource.Git && Git is not null && View.Row is { IsPreview: false })
+            yield return ("sec-build", "Build and start", Icons.Material.Outlined.Handyman, Git.BuildChanged);
         var onServer = Server is not null;
         if (View.Summary.Source == AppSource.Git && Git is not null && View.Row is { IsPreview: false })
             yield return ("sec-previews", "Previews", Icons.Material.Outlined.Preview, false);
@@ -730,6 +804,16 @@ else
 
     // A build filter field's saved patterns on one line, for "was …".
     private static string FilterWas(string? text, string empty) => BuildFilters.Patterns(text) is { Count: > 0 } patterns ? string.Join(", ", patterns) : empty;
+
+    // The Build and start card's More fields, shown once asked for (or when one of them has a value).
+    private bool buildMore;
+
+    // A Build and start field (by its name in BuildSettingsRules): changed from what was loaded, and what it was.
+    private bool BuildFieldChanged(string field) => Git is not null && BuildValue(Git.Build, field) != BuildValue(Git.LoadedBuild, field);
+
+    private string BuildWas(string field) => Git is null ? "" : BuildValue(Git.LoadedBuild, field) ?? "detected";
+
+    private static string? BuildValue(BuildSettings settings, string field) => BuildSettingsRules.Fields(settings).First(f => f.Field == field).Value;
 
     private Task SetMount(Action change) => Set(change);
 

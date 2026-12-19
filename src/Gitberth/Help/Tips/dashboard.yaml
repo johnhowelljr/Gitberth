@@ -112,6 +112,14 @@ dashboard.backups-failing:
     says why; **Open automatic backups** shows the last runs and **Test the destination**. It goes once a backup works.
   more: guides/automatic-backups#when-a-backup-fails
 
+dashboard.backups-unmarked:
+  title: Automatic backups aren't marked as Gitberth's
+  text: >-
+    Their key is from before Gitberth marked the files it makes, so someone with a copy of its settings could make a file
+    that opens with your passphrase. **Set a new passphrase** (not the old one): new backups are then marked, and older
+    files keep opening with the passphrase they were made with.
+  more: guides/automatic-backups#the-passphrase
+
 dashboard.resources-high:
   title: An app's CPU or memory is high
   text: >-

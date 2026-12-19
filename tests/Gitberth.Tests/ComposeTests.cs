@@ -661,6 +661,27 @@ public sealed class ComposeTests
         Assert.Equal("nfs", (string?)production.Model["volumes"]!["nfs"]!["driver_opts"]!["type"]);
     }
 
+    [Fact]
+    public void An_empty_ipam_as_docker_compose_config_writes_it_is_nothing_taken_out_of_a_preview()
+    {
+        // docker compose config writes "ipam": {} on every network; a preview's log said each time that it was taken out.
+        var plan = ComposeTransform.Apply(Resolved("""
+            "web":{"image":"acme/web","networks":{"default":null,"back":null}}
+            """, """
+            "networks":{"default":{"ipam":{}},"back":{"ipam":{"driver":"default"}}}
+            """), Target(preview: true) with { Slug = "shop-pr-1" });
+
+        Assert.Empty(plan.Problems);
+        Assert.Equal("{}", plan.Model["networks"]!["default"]!.ToJsonString());
+        Assert.Equal("{}", plan.Model["networks"]!["back"]!.ToJsonString());
+        Assert.DoesNotContain(plan.Notes, n => n.Contains("ipam", StringComparison.Ordinal) || n.Contains("plain bridge", StringComparison.Ordinal));
+        Assert.True(ComposeTransform.PlainIpam(null));
+        Assert.False(ComposeTransform.PlainIpam(JsonNode.Parse("""{"config":[{"subnet":"10.1.1.0/24"}]}""")));
+        Assert.False(ComposeTransform.PlainIpam(JsonNode.Parse("""{"driver":"other"}""")));
+        Assert.False(ComposeTransform.PlainIpam(JsonNode.Parse("""{"options":{"a":"b"}}""")));
+        Assert.True(ComposeTransform.PlainIpam(JsonNode.Parse("""{"driver":"default","config":[],"options":{}}""")));
+    }
+
     // ---- The review's findings (D-1 … D-6) ----
 
     [Fact]

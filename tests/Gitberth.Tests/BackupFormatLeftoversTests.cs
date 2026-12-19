@@ -43,7 +43,7 @@ public sealed class BackupFormatLeftoversTests
         var kdf = Refused(() => BackupHeader.Parse(otherKdf));
         Assert.Equal((UploadProblem.TooNew, "This backup is encrypted in a way this Gitberth doesn't know. Update Gitberth, then restore it."), (kdf.Problem, kdf.Message));
 
-        // Format 2: its key blobs cut short, or a key mode this Gitberth doesn't know.
+        // Formats 2 and 3: its key blobs cut short, or a key mode this Gitberth doesn't know.
         var pair = SealedKeys.Make(Passphrase, iterations: 1000);
         using var key = BackupKey.ForNewFile(pair, 4096);
         var sealedHeader = key.Header.ToBytes();

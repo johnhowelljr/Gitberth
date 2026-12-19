@@ -76,6 +76,18 @@ public sealed class GitberthBrowser : IAsyncLifetime
         await context.CloseAsync();
     }
 
+    /// <summary>
+    /// A browser context of its own: not signed in, or with the tests' sign-in cookie alone, as an app published on another
+    /// port of Gitberth's host gets it (none of the storage of Gitberth's own address, which holds the sign-in's key).
+    /// </summary>
+    public async Task<IBrowserContext> ContextAsync(bool cookieOnly)
+    {
+        if (!cookieOnly) return await _browser!.NewContextAsync();
+        var state = System.Text.Json.Nodes.JsonNode.Parse(_signedIn!)!.AsObject();
+        state["origins"] = new System.Text.Json.Nodes.JsonArray();
+        return await _browser!.NewContextAsync(new() { StorageState = state.ToJsonString() });
+    }
+
     /// <summary>A signed-in page at <paramref name="path"/>, collecting the browser's errors as it goes.</summary>
     public async Task<(IPage Page, List<string> Errors)> OpenAsync(string path, int width = 1440, int height = 1000)
     {

@@ -5,7 +5,28 @@ using Gitberth.Services;
 
 namespace Gitberth.Git;
 
-public sealed class GitException(string message) : Exception(message);
+public sealed class GitException(string message) : Exception(message)
+{
+    /// <summary>The repo git was reading, when it was one (ls-remote's).</summary>
+    public RepoRef? Repo { get; init; }
+
+    /// <summary>How the repo's host said no, when it did: a token (another one, or one at all) could change that.</summary>
+    public RepoRefusal? Refusal { get; init; }
+
+    /// <summary>Gitberth signed in to the repo's host for it: with the token saved for it, or one being tried.</summary>
+    public bool HadToken { get; init; }
+}
+
+/// <summary>How a repo's host said no to Gitberth reading it.</summary>
+public enum RepoRefusal
+{
+    /// <summary>It wants a sign-in, and Gitberth gave none: it has no token for the host.</summary>
+    SignInNeeded,
+    /// <summary>It turned away the sign-in Gitberth gave: wrong, expired, revoked, or without the scope it needs.</summary>
+    SignInRefused,
+    /// <summary>It doesn't show the repo: it isn't there, or the sign-in given can't see it.</summary>
+    NotFound,
+}
 
 public sealed record RemoteBranch(string Name, string Sha);
 
@@ -44,11 +65,30 @@ public sealed class GitClient(GitberthOptions options, SettingsService settings,
     /// <summary>Runs git's commands (without its -c options) in place of the git CLI, in tests.</summary>
     internal Func<IReadOnlyList<string>, ProcessOptions, CancellationToken, Task<ProcessResult>>? Runner { get; init; }
 
-    public async Task<RemoteInfo> LsRemoteAsync(RepoRef repo, CancellationToken ct = default)
+    /// <summary>The repo's branches (and pull requests' heads), read with the sign-in saved for its host.</summary>
+    /// <exception cref="GitException">git couldn't read it: why, with how its host said no when it did.</exception>
+    public Task<RemoteInfo> LsRemoteAsync(RepoRef repo, CancellationToken ct = default) => ListRemoteAsync(repo, null, ct);
+
+    /// <summary>
+    /// <see cref="LsRemoteAsync"/> with <paramref name="token"/> in place of the token saved for GitHub or Gitberth's GitLab:
+    /// a token typed is tried this way before it's saved (Move in's review). Nothing is saved, and a refusal isn't the
+    /// saved token's, so the token watch hears nothing of it.
+    /// </summary>
+    /// <exception cref="GitException">git couldn't read it with that token, or the repo isn't on GitHub or GitLab.</exception>
+    public Task<RemoteInfo> LsRemoteWithAsync(RepoRef repo, string token, CancellationToken ct = default) =>
+        repo.Host is not (GitHost.GitHub or GitHost.GitLab) ? throw new GitException($"Only a GitHub or GitLab token can be tried here, not one for {repo.HostName}.") { Repo = repo }
+        : string.IsNullOrWhiteSpace(token) ? throw new ArgumentException("There's no token to try.", nameof(token))
+        : ListRemoteAsync(repo, token, ct);
+
+    private async Task<RemoteInfo> ListRemoteAsync(RepoRef repo, string? typed, CancellationToken ct)
     {
-        var remote = await RemoteAsync(repo, ct);
+        var remote = await RemoteAsync(repo, ct, typed);
         var (result, hasToken) = await RunAsync(["ls-remote", "--symref", remote.Url], null, null, ct, remote: remote);
-        if (!result.Ok) throw new GitException(Explain(result.ErrorText, repo, null, hasToken, remote.Instance));
+        if (!result.Ok)
+            throw new GitException(Explain(result.ErrorText, repo, null, hasToken, remote.Instance))
+            {
+                Repo = repo, Refusal = Refusal(result.ErrorText, repo, hasToken), HadToken = hasToken,
+            };
         return ParseLsRemote(result.StdOut);
     }
 
@@ -96,25 +136,27 @@ public sealed class GitClient(GitberthOptions options, SettingsService settings,
     /// <param name="Host">The host that has the credentials, when it's in Settings › Git hosts.</param>
     /// <param name="SshKey">The private half of Gitberth's SSH key pair for the host, for a repo over ssh.</param>
     /// <param name="KnownHost">Over ssh, the server as known_hosts names it: git.example.com, or [git.example.com]:2222.</param>
+    /// <param name="Typed">A token being tried in place of the saved one (GitHub's or GitLab's): never the token watch's business.</param>
     private sealed record Remote(string Url, string? HeaderKey, string? HeaderValue, string? Instance, string Repo = "", string? TokenHash = null,
-        string? WatchKey = null, GitHostRecord? Host = null, string? SshKey = null, bool Ssh = false, string? KnownHost = null);
+        string? WatchKey = null, GitHostRecord? Host = null, string? SshKey = null, bool Ssh = false, string? KnownHost = null, string? Typed = null);
 
     // A GitHub repo: github.com, with the GitHub token. A GitLab project: on Settings' GitLab, with its token, as GitLab
     // takes it over HTTPS (user oauth2, the token as the password). The rest: the host's credentials in Settings › Git hosts.
-    private async Task<Remote> RemoteAsync(RepoRef repo, CancellationToken ct)
+    // A token typed (GitHub's or GitLab's) goes in place of the saved one.
+    private async Task<Remote> RemoteAsync(RepoRef repo, CancellationToken ct, string? typed = null)
     {
         switch (repo)
         {
             case GitHubRepoRef github:
-                return new Remote(github.CloneUrl, null, null, null, repo.FullName);
+                return new Remote(github.CloneUrl, null, null, null, repo.FullName, Typed: typed);
             case GitLabRepoRef project:
             {
                 var instance = GitLabRepoRef.NormalizeInstance(await settings.GetAsync(SettingKeys.GitLabUrl, ct), out _) ?? GitLabRepoRef.DefaultInstance;
-                var token = await settings.GetSecretAsync(SettingKeys.GitLabToken, ct);
+                var token = typed ?? await settings.GetSecretAsync(SettingKeys.GitLabToken, ct);
                 if (string.IsNullOrEmpty(token)) return new Remote(project.CloneUrl(instance), null, null, instance, repo.FullName);
                 var basic = Convert.ToBase64String(Encoding.UTF8.GetBytes("oauth2:" + token));
                 return new Remote(project.CloneUrl(instance), $"http.{instance}/.extraheader", "AUTHORIZATION: basic " + basic, instance, repo.FullName,
-                    Credentials.CredentialSignals.Hash(token), Credentials.CredentialWatch.GitLabKey);
+                    Credentials.CredentialSignals.Hash(token), Credentials.CredentialWatch.GitLabKey, Typed: typed);
             }
             case GiteaRepoRef gitea:
             {
@@ -344,7 +386,7 @@ public sealed class GitClient(GitberthOptions options, SettingsService settings,
         }
         else
         {
-            var token = await settings.GetSecretAsync(SettingKeys.GitHubToken, ct);
+            var token = remote?.Typed ?? await settings.GetSecretAsync(SettingKeys.GitHubToken, ct);
             hasToken = !string.IsNullOrEmpty(token);
             if (hasToken)
             {
@@ -376,7 +418,8 @@ public sealed class GitClient(GitberthOptions options, SettingsService settings,
             if (sshDir is not null) Deploy.DeployPaths.TryDeleteDirectory(sshDir);
         }
         // The host turned the saved token away: the token watch checks it at once, and says so when it's the token itself.
-        var watchKey = remote is null ? null : remote.Instance is null ? Credentials.CredentialWatch.GitHubKey : remote.WatchKey;
+        // A token being tried isn't the saved one: its refusal is only the caller's.
+        var watchKey = remote is null or { Typed: not null } ? null : remote.Instance is null ? Credentials.CredentialWatch.GitHubKey : remote.WatchKey;
         if (!result.Ok && hasToken && watchKey is not null && signals is not null && AuthFailed(result.ErrorText, remote!.Instance is not null))
             signals.Report(new Credentials.CredentialAnswer(watchKey, tokenHash, Credentials.CredentialVerdict.Refused, Credentials.CredentialText.GitDoing(args[0], remote.Repo)));
         return (result, hasToken);
@@ -443,6 +486,29 @@ public sealed class GitClient(GitberthOptions options, SettingsService settings,
         bool Has(string text) => stderr.Contains(text, StringComparison.OrdinalIgnoreCase);
         return Has("could not read Username") || Has("terminal prompts disabled") || Has("Authentication failed") || Has("invalid credentials")
             || gitLab && Has("HTTP Basic: Access denied");
+    }
+
+    /// <summary>
+    /// How git's error says the repo's host said no to reading it, as <see cref="Explain"/> reads the same error: it wants a
+    /// sign-in Gitberth gave none for, it turned away the one Gitberth gave (GitLab's 403: a token without the scope), or it
+    /// doesn't show the repo (it isn't there, or not to that sign-in). Null for anything else: a host out of reach, its rate
+    /// limit, an SSH host key that changed, a branch that isn't there.
+    /// </summary>
+    internal static RepoRefusal? Refusal(string stderr, RepoRef repo, bool hasToken)
+    {
+        var s = stderr.Trim();
+        bool Has(string text) => s.Contains(text, StringComparison.OrdinalIgnoreCase);
+        var gitLab = repo.Host == GitHost.GitLab;
+        var other = repo.Host is GitHost.Gitea or GitHost.Bitbucket or GitHost.Plain;
+        var signIn = hasToken ? RepoRefusal.SignInRefused : RepoRefusal.SignInNeeded;
+        if (Has("REMOTE HOST IDENTIFICATION HAS CHANGED") || Has("Host key verification failed")) return null;
+        if (AuthFailed(s, gitLab) || repo is PlainGitRepoRef { Ssh: true } && Has("Permission denied")
+            || (gitLab || other) && Has("returned error: 403") || other && Has("returned error: 401"))
+            return signIn;
+        if (Has("Repository not found") || (Has("repository '") && Has("not found")) || (gitLab || other) && Has("returned error: 404")
+            || gitLab && Has("The project you were looking for could not be found") || other && Has("does not appear to be a git repository"))
+            return RepoRefusal.NotFound;
+        return null;
     }
 
     /// <param name="instance">Gitberth's GitLab's address, for a GitLab project.</param>

@@ -126,7 +126,7 @@ so keep the secret in a variable of its own and write $NAME in the command.**
   as `RAILPACK_NX_APP`, picking the app.
 - **Command**, in the app's **Settings**, replaces Railpack's start command when the container starts.
 - Which start command wins, the first of these that's set: the app's **Command**; `deploy.startCommand` in
-  `railpack.json`; `RAILPACK_START_CMD`; what Railpack finds. In Railpack 0.43.0 `railpack.json` wins over
+  `railpack.json`; `RAILPACK_START_CMD`; what Railpack finds. In Railpack 0.46.1 `railpack.json` wins over
   `RAILPACK_START_CMD`, though Railpack's page on Procfiles says the opposite.
 - When nothing gives a start command, the plan fails with **Railpack found a … project but no command that starts it.
   Set one in the app's Settings › Command, or as deploy.startCommand in the repo's railpack.json.**
@@ -174,14 +174,14 @@ so keep the secret in a variable of its own and write $NAME in the command.**
 ## Which builder runs it
 
 Railpack builds run in **gitberth-buildkit**, a BuildKit container Gitberth runs itself, from the `moby/buildkit` image
-pinned in Gitberth (v0.34.0). Docker's own builder isn't used for them: it can build Railpack's plans only with the
+pinned in Gitberth (v0.35.2). Docker's own builder isn't used for them: it can build Railpack's plans only with the
 containerd image store, which Docker turns on only for new installs, and its version changes with the host's Docker.
 
 - **It's privileged**, as BuildKit has to be, and on the `gitberth` network. It opens no port: Gitberth reaches it
   through `docker exec`. It doesn't show in Gitberth's lists.
 - **It starts when a build needs it.** The first Railpack build on a host makes it, and downloads BuildKit and Railpack's
   builder and runtime images: about 2 GB on disk, a minute or two. The log says **Downloading BuildKit (moby/buildkit
-  v0.34.0) for Railpack builds, once**. It stops 10 minutes after the last Railpack build, and the next one starts it
+  v0.35.2) for Railpack builds, once**. It stops 10 minutes after the last Railpack build, and the next one starts it
   again in about a second (**Starting gitberth-buildkit, Gitberth's BuildKit for Railpack builds**). It doesn't start
   with the host.
 - **Its cache** lives in the `gitberth-buildkit` volume: Railpack's images, every app's build steps and their caches.
@@ -212,7 +212,7 @@ containerd image store, which Docker turns on only for new installs, and its ver
 
 ## The version
 
-This Gitberth ships Railpack **0.43.0**, with mise 2026.10.14, which Railpack uses to look up and install tools. The
+This Gitberth ships Railpack **0.46.1**, with mise 2026.12.3, which Railpack uses to look up and install tools. The
 Railpack CLI, its BuildKit frontend and mise are pinned together. Both are MIT-licensed (Railpack: © Railway Corp.), and
 their licenses are in `THIRD-PARTY-NOTICES.md`, in the repository and in Gitberth's image.
 

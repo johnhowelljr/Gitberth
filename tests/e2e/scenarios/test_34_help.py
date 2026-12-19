@@ -524,6 +524,8 @@ def test_a_code_blocks_copy_copies_its_code_on_plain_http_and_on_a_secure_page(p
         other.fill("#password", gitberth.password)
         with other.expect_navigation(timeout=30_000):
             other.click("button[type=submit]")
+        # The sign-in's key goes to this address's storage first (key.js), then the page goes on.
+        other.wait_for_url(lambda u: urlsplit(u).path != "/login", timeout=30_000)
         other.goto(local.base + doc)
         gitberth.wait_ready(other)
         assert other.evaluate("window.isSecureContext") is True, f"{other.url} isn't a secure page"

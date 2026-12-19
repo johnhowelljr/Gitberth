@@ -78,6 +78,12 @@ it off too.
 > With **Forks' previews get secrets** on, whoever can open a pull request from a fork can read the app's secrets, the
 > shared ones that reach it, and the repo's. Turn it on only for a repository whose pull requests you trust.
 
+A fork's preview builds on its own terms too: from registries' images only (pulled), without the host's network, never
+with Railpack, and always with Docker's official Dockerfile frontend, whatever a `# syntax=` line asks for (another one
+could read any image on this host). It fetches nothing from the network in its build: a Dockerfile that `ADD`s a URL or a
+git repo, or a Compose build from a context on the network, stops the deploy, as Docker's daemon would fetch it from the
+host's own network. Download such a file in a `RUN` step instead.
+
 ### Pull requests and GitHub
 
 Gitberth finds a repo's branches and pull request commits with git, like it does for deploys, and asks GitHub's API
@@ -127,7 +133,12 @@ A preview is an app of its own, made from its parent's settings:
 - **Less for a fork.** A preview of a pull request from a fork also runs without added capabilities, security options
   (except `no-new-privileges`, which only takes rights away) and GPUs, so its code can't reach the host, and without the
   app's secrets unless the app gives them (see [Forks and secrets](#forks-and-secrets)). The deploy log says what it
-  left out. A preview that turns out to be a fork's (a Forgejo or Gitea pull request pushed for review, from before
+  left out. Its build starts from registries' images only (they're pulled, and an image only this host has, such as
+  Gitberth's build of another app, is never handed to it), without the host's network or the names of Gitberth's
+  containers; a Compose file's build doesn't get `network: host`, and its preview joins none of the parent's networks.
+  It isn't built with Railpack, whose builds run where Gitberth's containers are reachable: give the pull request a
+  Dockerfile. A preview never runs or mounts an image Gitberth built for another app, by any of its names.
+  A preview that turns out to be a fork's (a Forgejo or Gitea pull request pushed for review, from before
   Gitberth counted those as forks') is put right at the next look: it's a fork's from then on, and its container gets its
   settings again without a build.
 - **No fixed addresses.** Its parent's own LAN address, a fixed address on a network, and the names production answers

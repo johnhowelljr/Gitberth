@@ -62,7 +62,13 @@ internal sealed class PageRig : BunitContext
         };
         JSInterop.Mode = JSRuntimeMode.Loose;
         AddServices(Services);
+        // Move in's hosts are off until Settings › Features turns them on: on here, so the pages that use them can be
+        // tested; the tests of the switch itself turn them off first (MoveInFeaturesTests).
+        Rig.Settings.SetAsync(SettingKeys.MoveInHosts, AllMoveInHosts).GetAwaiter().GetResult();
     }
+
+    /// <summary>The setting's value with every Move in host on.</summary>
+    public const string AllMoveInHosts = "vercel,netlify,heroku,render,railway,fly,repo";
 
     /// <summary>CT 101's containers and the database every service here uses.</summary>
     public AppsRig Rig { get; }
@@ -280,6 +286,7 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton<GitLabApi>();
         services.AddSingleton<GitLabIntegrationState>();
         services.AddSingleton<GitLabSettings>();
+        services.AddSingleton<GitTokens>();
         services.AddSingleton<GitHostStore>();
         services.AddSingleton<GitHostStates>();
         services.AddSingleton<GiteaApi>();
@@ -329,6 +336,9 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton<IHookUpdates>(sp => sp.GetRequiredService<UpdateService>());
         services.AddSingleton<UpdateGitberth>();
         services.AddSingleton<AppCreator>();
+        services.AddSingleton<GitAppFactory>();
+        services.AddSingleton<Gitberth.MoveIn.MoveInService>();
+        services.AddSingleton<Gitberth.MoveIn.MoveInFeatures>();
         services.AddSingleton<UploadStore>();
         services.AddSingleton<UploadApps>();
         services.AddSingleton<Gitberth.Sites.ISitesEdge, Gitberth.Sites.SitesEdge>();

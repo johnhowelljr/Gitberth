@@ -193,6 +193,15 @@
                     <span class="gb-bk-made">@BackupText.Made(s)</span>
                     <span class="gb-help">@BackupText.Holds(s.Items)</span>
                 </div>
+                @* Where the file came from matters to a picked restore as much as to the whole one: it's restored only once the
+                   owner says it's theirs. *@
+                @foreach (var w in s.Warnings.Where(w => w.Kind == RestoreWarningKind.Unmarked))
+                {
+                    <Banner Tone="warn" Title="@BackupText.WarningTitle(w.Kind)">@w.Message</Banner>
+                    <label class="gb-bk-opt" id="bk-trust-unmarked">
+                        <input type="checkbox" checked="@unmarkedOk" disabled="@startingRestore" @onchange="e => unmarkedOk = e.Value is true" />It's one of mine: I know where this file comes from
+                    </label>
+                }
                 <ul class="gb-bk-list" aria-label="What the backup holds">
                     @foreach (var item in s.Items)
                     {
@@ -203,7 +212,7 @@
                 @if (everything)
                 {
                     @* The whole backup, on a Gitberth with no apps yet: its warnings, and the restart's sign-in. *@
-                    @foreach (var w in s.Warnings)
+                    @foreach (var w in s.Warnings.Where(w => w.Kind != RestoreWarningKind.Unmarked))
                     {
                         <Banner Tone="@(w.Blocks ? "critical" : "warn")" Title="@BackupText.WarningTitle(w.Kind)">@w.Message</Banner>
                     }
@@ -214,10 +223,10 @@
                     @if (everything)
                     {
                         <Btn Kind="BtnKind.Danger" Icon="@Icons.Material.Outlined.SettingsBackupRestore" OnClick="RestoreAsync" Busy="startingRestore" Tip="settings.backup.run"
-                             Disabled="@(startingRestore || s.Warnings.Any(w => w.Blocks))">Restore everything…</Btn>
+                             Disabled="@(startingRestore || s.Warnings.Any(w => w.Blocks) || NeedsTrust(s))">Restore everything…</Btn>
                     }
                     <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Restore" OnClick="RestorePickedAsync" Busy="startingRestore" Tip="settings.backup.restore-picked"
-                         Disabled="@(startingRestore || !picks.Values.Any(p => p.On) || PickProblem is not null)">Restore the picked items</Btn>
+                         Disabled="@(startingRestore || !picks.Values.Any(p => p.On) || PickProblem is not null || NeedsTrust(s))">Restore the picked items</Btn>
                 </div>
             </div>
         }
@@ -244,6 +253,11 @@
     private long sent, total;
     private UploadProblem checkProblem;
     private BackupSummary? summary;
+
+    // The owner said the opened file, an automatic backup Gitberth can't tell from a forgery, is theirs.
+    private bool unmarkedOk;
+
+    private bool NeedsTrust(BackupSummary s) => !unmarkedOk && s.Warnings.Any(w => w.Kind == RestoreWarningKind.Unmarked);
     // What can be picked (the backup's top-level apps and containers, as they stand here), what's picked and how, and
     // whether the whole backup can come back here (a Gitberth with no apps yet).
     private IReadOnlyList<RestoreTarget> targets = [];
@@ -618,7 +632,7 @@
             var check = await Restore.CheckAsync(restorePass ?? "");
             if (check is { Problem: UploadProblem.None, Summary: { } read })
             {
-                (summary, targets, everything) = (read, check.Targets ?? [], check.Everything);
+                (summary, targets, everything, unmarkedOk) = (read, check.Targets ?? [], check.Everything, false);
                 // Nothing picked yet; one that's here would come back as a copy unless Replace is chosen.
                 picks = targets.ToDictionary(t => t.ItemId, t => new Pick { Action = t.Here ? RestoreAction.Copy : RestoreAction.Restore, CopyName = t.CopyName },
                     StringComparer.Ordinal);
@@ -683,6 +697,7 @@
         startingRestore = true;
         try
         {
+            if (unmarkedOk) Restore.TrustUnmarked();
             await Restore.StartAsync(restorePass ?? "", chosen);
             restorePass = null;
             Nav.NavigateTo("restoring?picked=1");
@@ -715,6 +730,7 @@
         {
             // Before the restore starts: Gitberth can restart on the saved data before the Restoring page is even drawn.
             await JS.InvokeVoidAsync("gitberth.reloadAfterRestart", BackupText.RestartNote);
+            if (unmarkedOk) Restore.TrustUnmarked();
             await Restore.StartAsync(restorePass ?? "");
             restorePass = null;
             Nav.NavigateTo("restoring");

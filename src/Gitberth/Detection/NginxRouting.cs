@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 
 namespace Gitberth.Detection;
@@ -6,6 +7,38 @@ namespace Gitberth.Detection;
 /// <param name="RedirectTo">The host this one answers 308 to, on https with the path and query kept; null for an app.</param>
 /// <param name="Upstream">Where the app is, as the edge reaches it: http://name:port.</param>
 public sealed record EdgeSite(string Host, string? RedirectTo, string? Upstream = null, RoutingRules? Rules = null);
+
+/// <summary>
+/// The other site a rewrite proxies to, as nginx reaches it (the edge, and a static site's own): its scheme, host (lower
+/// case, IDNA's) and port, at the addresses Gitberth checked (<see cref="Domains.RewriteTargets"/>) through an upstream of
+/// its own (<see cref="Upstream"/>), with its own Host and TLS name.
+/// </summary>
+public sealed record ProxyTarget(string Scheme, string Host, int Port)
+{
+    /// <summary>Its upstream: a name no DNS answers, so nginx looks nothing up.</summary>
+    public string Upstream => "gbpx-" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(Url)))[..12];
+
+    /// <summary>It as one word, https://api.example.com:443: in the image's label and the site's upstreams file.</summary>
+    public string Url => $"{Scheme}://{Host}:{Port.ToString(CultureInfo.InvariantCulture)}";
+
+    /// <summary>One from its <see cref="Url"/>; null when the text isn't one (another scheme, no port, a path, a user).</summary>
+    public static ProxyTarget? Parse(string? text)
+    {
+        if (text is null) return null;
+        var scheme = text.StartsWith("https://", StringComparison.Ordinal) ? "https" : text.StartsWith("http://", StringComparison.Ordinal) ? "http" : null;
+        if (scheme is null) return null;
+        var rest = text[(scheme.Length + 3)..];
+        var colon = rest.LastIndexOf(':');
+        if (colon <= 0 || !int.TryParse(rest[(colon + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port is < 1 or > 65535) return null;
+        var host = rest[..colon];
+        if (Uri.CheckHostName(host) != UriHostNameType.Dns || host != host.ToLowerInvariant() || host.EndsWith('.')) return null;
+        var target = new ProxyTarget(scheme, host, port);
+        return target.Url == text ? target : null;
+    }
+
+    /// <summary>Its Host header: the host, with the port when it isn't the scheme's own.</summary>
+    public string HostHeader => Port == (Scheme == "https" ? 443 : 80) ? Host : $"{Host}:{Port}";
+}
 
 /// <summary>
 /// vercel.json's routing (<see cref="RoutingRules"/>) as nginx configuration: a static site's own default.conf, written into
@@ -34,6 +67,14 @@ public static class NginxRouting
     private static string Resolver(string dns) => $"resolver {(dns.Contains(':') && !dns.StartsWith('[') ? $"[{dns}]" : dns)} ipv6=off valid=5s;";
 
     /// <summary>
+    /// A static site's upstreams for the other sites its rewrites proxy to (<see cref="ProxiesConfig"/>), at the addresses
+    /// Gitberth checked: the ones its deploy found, built into the image (<see cref="WithProxies"/>; each one down in a
+    /// Dockerfile as Gitberth writes it), and on this host written again in its container as it starts and when they change
+    /// (<see cref="Domains.StaticProxies"/>).
+    /// </summary>
+    public const string ProxiesFile = "/etc/nginx/conf.d/gitberth-proxies.conf";
+
+    /// <summary>
     /// How the paths cleanUrls and trailingSlash redirect start, in nginx's quotes (\\ is one \): a / that isn't followed by
     /// another / or a \. To a browser, //evil.example/ and /\evil.example/ are another site, so a redirect to what follows the
     /// first / would send the visitor there. Vercel's own (?:[^/]+/)*[^/]+ never starts with a / either.
@@ -50,7 +91,8 @@ public static class NginxRouting
     /// <param name="spaFallback">Addresses that are neither files nor rewritten get index.html (client-side routing), as without routing.</param>
     public static string StaticConfig(RoutingRules rules, bool spaFallback)
     {
-        var w = new Writer();
+        // Its rewrites' upstreams are in their own file (ProxiesFile), which Gitberth writes again in its container.
+        var w = new Writer { UpstreamsApart = true };
         var body = new StringBuilder();
         const string i = "    ";
         body.Append(i).Append("listen 80;\n");
@@ -132,7 +174,7 @@ public static class NginxRouting
                 body.Append(i).Append(i).Append("return 404;\n");
                 body.Append(i).Append("}\n");
             }
-            if (rules.Rewrites.Any(r => r.External)) ProxyLocation(body, i, DockerDns);
+            if (rules.Rewrites.Any(r => r.External)) ProxyLocation(body, i);
         }
         foreach (var status in site.ErrorStatuses)
         {
@@ -161,9 +203,14 @@ public static class NginxRouting
     /// The sites' domains (example.net), when sites are on: any name under one that no site above has is a site of files,
     /// served from the edge's own copy of them (<see cref="SitesServer(IReadOnlyList{string})"/>).
     /// </param>
-    public static string EdgeConfig(IReadOnlyList<EdgeSite> sites, string dns = DockerDns, IReadOnlyList<string>? filesDomains = null)
+    /// <param name="proxies">
+    /// The public addresses Gitberth checked of each host a rewrite proxies to (<see cref="Domains.RewriteTargets"/>): a
+    /// host with none, or none here, reaches nothing.
+    /// </param>
+    public static string EdgeConfig(IReadOnlyList<EdgeSite> sites, string dns = DockerDns, IReadOnlyList<string>? filesDomains = null,
+        IReadOnlyDictionary<string, IReadOnlyList<System.Net.IPAddress>>? proxies = null)
     {
-        var w = new Writer { Dns = dns };
+        var w = new Writer { Dns = dns, Proxies = proxies ?? new Dictionary<string, IReadOnlyList<System.Net.IPAddress>>() };
         var servers = new StringBuilder();
         if (filesDomains is { Count: > 0 }) servers.Append(SitesServer(filesDomains));
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -393,7 +440,7 @@ public static class NginxRouting
                 .Append(i).Append(i).Append("proxy_pass $gb_up$gb_to;\n").Append(i).Append("}\n");
             if (pages) Intercepting("/.gitberth-to-i", "$gb_up$gb_to", errorPages: true);
         }
-        if (rules.Rewrites.Any(r => r.External)) ProxyLocation(sb, i, w.Dns);
+        if (rules.Rewrites.Any(r => r.External)) ProxyLocation(sb, i);
         foreach (var status in plan.ErrorStatuses)
         {
             // The page for this error, a path of the app's, with the error's status.
@@ -436,17 +483,111 @@ public static class NginxRouting
         sb.Append(i).Append("uninitialized_variable_warn off;\n");
     }
 
-    private static void ProxyLocation(StringBuilder sb, string i, string dns)
+    private static void ProxyLocation(StringBuilder sb, string i)
     {
-        // A rewrite to another site: the request goes there with that site's own Host and TLS name.
+        // A rewrite to another site goes to the upstream of its own (ProxyTarget.Upstream), at the addresses Gitberth looked
+        // up and checked are public, again every few minutes (RewriteTargets), never a name looked up here: there's no
+        // resolver, so a public name that leads to a private address reaches nothing (the security review of 2026-12-17).
+        // At the edge they're in its configuration; in a static site's own nginx, which its domains reach straight, in its
+        // upstreams file (ProxiesFile). Its own Host and TLS name go with it.
         sb.Append(i).Append("location = /.gitberth-proxy {\n");
         sb.Append(i).Append(i).Append("internal;\n");
-        sb.Append(i).Append(i).Append(Resolver(dns)).Append('\n');
         sb.Append(i).Append(i).Append("proxy_pass $gb_px;\n");
         sb.Append(i).Append(i).Append("proxy_http_version 1.1;\n");
-        sb.Append(i).Append(i).Append("proxy_set_header Host $proxy_host;\n");
+        sb.Append(i).Append(i).Append("proxy_set_header Host $gb_pxh;\n");
         sb.Append(i).Append(i).Append("proxy_ssl_server_name on;\n");
+        sb.Append(i).Append(i).Append("proxy_ssl_name $gb_pxs;\n");
         sb.Append(i).Append("}\n");
+    }
+
+    /// <summary>The other sites a site's rewrites proxy to, one each, by their upstream's name.</summary>
+    public static IReadOnlyList<ProxyTarget> ProxyTargets(RoutingRules rules) =>
+        rules.Rewrites.Where(r => r.External).Select(r => TargetOf(r.Destination)).OfType<ProxyTarget>()
+            .DistinctBy(t => t.Upstream).OrderBy(t => t.Upstream, StringComparer.Ordinal).ToList();
+
+    /// <summary>
+    /// A static site's upstreams file (<see cref="ProxiesFile"/>): each other site its rewrites proxy to, under a line that
+    /// says it (<see cref="ProxiesIn"/>), at its checked addresses; one with none (a private address, a name that doesn't
+    /// resolve, or none given: the image's own) is down, and answers 502.
+    /// </summary>
+    public static string ProxiesConfig(IReadOnlyList<ProxyTarget> targets, IReadOnlyDictionary<string, IReadOnlyList<System.Net.IPAddress>>? addresses = null)
+    {
+        var sb = new StringBuilder();
+        sb.Append("# The other sites this site's rewrites proxy to, at the addresses Gitberth checked: written by Gitberth. Don't edit it here.\n");
+        foreach (var target in targets.DistinctBy(t => t.Upstream).OrderBy(t => t.Upstream, StringComparer.Ordinal))
+        {
+            sb.Append("# ").Append(target.Upstream).Append(' ').Append(target.Url).Append('\n');
+            Upstream(sb, target, addresses?.GetValueOrDefault(target.Host) ?? []);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// The other sites an upstreams file (or a Dockerfile that writes one) says it has (<see cref="ProxiesConfig"/>'s lines);
+    /// a line whose upstream isn't its site's is left out.
+    /// </summary>
+    public static IReadOnlyList<ProxyTarget> ProxiesIn(string? text) =>
+        (text ?? "").Split('\n').Select(l => l.TrimEnd('\r').Split(' ')).Where(w => w is ["#", _, _] && w[1].StartsWith("gbpx-", StringComparison.Ordinal))
+            .Select(w => ProxyTarget.Parse(w[2]) is { } t && t.Upstream == w[1] ? t : null).OfType<ProxyTarget>()
+            .DistinctBy(t => t.Upstream).OrderBy(t => t.Upstream, StringComparer.Ordinal).ToList();
+
+    /// <summary>
+    /// A Dockerfile whose upstreams file (the heredoc that writes <see cref="ProxiesFile"/>, as
+    /// <see cref="DockerfileTemplates"/> writes it) gives the other sites their checked addresses: what a deploy builds in,
+    /// so a static site's rewrites go somewhere from its first request, and on a server, where nothing writes them again,
+    /// until its next deploy. A Dockerfile without one is as it was.
+    /// </summary>
+    public static string WithProxies(string dockerfile, IReadOnlyDictionary<string, IReadOnlyList<System.Net.IPAddress>> addresses)
+    {
+        var start = "COPY <<'EOF' " + ProxiesFile + "\n";
+        var at = dockerfile.IndexOf(start, StringComparison.Ordinal);
+        if (at < 0) return dockerfile;
+        var body = at + start.Length;
+        var end = dockerfile.IndexOf("\nEOF\n", body - 1, StringComparison.Ordinal);
+        if (end < 0) return dockerfile;
+        var targets = ProxiesIn(dockerfile[body..(end + 1)]);
+        return targets.Count == 0 ? dockerfile : dockerfile[..body] + ProxiesConfig(targets, addresses) + dockerfile[(end + 1)..];
+    }
+
+    /// <summary>The image's label for its upstreams (<see cref="Docker.ImageLabels.Proxies"/>): each site's URL, a space between.</summary>
+    public static string ProxiesLabel(IReadOnlyList<ProxyTarget> targets) => string.Join(' ', targets.Select(t => t.Url));
+
+    /// <summary>The other sites an image's label names; none for none, and a word that isn't one left out.</summary>
+    public static IReadOnlyList<ProxyTarget> ProxiesOfLabel(string? label) =>
+        (label ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(ProxyTarget.Parse).OfType<ProxyTarget>()
+            .DistinctBy(t => t.Upstream).OrderBy(t => t.Upstream, StringComparer.Ordinal).ToList();
+
+    // An upstream for another site, at the addresses Gitberth checked (four at most); with none, one server that's down.
+    private static void Upstream(StringBuilder sb, ProxyTarget target, IReadOnlyList<System.Net.IPAddress> addresses)
+    {
+        sb.Append("upstream ").Append(target.Upstream).Append(" {\n");
+        foreach (var address in addresses.Take(4))
+            sb.Append("    server ").Append(address.ToString()).Append(':').Append(target.Port.ToString(CultureInfo.InvariantCulture)).Append(";\n");
+        if (addresses.Count == 0) sb.Append("    server 127.0.0.1:9 down;\n");
+        sb.Append("}\n");
+    }
+
+    /// <summary>
+    /// The other site a rewrite's destination names in its first part (<see cref="VercelRouting.AuthorityFixed"/>), or null
+    /// when it names none that can be read.
+    /// </summary>
+    public static ProxyTarget? TargetOf(IReadOnlyList<RoutePart> destination)
+    {
+        if (destination.Count == 0 || destination[0].Var is not null) return null;
+        var text = destination[0].Text;
+        var start = text.IndexOf("://", StringComparison.Ordinal);
+        if (start <= 0) return null;
+        var end = text.IndexOfAny(['/', '?', '#'], start + 3);
+        try
+        {
+            var uri = new Uri((end < 0 ? text : text[..end]) + "/", UriKind.Absolute);
+            if (uri.Scheme is not ("http" or "https") || uri.HostNameType != UriHostNameType.Dns) return null;
+            return new ProxyTarget(uri.Scheme, uri.IdnHost.TrimEnd('.').ToLowerInvariant(), uri.Port);
+        }
+        catch (UriFormatException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Headers an app sends more than once: Gitberth's are added to the app's, not put in their place.</summary>
@@ -475,6 +616,30 @@ public static class NginxRouting
         /// <summary>The DNS server the configuration's resolver lines name.</summary>
         public string Dns { get; init; } = DockerDns;
 
+        /// <summary>The checked public addresses of the hosts rewrites proxy to, at the edge (EdgeConfig's proxies).</summary>
+        public IReadOnlyDictionary<string, IReadOnlyList<System.Net.IPAddress>> Proxies { get; init; } = new Dictionary<string, IReadOnlyList<System.Net.IPAddress>>();
+
+        /// <summary>A static site's: the rewrites' upstreams are in a file of their own (<see cref="ProxiesFile"/>), not here.</summary>
+        public bool UpstreamsApart { get; init; }
+
+        // The other sites the rewrites proxy to, by their upstream's name.
+        private readonly SortedDictionary<string, ProxyTarget> _targets = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// A rewrite to another site: the address to its upstream (the destination with that in place of its host), and the
+        /// Host and TLS name it goes with. One whose site can't be read goes nowhere.
+        /// </summary>
+        public string Pinned(IReadOnlyList<RoutePart> destination)
+        {
+            if (TargetOf(destination) is not { } target) return " set $gb_px \"http://gbpx-none\"; set $gb_pxh \"\"; set $gb_pxs \"\";";
+            _targets[target.Upstream] = target;
+            var text = destination[0].Text;
+            var start = text.IndexOf("://", StringComparison.Ordinal) + 3;
+            var end = text.IndexOfAny(['/', '?', '#'], start);
+            var parts = new List<RoutePart>(destination) { [0] = new RoutePart(target.Scheme + "://" + target.Upstream + (end < 0 ? "" : text[end..])) };
+            return " set $gb_px " + WithArgs(parts) + "; set $gb_pxh " + Literal(target.HostHeader) + "; set $gb_pxs " + Literal(target.Host) + ";";
+        }
+
         private readonly StringBuilder _maps = new();
         private bool _dollar;
         private bool _andArgs;
@@ -486,6 +651,10 @@ public static class NginxRouting
             if (_dollar) sb.Append("geo $gb_dollar {\n    default \"$\";\n}\n");
             if (_andArgs) sb.Append("map $args $gb_and_args {\n    \"\" \"\";\n    default \"&$args\";\n}\n");
             sb.Append(_maps);
+            // Each other site the edge proxies to, at the addresses Gitberth checked; one with none (a private address, a name
+            // that doesn't resolve) has a server that's down, and answers 502.
+            if (!UpstreamsApart)
+                foreach (var target in _targets.Values) Upstream(sb, target, Proxies.GetValueOrDefault(target.Host) ?? []);
             return sb.ToString();
         }
 
@@ -570,7 +739,7 @@ public static class NginxRouting
                     // Only the first that matches.
                     sb.Append(i).Append("set $gb_m \"${gb_m}${gb_rw}\";\n");
                     sb.Append(i).Append("if ($gb_m = \"").Append(expected).Append("\") { set $gb_rw \"").Append(n + 1).Append("\";");
-                    if (rule.External) sb.Append(" set $gb_px ").Append(WithArgs(rule.Destination)).Append(';');
+                    if (rule.External) sb.Append(Pinned(rule.Destination));
                     else if (edge && !rule.Redirect && !rule.StatusOnly) sb.Append(" set $gb_to ").Append(WithArgs(rule.Destination)).Append(';');
                     sb.Append(" }\n");
                 }

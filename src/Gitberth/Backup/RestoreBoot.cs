@@ -2,9 +2,9 @@ namespace Gitberth.Backup;
 
 /// <summary>
 /// The restore's boot step, before anything opens Gitberth's database or keys: when a restore's first phase staged
-/// Gitberth's data (and marked it whole), the staged gitberth.db, keys, Health, uptime and audit history, Compose releases
-/// and deploy logs replace the fresh install's, which are moved to /data/restore/before/. The migrations then run as usual,
-/// so an older backup's database is brought up to date.
+/// Gitberth's data (and marked it whole), the staged gitberth.db, keys, Health, uptime and audit history, Compose releases,
+/// deploy logs and automatic backups' mark key replace the fresh install's, which are moved to /data/restore/before/. The
+/// migrations then run as usual, so an older backup's database is brought up to date.
 /// </summary>
 /// <remarks>
 /// It goes one item at a time, and only for an item still staged: what it replaces is moved aside, then the staged one in.
@@ -36,6 +36,12 @@ public static class RestoreBoot
                 if (File.Exists(live)) File.Move(live, aside);
             }
             File.Move(staged, Path.Combine(options.DataDir, file));
+        }
+        var mark = Path.Combine(paths.Staged, BackupPaths.MarkFile);
+        if (File.Exists(mark))
+        {
+            if (File.Exists(paths.MarkKey)) File.Move(paths.MarkKey, Path.Combine(paths.Before, BackupPaths.MarkFile), overwrite: true);
+            File.Move(mark, paths.MarkKey);
         }
         foreach (var folder in BackupPaths.DataFolders)
         {

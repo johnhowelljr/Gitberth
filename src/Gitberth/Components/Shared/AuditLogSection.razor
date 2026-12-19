@@ -2,6 +2,8 @@
 @inject global::Gitberth.Audit.AuditLog Log
 @inject AuditSettings Options
 @inject ISnackbar Snackbar
+@inject Gitberth.Workbench.WorkbenchTickets Tickets
+@inject IJSRuntime JS
 
 @* Settings › Audit log: how long entries are kept, whether Docker changes made outside Gitberth are recorded, the file, its export and its check. *@
 <section class="gb-card gb-sec" id="audit" aria-labelledby="audit-t">
@@ -59,8 +61,8 @@
         }
         <div class="gb-row gb-row--wrap">
             <Btn Href="audit" Icon="@Icons.Material.Outlined.Policy">Open the audit log</Btn>
-            <Btn Href="@AuditEndpoints.ExportUrl(AuditFilter.Default with { Range = AuditRange.All }, AuditExportFormat.Csv)" Icon="@Icons.Material.Outlined.Download" Tip="settings.audit.export-csv">Export everything (CSV)</Btn>
-            <Btn Href="@AuditEndpoints.ExportUrl(AuditFilter.Default with { Range = AuditRange.All }, AuditExportFormat.JsonLines)" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.DataObject" Tip="settings.audit.export-json">JSON Lines</Btn>
+            <Btn OnClick="() => DownloadAsync(AuditEndpoints.ExportUrl(AuditFilter.Default with { Range = AuditRange.All }, AuditExportFormat.Csv))" Icon="@Icons.Material.Outlined.Download" Tip="settings.audit.export-csv">Export everything (CSV)</Btn>
+            <Btn OnClick="() => DownloadAsync(AuditEndpoints.ExportUrl(AuditFilter.Default with { Range = AuditRange.All }, AuditExportFormat.JsonLines))" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.DataObject" Tip="settings.audit.export-json">JSON Lines</Btn>
             <Btn OnClick="VerifyAsync" Busy="verifying" Icon="@Icons.Material.Outlined.VerifiedUser" Tip="settings.audit.verify">Check its integrity</Btn>
         </div>
         <p class="gb-help">
@@ -71,6 +73,10 @@
 </section>
 
 @code {
+    // A download with a one-time ticket of its own (ExportTickets): the browser saves what its address answers.
+    private async Task DownloadAsync(string url) =>
+        await JS.InvokeVoidAsync("gitberthFiles.download", Gitberth.Security.ExportTickets.For(Tickets, Gitberth.Security.ExportTickets.User, url));
+
     private int days;
     private bool outside, busy, verifying;
     private int switchKey;

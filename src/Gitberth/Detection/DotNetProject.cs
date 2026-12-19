@@ -53,7 +53,9 @@ internal sealed partial class DotNetProject
         XDocument doc;
         try
         {
-            doc = XDocument.Load(files.Full(relativePath));
+            // Read as every repo file is (RepoFiles.ReadBounded): never more than so much, never a device a link leads to.
+            if (RepoFiles.ReadBounded(files.Full(relativePath), RepoFiles.MaxJson) is not { } text) return null;
+            doc = XDocument.Parse(text);
         }
         catch (Exception ex) when (ex is XmlException or IOException or UnauthorizedAccessException)
         {
@@ -112,7 +114,7 @@ internal sealed partial class DotNetProject
             {
                 try
                 {
-                    var value = XDocument.Load(files.Full(candidate)).Descendants()
+                    var value = (RepoFiles.ReadBounded(files.Full(candidate), RepoFiles.MaxJson) is { } props ? XDocument.Parse(props) : new XDocument()).Descendants()
                         .FirstOrDefault(e => e.Name.LocalName is "TargetFramework" or "TargetFrameworks")?.Value.Trim();
                     if (!string.IsNullOrEmpty(value) && !value.Contains("$(", StringComparison.Ordinal)) return value;
                 }

@@ -290,7 +290,7 @@ public sealed class UploadEndpointsLeftoversTests : IAsyncLifetime
             using var response = await GetAsync($"/backup/download/{third.Id}");
             await response.Content.ReadAsByteArrayAsync();
         });
-        Assert.Equal("The dump of db failed (exit code 1): connection refused", _backup.Progress(third.Id)!.Problem);
+        Assert.Equal("The dump of db's roles failed (exit code 1): connection refused", _backup.Progress(third.Id)!.Problem);
     }
 
     private async Task<HttpResponseMessage> GetAsync(string path)

@@ -86,7 +86,7 @@ internal sealed class RailpackStandIn : IRailpackPlanner
     {
         var json = RailpackFixtures.Plan("plan-shell.json");
         return new RailpackPlanResult(true, null, null, RailpackInfoParser.Parse(RailpackFixtures.Info("info-shell.json"), json), RailpackPlanFile.Write(json),
-            ["Railpack 0.43.0", "↳ Detected Shell"]);
+            ["Railpack 0.46.1", "↳ Detected Shell"]);
     }
 
     public static RailpackPlanResult Refused(string why) => new(false, RailpackFailure.NothingFound, why, null, null, []);
@@ -430,7 +430,7 @@ public class GitSourceComponentTests
         rig.Railpack.Answer = _ => RailpackStandIn.Planned();
         await railpack.PressAsync();
         cut.WaitForAssertion(() => Assert.Contains("railpack prepare", Text(cut)), Wait);
-        Says(cut, "Railpack 0.43.0");
+        Says(cut, "Railpack 0.46.1");
         // Off and on: the plan is kept, no new one asked for.
         var asked = rig.Railpack.Requests.Count;
         await cut.Find($"button[role=switch][aria-label='{RailpackText.SwitchTitle}']").PressAsync();

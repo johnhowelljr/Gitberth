@@ -112,6 +112,37 @@ public sealed class AppSettingsTabComponentTests
     }
 
     [Fact]
+    public async Task A_git_apps_build_and_start_card_is_changed_and_undone_on_its_own_and_opens_its_more_fields()
+    {
+        await using var page = new PageRig();
+        StubSections(page);
+        var (cut, changed) = await ShownAsync(page, "gb-orb");
+
+        Assert.Contains("Build and start", PageRig.Text(Index(cut, "sec-build")));
+        Assert.Empty(cut.FindAll("#set-process"));
+        await cut.Find("#set-start").TypeAsync("node server.js");
+        Assert.NotEmpty(cut.FindAll("#sec-build .gb-changed-mark"));
+        // The card's own change: the Source section isn't marked for it.
+        Assert.Empty(cut.FindAll("#sec-source .gb-changed-mark"));
+        Assert.True(changed() > 0);
+
+        await PageRig.Button(cut, "More").PressAsync();
+        await cut.Find("#set-process").TypeAsync("worker");
+        Assert.Equal(new BuildSettings { StartCommand = "node server.js", Process = "worker" }, cut.Instance.Git!.ToOptions().Build);
+        await cut.Find("#set-node").TypeAsync("newest");
+        Assert.Contains("The Node version is a major version, like 22.", cut.Find("#sec-build").TextContent);
+        // While a field says what's wrong, it offers no Undo: a good value brings it back.
+        await cut.Find("#set-node").TypeAsync("22");
+        Assert.DoesNotContain("The Node version is a major version", cut.Find("#sec-build").TextContent);
+
+        await Undo(cut, "Start command");
+        await Undo(cut, "Process");
+        await Undo(cut, "Node version");
+        Assert.Empty(cut.FindAll("#sec-build .gb-changed-mark"));
+        Assert.False(cut.Instance.Git!.Dirty);
+    }
+
+    [Fact]
     public async Task The_index_and_the_jump_menu_go_to_a_section_the_environment_tab_or_the_network_tab()
     {
         await using var page = new PageRig();

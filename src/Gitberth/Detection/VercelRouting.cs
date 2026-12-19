@@ -147,6 +147,32 @@ public static partial class VercelRouting
         return (RoutingJson(config), file);
     }
 
+    /// <summary>What <see cref="ReadFor(string, string, string?)"/> calls the routing that comes from the app's build settings.</summary>
+    public const string SettingsFile = "its build settings";
+
+    /// <summary>
+    /// The same, or else the routing in the app's build settings (<paramref name="settingsRouting"/>, in vercel.json's own
+    /// format: a host's dashboard redirects, moved in) when the repo's vercel.json has none: its file is then
+    /// <see cref="SettingsFile"/>. Settings' routing that isn't a JSON object counts as none.
+    /// </summary>
+    public static (string? Json, string? File) ReadFor(string repoRoot, string appDir, string? settingsRouting)
+    {
+        var (json, file) = ReadFor(repoRoot, appDir);
+        if (json is not null || string.IsNullOrWhiteSpace(settingsRouting)) return (json, file);
+        try
+        {
+            using var doc = JsonDocument.Parse(settingsRouting, new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            return doc.RootElement.ValueKind == JsonValueKind.Object && RoutingJson(doc.RootElement) is { } own ? (own, SettingsFile) : (null, null);
+        }
+        catch (JsonException)
+        {
+            return (null, null);
+        }
+    }
+
+    /// <summary>"vercel.json's routing", or "the routing in its build settings", for the deploy log.</summary>
+    public static string RoutingOf(string file) => file == SettingsFile ? "the routing in its build settings" : $"{file}'s routing";
+
     /// <summary>The routing keys of a vercel.json, as compact JSON; null when it has none.</summary>
     internal static string? RoutingJson(JsonElement config)
     {
@@ -168,6 +194,11 @@ public static partial class VercelRouting
         catch (JsonException)
         {
             return RoutingRules.None with { Skipped = ["Skipped: vercel.json's routing: it isn't valid JSON."] };
+        }
+        catch (Exception ex) when (ex is UriFormatException or ArgumentException or FormatException)
+        {
+            // Never a reason for the edge's routes, every app's, not to be written: this one's rules are left out, with why.
+            return RoutingRules.None with { Skipped = [$"Skipped: vercel.json's routing: Gitberth couldn't read it ({ex.Message.TrimEnd('.')})."] };
         }
     }
 
@@ -299,7 +330,13 @@ public static partial class VercelRouting
             status = s;
         }
         if (Template(destination, segments, isRedirect: false, what, skipped) is not { } parts) return null;
-        return new RewriteRule(match, parts, External: IsAbsolute(destination), Status: status);
+        var external = IsAbsolute(destination);
+        if (external && (ProxyProblem(destination) ?? (AuthorityFixed(parts) ? null : PickedByRequest)) is { } problem)
+        {
+            skipped.Add($"Skipped: {what}: {problem}.");
+            return null;
+        }
+        return new RewriteRule(match, parts, External: external, Status: status);
     }
 
     private static HeaderRule? Headers(JsonElement e, string prefix, List<string> skipped, int n)
@@ -962,6 +999,64 @@ public static partial class VercelRouting
         return destination;
     }
 
+    /// <summary>
+    /// Why a rewrite isn't proxied to this other site, or null when it may be: a site by its name, which the rule itself
+    /// says (no part of the request picks it), and not a name only a private network has. The edge, which proxies it, is on
+    /// Gitberth's network and the host's: a rewrite to 10.1.1.80:2375, a container's name or localhost would let anyone on
+    /// the internet reach that through the app's domain (the security review of 2026-12-17). A public name that leads to a
+    /// private address isn't caught here.
+    /// </summary>
+    internal static string? ProxyProblem(string destination)
+    {
+        var start = destination.IndexOf("://", StringComparison.Ordinal) + 3;
+        var end = destination.IndexOfAny(['/', '?', '#'], start);
+        var authority = end < 0 ? destination[start..] : destination[start..end];
+        if (authority.Contains('@')) return "its address has a user name in it";
+        if (authority.StartsWith('[')) return ByIp;
+        for (var n = 0; n < authority.Length; n++)
+            if (authority[n] == '$' || authority[n] == ':' && n + 1 < authority.Length && !char.IsAsciiDigit(authority[n + 1]))
+                return PickedByRequest;
+        string host;
+        try
+        {
+            var uri = new Uri(destination, UriKind.Absolute);
+            if (uri.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6) return ByIp;
+            if (uri.HostNameType is not UriHostNameType.Dns) return NotAName;
+            host = uri.IdnHost.TrimEnd('.').ToLowerInvariant();
+        }
+        catch (UriFormatException)
+        {
+            // A name the URL parser takes but IDNA refuses (a fullwidth solidus, a joiner…).
+            return NotAName;
+        }
+        var labels = host.Split('.');
+        if (labels.All(l => l.Length > 0 && (l.All(char.IsAsciiDigit) || l.StartsWith("0x", StringComparison.Ordinal)))) return ByIp;
+        if (labels.Length < 2 || PrivateSuffixes.Any(p => host.EndsWith(p, StringComparison.Ordinal)))
+            return $"{host} is a name only a private network has, and Gitberth proxies a rewrite only to a public site";
+        return null;
+    }
+
+    private const string ByIp = "it goes to an IP address, and Gitberth proxies a rewrite only to a site by its name";
+    private const string NotAName = "its address isn't a site's name Gitberth can read";
+    private const string PickedByRequest = "the request would pick the site it's proxied to";
+
+    /// <summary>
+    /// Whether a rewrite's other site is all in its first part, as text: its scheme, its host and its port, before any part
+    /// of the request (a :name, a $1, a has value), which can only come after the /, ? or # that ends them. A part in the
+    /// host or the port (":8080" read as a named part, say) would let each request pick a site of its own.
+    /// </summary>
+    internal static bool AuthorityFixed(IReadOnlyList<RoutePart> parts)
+    {
+        if (parts.Count == 0 || parts[0].Var is not null) return false;
+        var text = parts[0].Text;
+        var start = text.IndexOf("://", StringComparison.Ordinal);
+        return start >= 0 && (parts.Count == 1 || text.IndexOfAny(['/', '?', '#'], start + 3) >= 0);
+    }
+
+    // Names no public site has: the reserved ones, and what home routers and companies give their own networks.
+    private static readonly string[] PrivateSuffixes =
+        [".localhost", ".local", ".internal", ".lan", ".home", ".arpa", ".localdomain", ".intranet", ".corp", ".private", ".invalid", ".test", ".example"];
+
     internal static bool IsAbsolute(string destination) =>
         Uri.TryCreate(destination, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" && uri.Host.Length > 0
         && (destination.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || destination.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
@@ -1251,7 +1346,13 @@ public static partial class VercelRouting
                 else
                 {
                     if (Build($"gb_w{rewrites.Count + 1}") is not var (match, segments)) return;
-                    rewrites.Add(new RewriteRule(match, LegacyParts(target, segments), IsAbsolute(target), status));
+                    var parts = LegacyParts(target, segments);
+                    if (IsAbsolute(target) && (ProxyProblem(target) ?? (AuthorityFixed(parts) ? null : PickedByRequest)) is { } problem)
+                    {
+                        skipped.Add($"Skipped: {what}: {problem}.");
+                        return;
+                    }
+                    rewrites.Add(new RewriteRule(match, parts, IsAbsolute(target), status));
                 }
                 break;
             }

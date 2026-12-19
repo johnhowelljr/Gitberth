@@ -3,7 +3,6 @@
 @using Gitberth.Security
 @inject SettingsService Settings
 @inject CredentialWatch Credentials
-@inject GitHubApi GitHub
 @inject DomainService Domains
 @inject AdminAuthService Auth
 @inject Gitberth.Engines.HomeEngine Home
@@ -23,6 +22,7 @@
 @inject GitHubIntegrationState GitHubState
 @inject WebhookKeeper Webhooks
 @inject Gitberth.Audit.AuditLog Audit
+@inject GitTokens Tokens
 @implements IDisposable
 
 <PageTitle>Settings · Gitberth</PageTitle>
@@ -205,6 +205,8 @@
         </section>
 
         <EnginesSection />
+
+        <FeaturesSection />
 
         <GitHostsSection />
 
@@ -635,6 +637,7 @@
         ("disk", "Disk", Icons.Material.Outlined.Storage, Tip: "settings.disk"),
         ("domains", "Domains", Icons.Material.Outlined.Public, Tip: "settings.domains"),
         ("engines", "Engines", Icons.Material.Outlined.Dns, Tip: "settings.engines"),
+        ("features", "Features", Icons.Material.Outlined.ToggleOn, Tip: "settings.features"),
         ("git-hosts", "Git hosts", GitberthIcons.Git, Tip: "settings.githosts"),
         ("github", "GitHub access", Icons.Custom.Brands.GitHub, Tip: "settings.github"),
         ("github-integration", "GitHub integration", Icons.Material.Outlined.Sync, Tip: "settings.github-integration"),
@@ -697,7 +700,7 @@
     private string DockerCallsLine() => Calls.Last is { } last ? $"Last 10 minutes: {last.Line()}" : $"Since Gitberth started: {Calls.Current.Line()}";
 
     /// <summary>
-    /// The Railpack line: "0.43.0 · builds in gitberth-buildkit (running)", stopped until a build needs it, or made on the
+    /// The Railpack line: "0.46.1 · builds in gitberth-buildkit (running)", stopped until a build needs it, or made on the
     /// first Railpack build; "Not in this image" when the image has no Railpack.
     /// </summary>
     internal static string RailpackLine(string? version, Gitberth.Railpack.RailpackBuildKitStatus? status)
@@ -1332,43 +1335,22 @@
         defaultPolicy = await UpdateWatcher.DefaultPolicyAsync(Settings);
     }
 
+    // Saved as Move in's review saves one too (GitTokens): checked with GitHub first, kept encrypted, in the audit log by who
+    // it signs in as, then the token watch, every repo, and whatever GitHub refused the last token tried again.
     private async Task SaveTokenAsync()
     {
         busy = true;
         try
         {
-            var token = newToken!.Trim();
-            var check = await GitHub.CheckTokenAsync(token);
-            if (!check.Valid)
+            var saved = await Tokens.SaveGitHubAsync(newToken!);
+            if (!saved.Ok)
             {
-                Audit.Record(new Gitberth.Audit.AuditEntry("settings.github.token.saved", "Didn't save the GitHub token: GitHub refused it.")
-                {
-                    Target = "GitHub token", Outcome = Gitberth.Audit.AuditOutcome.Failed,
-                });
-                Snackbar.Add(check.Warning ?? "GitHub rejected the token.", Severity.Error);
+                Snackbar.Add(saved.Message, Severity.Error);
                 return;
             }
-            var replaced = tokenSaved;
-            await Settings.SetSecretAsync(SettingKeys.GitHubToken, token);
-            await Settings.SetAsync(SettingKeys.GitHubLogin, check.Login);
-            await Settings.SetAsync(SettingKeys.GitHubTokenExpires, check.ExpiresAt?.ToString("O", CultureInfo.InvariantCulture));
-            // Who it signs in as, never the token itself.
-            Audit.Record(new Gitberth.Audit.AuditEntry("settings.github.token.saved",
-                $"{(replaced ? "Replaced" : "Saved")} the GitHub token{(check.Login is null ? "" : $" for {check.Login}")}.")
-            {
-                Target = "GitHub token",
-                Changes = [new("Signs in as", replaced ? login : null, check.Login ?? "unknown"),
-                    .. check.ExpiresAt is { } until ? new[] { new Gitberth.Audit.AuditChange("Expires", null, until.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)) } : []],
-            });
             newToken = null;
-            // A new token: a refusal of the old one goes at once, and the thresholds it's past count as told (its date is above).
-            await Credentials.SavedAsync(CredentialWatch.GitHubKey);
             await LoadAsync();
-            Watch.CheckNow();
-            // A new token may have the permissions the old one lacked: everything is tried again.
-            GitHubState.Clear();
-            Webhooks.Poke();
-            Snackbar.Add(check.Warning ?? $"Token saved{(check.Login is null ? "" : $" for {check.Login}")}", check.Warning is null ? Severity.Success : Severity.Warning);
+            Snackbar.Add(saved.Message, saved.Warned ? Severity.Warning : Severity.Success);
         }
         finally
         {

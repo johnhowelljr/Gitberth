@@ -1,0 +1,57 @@
+@using Gitberth.MoveIn
+@*
+    Where to make the host's token, as numbered steps on Move in's Token step (the owner: "you should give hints on how to
+    find it"). The words follow each host's own pages and buttons as of December 2026; the first step links the host's
+    own page for tokens (its source's TokenPage), and every step says what to pick there.
+*@
+<div class="gb-mv-howto">
+    <div class="gb-mv-howto-t">How to get one</div>
+    <ol class="gb-mv-howto-steps">
+        @switch (Kind)
+        {
+            case HostKind.Vercel:
+                <li>Open @Link("Vercel's Tokens page"), or click your profile picture, then <b>Account Settings</b> › <b>Tokens</b>.</li>
+                <li>Under <b>Create Token</b>, give it a name (<i>gitberth</i> will do), set <b>Scope</b> to the team your projects are in (or your own account), and pick a short <b>Expiration</b>.</li>
+                <li>Click <b>Create</b> and copy the token: Vercel shows it only once.</li>
+                break;
+            case HostKind.Netlify:
+                <li>Open @Link("Netlify's Applications page"), or click your avatar, then <b>User settings</b> › <b>Applications</b>.</li>
+                <li>Under <b>Personal access tokens</b>, click <b>New access token</b>, give it a description (<i>gitberth</i> will do) and a short expiration. If your team signs in with SAML, tick the box that lets the token reach it.</li>
+                <li>Click <b>Generate token</b> and copy it: Netlify shows it only once.</li>
+                break;
+            case HostKind.Heroku:
+                <li>Open @Link("Heroku's Applications page"), or click your avatar, then <b>Account settings</b> › <b>Applications</b>.</li>
+                <li>Under <b>Authorizations</b>, click <b>Create authorization</b> and give it a description (<i>gitberth</i> will do).</li>
+                <li>Click <b>Create</b> and copy the token: Heroku shows it only once. (Where the Heroku CLI is signed in, <code>heroku auth:token</code> prints one too.)</li>
+                break;
+            case HostKind.Render:
+                <li>Open @Link("Render's API keys"), or click your avatar, then <b>Account Settings</b> › <b>API Keys</b>.</li>
+                <li>Click <b>Create API key</b>, give it a name (<i>gitberth</i> will do), pick the workspace your services are in, and choose the <b>Read only</b> preset.</li>
+                <li>Click <b>Create</b> and copy the key: Render shows it only once.</li>
+                break;
+            case HostKind.Railway:
+                <li>Open @Link("Railway's Tokens page"), or click your avatar, then <b>Account Settings</b> › <b>Tokens</b>.</li>
+                <li>Give it a name (<i>gitberth</i> will do) and leave <b>Workspace</b> on <b>No workspace</b>, so it reaches every workspace (or pick the one your project is in).</li>
+                <li>Click <b>Create</b> and copy the token: Railway shows it only once.</li>
+                break;
+            case HostKind.Fly:
+                <li>On a computer where Fly's command line (flyctl) is signed in, run <code>fly orgs list</code> to see your organization's name.</li>
+                <li>Run <code>fly tokens create org &lt;organization&gt; --expiry 1h</code> with that name (@Link("Fly's guide")). Fly shows secrets' values only
+                    inside an app's machines: this token can run <code>env</code> in one of each app's machines, which is how they come over. Gitberth uses it for this
+                    move only and forgets it, and the hour's expiry ends it soon after. A read-only token (<code>fly tokens create readonly</code>) brings everything
+                    but the secrets' values.</li>
+                <li>Copy everything it prints, starting with <code>FlyV1</code>, and paste it here.</li>
+                break;
+        }
+    </ol>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public HostKind Kind { get; set; }
+
+    /// <summary>The host's page for tokens: its source's TokenPage (Fly's: its guide to organization tokens).</summary>
+    [Parameter, EditorRequired] public string Page { get; set; } = "";
+
+    private RenderFragment Link(string text) =>
+        @<a class="gb-ext" href="@Page" target="_blank" rel="noopener" data-tip="movein.token.page">@text</a>;
+}

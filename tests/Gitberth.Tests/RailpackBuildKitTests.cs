@@ -73,7 +73,7 @@ public sealed partial class RailpackBuildKitTests : IDisposable
         private ProcessResult Pulled()
         {
             HasImage = true;
-            return Ok("v0.34.0: Pulling from moby/buildkit\nDigest: sha256:b059f8d7\n");
+            return Ok("v0.35.2: Pulling from moby/buildkit\nDigest: sha256:806a47f6\n");
         }
 
         private ProcessResult Made(IReadOnlyList<string> a)
@@ -198,8 +198,8 @@ public sealed partial class RailpackBuildKitTests : IDisposable
             "--entrypoint", "sh", Image, "-c", Script,
         ], kit.Calls.Single(c => c[0] == "run"));
         Assert.Equal(["buildx", "create", "--name", "gitberth-buildkit", "--driver", "remote", "docker-container://gitberth-buildkit"], kit.Calls.Single(c => c is ["buildx", "create", ..]));
-        Assert.Contains("==> Downloading BuildKit (moby/buildkit v0.34.0) for Railpack builds, once", await File.ReadAllTextAsync(path));
-        Assert.Equal("moby/buildkit:v0.34.0@sha256:b059f8d7226d0b326bc871af489a5dddf65e36af4d20d14251b072974d9ee87c", Image);
+        Assert.Contains("==> Downloading BuildKit (moby/buildkit v0.35.2) for Railpack builds, once", await File.ReadAllTextAsync(path));
+        Assert.Equal("moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c", Image);
     }
 
     [Fact]

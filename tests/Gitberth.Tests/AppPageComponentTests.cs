@@ -56,6 +56,22 @@ public sealed class AppPageComponentTests
     }
 
     [Fact]
+    public async Task A_moved_in_apps_hero_says_where_it_came_from_and_another_says_nothing()
+    {
+        await using var page = new PageRig();
+        var plain = Shown(page, "gb-orb");
+        plain.WaitForAssertion(() => Assert.NotEmpty(plain.FindAll(".gb-hero-meta")), Wait);
+        Assert.Empty(plain.FindAll(".gb-moved-in"));
+
+        var from = new Gitberth.MoveIn.MovedFrom(Gitberth.MoveIn.HostKind.Vercel, "shop", null, new DateTime(2026, 12, 16, 9, 0, 0));
+        await using (var db = await page.Rig.Db.CreateDbContextAsync())
+            await db.Apps.Where(a => a.Id == page.Rig.OrbId).ExecuteUpdateAsync(s => s.SetProperty(a => a.MovedFrom, Gitberth.MoveIn.MovedFrom.ToJson(from)));
+        var cut = Shown(page, "gb-orb");
+        cut.WaitForAssertion(() => Assert.StartsWith("Moved in from Vercel (project shop) on 16 December", PageRig.Text(cut.Find(".gb-moved-in"))), Wait);
+        Assert.Equal("app.hero.moved-in", cut.Find(".gb-moved-in").GetAttribute("data-tip"));
+    }
+
+    [Fact]
     public async Task An_app_is_unpinned_and_pinned_again_from_its_More_menu_and_a_pin_that_cant_be_saved_is_said()
     {
         await using var page = new PageRig();

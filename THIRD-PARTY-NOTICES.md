@@ -3,7 +3,7 @@
 Gitberth's image ships these programs of others' along with Gitberth. Each comes under its own license, given in full
 below as its authors wrote it. Gitberth itself is under the license in [LICENSE.md](LICENSE.md).
 
-## Railpack 0.43.0
+## Railpack 0.46.1
 
 Railway's builder, which plans the image of a project Gitberth doesn't build itself (`/usr/local/bin/railpack`).
 Source: https://github.com/railwayapp/railpack
@@ -63,7 +63,7 @@ THE SOFTWARE.
 
 The fit addon is under the same license: Copyright (c) 2019, The xterm.js authors.
 
-## mise 2026.10.14
+## mise 2026.12.3
 
 The tool manager Railpack runs to look up the versions of a project's tools (`/usr/local/lib/railpack/mise`).
 Source: https://github.com/jdx/mise

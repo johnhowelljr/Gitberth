@@ -14,6 +14,15 @@
 <div class="gb-auth-wrap">
     <div class="gb-auth-card">
         <div class="gb-auth-brand"><Logo Size="36" /><span>Gitberth</span></div>
+        @if (handOff is { } h)
+        {
+            @* Signed in: the sign-in's key goes to this address's storage (key.js), then on to where it was going. *@
+            <h1>Signing in…</h1>
+            <div id="gb-signed-in" data-key="@h.Key" data-id="@h.Id" data-next="@h.Next" hidden></div>
+            <noscript><div class="gb-auth-error" role="alert">Gitberth's pages need JavaScript.</div></noscript>
+        }
+        else
+        {
         <h1>Sign in</h1>
         <p class="gb-auth-sub">Deployments on <strong>@HttpContext.Request.Host.Host</strong></p>
         @if (error is not null)
@@ -31,6 +40,8 @@
             </div>
             <button type="submit" class="gb-btn-primary">Sign in</button>
         </EditForm>
+        }
+        <div id="gb-storage-blocked" class="gb-auth-note" role="alert" hidden>@AdminAuthService.StorageBlocked(HttpContext.Request.Host.Host)</div>
     </div>
     <p class="gb-auth-foot">Self-hosted · git → Docker</p>
 </div>
@@ -41,6 +52,9 @@
     [SupplyParameterFromQuery(Name = "ReturnUrl")] private string? ReturnUrl { get; set; }
 
     private string? error;
+
+    // The key of the sign-in just made, its name, and where it goes on to: the hand-off.
+    private (string Key, string Id, string Next)? handOff;
 
     protected override void OnInitialized() => Input ??= new LoginInput();
 
@@ -54,8 +68,12 @@
             return;
         }
         // Stamped with the password as it is now: changing it signs this browser out too, unless it's the one that changed it.
-        await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, await Auth.PrincipalAsync(), new AuthenticationProperties { IsPersistent = true });
-        Nav.NavigateTo(IsLocalUrl(ReturnUrl) ? ReturnUrl! : "/");
+        // Tied to this browser's address: the cookie counts from there only (an app on another port of this host gets it too).
+        // Keyed: its key goes to this address's storage in the browser, which no app on another port gets (LiveKey).
+        var (user, key, id) = AdminAuthService.Keyed(AdminAuthService.Tie(await Auth.PrincipalAsync(), HttpContext));
+        await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, user, new AuthenticationProperties { IsPersistent = true });
+        HttpContext.Response.Headers.CacheControl = "no-store";
+        handOff = (key, id, IsLocalUrl(ReturnUrl) ? ReturnUrl! : "/");
     }
 
     private static bool IsLocalUrl(string? url) =>

@@ -1,0 +1,70 @@
+@using Gitberth.MoveIn
+@using Gitberth.Components.MoveIn
+@inject MoveInFeatures Features
+@inject ISnackbar Snackbar
+@implements IDisposable
+
+@*
+    Settings › Features: parts of Gitberth that stay hidden until they're turned on. Move in's hosts, for now (the owner:
+    "a setting to disable all of the different hosting providers you added. Disable them for now, they won't even be
+    visible under add app unless they are turned on"): each is off at first; turned on, its button shows on New app and
+    Move in brings apps over from it.
+*@
+<section class="gb-card gb-sec" id="features" aria-labelledby="features-t">
+    <div class="gb-sec-head">
+        <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.ToggleOn" /></span>
+        <div style="min-width:0">
+            <div class="gb-h3"><span id="features-t">Features</span><Tip Key="settings.features" /></div>
+            <p>Parts of Gitberth that stay hidden until you turn them on.</p>
+        </div>
+    </div>
+    <div class="gb-sec-body">
+        <div class="gb-h3"><Tip Key="settings.features.move-in">Move in from another host</Tip></div>
+        <p class="gb-help" id="features-move-in">Each host you turn on gets its button on New app, and Move in brings apps over from it. A host that's off isn't shown anywhere.</p>
+        @foreach (var host in MoveHosts.All)
+        {
+            var kind = host.Kind;
+            <SwitchRow @key="@($"{host.Key}-{switchKey}")" Title="@host.Name" Value="@on.Contains(kind)" ValueChanged="v => SetAsync(kind, v)" Disabled="busy"
+                       Tip="@host.Tip" Sub="@host.Card" />
+        }
+    </div>
+</section>
+
+@code {
+    private IReadOnlySet<HostKind> on = new HashSet<HostKind>();
+    private bool busy;
+    private int switchKey;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Features.Changed += Refresh;
+        on = await Features.OnAsync();
+    }
+
+    public void Dispose() => Features.Changed -= Refresh;
+
+    private void Refresh() => _ = InvokeAsync(async () =>
+    {
+        on = await Features.OnAsync();
+        StateHasChanged();
+    });
+
+    private async Task SetAsync(HostKind kind, bool value)
+    {
+        busy = true;
+        try
+        {
+            await Features.SetAsync(kind, value);
+            on = await Features.OnAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Couldn't change {MoveInFeatures.NameOf(kind)}: {ex.Message}", Severity.Error);
+            switchKey++;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

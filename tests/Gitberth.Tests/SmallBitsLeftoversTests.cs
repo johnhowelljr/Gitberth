@@ -118,12 +118,33 @@ public sealed class SmallBitsLeftoversTests
         using var db = new ImageKit.Db();
         var settings = new SettingsService(db, ImageKit.Protector());
         var log = new LogLines<AdminAuthService>();
-        var auth = new AdminAuthService(settings, new GitberthOptions { DataDir = Path.GetTempPath() }, new LoginThrottle(), log);
+        var data = Directory.CreateTempSubdirectory("gb-admin-").FullName;
+        try
+        {
+            var auth = new AdminAuthService(settings, new GitberthOptions { DataDir = data }, new LoginThrottle(), log);
 
-        await auth.EnsureAdminPasswordAsync();
+            await auth.EnsureAdminPasswordAsync();
 
-        Assert.StartsWith("pbkdf2-sha256$", await settings.GetAsync(SettingKeys.AdminPasswordHash), StringComparison.Ordinal);
-        Assert.Contains(log.All, l => l.StartsWith("Warning: No GITBERTH_ADMIN_PASSWORD was set. Sign in as 'admin' with this generated password: ", StringComparison.Ordinal));
+            // The password is never in the log (a Read API token reads Gitberth's own log): it's in a file of the data
+            // folder only its owner reads, and the log says where.
+            var hash = await settings.GetAsync(SettingKeys.AdminPasswordHash);
+            Assert.StartsWith("pbkdf2-sha256$", hash, StringComparison.Ordinal);
+            var file = Path.Combine(data, AdminAuthService.InitialPasswordFile);
+            var password = (await File.ReadAllTextAsync(file)).Trim();
+            Assert.True(AdminPassword.Verify(password, hash!));
+            Assert.DoesNotContain(log.All, l => l.Contains(password, StringComparison.Ordinal));
+            Assert.Contains(log.All, l => l == $"Warning: No GITBERTH_ADMIN_PASSWORD was set. Gitberth made one and wrote it to {file} "
+                + $"(`docker exec gitberth cat {file}`): sign in as 'admin' with it, and change it under Settings.");
+            if (!OperatingSystem.IsWindows()) Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(file));
+
+            // Changing the password removes the file: it no longer says the password.
+            Assert.Null((await auth.ChangePasswordAsync(password, "a-new-long-password")).Error);
+            Assert.False(File.Exists(file));
+        }
+        finally
+        {
+            Directory.Delete(data, recursive: true);
+        }
     }
 
     [Fact]

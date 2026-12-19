@@ -105,7 +105,24 @@ public sealed class BackupSaveLeftoversTests
         var (progress, _, failed) = await SaveAsync(Service(host));
 
         Assert.IsType<BackupSaveException>(failed);
-        Assert.Equal("The dump of db failed (exit code 2): pg_dumpall: error: connection to server failed", progress.Problem);
+        Assert.Equal("The dump of db's roles failed (exit code 2): pg_dumpall: error: connection to server failed", progress.Problem);
+    }
+
+    [Fact]
+    public async Task A_database_whose_dump_fails_ends_the_save_with_what_pg_dump_said()
+    {
+        using var host = new BackupHost();
+        host.Engine.AddImage("sha256:pg", "postgres:18", "postgres@sha256:" + new string('a', 64));
+        host.Engine.Registry["postgres:18"] = "sha256:" + new string('a', 64);
+        host.Engine.AddContainer("db", "postgres:18", "sha256:pg", env: ["POSTGRES_PASSWORD=pw"], volumes: ["db-data:/var/lib/postgresql"]);
+        // Its owner's dump stops, and so does the superuser's after it (a disk that's full, say).
+        host.Engine.Exec = (_, command, _, _) => Task.FromResult<ExecResult?>(command[0] == "pg_dump" && command.Contains("dbname='shop'")
+            ? new ExecResult(1, "pg_dump: error: could not write to output file: No space left on device") : null);
+
+        var (progress, _, failed) = await SaveAsync(Service(host));
+
+        Assert.IsType<BackupSaveException>(failed);
+        Assert.Equal("The dump of shop on db failed (exit code 1): pg_dump: error: could not write to output file: No space left on device", progress.Problem);
     }
 
     [Fact]

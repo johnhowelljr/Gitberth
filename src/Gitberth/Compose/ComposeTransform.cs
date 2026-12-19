@@ -28,6 +28,8 @@ public sealed record ComposeTarget
     public required string DataHostDir { get; init; }
     /// <summary>A preview's deploy: its file is a pull request's, so it gets no more of the host than a preview of one container.</summary>
     public bool Preview { get; init; }
+    /// <summary>A preview of a pull request from a fork: someone else's code, whose builds don't get the host's network either.</summary>
+    public bool FromFork { get; init; }
     /// <summary>What built services are tagged with: the commit's first 7 characters, or the Compose file's.</summary>
     public required string Tag { get; init; }
     /// <summary>A deploy without a build (a rollback, a settings change): the images the built services run, by service.</summary>
@@ -258,6 +260,10 @@ public static class ComposeTransform
         var context = Str(build["context"]) is { Length: > 0 } c ? c : null;
         if (context is not null && !Remote(context) && Outside(context))
             return $"The service {name} builds from {Shown(context, target)}, outside the repo. Gitberth builds from the repo's own files only.";
+        // A remote context is fetched by Docker's daemon itself, from the host's own network: never for a fork.
+        if (target.FromFork && (context is not null && Remote(context)
+            || (build["additional_contexts"] as JsonObject ?? []).Any(m => Str(m.Value) is { } more && Remote(more))))
+            return $"The service {name} builds from a context on the network: a pull request from a fork builds from its own files only.";
         // Gitberth reads the Dockerfile itself (for its build-time values): the one named, or the context's own.
         var dockerfile = Str(build["dockerfile"]) is { Length: > 0 } named ? named : build["dockerfile_inline"] is null ? "Dockerfile" : null;
         if (dockerfile is not null && (context is null || !Remote(context) || Path.IsPathRooted(dockerfile)))
@@ -429,8 +435,20 @@ public static class ComposeTransform
         "cache_from", "secrets", "additional_contexts", "ulimits",
     };
 
-    /// <summary>A preview's network keys: a plain bridge of its own (no driver_opts, ipam, another driver).</summary>
+    /// <summary>A preview's network keys: a plain bridge of its own (no driver_opts, addresses of its own, another driver).</summary>
     internal static readonly HashSet<string> PreviewNetworkKeys = new(StringComparer.Ordinal) { "name", "external", "driver", "attachable", "enable_ipv4", "enable_ipv6", "internal", "labels" };
+
+    /// <summary>
+    /// A network's ipam that sets nothing: docker compose config writes an empty one on every network (the default one too),
+    /// or the default driver alone. No address range, gateway or options of its own, so nothing of the host's network.
+    /// </summary>
+    internal static bool PlainIpam(JsonNode? ipam) => ipam is null || ipam is JsonObject settings && settings.All(p => p.Key switch
+    {
+        "driver" => Str(p.Value) is null or "" or "default",
+        "config" => p.Value is null or JsonArray { Count: 0 },
+        "options" => p.Value is null or JsonObject { Count: 0 },
+        _ => false,
+    });
 
     /// <summary>A preview's volume keys: a plain local volume of its own (no driver_opts, which can mount the host's folders).</summary>
     internal static readonly HashSet<string> PreviewVolumeKeys = new(StringComparer.Ordinal) { "name", "external", "driver", "labels" };
@@ -511,6 +529,7 @@ public static class ComposeTransform
                     network.Remove("name");
                     notes.Add($"The network {key} is the preview's own, not {fixedName}: its services would answer to production's names there.");
                 }
+                if (network.ContainsKey("ipam") && PlainIpam(network["ipam"])) network.Remove("ipam");
                 var plain = KeepOnly(network, PreviewNetworkKeys);
                 if (Str(network["driver"]) is { Length: > 0 } driver && driver != "bridge")
                 {
@@ -597,7 +616,8 @@ public static class ComposeTransform
             foreach (var f in outside) from.Remove(f);
             if (outside.Count > 0) removed.Add("volumes of containers outside its project");
         }
-        // Only volumes of its own and tmpfs (bind mounts go in Binds, with a note): no named pipe, no cluster volume.
+        // Only volumes of its own and tmpfs (bind mounts go in Binds, with a note): no named pipe, no cluster volume. An image
+        // it mounts is under the same rule as one it runs: never another app's build.
         if (service["volumes"] is JsonArray mounts)
             foreach (var mount in mounts.ToList())
                 if (mount is not JsonObject m || Str(m["type"]) is not ("volume" or "tmpfs" or "bind" or "image"))
@@ -605,6 +625,8 @@ public static class ComposeTransform
                     mounts.Remove(mount);
                     removed.Add(mount is JsonObject o && Str(o["type"]) is { Length: > 0 } type ? $"a {type} mount" : "a mount of no known type");
                 }
+                else if (Str(m["type"]) == "image" && Str(m["source"]) is { Length: > 0 } image && OthersImage(image, target) is { } why)
+                    problems.Add($"The service {name} mounts the image {image}, {why}");
         if (service["build"] is JsonObject build)
         {
             // Its build gets what a preview's build of one container does: no SSH, entitlements, privileged build, other
@@ -624,7 +646,8 @@ public static class ComposeTransform
                 foreach (var c in local) caches.Remove(c);
                 removed.Add("its build's local cache");
             }
-            if (Str(build["network"]) is { Length: > 0 } buildNetwork && buildNetwork is not ("default" or "host" or "none"))
+            // A fork's build doesn't get the host's network either: from it, every container and 127.0.0.1 are reachable.
+            if (Str(build["network"]) is { Length: > 0 } buildNetwork && (buildNetwork is not ("default" or "host" or "none") || buildNetwork == "host" && target.FromFork))
             {
                 build.Remove("network");
                 removed.Add($"its build's network {buildNetwork}");
@@ -670,14 +693,161 @@ public static class ComposeTransform
     /// </summary>
     internal static string? OthersImage(string image, ComposeTarget target)
     {
-        var name = image.Trim();
-        if (name.StartsWith("docker.io/", StringComparison.Ordinal)) name = name["docker.io/".Length..];
+        var name = Normalized(image.Trim());
         if (name.StartsWith("gitberth/", StringComparison.Ordinal) && !name.StartsWith($"gitberth/{target.Slug}/", StringComparison.Ordinal))
             return "an image Gitberth built for another app, which a preview never runs.";
         var bare = name.StartsWith("sha256:", StringComparison.Ordinal) ? name["sha256:".Length..] : name;
-        if (bare.Length >= 12 && bare.All(char.IsAsciiHexDigitLower))
+        // Docker takes an ID's first few characters for it (4 or more on containerd's store, any on the older one).
+        if (bare.Length >= 4 && bare.All(char.IsAsciiHexDigitLower))
             return "an image ID, which a preview never runs: name an image by its repository.";
         return null;
+    }
+
+    /// <summary>
+    /// What a Compose file's services get beyond their own containers and the app's own folders, a line each ("web: privileged
+    /// true", "web: the host folder /var/run/docker.sock"), sorted. It's read the way a preview's file is cut down, so the two
+    /// agree on what's safe: a key outside a preview's lists (privileged, devices, volumes_from, a build's ssh…) counts with its
+    /// value, and inside them, the host's or another container's namespaces, a named network_mode, security options but
+    /// no-new-privileges, another container's volumes, devices a deploy reserves, a build's host network, local cache or another
+    /// app's image, a volume or network that's external, named or another driver's (or has options), a host file as a secret
+    /// or config, and a host folder that isn't the app's own (<see cref="OwnFolder"/>). A deploy a push, a poll, a hook or the
+    /// watcher starts gives no more of them than the release that runs has (the security review of 2026-12-17).
+    /// </summary>
+    public static SortedSet<string> HostAccess(JsonObject model, ComposeTarget target)
+    {
+        var said = new SortedSet<string>(StringComparer.Ordinal);
+        var project = Str(model["name"]) ?? "";
+        static string Value(JsonNode? node) => node is null ? "null" : node is JsonValue ? Str(node) ?? node.ToJsonString() : node.ToJsonString();
+        foreach (var (key, node) in model)
+            if (!PreviewTopKeys.Contains(key) && !key.StartsWith("x-", StringComparison.Ordinal)) said.Add($"the file's {key} {Value(node)}");
+
+        // The project's volumes and networks: its own unless external, named otherwise than <project>_<key>, another driver's
+        // or with options.
+        foreach (var (kind, keys, plainDriver) in new[] { ("volume", PreviewVolumeKeys, "local"), ("network", PreviewNetworkKeys, "bridge") })
+            foreach (var (key, node) in model[kind + "s"] as JsonObject ?? [])
+            {
+                if (node is not JsonObject item) continue;
+                foreach (var (k, v) in item)
+                    if (!keys.Contains(k) && !k.StartsWith("x-", StringComparison.Ordinal) && !(kind == "network" && k == "ipam" && PlainIpam(v)))
+                        said.Add($"the {kind} {key}'s {k} {Value(v)}");
+                if (item["external"]?.GetValueKind() == JsonValueKind.True) said.Add($"the {kind} {Str(item["name"]) ?? key}, external");
+                else if (Str(item["name"]) is { Length: > 0 } name && name != $"{project}_{key}") said.Add($"the {kind} {key}, named {name}");
+                if (Str(item["driver"]) is { Length: > 0 } driver && driver != plainDriver) said.Add($"the {kind} {key}'s driver {driver}");
+            }
+        foreach (var kind in new[] { "secrets", "configs" })
+            foreach (var (key, node) in model[kind] as JsonObject ?? [])
+            {
+                if (node is not JsonObject item) continue;
+                foreach (var (k, v) in item)
+                    if (!PreviewSecretKeys.Contains(k) && !k.StartsWith("x-", StringComparison.Ordinal)) said.Add($"the {kind[..^1]} {key}'s {k} {Value(v)}");
+                if (Str(item["file"]) is { Length: > 0 } file && !OwnFolder(file, writable: false, target)) said.Add($"the host file {file} (as {key})");
+            }
+
+        // What the app's own folders are mounted as, for a writable one above another (below).
+        var own = new List<(string Service, string Path, bool Writable)>();
+        foreach (var (kind, node) in model["secrets"] as JsonObject ?? []) if (Str(node?["file"]) is { Length: > 0 } file) own.Add(($"the secret {kind}", file, false));
+        foreach (var (kind, node) in model["configs"] as JsonObject ?? []) if (Str(node?["file"]) is { Length: > 0 } file) own.Add(($"the config {kind}", file, false));
+
+        foreach (var (name, node) in model["services"] as JsonObject ?? [])
+        {
+            if (node is not JsonObject service) continue;
+            void Say(string what) => said.Add($"{name}: {what}");
+            foreach (var (k, v) in service)
+            {
+                if (PreviewServiceKeys.Contains(k) || k.StartsWith("x-", StringComparison.Ordinal)) continue;
+                switch (k)
+                {
+                    case "privileged":
+                        if (v?.GetValueKind() == JsonValueKind.True) Say("privileged mode");
+                        break;
+                    case "cap_add":
+                        foreach (var cap in v as JsonArray ?? []) Say($"the capability {Value(cap)}");
+                        break;
+                    case "devices":
+                        foreach (var device in v as JsonArray ?? []) Say($"the device {(device is JsonObject d ? Str(d["source"]) : Value(device))}");
+                        break;
+                    default:
+                        Say($"{k} {Value(v)}");
+                        break;
+                }
+            }
+            foreach (var key in new[] { "pid", "ipc", "uts", "cgroup" })
+                if (Str(service[key]) is { } mode && mode is not ("private" or "shareable" or "") && !mode.StartsWith("service:", StringComparison.Ordinal)) Say($"{key} {mode}");
+            if (Str(service["network_mode"]) is { } network && network is not ("bridge" or "none" or "default") && !network.StartsWith("service:", StringComparison.Ordinal))
+                Say($"network_mode {network}");
+            foreach (var option in service["security_opt"] as JsonArray ?? [])
+                if (Str(option) is { Length: > 0 } opt && !NoNewPrivileges(opt)) Say($"the security option {opt}");
+            foreach (var from in service["volumes_from"] as JsonArray ?? [])
+                if ((Str(from) ?? "").StartsWith("container:", StringComparison.Ordinal)) Say($"the volumes of {Str(from)}");
+            if (service["deploy"]?["resources"]?["reservations"]?["devices"] is JsonArray { Count: > 0 } reserved) Say($"the devices {reserved.ToJsonString()}");
+            foreach (var mount in service["volumes"] as JsonArray ?? [])
+            {
+                if (mount is not JsonObject m || Str(m["type"]) is not ("volume" or "tmpfs" or "bind" or "image"))
+                {
+                    Say($"the mount {Value(mount)}");
+                    continue;
+                }
+                var writable = m["read_only"]?.GetValueKind() != JsonValueKind.True;
+                if (Str(m["type"]) == "bind" && Str(m["source"]) is { Length: > 0 } source)
+                {
+                    if (!OwnFolder(source, writable, target)) Say($"the host folder {source}{(writable ? "" : ", read-only")}");
+                    else own.Add((name, source, writable));
+                }
+                if (Str(m["type"]) == "image" && Str(m["source"]) is { Length: > 0 } image && OthersImage(image, target) is { } why) Say($"the image {image}, {why.TrimEnd('.')}");
+            }
+            if (service["build"] is JsonObject build)
+            {
+                foreach (var (k, v) in build)
+                    if (!PreviewBuildKeys.Contains(k) && !k.StartsWith("x-", StringComparison.Ordinal)) Say($"its build's {k} {Value(v)}");
+                if (Str(build["network"]) is { Length: > 0 } buildNetwork && buildNetwork is not ("default" or "none")) Say($"its build's network {buildNetwork}");
+                foreach (var cache in build["cache_from"] as JsonArray ?? [])
+                    if (Str(cache) is { } c && c.Contains('=') && !c.Contains("type=registry", StringComparison.Ordinal)) Say($"its build's cache {c}");
+                foreach (var (key, value) in build["additional_contexts"] as JsonObject ?? [])
+                    if (Str(value) is { } context && context.StartsWith("docker-image://", StringComparison.Ordinal)
+                        && OthersImage(context["docker-image://".Length..], target) is { } why)
+                        Say($"its build's context {key}, {why.TrimEnd('.')}");
+            }
+        }
+
+        // A writable folder of the app's own above another one that's mounted: whoever writes in it could swap that one for a
+        // link anywhere on the host, which Docker follows when the container starts again.
+        foreach (var (service, path, _) in own)
+            foreach (var above in own.Where(o => o.Writable && o.Path != path && Inside(o.Path, path)))
+                said.Add($"{above.Service}: the folder {above.Path}, writable, above {path} ({service})");
+        return said;
+    }
+
+    /// <summary>
+    /// Whether a bind's source is the app's own: written plainly (no . or .. parts, no doubled /), in its kept data folder,
+    /// or read-only in its release, with no link on the way there. Anything else is a folder of the host.
+    /// </summary>
+    internal static bool OwnFolder(string source, bool writable, ComposeTarget target)
+    {
+        if (source.Contains("//", StringComparison.Ordinal) || source.Replace('\\', '/').Split('/').Any(p => p is "." or "..")) return false;
+        foreach (var (host, local, allowed) in new[] { (target.DataHostDir, target.DataDir, true), (target.ReleaseHostDir, target.ReleaseDir, !writable) })
+        {
+            if (!allowed || host.Length == 0) continue;
+            var root = host.TrimEnd('/');
+            if (source.TrimEnd('/') != root && !source.StartsWith(root + "/", StringComparison.Ordinal)) continue;
+            return !target.LinksOut(local, Join(local, source.TrimEnd('/')[root.Length..]));
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// An image's name as Docker and Podman resolve it, for <see cref="OthersImage"/>: Docker Hub's own hosts and Podman's
+    /// localhost/ dropped, and library/ after them, so index.docker.io/gitberth/shop and localhost/gitberth/shop (Podman's
+    /// name for Gitberth's build) read as gitberth/shop.
+    /// </summary>
+    internal static string Normalized(string image)
+    {
+        foreach (var host in (string[])["docker.io/", "index.docker.io/", "registry-1.docker.io/", "registry.hub.docker.com/", "localhost/"])
+            if (image.StartsWith(host, StringComparison.OrdinalIgnoreCase))
+            {
+                image = image[host.Length..];
+                break;
+            }
+        return image.StartsWith("library/", StringComparison.Ordinal) ? image["library/".Length..] : image;
     }
 
     private static bool NoNewPrivileges(string option) =>

@@ -130,6 +130,7 @@ public static class BackupText
         UploadProblem.Damaged => "The file was changed or cut short after it was saved, so none of it is trusted.",
         UploadProblem.TooNew => "A newer Gitberth made this file: update Gitberth first.",
         UploadProblem.NotEmpty => "A restore is running: open the file again once it has ended.",
+        UploadProblem.Forged => "This file opens with your passphrase, but Gitberth didn't make it, so it isn't restored.",
         _ => "The file can't be restored.",
     };
 
@@ -141,6 +142,7 @@ public static class BackupText
         UploadProblem.Damaged => "The file is damaged",
         UploadProblem.TooNew => "Made by a newer Gitberth",
         UploadProblem.NotEmpty => "Not now",
+        UploadProblem.Forged => "Not made by Gitberth",
         _ => "It can't be restored",
     };
 
@@ -181,6 +183,7 @@ public static class BackupText
         RestoreWarningKind.DockerTooOld => "Docker is older here",
         RestoreWarningKind.BindPathMissing => "A host folder isn't here",
         RestoreWarningKind.NeedsSpace => "Not enough disk space",
+        RestoreWarningKind.Unmarked => "Can't be told from a forgery",
         _ => "Worth knowing",
     };
 

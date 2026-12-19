@@ -324,6 +324,39 @@ vote. Tests, fixtures, tooling and libraries are left out.
 - A Dockerfile in a sub-folder is built from the repository root or from its own folder, whichever its `COPY` lines
   expect.
 
+## Netlify's files
+
+A repo set up for Netlify keeps working: like a `vercel.json`, its `netlify.toml`, `_redirects` and `_headers` are read
+on every deploy, for any app. A site that [moved in](../guides/move-in.md) from Netlify keeps them in its repo, so they go
+on applying here.
+
+- **Which `netlify.toml`.** The one in the app's folder, or else the repository root's when its `[build]` `base` is the
+  app's folder (or names none, for an app at the root).
+- **The build.** Its `command` and `publish` folder, `[context.production]`'s over `[build]`'s, are the app's build
+  command and output folder. They win over the app's [build settings](app-settings.md#build-and-start), and a
+  `vercel.json` in the same folder wins over them. The deploy log says so, like **Builds with the build command in its
+  netlify.toml, `npm run build`** and **Its output folder, dist/, is the publish folder in its netlify.toml**. A site of
+  plain files is served from the publish folder when it has an `index.html` there. Previews build the same way:
+  `[context.deploy-preview]` isn't read.
+- **The base folder.** When the root's `netlify.toml` names a `base` folder, **New app** offers that folder as the app,
+  saying **the repo's netlify.toml builds here**, and saves it as the app's **Subfolder**. A deploy never moves an app
+  into it by itself: an app at the repository's root stays there.
+- **Redirects, rewrites and headers.** The `[[redirects]]` and `[[headers]]` of the `netlify.toml`, and the
+  `_redirects` and `_headers` files in the publish folder, the app's folder, `public/` or `static/` (where a site's build
+  copies them from), become the same rules a `vercel.json`'s routing does, in Netlify's order: the first rule that
+  matches wins. Splats and placeholders carry over (`/blog/*` to `/news/:splat`). A site Gitberth serves with nginx gets
+  them in its nginx configuration, and an app with its own server on its domains, through Gitberth's edge (see
+  [Routing rules from vercel.json](../guides/deploy-from-github.md#routing-rules-from-verceljson)). The deploy log says
+  what's applied, like **Routing from netlify.toml and public/_redirects: 2 redirects and 1 rewrite.** A `vercel.json`
+  with routing of its own wins over them.
+- **What works a little differently.** A forced rewrite (`200!`) gives way to a file at its address, as every rewrite
+  does here. A rule on query parameters matches whenever they're there, with other parameters or not. A proxy rule's
+  `signed` and its own headers aren't sent.
+- **What's left out**, each with a line in the deploy log that says why: rules by country, language or Netlify Identity
+  role, rules that send to Netlify's own paths (`/.netlify/functions/…`), a `*` before the end of a path, a status other
+  than 200, a redirect, or 400 to 559, and Basic-Auth in `_headers` (Cloudflare Access can protect the app's domains
+  instead). Rules for the site's `netlify.app` address and http-to-https rules aren't needed here.
+
 ## The Dockerfile Gitberth writes
 
 - Gitberth generates the Dockerfile again on every deploy, so a new Node.js or .NET version in the repository is picked up

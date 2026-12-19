@@ -707,6 +707,16 @@ public sealed class GitOptionsDraft
     public string WatchPaths { get; set; }
     public string IgnoredPaths { get; set; }
 
+    // The Build and start card's fields (its build settings), as typed: empty is "detected".
+    public string InstallCommand { get; set; }
+    public string BuildCommand { get; set; }
+    public string StartCommand { get; set; }
+    public string OutputDirectory { get; set; }
+    public string Framework { get; set; }
+    public string DockerfilePath { get; set; }
+    public string Process { get; set; }
+    public string NodeVersion { get; set; }
+
     private GitOptionsDraft(GitOptions g)
     {
         Loaded = g;
@@ -719,14 +729,41 @@ public sealed class GitOptionsDraft
         VercelVariables = g.VercelVariables;
         WatchPaths = g.WatchPaths ?? "";
         IgnoredPaths = g.IgnoredPaths ?? "";
+        var b = LoadedBuild;
+        InstallCommand = b.InstallCommand ?? "";
+        BuildCommand = b.BuildCommand ?? "";
+        StartCommand = b.StartCommand ?? "";
+        OutputDirectory = b.OutputDirectory ?? "";
+        Framework = b.Framework ?? "";
+        DockerfilePath = b.DockerfilePath ?? "";
+        Process = b.Process ?? "";
+        NodeVersion = b.NodeVersion ?? "";
     }
 
     public static GitOptionsDraft From(GitOptions options) => new(options);
 
+    /// <summary>The build settings as loaded; empty when there are none.</summary>
+    public BuildSettings LoadedBuild => Loaded.Build?.Normalized() ?? new BuildSettings();
+
+    /// <summary>The build settings as typed. Routing isn't on the card: it stays as it was.</summary>
+    public BuildSettings Build => new BuildSettings
+    {
+        InstallCommand = InstallCommand, BuildCommand = BuildCommand, StartCommand = StartCommand, OutputDirectory = OutputDirectory,
+        Framework = Framework, DockerfilePath = DockerfilePath, Process = Process, NodeVersion = NodeVersion, Routing = LoadedBuild.Routing,
+    }.Normalized();
+
+    /// <summary>Whether the Build and start card changed from what was loaded.</summary>
+    public bool BuildChanged => Build != LoadedBuild;
+
     public GitOptions ToOptions() => new(Branch.Trim().Length == 0 ? Loaded.Branch : Branch.Trim(),
         Subdirectory.Trim().Trim('/') is { Length: > 0 } sub ? sub : null, DockerfileMode,
         CustomDockerfile.Length == 0 ? null : CustomDockerfile, ProjectHint.Trim().Length == 0 ? null : ProjectHint.Trim(), AutoDeploy, VercelVariables,
-        Deploy.BuildFilters.Normalize(WatchPaths), Deploy.BuildFilters.Normalize(IgnoredPaths));
+        Deploy.BuildFilters.Normalize(WatchPaths), Deploy.BuildFilters.Normalize(IgnoredPaths),
+        // As loaded until the card changes, so options loaded without build settings stay equal to the draft's.
+        BuildChanged ? Build : Loaded.Build);
+
+    /// <summary>What's wrong with one of the Build and start card's fields as typed, said under it; null when it can be saved.</summary>
+    public string? BuildProblem(string field) => BuildChanged ? BuildSettingsRules.Problem(Build, field) : null;
 
     /// <summary>Whether the Watch paths field changed from what was loaded.</summary>
     public bool WatchChanged => Deploy.BuildFilters.Normalize(WatchPaths) != Loaded.WatchPaths;
@@ -761,6 +798,9 @@ public sealed class GitOptionsDraft
 
     public bool Dirty => ToOptions() != Loaded;
 
+    /// <summary>The Source section's own fields changed (the Build and start card's aren't counted).</summary>
+    public bool SourceDirty => ToOptions() with { Build = Loaded.Build } != Loaded;
+
     /// <summary>Changing the branch, folder or how it's built needs a new build.</summary>
     public bool NeedsBuild
     {
@@ -768,7 +808,7 @@ public sealed class GitOptionsDraft
         {
             var b = ToOptions();
             return b.Branch != Loaded.Branch || b.Subdirectory != Loaded.Subdirectory || b.DockerfileMode != Loaded.DockerfileMode
-                || b.CustomDockerfile != Loaded.CustomDockerfile || b.ProjectHint != Loaded.ProjectHint;
+                || b.CustomDockerfile != Loaded.CustomDockerfile || b.ProjectHint != Loaded.ProjectHint || BuildChanged;
         }
     }
 }

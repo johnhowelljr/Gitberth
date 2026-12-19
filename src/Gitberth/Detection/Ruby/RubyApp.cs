@@ -185,8 +185,7 @@ internal sealed partial class RubyApp
     {
         try
         {
-            var info = new FileInfo(path);
-            return info.Exists && info.Length <= 512 * 1024 ? File.ReadAllText(path) : null;
+            return RepoFiles.ReadBounded(path, 512 * 1024);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -185,7 +185,7 @@ public sealed class OutsideChangesTests
         // gitberth-buildkit by its name, with its volume.
         Assert.Equal("container:create,start,die,kill,stop,destroy:gitberth-buildkit volume:create:* image:pull,tag,untag:*", Specs(ExpectedChanges.CliExpectations(
             ["run", "-d", "--name", "gitberth-buildkit", "--label", "gitberth.helper=buildkit", "--privileged", "--restart", "no", "--network", "gitberth",
-             "-v", "gitberth-buildkit:/var/lib/buildkit", "--entrypoint", "sh", "moby/buildkit:v0.34.0", "-c", "exec buildkitd"])));
+             "-v", "gitberth-buildkit:/var/lib/buildkit", "--entrypoint", "sh", "moby/buildkit:v0.35.2", "-c", "exec buildkitd"])));
         Assert.Equal("volume:destroy:gitberth-buildkit", Specs(ExpectedChanges.CliExpectations(["volume", "rm", "gitberth-buildkit"])));
     }
 

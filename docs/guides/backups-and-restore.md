@@ -13,7 +13,7 @@ To save one on a schedule, to a folder, a network share or an S3 bucket, see [Au
 | Apps | Their settings come with Gitberth's data. A Git or Compose app is built again from its repo, at the commit it ran; an app from an image is made again from its image. |
 | Volumes | Their files. The containers that use a volume are paused for the moment its copy takes, then go on. |
 | Host folders | A folder of the host a container mounts (`/srv/photos:/photos`), listed under that container: its files, copied the same way. One over 2 GiB is left unticked. Never Docker's socket, the host's system folders or Gitberth's own data ([more](automatic-backups.md#host-folders)). |
-| Database servers | Postgres, MySQL and MariaDB are dumped with their own tools, which take a consistent copy while they keep serving. Their own data volumes aren't copied: the dump is. |
+| Database servers | Postgres, MySQL and MariaDB are dumped with their own tools, which take a consistent copy while they keep serving. A Postgres server is saved a database at a time: its roles, then each database, dumped signed in as the database's owner when it can ([how it comes back](#how-a-postgres-server-comes-back)). Their own data volumes aren't copied: the dump is. |
 | Other containers | cloudflared, a container started by hand, an app's Redis: everything `docker inspect` says about them (image, command, environment, ports, volumes, networks, restart policy). |
 | Images only this host has | Saved whole, so their apps can come back. An image from a registry is pulled again instead. |
 | Apps on a Proxmox server | Their volumes' files, their own Postgres's dump and their own Redis's files, read on the server through Gitberth's agent ([more](#apps-on-a-proxmox-server)). |
@@ -43,7 +43,7 @@ Keep the file somewhere other than this host, with its passphrase somewhere else
 
 ### Stop everything while saving
 
-Off, the containers keep running: databases are dumped while they serve, and a container is paused only while its own volume is copied. That gives each part a consistent copy of its own, but two apps that write to each other's data may be saved a few seconds apart.
+Off, the containers keep running: databases are dumped while they serve, and a container is paused only while its own volume is copied, or, for a Compose app's service that writes into its app's folder (a relative bind such as `./uploads`), while that app's folder of Gitberth's data is saved: each app's on its own, so a big file in one keeps no other app paused. A file of Gitberth's data that leads out of its folder when it's opened (a link put in its place meanwhile) isn't saved. That gives each part a consistent copy of its own, but two apps that write to each other's data may be saved a few seconds apart.
 
 On, Gitberth writes down which containers run, stops them all (itself aside), saves, and starts exactly those again. Everything is saved at one moment, at the cost of downtime for the whole save. If Gitberth restarts in the middle, it starts the containers on its list again when it comes back. Apps on a Proxmox server are stopped too, each held for its files ([below](#apps-on-a-proxmox-server)).
 
@@ -76,6 +76,8 @@ The file stays uploaded, so you can bring back more from it: open it again with 
 | **Replace it** | Its saved settings and data replace what it has now, under the same app: its volumes are emptied and filled from the file, and its database is restored. Its database as it is now is kept, renamed `<name>_before_<date and time>`, and the log names it. |
 | **Restore as a copy named …** | A new app with that name, next to the one here: its own container and volumes, free host ports, and a copy of its database under its own name, user and password. No domains, deploy hooks or previews. |
 
+An app's database comes from its own dump in the file, loaded here into a database of its own first, and given its name only once that worked. A backup made before Gitberth saved Postgres a database at a time holds its server's whole dump instead: the app's database is taken out of it in a throwaway Postgres server first. It's loaded signed in as a role the restore makes for itself, which may act only as the database's own role and is dropped right after, never as the server's superuser: nothing in the data (a check's function, say) can do more on the server than the app's role. An extension a superuser made in it is made again first, by the superuser. A dump that makes something of that role's own, beyond the app's role, isn't restored, and the step says so. Nor is one whose role here has more than an app's rights, such as a superuser.
+
 A container that isn't an app (cloudflared, one started by hand) comes back from what `docker inspect` said about it. One whose name is taken here can be replaced or copied, not restored as itself.
 
 The [shared variables](environment-variables.md#shared-variables) an app used come back with it, and never overwrite one that's here. One with the same name and scope here keeps its own value, and the app uses that one. One that isn't here comes back for the restored app alone, even if it was for every app. The restore's log names each.
@@ -87,7 +89,7 @@ and saved with its data, read on the server through Gitberth's agent in its cont
 
 - **Its volumes**: each one's files, as the agent reads them. The app is paused for the moment its copy takes, then goes
   on, as this host's apps are.
-- **Its own Postgres**: dumped with `pg_dumpall` while it serves, as this host's are. **Its own Redis**: its files.
+- **Its own Postgres**: dumped whole with `pg_dumpall` while it serves (it holds that app's database alone). **Its own Redis**: its files.
 
 With **Stop everything while saving**, it's stopped on its server too, cleanly, with this host's containers. A stopped
 container's files can't be read on a server, so it's started again *held*: Gitberth's agent in it answers and reads its
@@ -157,6 +159,16 @@ On a Gitberth with no apps yet, **Restore everything…** brings back all of it,
 
 The uploaded file is deleted from Gitberth when the restore ends.
 
+#### How a Postgres server comes back
+
+A Postgres server is made again empty, then filled a database at a time. Its roles come first: they hold no code. Each database is then made fresh and loaded signed in as a role the restore makes for itself, which may act only as the database's owner and is dropped right after: nothing in an app's database (a check's function, say) runs with more than its owner's rights. An extension a superuser made in it is made again first, by the superuser. Its privileges, settings and comment are made again as they were saved, and it takes its name.
+
+A database owned by the superuser, or by a role with as much, is loaded as the superuser only when nothing in it was made by a role with an app's rights alone. Otherwise it's left out, and the step says so: loading it would run that role's code with the superuser's rights. On a server with no such role at all, such as one app's own Postgres, every database is loaded as the superuser.
+
+A backup made before Gitberth saved Postgres a database at a time holds the server's whole dump. Its roles are loaded first. When every role has more than an app's rights, the whole dump is loaded, as before. When apps shared the server, the dump is loaded into a throwaway server of the same image first, with no network, and each app's database is copied out of it with only its owner's rights. Apps that shared that server could have changed each other's data in the saved copy, so they can't be kept fully apart, and a database of the superuser's that holds tables isn't restored from such a backup: the step says so.
+
+Only this version of Gitberth and later restore a backup with a Postgres server saved a database at a time: an older one says the file was made by a newer Gitberth.
+
 #### What the warnings mean
 
 | Warning | What happens |
@@ -169,6 +181,7 @@ The uploaded file is deleted from Gitberth when the restore ends.
 | **Docker is older here** | This host's Docker is older than the old one's, or older than Gitberth needs. |
 | **A host folder isn't here** | A folder a container mounted from the old host doesn't exist here: it's made, and filled when the backup holds it. Otherwise copy its files over yourself. |
 | **Not enough disk space** | What the backup holds doesn't fit. Free some room first: the restore can't start until it does. |
+| **Can't be told from a forgery** | An [automatic backup](automatic-backups.md#the-passphrase) locked with a key from before Gitberth marked them: someone with a copy of Gitberth's settings could have made a file like it. Nothing is restored, whole or picked, until you tick **It's one of mine**. |
 
 A warning in red stops the restore until it's dealt with; the others only say what will happen.
 

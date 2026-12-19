@@ -483,21 +483,30 @@ public sealed class LogsLeftoversTests : IDisposable
         await store.AddAsync([Line(T0, "out line"), new PendingLine(Web, "c1", T0.AddSeconds(1), LogStreamKind.Stderr, "err line")]);
         var builder = WebApplication.CreateSlimBuilder();
         builder.Services.AddSingleton(store);
+        var tickets = new Gitberth.Workbench.WorkbenchTickets();
+        builder.Services.AddSingleton(tickets);
         builder.Services.AddAuthorization();
         await using var app = builder.Build();
         LogEndpoints.Map(app);
         var endpoint = ((IEndpointRouteBuilder)app).DataSources.SelectMany(d => d.Endpoints).OfType<RouteEndpoint>().Single();
+        var admin = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+            [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name, "admin")], "Cookies"));
 
-        async Task<(int Status, string Body)> GetAsync(string query)
+        // Each download with its page's one-time ticket (Gitberth.Security.ExportTickets), as its button asks for one.
+        async Task<(int Status, string Body)> GetAsync(string query, bool ticket = true)
         {
-            var context = new DefaultHttpContext { RequestServices = app.Services };
-            context.Request.QueryString = new QueryString(query);
+            var context = new DefaultHttpContext { RequestServices = app.Services, User = admin };
+            var url = ticket ? Gitberth.Security.ExportTickets.For(tickets, "admin", "logs/export" + query) : "logs/export" + query;
+            context.Request.Path = LogEndpoints.ExportPath;
+            context.Request.QueryString = new QueryString(url["logs/export".Length..]);
             var body = new MemoryStream();
             context.Response.Body = body;
             await endpoint.RequestDelegate!(context);
             return (context.Response.StatusCode, Encoding.UTF8.GetString(body.ToArray()));
         }
 
+        // Without one (a copy of the sign-in's cookie gets none): refused.
+        Assert.Equal(403, (await GetAsync("?key=app:web&stream=stdout", ticket: false)).Status);
         Assert.Equal(400, (await GetAsync("?key=nope")).Status);
         var stdout = await GetAsync("?key=app:web&stream=stdout");
         Assert.Contains("out line", stdout.Body);

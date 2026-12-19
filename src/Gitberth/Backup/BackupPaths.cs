@@ -6,11 +6,23 @@ public sealed class BackupPaths(GitberthOptions options)
     /// <summary>/data/backup: the lists a save writes before it stops or pauses containers, and its SQLite snapshots for a moment.</summary>
     public string BackupDir => Path.Combine(options.DataDir, "backup");
 
+    /// <summary>The mark key's file name, in Gitberth's data folder and in a whole restore's staged data.</summary>
+    public const string MarkFile = "backup-mark.key";
+
+    /// <summary>
+    /// /data/backup-mark.key: automatic backups' mark key and its key pair's ID (SealedKeys), only its owner's to read, and
+    /// never in a backup: no part of one holds this folder's top-level files but Gitberth's databases.
+    /// </summary>
+    public string MarkKey => Path.Combine(options.DataDir, MarkFile);
+
     /// <summary>The containers a "stop everything" save stopped: started again when it ends, or at the next start.</summary>
     public string StoppedList => Path.Combine(BackupDir, "stopped.json");
 
     /// <summary>The containers paused for a volume's copy: unpaused when it ends, or at the next start.</summary>
     public string PausedList => Path.Combine(BackupDir, "paused.json");
+
+    /// <summary>The containers a folder's restore paused (a save keeps its own list): unpaused at the next start if it didn't end.</summary>
+    public string RestorePausedList => Path.Combine(BackupDir, "paused-restore.json");
 
     /// <summary>/data/restore: the upload, Gitberth's staged data, the plan and the log.</summary>
     public string RestoreDir => Path.Combine(options.DataDir, "restore");
@@ -51,5 +63,7 @@ public sealed class BackupPaths(GitberthOptions options)
 
     // [builder B] uploads: uploaded apps' archives (B6); configs: apps' config files (B3), mounted into their containers.
     // sites: every version of the sites' files Gitberth keeps (/data/sites/<id>/<sha>.tar); the edge gets them back from there.
-    public static readonly IReadOnlyList<string> DataFolders = ["keys", "compose", "logs", "uploads", "configs", "sites"];
+    // neon: the Neon stand-ins' local CA (Databases.NeonCertificates), whose certificate moved-in apps trust: a new one would
+    // leave every such app's copy of it wrong.
+    public static readonly IReadOnlyList<string> DataFolders = ["keys", "compose", "logs", "uploads", "configs", "sites", "neon"];
 }

@@ -1,0 +1,16 @@
+{
+  "name": "neon-driver-proof",
+  "private": true,
+  "type": "module",
+  "description": "Reads a table through Gitberth's Neon stand-in the ways an app does: Neon's own driver over HTTP and WebSockets, and @vercel/postgres. Moved in (scenario 59) it's a server: server.mjs, with build.mjs reading once while it builds.",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "1.2.2",
+    "@vercel/postgres": "0.10.0",
+    "neon-0-10": "npm:@neondatabase/serverless@0.10.4",
+    "neon-0-7": "npm:@neondatabase/serverless@0.7.2"
+  }
+}

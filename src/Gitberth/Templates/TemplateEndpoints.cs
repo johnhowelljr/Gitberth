@@ -17,7 +17,7 @@ public static class TemplateEndpoints
             if (catalog.Icon(id) is not { } icon) return Results.NotFound();
             // A picture and nothing more: an SVG opened on its own runs no script and loads nothing.
             context.Response.Headers.CacheControl = "private, max-age=86400";
-            context.Response.Headers.ContentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+            context.Response.Headers.ContentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'";
             context.Response.Headers.XContentTypeOptions = "nosniff";
             return Results.Bytes(icon.Bytes, icon.ContentType);
         }).RequireAuthorization();

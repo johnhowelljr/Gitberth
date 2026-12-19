@@ -8,7 +8,8 @@
     An app's Databases section on its Settings tab, saved on its own (like Deploy hooks): a Postgres database and a role of
     the app's own on a Postgres server, or a Redis of its own, with its connection string in a variable Gitberth sets.
     Each one shows its kind, server, size and variable, copies its connection string on a click (never shown on the page),
-    and goes with Remove: its data kept, or deleted once its name is typed in.
+    takes another Postgres's data with Import data (a Postgres on this host), and goes with Remove: its data kept, or
+    deleted once its name is typed in.
 *@
 <SettingsSection Id="sec-databases" Title="Databases" Icon="@GitberthIcons.Database" Description="@Description" Tip="app.settings.databases">
     @if (rows is null)
@@ -41,6 +42,11 @@
                             <span class="gb-db-actions">
                                 <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ContentCopy" OnClick="() => CopyAsync(d)" Disabled="@(busy || d.Host.Length == 0)"
                                      Label="@($"Copy {d.Variable}'s connection string")" Tip="app.settings.databases.copy">Copy connection string</Btn>
+                                @if (Server is null && d.Kind == DatabaseKind.Postgres)
+                                {
+                                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Download" OnClick="() => ImportAsync(d)" Disabled="@(busy || d.Problem is not null)"
+                                         Label="@($"Import data into {d.Name}")" Tip="app.settings.databases.import">Import data</Btn>
+                                }
                                 <button type="button" class="gb-iconbtn" data-tip-text="Remove" aria-label="@($"Remove the database {d.Name}")" disabled="@busy" @onclick="() => RemoveAsync(d)">
                                     <SvgIcon Icon="@Icons.Material.Outlined.Delete" />
                                 </button>
@@ -267,6 +273,19 @@
         {
             Snackbar.Add(ex.Message, Severity.Error);
         }
+    }
+
+    // Import data: its dialog runs the copy and says what came of it; it can't be closed while the copy runs.
+    private async Task ImportAsync(DatabaseView d)
+    {
+        if (View.Summary.AppId is not int appId) return;
+        var dialog = await Dialogs.ShowAsync<ImportDataDialog>(null, new DialogParameters<ImportDataDialog>
+        {
+            { x => x.AppId, appId },
+            { x => x.Database, d },
+        }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        // Its size changed (or part of the data went in before something stopped it).
+        if (await dialog.Result is { Canceled: false }) await LoadAsync();
     }
 
     private async Task RemoveAsync(DatabaseView d)
