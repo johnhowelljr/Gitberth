@@ -50,8 +50,6 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
     TemplateCatalog templates, TemplateInstaller installer, Images.ImageService images, GitLabApi? gitLab = null, Railpack.IRailpackPlanner? railpack = null,
     Git.GitHostStore? gitHosts = null, ServerMove? move = null)
 {
-    private static readonly Railpack.NoRailpack NoPlanner = new();
-
     [McpServerTool(Name = "move_app", Title = "Move an app between this host and servers", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
     [ToolAccess(ApiAccess.Admin)]
     [Description("Moves an app, its data included, as its Settings' Move does: from this host onto a Proxmox server in Settings › Engines, or from its server " +
@@ -636,167 +634,63 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
         return new { key = installed.Key, id = installed.AppId, template = t.Id, deployment_id = installed.DeploymentId, message = installed.Message, notes = t.Notes };
     }
 
+    // A repo's app is made as Move in makes one: through GitAppFactory, over this tool's own services (a test's without
+    // Railpack makes it without Railpack too).
+    private GitAppFactory Factory => _factory ??= new GitAppFactory(apps, actions, catalog, git, analyzer, repoVariables, options, gitLab, railpack, gitHosts);
+    private GitAppFactory? _factory;
+
     /// <param name="alwaysRailpack">build railpack: Railpack builds it, whatever Gitberth detects.</param>
+    /// <param name="build">The new app's build settings (how a host it moves in from built it): the analysis uses them, and the app keeps them.</param>
     private async Task<object> CreateFromGitAsync(string? name, string? url, string? branch, string? subdirectory, bool? useCompose, bool alwaysRailpack,
-        string? webService, IReadOnlyList<EnvVarInput>? env, bool wait, CancellationToken ct)
+        string? webService, IReadOnlyList<EnvVarInput>? env, bool wait, CancellationToken ct, Apps.BuildSettings? build = null)
     {
-        if (alwaysRailpack && useCompose == true) throw new ToolError("build railpack builds one container: leave use_compose out, or set it to false.");
-        // Any repository URL: github.com, Gitberth's GitLab, a Forgejo or Gitea instance or Bitbucket in Settings › Git hosts, or
-        // any other Git server (https or ssh).
-        var instance = gitLab is null ? GitLabRepoRef.DefaultInstance : await gitLab.InstanceAsync(ct);
-        var hostList = gitHosts is null ? [] : await gitHosts.ListAsync(ct);
-        if (!RepoUrls.TryParse(url, instance, hostList, out var repo, out var parseError) || repo is null)
-            throw new ToolError(parseError ?? "Give the repo's URL, like https://github.com/owner/repo, https://gitlab.com/group/project or any Git URL.");
-        var remote = await git.LsRemoteAsync(repo, ct);
-        if (remote.Branches.Count == 0) throw ToolError.Conflict("This repository has no branches yet. Push a commit first.");
-        var chosenBranch = branch?.Trim() is { Length: > 0 } b ? b : remote.DefaultBranch ?? remote.Branches[0].Name;
-        var sub = subdirectory;
-        if (repo.TreeOf is { } tree && GitHubRepoRef.ResolveTreePath(tree, remote.Branches.Select(x => x.Name)) is { } resolved)
-        {
-            if (branch is null) chosenBranch = resolved.Branch;
-            sub ??= resolved.Subdirectory;
-        }
-        if (remote.Branches.All(x => x.Name != chosenBranch)) throw ToolError.NotFound($"The repository has no branch {chosenBranch}.");
-        var dir = Path.Combine(options.WorkDir, "analyze-" + Guid.NewGuid().ToString("N"));
+        GitAppMade made;
         try
         {
-            await git.CloneAsync(repo, chosenBranch, dir, null, ct);
-            var candidates = await Task.Run(() => analyzer.FindApps(dir), ct);
-            string? hint = null;
-            if (string.IsNullOrEmpty(sub) && candidates.Count > 0)
-                (sub, hint) = (candidates[0].Dir.Length == 0 ? null : candidates[0].Dir, candidates[0].Hint);
-            if (ProjectAnalyzer.NormalizeDir(sub) is not { } folderName) throw new ToolError($"The subfolder '{sub}' isn't inside the repo.");
-            if (folderName.Length > 0 && !Directory.Exists(Path.Combine(dir, folderName.Replace('/', Path.DirectorySeparatorChar))))
-                throw ToolError.NotFound($"The subfolder '{folderName}' doesn't exist on {chosenBranch}.");
-            var detection = await Task.Run(() => analyzer.Analyze(dir, new AnalyzeOptions(hint, AppDir: folderName)), ct);
-            hint = detection.SelectedProject ?? hint;
-            var folder = folderName.Length == 0 ? dir : Path.Combine(dir, folderName.Replace('/', Path.DirectorySeparatorChar));
-            var composeFiles = ComposeFiles.Find(folder).Where(f => !ComposeTransform.LinksOut(dir, Path.Combine(folder, f))).ToList();
-            var composeFile = composeFiles.FirstOrDefault();
-            var composeText = composeFile is null ? null : await File.ReadAllTextAsync(Path.Combine(folder, composeFile), ct);
-            var composeInfo = composeText is null ? null : ComposeFiles.Read(composeText);
-            var useIt = !alwaysRailpack && (useCompose ?? (composeInfo is { } found && GitSource.PreferCompose(found, detection.Kind != ProjectKind.Unknown)));
-            if (useIt && composeInfo is null) throw new ToolError("The repo's folder has no Compose file: leave use_compose out to build it.");
-            // Railpack, as New app has it: always when asked (or the repo's railpack.json says how Railway's builder makes it),
-            // and for a project Gitberth doesn't know.
-            var (chosen, mode, triedRailpack) = useIt ? (detection, DockerfileMode.Auto, false)
-                : await ChooseBuilderAsync(railpack ?? NoPlanner, alwaysRailpack, detection, dir, folderName, folder, PlanValues(env), ct);
-            detection = chosen;
-            var custom = !useIt && detection.Kind == ProjectKind.Unknown;
-            var model = new AppSettingsModel
+            made = await Factory.CreateAsync(new GitAppRequest
             {
-                Name = string.IsNullOrWhiteSpace(name) ? folderName.Length == 0 ? repo.Name : $"{repo.Name}-{folderName.Split('/')[^1]}" : name.Trim(),
-                Branch = chosenBranch,
-                Subdirectory = folderName.Length == 0 ? null : folderName,
-                ProjectHint = hint,
-                DockerfileMode = custom ? DockerfileMode.Custom : mode,
-                CustomDockerfile = custom ? detection.Dockerfile ?? DockerfileTemplates.Starter : null,
-            };
-            // A Bitbucket secured variable reaches no app (its value can't be read), so the app keeps the suggested value for it.
-            var inGitHub = (await repoVariables.GetAsync(repo.AppOwner, repo.AppRepo, ct)).Variables.Where(v => !v.Secured).Select(v => v.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (useIt && composeInfo is { } info)
-            {
-                var web = !string.IsNullOrWhiteSpace(webService) ? webService.Trim() : ComposeFiles.PickWeb(info.Services)?.Service ?? info.Services[0].Name;
-                (model.ComposeFile, model.WebService) = (composeFile, web);
-                model.Ports = (await ComposePortsAsync(info, web, ct)).ToList();
-                foreach (var v in info.Variables)
-                    model.Env.Add(new EnvRow { Key = v.Name, Value = "", IsSecret = Security.Masking.IsSecret(v.Name, "") });
-                if (ComposeApps.Problems(composeText!, web) is { Count: > 0 } composeProblems) throw new ToolError(string.Join(" ", composeProblems));
-            }
-            else
-            {
-                var rules = new List<PortRule>();
-                if (detection.ContainerPort is int port) rules.Add(new PortRule(port, "tcp", PortAccess.Lan, await SuggestAsync(port, ct)));
-                model.Ports = ContainerPortsDraft.ForNew(rules, detection.ContainerPort).ToPortRows().ToList();
-                foreach (var s in detection.EnvSuggestions)
-                    model.Env.Add(new EnvRow { Key = s.Key, Value = inGitHub.Contains(s.Key) ? "" : s.Value, IsSecret = s.IsSecret, BuildTime = s.BuildTime });
-            }
-            foreach (var v in env ?? [])
-            {
-                var key = v.Name?.Trim() ?? "";
-                if (key.Length == 0) throw new ToolError("A variable needs a name.");
-                model.Env.RemoveAll(r => r.Key == key);
-                model.Env.Add(new EnvRow { Key = key, Value = v.Value ?? "", IsSecret = SecretOf(v, key), BuildTime = v.BuildTime == true });
-            }
-            var portProblems = await apps.ValidatePortsAsync(null, model.Ports, ct: ct);
-            var all = await apps.ValidateAsync(null, model, ct);
-            if (all.Count > 0 || portProblems.Count > 0)
-                throw new ToolError(string.Join(" ", all.Concat(portProblems.Select(p => p.Message)).Distinct()));
-            var appId = await apps.CreateAsync(repo, model, detection, ct);
-            var deployment = await actions.DeployAsync(appId, DeployTrigger.Created, ct);
-            var key2 = await catalog.KeyForIdAsync(appId, ct);
-            if (wait) return await ctx.WaitForDeployAsync(deployment, ct);
-            var created = $"Created {model.Name}: deploy #{deployment} is queued (get_deployment follows it).";
-            return new
-            {
-                app = model.Name, key = key2, id = appId, deployment_id = deployment, compose = useIt ? true : (bool?)null,
-                message = custom && triedRailpack ? $"{created} {Railpack.RailpackText.StarterNote}" : created,
-            };
+                Name = name, Url = url, Branch = branch, Subdirectory = subdirectory, UseCompose = useCompose, AlwaysRailpack = alwaysRailpack,
+                WebService = webService, Build = build,
+                Variables = (env ?? []).Select(v => new GitAppVariable(v.Name?.Trim() ?? "", v.Value ?? "", v.Secret, v.BuildTime == true)).ToList(),
+            }, ct);
         }
-        finally
+        catch (GitAppException ex)
         {
-            DeployPaths.TryDeleteDirectory(dir);
+            throw Refused(ex);
         }
+        var deployment = made.DeploymentId ?? throw new InvalidOperationException("The app's first deploy wasn't queued.");
+        if (wait) return await ctx.WaitForDeployAsync(deployment, ct);
+        var created = $"Created {made.Name}: deploy #{deployment} is queued (get_deployment follows it).";
+        return new
+        {
+            app = made.Name, key = made.Key, id = made.AppId, deployment_id = deployment, compose = made.Compose ? true : (bool?)null,
+            message = made.Starter ? $"{created} {Railpack.RailpackText.StarterNote}" : created,
+        };
     }
 
+    // The factory's refusal as create_app's error, with the status it always had.
+    private static ToolError Refused(GitAppException ex) => ex.Kind switch
+    {
+        GitAppRefusal.NotFound => ToolError.NotFound(ex.Message),
+        GitAppRefusal.Conflict => ToolError.Conflict(ex.Message),
+        _ => new ToolError(ex.Message),
+    };
+
     /// <summary>
-    /// How create_app builds a repo's app, as New app chooses it. Always Railpack when asked, or when the app's folder has a
-    /// railpack.json (and no Dockerfile of the repo's builds it): Railpack must plan it, or the app isn't made. For a project
-    /// Gitberth doesn't know, Railpack is asked too: its plan gives the app's card and port (8080), and if it can't plan it
-    /// either the app gets the Starter Dockerfile, as before. The analyzer's variables to suggest are kept either way.
+    /// How create_app builds a repo's app, as New app chooses it (<see cref="GitAppFactory.ChooseBuilderAsync"/>), its
+    /// refusal a ToolError.
     /// </summary>
     /// <returns>The detection to create the app with, its Build, and whether Railpack was asked.</returns>
     internal static async Task<(DetectionResult Detection, DockerfileMode Mode, bool Tried)> ChooseBuilderAsync(Railpack.IRailpackPlanner planner, bool alwaysRailpack,
         DetectionResult detection, string dir, string appDir, string folder, IReadOnlyList<Docker.EnvValue> env, CancellationToken ct)
     {
-        var chosen = alwaysRailpack || Railpack.RailpackProviders.Suggested(folder, detection);
-        if (!chosen && !detection.Unrecognized) return (detection, DockerfileMode.Auto, false);
-        var plan = await planner.PlanAsync(new Railpack.RailpackPlanRequest(dir, appDir, env, HasStartCommand: false, Previous: []), null, ct);
-        if (!plan.Ok)
-        {
-            if (chosen) throw new ToolError(plan.Error ?? Railpack.RailpackText.NotInstalled);
-            return (detection, DockerfileMode.Auto, true);
-        }
-        // Gitberth's detected port stays when Railpack is chosen; a project Gitberth doesn't know gets Railpack's 8080.
-        var card = Railpack.RailpackDetection.ToDetection(plan, appDir, folder, chosen ? detection.ContainerPort : null, fallback: !chosen);
-        card.EnvSuggestions.AddRange(detection.EnvSuggestions);
-        return (card, chosen ? DockerfileMode.Railpack : DockerfileMode.Auto, true);
-    }
-
-    // The values create_app gives Railpack to plan with: the build-time ones it was given, RAILPACK_ ones always.
-    private static List<Docker.EnvValue> PlanValues(IReadOnlyList<EnvVarInput>? env) =>
-        (env ?? []).Where(v => v.Name?.Trim() is { Length: > 0 } key && (v.BuildTime == true || EnvRules.IsRailpackKey(key)) && (v.Value ?? "").Length > 0)
-            .Select(v => new Docker.EnvValue(v.Name!.Trim(), v.Value!, SecretOf(v, v.Name.Trim())))
-            .ToList();
-
-    // A variable create_app was given is secret as it says, else when it looks it; a RAILPACK_ one by its value without its
-    // $NAME references (RailpackSettings), so one that names a secret isn't refused.
-    private static bool SecretOf(EnvVarInput v, string key) =>
-        v.Secret ?? (EnvRules.IsRailpackKey(key) ? Railpack.RailpackSettings.LooksSecret(key, v.Value ?? "") : Security.Masking.IsSecret(key, v.Value ?? ""));
-
-    // The web service's ports as New app's Compose path proposes them.
-    private async Task<IReadOnlyList<PortRow>> ComposePortsAsync(ComposeFileInfo info, string web, CancellationToken ct)
-    {
-        if (info.Service(web) is not { } service) return [];
-        var port = ComposeFiles.WebPortOf(service);
-        var rules = new List<PortRule>();
-        foreach (var p in service.Ports.DistinctBy(p => (p.Target, p.Protocol)))
-            rules.Add(p.Published is int published
-                ? new PortRule(p.Target, p.Protocol, PortAccess.Lan, await SuggestAsync(published, ct))
-                : new PortRule(p.Target, p.Protocol, p.Target == port ? PortAccess.Lan : PortAccess.Internal, p.Target == port ? await SuggestAsync(p.Target, ct) : null));
-        if (port is int webPort && rules.All(r => r.ContainerPort != webPort)) rules.Insert(0, new PortRule(webPort, "tcp", PortAccess.Lan, await SuggestAsync(webPort, ct)));
-        return ContainerPortsDraft.ForNew(rules.OrderBy(r => r.ContainerPort == port ? 0 : 1).ToList(), port).ToPortRows();
-    }
-
-    private async Task<int?> SuggestAsync(int port, CancellationToken ct)
-    {
         try
         {
-            return await apps.SuggestHostPortAsync(port, "tcp", null, [], ct);
+            return await GitAppFactory.ChooseBuilderAsync(planner, alwaysRailpack, detection, dir, appDir, folder, env, ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (GitAppException ex)
         {
-            return null;
+            throw new ToolError(ex.Message);
         }
     }
 

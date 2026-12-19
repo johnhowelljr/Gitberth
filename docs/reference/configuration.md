@@ -46,7 +46,7 @@ After you change `.env` or `docker-compose.yml`, run `docker compose up -d` in `
 
 | Variable | What it does | Default |
 |---|---|---|
-| `GITBERTH_ADMIN_PASSWORD` | The admin password, read on the first start only, when no password is saved yet. Later, change it in **Settings › Admin password**; changing this variable does nothing. | Empty: Gitberth generates a 20-character password and prints it once in its log: `docker compose logs gitberth`. |
+| `GITBERTH_ADMIN_PASSWORD` | The admin password, read on the first start only, when no password is saved yet. Later, change it in **Settings › Admin password**; changing this variable does nothing. | Empty: Gitberth makes a 20-character password and writes it to `initial-admin-password` in its data folder, readable by its owner alone (`docker exec gitberth cat /data/initial-admin-password`), never to its log. The file goes once you change the password. |
 | `GITBERTH_PUBLIC_HOST` | The LAN address of this host, used for every LAN address and connection string Gitberth shows. An IP or a name your PC resolves. **LAN address of this host** in **Settings › Network** wins over it when set. | Empty: the address detected on the host's default route, else the address your browser used. |
 | `TZ` | Gitberth's time zone: every time its pages show, its log, and the window for automatic updates. A name like `UTC` or `America/New_York`. | `UTC` (from the compose file) |
 | `GITBERTH_DATA` | The folder Gitberth keeps its data in. The image sets it to `/data`, where the volume is mounted. | `/data` in a container; `App_Data` next to Gitberth when it runs outside one |
@@ -137,7 +137,7 @@ Gitberth labels the containers and images it makes. Don't remove these labels: G
 | `gitberth.database` | Containers | An app's own database, such as its Redis. |
 | `gitberth.helper` | Containers, networks | A helper, or a network a test made for a moment. |
 | `gitberth.commit` | Images | The commit a Git app's image was built from. |
-| `gitberth.port`, `gitberth.crons` and other `gitberth.*` labels | Images | What a build found out: the web port, the scheduled jobs from `vercel.json`, and what Vercel's variables need. A rollback to that image uses them. |
+| `gitberth.port`, `gitberth.crons` and other `gitberth.*` labels | Images | What a build found out: the web port, the scheduled jobs from `vercel.json`, what Vercel's variables need, and the other sites a static site's rewrites proxy to (`gitberth.proxies`). A rollback to that image uses them. |
 | `gitberth.builder`, `gitberth.railpack`, `gitberth.railpack.packages` | Images | An image [Railpack](railpack.md) built: `railpack`, the Railpack version, and the tools' versions it was built with, which the next deploy keeps. |
 
 ## What Gitberth makes on a Proxmox server

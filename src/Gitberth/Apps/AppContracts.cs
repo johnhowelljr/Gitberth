@@ -178,8 +178,9 @@ public sealed record AppOptions
 /// <summary>Git apps only: where the code comes from and how it's built (AppSettingsModel's Git fields).</summary>
 /// <param name="WatchPaths">Build filters (<see cref="Deploy.BuildFilters"/>): a new commit deploys by itself only when it changes a file these match. Null: any file.</param>
 /// <param name="IgnoredPaths">Build filters: a new commit whose changed files all match these doesn't deploy by itself.</param>
+/// <param name="Build">Its build settings (the Settings tab's Build and start), normalized; null leaves them as they are.</param>
 public sealed record GitOptions(string Branch, string? Subdirectory, DockerfileMode DockerfileMode, string? CustomDockerfile, string? ProjectHint,
-    bool AutoDeploy, bool VercelVariables, string? WatchPaths = null, string? IgnoredPaths = null);
+    bool AutoDeploy, bool VercelVariables, string? WatchPaths = null, string? IgnoredPaths = null, BuildSettings? Build = null);
 
 /// <summary>What an encrypted snapshot holds: enough to create the container again.</summary>
 public sealed record AppSnapshot(ContainerSettings Settings, IReadOnlyList<NetworkJoin> Networks);

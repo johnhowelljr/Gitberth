@@ -282,12 +282,22 @@ internal sealed partial class RegistryClient(HttpClient http, TimeProvider? time
         return exact ?? fits.FirstOrDefault(m => m.Variant.Length == 0).Digest ?? fits.FirstOrDefault().Digest;
     }
 
-    /// <summary>Where the registry answers: Docker Hub's at registry-1.docker.io; one on this machine over plain HTTP, as Docker allows.</summary>
+    /// <summary>
+    /// Where the registry answers: Docker Hub's at registry-1.docker.io; one on this machine (localhost, or a loopback
+    /// address) over plain HTTP, as Docker allows; any other over HTTPS, a name that only starts like localhost's included.
+    /// </summary>
     internal static string BaseOf(ImageReference reference) =>
         reference.IsDockerHub ? "https://registry-1.docker.io"
-        : reference.Registry.StartsWith("localhost", StringComparison.Ordinal) || reference.Registry.StartsWith("127.", StringComparison.Ordinal)
-            ? "http://" + reference.Registry
-            : "https://" + reference.Registry;
+        : OnThisMachine(reference.Registry) ? "http://" + reference.Registry
+        : "https://" + reference.Registry;
+
+    // localhost, or a loopback address, with or without its port ([::1]:5000 too).
+    private static bool OnThisMachine(string registry)
+    {
+        var host = registry.StartsWith('[') ? registry[1..Math.Max(1, registry.IndexOf(']'))]
+            : registry.Count(c => c == ':') == 1 ? registry[..registry.IndexOf(':')] : registry;
+        return host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip);
+    }
 
     private async Task<JsonObject> GetAsync(ImageReference reference, string path, string[] accept, RegistrySignIn? signIn, CancellationToken ct)
     {
@@ -333,8 +343,13 @@ internal sealed partial class RegistryClient(HttpClient http, TimeProvider? time
                 return signIn is not null && url.Scheme == Uri.UriSchemeHttps ? Basic(signIn) : null;
             if (!challenge.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase)) continue;
             var fields = ChallengeField().Matches(challenge.Parameter ?? "").ToDictionary(m => m.Groups[1].Value.ToLowerInvariant(), m => m.Groups[2].Value);
+            // Over HTTPS (Gitberth never follows a redirect from it to plain HTTP), or over plain HTTP on the registry's own host
+            // (a homelab GitLab's token service behind its HTTPS registry, this machine's own registry): a registry's 401 can
+            // name any address, and a token service elsewhere on the LAN or on an app's port was a way to have Gitberth GET it
+            // (the security review, 2026-12-17); the registry's own host is the one already asked.
             if (!fields.TryGetValue("realm", out var realm) || !Uri.TryCreate(realm, UriKind.Absolute, out var service)
-                || service.Scheme != Uri.UriSchemeHttps && service.Scheme != Uri.UriSchemeHttp) return null;
+                || service.Scheme != Uri.UriSchemeHttps && !(service.Scheme == Uri.UriSchemeHttp && string.Equals(service.Host, url.Host, StringComparison.OrdinalIgnoreCase)
+                    && (url.Scheme == Uri.UriSchemeHttps || OnThisMachine(service.Authority)))) return null;
             var query = new List<string>();
             if (fields.TryGetValue("service", out var name)) query.Add("service=" + Uri.EscapeDataString(name));
             query.Add("scope=" + Uri.EscapeDataString(fields.GetValueOrDefault("scope") ?? $"repository:{reference.Repository}:pull"));

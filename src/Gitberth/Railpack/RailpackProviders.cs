@@ -18,7 +18,7 @@ public static class RailpackProviders
 
     private sealed record Provider(string Name, string Title, string[] Markers, string Logo);
 
-    // Railpack 0.43.0's providers in the order it tries them (core/providers), with zig, which its schema leaves out.
+    // Railpack's providers (0.43.0 to 0.46.1) in the order it tries them (core/providers), with zig, which its schema leaves out.
     // A marker starting with "*." is any file with that extension.
     private static readonly Provider[] All =
     [

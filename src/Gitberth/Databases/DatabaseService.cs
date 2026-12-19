@@ -27,7 +27,11 @@ public sealed record DatabaseView(int Id, DatabaseKind Kind, string Server, stri
 
 /// <summary>What Add a database asks for.</summary>
 /// <param name="Server">The Postgres server's container; null for the default one.</param>
-public sealed record DatabaseRequest(DatabaseKind Kind, string Variable, string? Server = null);
+/// <param name="Options">
+/// A Postgres connection string's options, as a URL query without its ? (sslmode=disable&amp;schema=shop): what an app moved in
+/// asked of its connection, kept with the database and added to its connection string wherever Gitberth gives it. Null: none.
+/// </param>
+public sealed record DatabaseRequest(DatabaseKind Kind, string Variable, string? Server = null, string? Options = null);
 
 /// <summary>What adding or removing a database did.</summary>
 /// <param name="AppId">The app's row (made just now for a container that had none).</param>
@@ -89,11 +93,16 @@ public interface IDatabaseLog
 /// <param name="changer">The change engine's jobs: a change of any other app's environment waits for the one under way to end.</param>
 /// <param name="locks">Whether something is changing a container right now: waited for the same way.</param>
 /// <param name="home">This host's engine: an app's databases and Redis run there (an app on a server has its own there instead).</param>
+/// <param name="appLocks">The apps' locks: an import holds its app's, so no deploy's swap, start, stop or removal runs meanwhile.</param>
 /// <param name="serverApps">
 /// Apps on servers: an app on a server gets a Postgres or a Redis of its own there, a container of its own beside the app's
 /// (made by the app's next deploy, <see cref="Deploy.DeployPipeline"/>), reached at its own address on the LAN.
 /// </param>
-public sealed class DatabaseService(
+/// <param name="neon">
+/// The Neon stand-ins: a database a move marked as going through its server's stand-in (an app that uses Neon's own driver)
+/// gets the stand-in's name in its URL (<see cref="NeonStandIn.HostForAsync"/>).
+/// </param>
+public sealed partial class DatabaseService(
     IDbContextFactory<GitberthDb> dbFactory,
     Engines.HomeEngine home,
     SecretProtector protector,
@@ -109,7 +118,9 @@ public sealed class DatabaseService(
     Lazy<PortChanger>? changer = null,
     ContainerLocks? locks = null,
     Workbench.AppFiles? appFiles = null,
-    Deploy.ServerApps? serverApps = null)
+    Deploy.ServerApps? serverApps = null,
+    Deploy.AppLocks? appLocks = null,
+    NeonStandIn? neon = null)
 {
     /// <summary>How long a change of an app's environment waits for the change engine's change of it under way.</summary>
     internal TimeSpan ChangeWait { get; init; } = TimeSpan.FromMinutes(5);
@@ -121,7 +132,7 @@ public sealed class DatabaseService(
     public const int RedisPort = 6379;
 
     private readonly IDockerCli _docker = home.Cli;
-    private readonly PostgresAdmin _admin = new(home.Cli);
+    private readonly PostgresAdmin _admin = new(home.Cli, () => home.Backup);
     // One change to an app's databases at a time; one create on the servers at a time, so two never pick the same name.
     private readonly ConcurrentDictionary<int, SemaphoreSlim> _appGates = new();
     private readonly SemaphoreSlim _createGate = new(1, 1);
@@ -211,20 +222,39 @@ public sealed class DatabaseService(
 
     // The connection string: the server's name on the shared network, or (for a preview's made from production's URL) that
     // URL with the preview's own role, password and database. On a server: its container's address on the LAN, as its app
-    // was last given it (its container's name until its first deploy has made it).
-    private async Task<string> UrlAsync(ManagedDatabase row, PostgresUrl? production, CancellationToken ct, bool onServer = false)
+    // was last given it (its container's name until its first deploy has made it). A Postgres's options (an app moved in
+    // with them: OptionsKey) follow its address: <paramref name="optionsOf"/>'s, for a preview's own database made for one of
+    // its parent's.
+    private async Task<string> UrlAsync(ManagedDatabase row, PostgresUrl? production, CancellationToken ct, bool onServer = false, ManagedDatabase? optionsOf = null)
     {
         var password = protector.TryUnprotect(row.ProtectedPassword);
         if (onServer)
         {
             var address = await AddressAsync(row.Id, ct) ?? row.Server;
-            return row.Kind == DatabaseKind.Redis ? DatabaseUrls.Redis(password, address, RedisPort) : DatabaseUrls.Postgres(row.Role ?? row.Name, password, address, 5432, row.Name);
+            return row.Kind == DatabaseKind.Redis ? DatabaseUrls.Redis(password, address, RedisPort)
+                : DatabaseUrls.Postgres(row.Role ?? row.Name, password, address, 5432, row.Name) + await QueryAsync(optionsOf ?? row, ct);
         }
         if (row.Kind == DatabaseKind.Redis) return DatabaseUrls.Redis(password, row.Name, RedisPort);
         var user = row.Role ?? row.Name;
         if (production is not null) return DatabaseUrls.ForPreview(production, user, password, row.Name);
+        // Through its server's Neon stand-in (a move marked it): the stand-in's name, which Neon's own driver reaches, with
+        // the options it moved in with all the same.
+        if (neon is not null && await neon.HostForAsync(row, ct) is { } standIn)
+            return DatabaseUrls.Postgres(user, password, standIn, NeonStandIn.PostgresPort, row.Name) + await QueryAsync(optionsOf ?? row, ct);
         var (host, port) = await ServerAddressAsync(row.Server, ct);
-        return DatabaseUrls.Postgres(user, password, host, port, row.Name);
+        return DatabaseUrls.Postgres(user, password, host, port, row.Name) + await QueryAsync(optionsOf ?? row, ct);
+    }
+
+    /// <summary>The setting that keeps a Postgres's connection options (a query without its ?), for an app moved in with them.</summary>
+    internal static string OptionsKey(int databaseId) => "databases.options." + databaseId.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>A Postgres's connection options as its connection string ends ("?sslmode=disable"), or "" for none.</summary>
+    private async Task<string> QueryAsync(ManagedDatabase row, CancellationToken ct)
+    {
+        if (row.Id == 0) return "";
+        var key = OptionsKey(row.Id);
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        return await db.Settings.AsNoTracking().Where(s => s.Key == key).Select(s => s.Value).FirstOrDefaultAsync(ct) is { Length: > 0 } query ? "?" + query : "";
     }
 
     // Where apps reach a Postgres server: its alias on the shared network (its name when it has none there), and its port.
@@ -341,7 +371,7 @@ public sealed class DatabaseService(
                 logger.LogDebug(ex, "Couldn't tell what {Variable} replaces for {App}", variable, app.Slug);
                 replaces = VariableReplaces.Nothing;
             }
-            await KeepAsync(row);
+            await KeepAsync(row, options: row.Kind == DatabaseKind.Postgres && request.Options?.Trim().TrimStart('?') is { Length: > 0 } options ? options : null);
             Audited("app.database.added",
                 app, $"Added {(row.Kind == DatabaseKind.Redis ? $"a Redis ({row.Name})" : $"the Postgres database {row.Name} on {row.Server}")} to {app.Name}: its connection string is in {variable}.",
                 row, Audit.AuditOutcome.Succeeded,
@@ -597,8 +627,14 @@ public sealed class DatabaseService(
                         [new("Variable", row.Variable, row.Variable), new("Data", null, "kept")]);
                     return new DatabaseDone(false, error, appId);
                 }
+                var options = OptionsKey(row.Id);
                 await using (var db = await dbFactory.CreateDbContextAsync(CancellationToken.None))
+                {
                     await db.ManagedDatabases.Where(d => d.Id == row.Id).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();
+                    // Its options go with it; and it no longer goes through a Neon stand-in: the keeper removes one no database needs.
+                    var neonMark = NeonStandIn.MarkKey(row.Id);
+                    await db.Settings.Where(s => s.Key == options || s.Key == neonMark).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();
+                }
             }
             Audited("app.database.removed", app, deleteData
                     ? $"Deleted {Describe(row)} of {app.Name} with its data; {row.Variable} is no longer set."
@@ -815,8 +851,9 @@ public sealed class DatabaseService(
                 row, error is null ? Audit.AuditOutcome.Succeeded : Audit.AuditOutcome.Failed,
                 [new("Data", null, error is null && drop && row.Created ? "deleted" : "kept")], target: app.IsPreview ? app.Name : null);
         }
-        // The rows go with the app's; their marks (a copy that never finished, made empty, an address on a server) go now.
-        var marks = rows.SelectMany(r => new[] { CopyingKey(r.Id), EmptyKey(r.Id), AddressKey(r.Id) }).ToList();
+        // The rows go with the app's; their marks (a copy that never finished, made empty, an address on a server, the
+        // options an app moved in with, going through a Neon stand-in) go now.
+        var marks = rows.SelectMany(r => new[] { CopyingKey(r.Id), EmptyKey(r.Id), AddressKey(r.Id), OptionsKey(r.Id), NeonStandIn.MarkKey(r.Id) }).ToList();
         await using (var db = await dbFactory.CreateDbContextAsync(CancellationToken.None))
             await db.Settings.Where(s => marks.Contains(s.Key)).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();
     }
@@ -1212,9 +1249,10 @@ public sealed class DatabaseService(
     /// <summary>A preview's database's copy of production's data is done: its mark goes.</summary>
     public Task CopyDoneAsync(ManagedDatabase row) => CopiedAsync(row);
 
-    // Where a preview's database comes from: one of the parent's own databases, or production's variable pointing at a
-    // Postgres server on this host that Gitberth can use.
-    private sealed record Source(string Variable, DatabaseKind Kind, string Server, string Production, PostgresUrl? Url);
+    // Where a preview's database comes from: one of the parent's own databases (Own: its role and password read it for a
+    // copy), or production's variable pointing at a Postgres server on this host that Gitberth can use (Url: its role and
+    // password read it, once they're checked to).
+    private sealed record Source(string Variable, DatabaseKind Kind, string Server, string Production, PostgresUrl? Url, ManagedDatabase? Own);
 
     /// <summary>
     /// The databases a preview gets before its build (each preview its own: <c>&lt;production's database&gt;_&lt;preview&gt;</c>
@@ -1263,7 +1301,8 @@ public sealed class DatabaseService(
             var password = protector.TryUnprotect(row.ProtectedPassword);
             foreach (var source in members)
             {
-                var value = await UrlAsync(row, row.Kind == DatabaseKind.Postgres && row.Server == source.Server ? source.Url : null, ct);
+                // A copy of one of the parent's own takes its connection options along (a parent moved in with them).
+                var value = await UrlAsync(row, row.Kind == DatabaseKind.Postgres && row.Server == source.Server ? source.Url : null, ct, optionsOf: source.Own);
                 log.Mask([value, password]);
                 provided.Add(new ProvidedVariable(source.Variable, value,
                     row.Kind == DatabaseKind.Redis ? $"its own Redis, {row.Name}" : $"its own Postgres database {row.Name} on {row.Server}", password));
@@ -1349,7 +1388,7 @@ public sealed class DatabaseService(
     {
         var sources = new List<Source>();
         foreach (var row in await RowsAsync(parent.Id, ct))
-            if (!forPreviews.Contains(row.Variable)) sources.Add(new Source(row.Variable, row.Kind, row.Server, row.Name, null));
+            if (!forPreviews.Contains(row.Variable)) sources.Add(new Source(row.Variable, row.Kind, row.Server, row.Name, null, row));
         IReadOnlyList<PostgresServer>? list = null;
         foreach (var (name, value) in production.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
@@ -1365,7 +1404,7 @@ public sealed class DatabaseService(
                 return sources;
             }
             if (list.FirstOrDefault(s => s.Names.Contains(url.Host, StringComparer.OrdinalIgnoreCase)) is { Usable: true } server)
-                sources.Add(new Source(name, DatabaseKind.Postgres, server.Container, database, url));
+                sources.Add(new Source(name, DatabaseKind.Postgres, server.Container, database, url, null));
         }
         return sources;
     }
@@ -1389,17 +1428,23 @@ public sealed class DatabaseService(
         if (login is null)
             throw new InvalidOperationException($"The preview's own database couldn't be made: Gitberth can't use {source.Server}{(server?.Problem is { } p ? $" ({p.TrimEnd('.')})" : "")}.");
         var variables = Audit.AuditText.Join(members.Select(m => m.Variable).ToList());
-        // Production's data is copied as the server's superuser: only from a database Gitberth keeps for the app itself, or
-        // one the URL's own role and password may read. Anyone who can set the app's variables (a repo's GitHub variables)
-        // could otherwise have another app's database copied into a preview that runs their code. Never into a fork's
-        // preview that gets no secrets.
+        // Production's data is read as its own role, never as the server's superuser: a database Gitberth keeps for the app
+        // itself as its role, or one named by a URL as the URL's own role, whose password must sign in to it and which may
+        // read it. Anyone who can set the app's variables (a repo's GitHub variables) could otherwise have another app's
+        // database copied into a preview that runs their code. Never into a fork's preview that gets no secrets.
         var copy = parent.PreviewDatabases == PreviewDatabaseMode.CopyOfProduction;
         string? notCopied = copy && fork ? "the pull request comes from a fork, and its preview gets none of the app's secrets (its Previews settings)" : null;
         copy &= !fork;
-        if (copy && members.All(m => m.Url is not null))
+        (string Role, string Password) reader = ("", "");
+        if (copy && members.FirstOrDefault(m => m.Own is not null)?.Own is { } own) reader = (own.Role ?? own.Name, protector.TryUnprotect(own.ProtectedPassword));
+        else if (copy)
         {
             foreach (var m in members)
-                if ((notCopied = await _admin.CopyRefusalAsync(login, m.Url!, source.Production, ct)) is null) break;
+                if ((notCopied = await _admin.CopyRefusalAsync(login, m.Url!, source.Production, ct)) is null)
+                {
+                    reader = (m.Url!.User!, m.Url.Password!);
+                    break;
+                }
             copy = notCopied is null;
         }
         var row = new ManagedDatabase
@@ -1429,7 +1474,7 @@ public sealed class DatabaseService(
             CopyResult result;
             try
             {
-                result = await _admin.CopyAsync(login, source.Production, row.Name, row.Role, ct);
+                result = await _admin.CopyAsync(login, (source.Production, reader.Role, reader.Password), (row.Name, row.Role!, password), ct);
             }
             catch (Exception)
             {
@@ -1516,18 +1561,17 @@ public sealed class DatabaseService(
 
     // Saved at once, whatever happens to the request or deploy that made it from here; with copying, marked until its copy
     // of production's data is finished (CopiedAsync), in the same transaction; with empty, marked as made empty (a fork's
-    // preview keeps only such a one: TakeBackCopiesAsync).
-    private async Task KeepAsync(ManagedDatabase row, bool copying = false, bool empty = false)
+    // preview keeps only such a one: TakeBackCopiesAsync); with options, its connection options (OptionsKey) with it.
+    private async Task KeepAsync(ManagedDatabase row, bool copying = false, bool empty = false, string? options = null)
     {
         await using var db = await dbFactory.CreateDbContextAsync(CancellationToken.None);
         await using var tx = await db.Database.BeginTransactionAsync(CancellationToken.None);
         db.ManagedDatabases.Add(row);
         await db.SaveChangesAsync(CancellationToken.None);
         if (copying || empty)
-        {
             db.Settings.Add(new Setting { Key = copying ? CopyingKey(row.Id) : EmptyKey(row.Id), Value = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture) });
-            await db.SaveChangesAsync(CancellationToken.None);
-        }
+        if (options is not null) db.Settings.Add(new Setting { Key = OptionsKey(row.Id), Value = options });
+        if (copying || empty || options is not null) await db.SaveChangesAsync(CancellationToken.None);
         await tx.CommitAsync(CancellationToken.None);
     }
 
@@ -1542,7 +1586,7 @@ public sealed class DatabaseService(
     private async Task UnkeepAsync(ManagedDatabase row)
     {
         if (row.Id == 0) return;
-        string[] marks = [CopyingKey(row.Id), EmptyKey(row.Id), AddressKey(row.Id)];
+        string[] marks = [CopyingKey(row.Id), EmptyKey(row.Id), AddressKey(row.Id), OptionsKey(row.Id), NeonStandIn.MarkKey(row.Id)];
         await using var db = await dbFactory.CreateDbContextAsync(CancellationToken.None);
         await db.ManagedDatabases.Where(d => d.Id == row.Id).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();
         await db.Settings.Where(s => marks.Contains(s.Key)).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();

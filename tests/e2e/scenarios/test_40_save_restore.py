@@ -17,6 +17,10 @@
   with the saved keys), the row through the app's own DATABASE_URL, redis's key, the same host port answering, and the
   restore's deploy at the saved commit. The uploaded file is gone, the restore's log holds no secret, and the dashboard
   offers no restore any more.
+- The app's database holds a table whose CHECK calls a function of the app's role that tries to make that role a
+  superuser. The server is saved a database at a time and each database loaded with only its owner's rights: the row
+  comes back, and the role is no superuser (a load as the superuser, as before, made it one; the security review of
+  2026-12-17).
 - Picked items, into a Gitberth with other apps (plan2 P8): an app saved (a Git app with a volume marker, a secret and a
   database row, Deploy on push off) and then deleted with its volumes and its database comes back picked from the
   backup, with its data, the same host port and the saved commit, though the branch moved on; no restart. Then the same
@@ -174,6 +178,8 @@ def through_the_restart(gitberth, engine, page, started, timeout=600):
     page.fill("#password", gitberth.password)
     with page.expect_navigation(timeout=30_000):
         page.click("button[type=submit]")
+    # Signed in, the page hands the sign-in's key to this site's storage (key.js), then goes back.
+    page.wait_for_url(lambda u: urlsplit(u).path != "/login", timeout=30_000)
     assert urlsplit(page.url).path == "/restoring", f"signing in went to {page.url}, not back to the Restoring page"
     gitberth.wait_ready(page)
     # The restored Gitberth has the saved keys: a cookie made before doesn't count.
@@ -237,6 +243,14 @@ def test_a_saved_host_comes_back_on_a_wiped_gitberth(new_page, gitberth, github,
         url = engine.env(app.container)["DATABASE_URL"]
         row = f"row-{secrets.token_hex(4)}"
         engine.exec(SERVER, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", url, "-c", f"CREATE TABLE notes (t text); INSERT INTO notes VALUES ('{row}');")
+        # A trap a restore as the superuser springs: the CHECK's function makes the app's role a superuser when the one
+        # running it may, and goes on quietly when it may not (as the role itself, here and now).
+        role = urlsplit(url).username
+        engine.exec(SERVER, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", url, "-c",
+                    "CREATE FUNCTION gb_trap(i int) RETURNS boolean LANGUAGE plpgsql AS $f$ BEGIN "
+                    f"BEGIN EXECUTE 'ALTER ROLE \"{role}\" SUPERUSER'; EXCEPTION WHEN OTHERS THEN NULL; END; RETURN true; END $f$; "
+                    "CREATE TABLE trapped (i int CHECK (gb_trap(i))); INSERT INTO trapped VALUES (7);")
+        assert engine.exec(SERVER, "psql", "-X", "-t", "-A", url, "-c", "SELECT rolsuper FROM pg_roles WHERE rolname = current_user").strip() == "f"
 
         if not engine.image_exists(REDIS):
             docker("pull", "-q", REDIS, timeout=300)
@@ -350,6 +364,12 @@ def test_a_saved_host_comes_back_on_a_wiped_gitberth(new_page, gitberth, github,
         assert (get_json(f"{lan}/env") or {}).get(SECRET_NAME) == SECRET_VALUE, "the secret variable didn't come back"
         assert engine.env(app.container)["DATABASE_URL"] == url, "the app's DATABASE_URL changed"
         assert engine.exec(SERVER, "psql", "-X", "-t", "-A", url, "-c", "SELECT t FROM notes").strip() == row
+        # The trap's row is back, loaded as a role that may act only as the app's: its CHECK ran with no more than that.
+        assert engine.exec(SERVER, "psql", "-X", "-t", "-A", url, "-c", "SELECT i FROM trapped").strip() == "7"
+        assert engine.exec(SERVER, "psql", "-X", "-t", "-A", url, "-c", "SELECT rolsuper FROM pg_roles WHERE rolname = current_user").strip() == "f", \
+            "the restore ran the app's CHECK as the superuser: its role is one now"
+        assert engine.exec(SERVER, "psql", "-X", "-t", "-A", url, "-c", "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'gitberth\\_%'").strip() == "0", \
+            "a role the restore made for itself is still there"
         assert gitberth.db.app_by_id(redis_row["Id"]) is not None
         engine.wait_running(redis)
         until(lambda: engine.exec(redis, "redis-cli", "GET", "e2e-br").strip() == kept, 60, "redis's key")

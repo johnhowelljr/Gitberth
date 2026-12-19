@@ -246,6 +246,48 @@ public sealed class BackupSectionComponentTests
         Assert.Empty(Shown(page).FindAll("#ab-restore"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_automatic_backup_that_cant_be_told_from_a_forgery_is_restored_only_once_the_owner_says_its_theirs(bool everything)
+    {
+        await using var page = new PageRig();
+        var (_, restore) = StandIns(page);
+        restore.Uploaded = () => 2048;
+        var opened = Opened(everything);
+        restore.Checks = _ => opened with
+        {
+            Summary = opened.Summary! with { Warnings = [new RestoreWarning(RestoreWarningKind.Unmarked, "Not marked as Gitberth's.", Blocks: false), .. opened.Summary.Warnings] },
+        };
+        var cut = Shown(page);
+        cut.Find("#bk-restore-pass").Input("correct horse battery");
+        await PageRig.Button(cut, "Open the file").PressAsync();
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("#bk-summary")), Wait);
+
+        // Said once, whatever is restored; a whole restore's own warnings only for it.
+        var banners = cut.FindAll("#bk-summary .gb-banner").Select(PageRig.Text).ToList();
+        Assert.Single(banners, b => b.Contains("Can't be told from a forgery", StringComparison.Ordinal) && b.Contains("Not marked as Gitberth's.", StringComparison.Ordinal));
+        Assert.Equal(everything ? 2 : 1, banners.Count);
+
+        // Nothing starts until the owner says it's theirs.
+        var restoreIt = () => PageRig.Button(cut, everything ? "Restore everything…" : "Restore the picked items");
+        if (!everything) await cut.Find("input[aria-label='Restore kanban']").ChangeAsync(new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = true });
+        Assert.True(restoreIt().HasAttribute("disabled"));
+        await cut.Find("#bk-trust-unmarked input").ChangeAsync(new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = true });
+        Assert.False(restoreIt().HasAttribute("disabled"));
+        var go = restoreIt().PressAsync();
+        if (everything)
+        {
+            page.Layer.WaitForAssertion(() => Assert.NotEmpty(page.Layer.FindAll(".mud-dialog input")), Wait);
+            page.Layer.Find(".mud-dialog input").Input("restore");
+        }
+        else page.Layer.WaitForAssertion(() => Assert.NotEmpty(page.Layer.FindAll(".mud-dialog")), Wait);
+        await PageRig.Button(page.Layer, "Restore").PressAsync();
+        await go.WaitAsync(Wait);
+        Assert.Equal(1, restore.Trusted);
+        Assert.Single(restore.Started);
+    }
+
     // ---- helpers ----
 
     // A destination that lists one automatic backup, whose file can't be read back.

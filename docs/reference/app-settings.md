@@ -4,7 +4,7 @@ Every setting on an app's **Settings**, **Environment** and **Network** tabs, fi
 them, and the uptime check on its **Overview**. Each entry says what the setting does, its default, and when you'd change
 it. To learn how to edit and apply settings, see [Change settings](../guides/manage-apps.md#change-settings).
 
-Which sections an app has depends on where it comes from: a Git app has **Source** and **Previews**, an app that runs an
+Which sections an app has depends on where it comes from: a Git app has **Source**, **Build and start** and **Previews**, an app that runs an
 image has **Image**, a [Compose app](../guides/compose-apps.md) has **Compose** in place of the container's own sections,
 and a [preview](../guides/previews.md) has no **Settings** tab at all (its parent's settings are its own).
 
@@ -70,13 +70,57 @@ detected. The app's image is built from the repository, so it has no **Image** f
 | **Ignored paths** | A new commit whose changed files all match these doesn't deploy by itself, such as `*.md` and `docs/`. | Empty | At once |
 
 When Railpack builds the app (its **Build** is **Railpack**, or it's **Detect automatically** and Railpack built it last
-time), the section says **Railpack 0.43.0 builds it, from the repository's railpack.json and the app's RAILPACK_
+time), the section says **Railpack 0.46.1 builds it, from the repository's railpack.json and the app's RAILPACK_
 variables.**, with a link to [How Gitberth runs Railpack](railpack.md#how-gitberth-runs-it), and has no **Dockerfile** or
 **Project to run**.
 
 A commit the build filters leave out, or whose message says `[skip ci]`, ends **Skipped** and the app keeps running
 its version; **Deploy** still builds it. Patterns starting with `!` aren't supported, and each field takes at most 50
 patterns of at most 200 characters. See [Skip commits that don't need a deploy](../guides/deploys-and-rollbacks.md#skip-commits-that-dont-need-a-deploy).
+
+### Build and start
+
+Git apps only, not Compose apps (whose file says how each service is built) or previews (which take their parent's):
+how the app is installed, built and started where its repository doesn't say, like a host's build settings. Leave a
+field empty and Gitberth works it out as usual (see [How Gitberth builds each kind of project](build-detection.md)).
+Saved with the page's other changes: the next deploy builds with them.
+
+| Field | What it does | Default | Applies |
+|---|---|---|---|
+| **Install command** | Installs the dependencies in place of the command Gitberth picks from the lockfile, such as `npm ci`. Used for Node.js apps, and by Railpack. | The lockfile's | Build |
+| **Build command** | Builds the app in place of its build script, such as `npm run build`. Used for Node.js apps, and by Railpack. | Its build script | Build |
+| **Start command** | Starts the app in place of the command Gitberth finds, in any language, such as `node server.js`. A shell runs it, and the app should listen on `$PORT`. | Detected | Build |
+| **Output folder** | The folder a site's build writes, from the app's folder, such as `dist`. | The framework's | Build |
+| **Framework** | Under **More**. The framework, in Vercel's names (`nextjs`, `vite`, `astro`). It picks the prefix of the variables a front end is built with, like `NEXT_PUBLIC_`. | Detected | Build |
+| **Dockerfile** | Under **More**. Builds with this Dockerfile of the repository's, as it is, such as `docker/Dockerfile`, from the app's folder. A deploy stops when it isn't there. | Detected | Build |
+| **Process** | Under **More**. Starts the app with this line of its folder's Procfile, in any language: `worker` runs the `worker:` line. | `web` | Build |
+| **Node version** | Under **More**. The Node.js major version, such as `22`, when the repository pins none (`engines.node`, `.nvmrc` or `.node-version`). | Gitberth's default | Build |
+
+**More** shows the last four, and they show by themselves when one has a value. Each field is one line of at most
+1,000 characters, and the output folder and the Dockerfile are inside the app's folder.
+
+The repository's own files win:
+
+- A `vercel.json` in the app's folder that sets `installCommand`, `buildCommand`, `outputDirectory` or `framework`, and a
+  `netlify.toml` that sets a build `command` or a `publish` folder (see [Netlify's files](build-detection.md#netlifys-files)),
+  are used in place of the fields.
+- A Dockerfile of the repository's says how the app is built and started, so **Start command** and **Process** aren't
+  used with it: the deploy log says so. Use [Command](#command) to start it another way. **Command** wins over the start
+  command too.
+- **Process** runs the Procfile's line for that process, in any language, and a **Start command** wins over it. A deploy
+  stops, and says why, when the app's folder has no Procfile or the Procfile has no such line; but `web` with no Procfile
+  at all starts the app as Gitberth detects it.
+
+With **Build** set to **Custom Dockerfile**, your Dockerfile says how the app is built and started: the section says so,
+and the fields are used only under **Detect automatically** or **Railpack**. Railpack gets the three commands as
+`RAILPACK_INSTALL_CMD`, `RAILPACK_BUILD_CMD` and `RAILPACK_START_CMD`, unless the app sets one of those variables itself
+(see [Railpack builds](railpack.md)). The deploy log has a line for each field used, like **Starts with the start command
+in its build settings**.
+
+An app that came in with [Move in](../guides/move-in.md) gets them from its host: the review's **Build and start**
+fields, and the framework, Dockerfile, process and Node version the host had. It can also bring the routing made in its
+host's dashboard (Vercel's redirects and rules, a Render static site's): it's used while the repository has no
+`vercel.json` or Netlify files of its own, and isn't shown here.
 
 ### Compose
 
@@ -182,6 +226,7 @@ settings change: a Git or Compose app with a deploy without a build, any other a
 | **Variable** | The variable its connection string goes in. Says when it takes the place of the app's own value or a GitHub variable: Gitberth's value wins. | `DATABASE_URL`, `REDIS_URL` | |
 | **Add database** | Makes it and sets the variable. | | At once, then the app takes it |
 | **Copy connection string** | Copies the URL with its password; the page never shows it. | | |
+| **Import data** | A Postgres database on this host: copies another Postgres database into it, from its connection string or an uploaded dump. One that holds something is emptied first only with **Replace what's there**, a copy of it kept. See [Import data](../guides/databases.md#import-data). | | At once |
 | **Remove** (bin) | **Keep the data**: the variable goes, and the database stays where it is (a Postgres database on its server, a Redis's data in its volume); click **Remove it**. **Delete the data**: it's dropped too, once its name is typed in; click **Delete it**. A database Gitberth didn't make is only ever kept. | | At once, then the app takes it |
 
 Each database shows its kind, name, server and size, its **Variable**, where it's **Reached at** (and as which role), and

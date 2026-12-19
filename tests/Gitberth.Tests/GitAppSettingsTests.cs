@@ -340,6 +340,23 @@ public sealed class GitAppSettingsTests : IDisposable
 
         var app = await LoadAsync(id);
         Assert.Equal((AppSource.Git, true, (string?)null, "gb-site", "site", UpdatePolicy.Off), (app.Source, app.Pinned, app.Container, app.ContainerName, app.NetworkName, app.UpdatePolicy));
+        Assert.Equal(((string?)null, (string?)null), (app.BuildSettings, app.MovedFrom));
+    }
+
+    [Fact]
+    public async Task A_new_app_moved_in_keeps_its_build_settings_and_where_it_came_from()
+    {
+        var from = new Gitberth.MoveIn.MovedFrom(Gitberth.MoveIn.HostKind.Vercel, "shop", null, new DateTime(2026, 12, 16, 9, 0, 0, DateTimeKind.Utc));
+        var id = await _apps.CreateAsync(new Gitberth.Git.GitHubRepoRef("acme", "shop"), new AppSettingsModel
+        {
+            Name = "shop",
+            Build = new BuildSettings { BuildCommand = "npm run build:web", OutputDirectory = "out" },
+            MovedFrom = from,
+        }, null);
+
+        var app = await LoadAsync(id);
+        Assert.Equal(new BuildSettings { BuildCommand = "npm run build:web", OutputDirectory = "out" }, BuildSettings.FromJson(app.BuildSettings));
+        Assert.Equal(from, Gitberth.MoveIn.MovedFrom.FromJson(app.MovedFrom));
     }
 
     [Fact]
@@ -461,5 +478,44 @@ public sealed class GitAppSettingsTests : IDisposable
 
         var existing = await AddAsync(new AppDefinition { Name = "postgres", Slug = "postgres", Source = AppSource.Existing, Container = "postgres" });
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await _apps.SaveSettingsAsync(existing, await EditAsync(existing, s => s with { Hostname = "x" })));
+    }
+
+    // ---- Move in: the Build and start card ----
+
+    [Fact]
+    public async Task Its_build_settings_are_saved_as_a_build_change_and_nothing_restarts()
+    {
+        var id = await AddAsync(Kanban());
+        var settings = new BuildSettings { InstallCommand = "pnpm install", StartCommand = "node build/server.js", Process = "web" };
+
+        var saved = await _apps.SaveSettingsAsync(id, await EditAsync(id, git: g => g with { Build = settings }));
+        Assert.Empty(saved.Problems);
+        Assert.Equal((false, true), (saved.RecreateNeeded, saved.RebuildNeeded));
+        var app = await LoadAsync(id);
+        Assert.Equal((false, true), (app.ConfigChangePending, app.RebuildPending));
+        Assert.Equal("""{"installCommand":"pnpm install","startCommand":"node build/server.js","process":"web"}""", app.BuildSettings);
+        Assert.Equal(settings, GitAppSettings.ToGit(app).Build);
+
+        // Saved again as it loaded: nothing to build. Emptied: no JSON at all, and a build again.
+        Assert.False((await _apps.SaveSettingsAsync(id, await EditAsync(id))).RebuildNeeded);
+        var cleared = await _apps.SaveSettingsAsync(id, await EditAsync(id, git: g => g with { Build = new BuildSettings() }));
+        Assert.True(cleared.RebuildNeeded);
+        Assert.Null((await LoadAsync(id)).BuildSettings);
+    }
+
+    [Fact]
+    public async Task An_app_without_build_settings_keeps_its_build_fingerprint_and_a_bad_field_saves_nothing()
+    {
+        var app = Kanban();
+        var before = AppService.Fingerprint(app, _protector, "gitberth").Build;
+        app.BuildSettings = BuildSettings.ToJson(new BuildSettings());
+        Assert.Equal(before, AppService.Fingerprint(app, _protector, "gitberth").Build);
+        app.BuildSettings = BuildSettings.ToJson(new BuildSettings { NodeVersion = "22" });
+        Assert.NotEqual(before, AppService.Fingerprint(app, _protector, "gitberth").Build);
+
+        var id = await AddAsync(Kanban());
+        var refused = await _apps.SaveSettingsAsync(id, await EditAsync(id, git: g => g with { Build = new BuildSettings { Process = "web worker" } }));
+        Assert.Equal("A process is a name from the Procfile, like web or worker.", Assert.Single(refused.Problems).Message);
+        Assert.Equal(((string?)null, false), ((await LoadAsync(id)).BuildSettings, (await LoadAsync(id)).RebuildPending));
     }
 }

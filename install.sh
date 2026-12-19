@@ -981,9 +981,9 @@ main() {
     if [ "$first" = yes ]; then
         password="$(container_env "$container" GITBERTH_ADMIN_PASSWORD | sed 's/^[ \t]*//; s/[ \t]*$//')"
         if [ -z "$password" ]; then
-            password="$(docker logs "$container" 2>&1 | sed -n 's/.*with this generated password: \([^ ]*\) (change.*/\1/p' | tail -n 1)"
+            password="$(docker exec "$container" cat /data/initial-admin-password 2> /dev/null | tr -d '\r\n')"
         fi
-        printf '  Password  %s\n' "${password:-see  docker compose logs gitberth}"
+        printf '  Password  %s\n' "${password:-see  docker exec $container cat /data/initial-admin-password}"
         printf '            (change it in Settings once you'"'"'re in; it'"'"'s in %s/.env until then)\n' "$dir"
     else
         printf '  Password  your existing one (Gitberth had its data already)\n'

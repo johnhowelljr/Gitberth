@@ -52,11 +52,14 @@ public sealed class PodmanGapsTests
     {
         const string Docker = "resolver 127.0.0.11 ipv6=off valid=5s;";
         var asBefore = NginxRouting.EdgeConfig([Site()]);
-        // The http block's, and the rewrite to another site's.
-        Assert.Equal(2, CountOf(asBefore, Docker));
+        // The http block's, for the apps; a rewrite to another site is looked up by Gitberth (RewriteTargets), never by the
+        // edge, on either engine.
+        Assert.Equal(1, CountOf(asBefore, Docker));
+        Assert.Equal(0, CountOf(asBefore, "resolver 1.1.1.1"));
 
         var podman = NginxRouting.EdgeConfig([Site()], "10.89.0.1");
-        Assert.Equal(2, CountOf(podman, "resolver 10.89.0.1 ipv6=off valid=5s;"));
+        Assert.Equal(1, CountOf(podman, "resolver 10.89.0.1 ipv6=off valid=5s;"));
+        Assert.Equal(0, CountOf(podman, "resolver 1.1.1.1"));
         Assert.DoesNotContain("127.0.0.11", podman);
         Assert.Equal(asBefore, podman.Replace("10.89.0.1", "127.0.0.11"));
         Assert.Contains("resolver [fd00::1] ipv6=off valid=5s;", NginxRouting.EdgeConfig([Site()], "fd00::1"));

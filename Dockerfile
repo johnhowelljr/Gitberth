@@ -71,16 +71,16 @@ FROM docker.io/docker/compose-bin:v5.7.1 AS compose-bin
 # Railpack (Railway's builder, MIT), for the projects Gitberth doesn't build itself: its CLI plans a build (railpack
 # prepare). It's the binary of Railpack's own frontend image, pinned by digest, so the plan and the frontend that builds
 # it (RailpackRelease.Frontend) always come from the same release.
-FROM ghcr.io/railwayapp/railpack-frontend:v0.43.0@sha256:355ef61fae6f2551103cd8b10c710cb07167dd353d561f15c69b8d7ac1c676cc AS railpack
+FROM ghcr.io/railwayapp/railpack-frontend:v0.46.1@sha256:b496b103f716c43992c61bb525411f505942136811c336b30329421a038a59ef AS railpack
 
-# mise, which railpack prepare runs to look up tool versions: the release Railpack 0.43.0 asks for (core/mise/version.txt),
+# mise, which railpack prepare runs to look up tool versions: the release Railpack 0.46.1 asks for (core/mise/version.txt),
 # checked against mise's SHASUMS256.txt, and put where prepare looks for it, so prepare never downloads it.
 FROM scratch AS mise-amd64
-ADD --checksum=sha256:0f95d528ad0b8c54f7022be2ff22a36be149123ff9b27bdaa216d349a9f59c17 \
-    https://github.com/jdx/mise/releases/download/v2026.10.14/mise-v2026.10.14-linux-x64-musl.tar.gz /mise.tar.gz
+ADD --checksum=sha256:17e3120b67781b93da3d49c0dc62e287f2576e338b32f5d1c3095c9de7d2ba1e \
+    https://github.com/jdx/mise/releases/download/v2026.12.3/mise-v2026.12.3-linux-x64-musl.tar.gz /mise.tar.gz
 FROM scratch AS mise-arm64
-ADD --checksum=sha256:8f7fa64c3d08ba515aac501f18f6f43c00c381793185380fd1a92c411c00cdde \
-    https://github.com/jdx/mise/releases/download/v2026.10.14/mise-v2026.10.14-linux-arm64-musl.tar.gz /mise.tar.gz
+ADD --checksum=sha256:7777120ca0a3fb2f0394122fe25a556b7b84a7b450cd18a340fb825cbd1b99b4 \
+    https://github.com/jdx/mise/releases/download/v2026.12.3/mise-v2026.12.3-linux-arm64-musl.tar.gz /mise.tar.gz
 FROM mise-${TARGETARCH} AS mise
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
@@ -97,8 +97,8 @@ RUN --mount=type=bind,from=mise,target=/mnt/mise \
     mkdir -p /usr/local/lib/railpack \
     && tar -xzf /mnt/mise/mise.tar.gz -C /tmp mise/bin/mise \
     && mv /tmp/mise/bin/mise /usr/local/lib/railpack/mise && rm -rf /tmp/mise \
-    && CI=1 /usr/local/lib/railpack/mise --version | grep -qF 2026.10.14 \
-    && railpack --version | grep -qF 0.43.0
+    && CI=1 /usr/local/lib/railpack/mise --version | grep -qF 2026.12.3 \
+    && railpack --version | grep -qF 0.46.1
 WORKDIR /app
 COPY --from=build /app .
 # The agent, for the images Gitberth ships to Proxmox servers, by their platform (linux-amd64; none from a builder of

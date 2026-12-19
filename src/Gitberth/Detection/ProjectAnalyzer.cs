@@ -39,11 +39,24 @@ public sealed partial class ProjectAnalyzer
             return (Unknown("Subfolder outside the repo", $"The subfolder '{options.AppDir}' isn't inside the repo."), repoRoot, null);
         var appRoot = appDir.Length == 0 ? repoRoot : Path.Combine(repoRoot, appDir.Replace('/', Path.DirectorySeparatorChar));
         var files = RepoFiles.Scan(appRoot);
+        var settings = SettingsOf(options);
+        // Settings the Settings tab would refuse (a command on two lines would be two of the Dockerfile's) aren't used.
+        if (settings is not null && Apps.BuildSettingsRules.Problems(settings) is [var bad, ..])
+            return (Problem($"Its build settings can't be used. {bad}"), appRoot, files);
+        // The web process with no Procfile to read is the app's default: it starts as detected, everywhere below.
+        var defaultWeb = settings is not null && DefaultWeb(appRoot, settings);
+        if (defaultWeb)
+        {
+            options = options with { Build = settings! with { Process = null } };
+            settings = SettingsOf(options);
+        }
         List<LanguageMatch>? matches = null;
         List<LanguageMatch> Matches() => matches ??= Languages.All
             .Select(l => l.Detect(repoRoot, appDir, files, options)).OfType<LanguageMatch>().ToList();
-        // Only a Node app is built from the repo root; the others build from their own folder, as before.
-        var result = (Languages.ForHint(options.ProjectHint) is { } chosen ? InFolder(chosen.Detect(repoRoot, appDir, files, options)?.Result, appDir) : null)
+        // Only a Node app is built from the repo root; the others build from their own folder, as before. A Dockerfile the
+        // app's build settings name comes first: it's what the app is built with.
+        var result = (settings?.DockerfilePath is { } dockerfile ? SettingsDockerfile(repoRoot, appDir, dockerfile) : null)
+            ?? (Languages.ForHint(options.ProjectHint) is { } chosen ? InFolder(chosen.Detect(repoRoot, appDir, files, options)?.Result, appDir) : null)
             ?? (options.ProjectHint == NodeHint ? DetectNode(repoRoot, appDir, options) : null)
             ?? DetectDockerfile(repoRoot, appDir, options.ProjectHint)
             ?? InFolder(DetectDotNet(files, options), appDir)
@@ -51,30 +64,35 @@ public sealed partial class ProjectAnalyzer
             ?? (NodeServes(appRoot) ? null : InFolder(Matches().FirstOrDefault(m => m.Strong)?.Result, appDir))
             ?? DetectNode(repoRoot, appDir, options)
             ?? InFolder(Matches().FirstOrDefault()?.Result, appDir)
-            ?? InFolder(DetectStatic(appRoot), appDir)
+            ?? InFolder(DetectStatic(appRoot, StaticFolder(repoRoot, appDir, appRoot, settings)), appDir)
             // Nothing Gitberth knows: Railpack may know it (DetectionResult.Unrecognized).
             ?? Unknown("Unknown project type", "No Dockerfile, .NET project, package.json, other app or index.html was found. Customize the Dockerfile to build it anyway.", unrecognized: true);
         if (result.Kind == ProjectKind.Unknown) result.BuildContext = appDir;
-        if (result.Kind is ProjectKind.Static or ProjectKind.NodeSpa or ProjectKind.DotNetWasm) WithRouting(result, repoRoot, appDir);
+        if (result.Kind is ProjectKind.Static or ProjectKind.NodeSpa or ProjectKind.DotNetWasm) WithRouting(result, repoRoot, appDir, settings);
+        if (settings is not null) WithStartCommand(result, appRoot, appDir, settings);
+        if (defaultWeb && result.SettingsProblem is null) Settled(result, DefaultWebLine);
         return (result, appRoot, files);
     }
 
     /// <summary>
-    /// A site Gitberth serves with nginx gets vercel.json's routing in that nginx config, so it applies on every address:
-    /// the LAN port and the domains alike. What can't be done is said in <see cref="DetectionResult.RoutingNotes"/>.
+    /// A site Gitberth serves with nginx gets its repo's routing in that nginx config (<see cref="HostRouting"/>: its
+    /// vercel.json's, else Netlify's files', else its build settings'), so it applies on every address: the LAN port and the
+    /// domains alike. What can't be done is said in <see cref="DetectionResult.RoutingNotes"/>.
     /// </summary>
-    private static void WithRouting(DetectionResult r, string repoRoot, string appDir)
+    private static void WithRouting(DetectionResult r, string repoRoot, string appDir, Apps.BuildSettings? settings = null)
     {
-        var (json, file) = VercelRouting.ReadFor(repoRoot, appDir);
-        if (json is null || r.Dockerfile is null) return;
-        var rules = VercelRouting.Parse(json);
+        var found = HostRouting.For(repoRoot, appDir, settings?.Routing, settings?.OutputDirectory);
+        if (found.Json is null || r.Dockerfile is null) return;
+        var rules = VercelRouting.Parse(found.Json);
         if (DockerfileTemplates.WithRouting(r.Dockerfile, rules) is not { } routed) return;
         r.AppliesRouting = true;
+        r.RoutingNotes.AddRange(found.Notes);
         r.RoutingNotes.AddRange(rules.Skipped);
         if (!rules.Any) return;
         r.Dockerfile = routed;
-        r.RoutingSummary = $"Routing from {file}: {rules.Summary}. It's in the site's nginx config, so it applies on the LAN port and on every domain.";
-        r.Evidence.Add($"{file}'s routing ({rules.Summary}) goes into the site's nginx config");
+        r.RoutingSummary = $"Routing from {found.File}: {rules.Summary}. It's in the site's nginx config, so it applies on the LAN port and on every domain.";
+        var of = HostRouting.RoutingOf(found.File!);
+        r.Evidence.Add($"{(of.StartsWith("the ", StringComparison.Ordinal) ? "The" + of[3..] : of)} ({rules.Summary}) goes into the site's nginx config");
     }
 
     // Frameworks that render on a Node server, besides the server frameworks in ServerMarkers.
@@ -141,8 +159,16 @@ public sealed partial class ProjectAnalyzer
         var name = hint is not null && !hint.Contains('/') && IsDockerfileName(hint) && File.Exists(Path.Combine(appRoot, hint)) ? hint
             : new[] { "Dockerfile", "dockerfile", "Containerfile" }.FirstOrDefault(n => File.Exists(Path.Combine(appRoot, n)));
         if (name is null) return null;
-        var text = File.ReadAllText(Path.Combine(appRoot, name));
         var path = RepoFiles.Join(appDir, name);
+        return RepoDockerfile(repoRoot, appDir, path, RepoFiles.ReadBounded(Path.Combine(appRoot, name), RepoFiles.MaxDockerfile) ?? "", $"Found {path} in the repo; it's used as-is");
+    }
+
+    /// <summary>
+    /// The repo's Dockerfile at <paramref name="path"/> (from the repo root), built as it is: from the app's folder, or from
+    /// the repo root when its COPY lines expect that.
+    /// </summary>
+    private static DetectionResult RepoDockerfile(string repoRoot, string appDir, string path, string text, string evidence)
+    {
         var expose = ExposeLine().Match(text);
         var r = new DetectionResult
         {
@@ -152,7 +178,7 @@ public sealed partial class ProjectAnalyzer
             BuildContext = appDir.Length == 0 ? "" : DockerContext(repoRoot, appDir, text),
             ContainerPort = expose.Success ? int.Parse(expose.Groups[1].Value, CultureInfo.InvariantCulture) : null,
         };
-        r.Evidence.Add($"Found {path} in the repo; it's used as-is");
+        r.Evidence.Add(evidence);
         if (appDir.Length > 0)
             r.Evidence.Add(r.BuildContext.Length == 0 ? "Built from the repo root, which its COPY lines expect" : $"Built from {appDir}/");
         if (r.ContainerPort is null) r.Warnings.Add("The Dockerfile has no EXPOSE line, so set the container port yourself.");
@@ -331,6 +357,16 @@ public sealed partial class ProjectAnalyzer
 
     private static DetectionResult? DetectNode(string repoRoot, string appDir, AnalyzeOptions options)
     {
+        var settings = SettingsOf(options);
+        var r = DetectNodeApp(repoRoot, appDir, options, settings, out var vercel);
+        if (r is not null) SettingsEvidence(r, vercel);
+        return r;
+    }
+
+    /// <param name="vercel">The folder's vercel.json with what it doesn't say from its netlify.toml and the app's build settings (<see cref="VercelConfig.With(VercelConfig?, NetlifyConfig?, Apps.BuildSettings?)"/>).</param>
+    private static DetectionResult? DetectNodeApp(string repoRoot, string appDir, AnalyzeOptions options, Apps.BuildSettings? settings, out VercelConfig? vercel)
+    {
+        vercel = null;
         var root = appDir.Length == 0 ? repoRoot : Path.Combine(repoRoot, appDir.Replace('/', Path.DirectorySeparatorChar));
         var path = Path.Combine(root, "package.json");
         if (!File.Exists(path)) return null;
@@ -349,16 +385,22 @@ public sealed partial class ProjectAnalyzer
         // A sub-folder app often relies on the repo root's .nvmrc.
         if (appDir.Length > 0 && pkg.EnginesNode is null && nodeSource == NodeVersions.DefaultSource)
             (node, nodeSource) = NodeVersions.Resolve(repoRoot, null, options.DefaultNodeMajor);
-        var vercel = VercelConfig.Load(root);
+        // The repo pins none: the version its build settings give, as the host it came from ran it.
+        if (nodeSource == NodeVersions.DefaultSource && SettingsNode(settings, options.DefaultNodeMajor) is int settled)
+            (node, nodeSource) = (settled, "its build settings");
+        // The folder's vercel.json, then its netlify.toml's build command and publish folder, then its build settings: a
+        // field the repo's vercel.json sets still wins over netlify.toml's, as it did before netlify.toml was read at all.
+        vercel = VercelConfig.With(VercelConfig.Load(root), NetlifyConfig.Find(repoRoot, appDir), settings);
         var r = new DetectionResult { DockerIgnore = DockerfileTemplates.NodeIgnore };
         // A server that needs Bun itself (Elysia, Bun.serve, a start script that runs bun) builds and runs on Bun's image.
         var bunReason = BuildsFrontEnd(pkg) ? null : BunReason(root, pkg, pm);
         if (bunReason is not null) pm = PackageManager.Bun(root);
-        var b = PlanBuild(repoRoot, appDir, pkg, pm, vercel, r, onBun: bunReason is not null);
+        var b = PlanBuild(repoRoot, appDir, pkg, pm, vercel, r, onBun: bunReason is not null) with { OwnStart = OwnStart(settings) };
         // A workspace member installs with the workspace's package manager, from the lockfile at the workspace root.
         var installer = b.Pm;
         r.Evidence.Insert(0, $"Found {RepoFiles.Join(appDir, "package.json")}; dependencies install with {installer.Name}{(installer.HasLockfile ? " from the lockfile" : "")}");
         r.Evidence.Insert(1, bunReason is null ? $"Node {node} ({nodeSource})" : $"Runs on Bun (oven/bun:{b.Bun}), because {bunReason}");
+        if (bunReason is null && nodeSource == "its build settings") r.SettingsUsed.Add($"Node {node} ({nodeSource})");
         if (!installer.HasLockfile)
             r.Warnings.Add(installer.IsBun ? "No bun.lock is committed, so each build may resolve different dependency versions."
                 : "No lockfile is committed, so each build may resolve different dependency versions.");
@@ -368,8 +410,9 @@ public sealed partial class ProjectAnalyzer
         {
             var config = ReadFirst(root, "next.config.js", "next.config.mjs", "next.config.ts", "next.config.cjs", "next.config.mts") ?? "";
             if (NextExport().IsMatch(config)) return Spa(r, pkg, b, "Next.js (static export)", node, vercel?.OutputDirectory ?? "out", spaFallback: false);
-            // Standalone output nests an app in a sub-folder under its path, so those run with `next start` instead.
-            var standalone = NextStandalone().IsMatch(config) && b.AppDir.Length == 0;
+            // Standalone output nests an app in a sub-folder under its path, so those run with `next start` instead. A start
+            // command of the app's own needs everything it was built with: one stage.
+            var standalone = NextStandalone().IsMatch(config) && b.AppDir.Length == 0 && !b.OwnStart;
             // A start script that runs `next dev` would serve a development build.
             var devStart = pkg.Scripts.TryGetValue("start", out var nextStart) && IsDevCommand(pkg, nextStart);
             r.Kind = ProjectKind.NextJs;
@@ -387,7 +430,8 @@ public sealed partial class ProjectAnalyzer
             r.Kind = ProjectKind.Nuxt;
             r.Title = "Nuxt";
             r.ContainerPort = 3000;
-            r.Dockerfile = DockerfileTemplates.Nuxt(node, b);
+            // A start command of the app's own needs everything it was built with: one stage, rather than only .output.
+            r.Dockerfile = b.OwnStart ? DockerfileTemplates.NodeServer(node, b, ["node", ".output/server/index.mjs"], 3000) : DockerfileTemplates.Nuxt(node, b);
             return r;
         }
         if (pkg.Has("@sveltejs/kit"))
@@ -442,9 +486,24 @@ public sealed partial class ProjectAnalyzer
         PackageManager Manager(string folder, PackageJson p) => onBun ? PackageManager.Bun(folder) : PackageManager.Detect(folder, p);
         string? BunTag(bool used) => used || onBun ? BunVersions.Tag(pkg) : null;
 
+        // Where its build command came from: its vercel.json, its netlify.toml or its build settings (the last two said in the deploy log too).
+        void BuildFrom(string command)
+        {
+            if (vercel!.FromToml(VercelConfig.BuildField)) Settled(r, $"Builds with the build command in its netlify.toml, `{command}`");
+            else if (vercel.Settled(VercelConfig.BuildField)) Settled(r, $"Builds with the build command in its build settings, `{command}`");
+            else r.Evidence.Add("Builds the way its vercel.json says");
+        }
+
         if (vercel?.InstallCommand is { } install)
         {
-            r.Evidence.Add("Installs and builds the way its vercel.json says");
+            if (!vercel.Settled(VercelConfig.InstallField) && !vercel.Settled(VercelConfig.BuildField) && !vercel.FromToml(VercelConfig.BuildField))
+                r.Evidence.Add("Installs and builds the way its vercel.json says");
+            else
+            {
+                if (vercel.Settled(VercelConfig.InstallField)) Settled(r, $"Installs with the install command in its build settings, `{install}`");
+                else r.Evidence.Add("Installs the way its vercel.json says");
+                if (vercel.BuildCommand is { } settledBuild) BuildFrom(settledBuild);
+            }
             var corepackNeeded = pm.UsesCorepack || install.Contains("pnpm", StringComparison.Ordinal) || install.Contains("yarn", StringComparison.Ordinal);
             var vercelBuild = vercel.BuildCommand ?? (pkg.Scripts.ContainsKey("build") ? pm.Run("build") : null);
             var bun = pm.IsBun || PackageManager.RunsBun(install) || (vercelBuild is not null && PackageManager.RunsBun(vercelBuild));
@@ -453,7 +512,7 @@ public sealed partial class ProjectAnalyzer
                 Bun = BunTag(bun), OnBun = onBun,
             };
         }
-        if (vercel?.BuildCommand is not null) r.Evidence.Add("Builds the way its vercel.json says");
+        if (vercel?.BuildCommand is { } ownBuild) BuildFrom(ownBuild);
 
         var packages = new Dictionary<string, PackageJson?>(StringComparer.Ordinal) { [start] = pkg };
         PackageJson? Package(string dir)
@@ -518,7 +577,7 @@ public sealed partial class ProjectAnalyzer
         if (!File.Exists(path)) return null;
         var globs = new List<string>();
         var inPackages = false;
-        foreach (var raw in File.ReadLines(path))
+        foreach (var raw in (RepoFiles.ReadBounded(path, 256 * 1024) ?? "").Split('\n'))
         {
             var line = raw.Split('#')[0].TrimEnd();
             if (line.Length == 0) continue;
@@ -539,6 +598,18 @@ public sealed partial class ProjectAnalyzer
 
     private static DetectionResult Spa(DetectionResult r, PackageJson pkg, NodeBuild b, string title, int node, string outDir, bool spaFallback)
     {
+        if (b.OwnStart)
+        {
+            // A start command of the app's own serves it (`npx serve dist`, a preview server): built and run in one stage as a
+            // Node server, so the command finds everything it was built with, rather than nginx serving the built files.
+            r.Kind = ProjectKind.NodeServer;
+            r.Title = title;
+            r.ContainerPort = OwnStartPort;
+            Settled(r, $"Its start command serves it, so it runs as a Node server on port {OwnStartPort} (the app gets PORT={OwnStartPort}), not as files nginx serves");
+            if (b.Build is null) r.Warnings.Add("package.json has no \"build\" script, which this setup needs.");
+            r.Dockerfile = DockerfileTemplates.NodeServer(node, b, ["npm", "start"], OwnStartPort);
+            return r;
+        }
         r.Kind = ProjectKind.NodeSpa;
         r.Title = title;
         r.ContainerPort = 80;
@@ -572,7 +643,7 @@ public sealed partial class ProjectAnalyzer
         if (!File.Exists(path)) return "dist";
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(path), new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            using var doc = JsonDocument.Parse(RepoFiles.ReadBounded(path, RepoFiles.MaxJson) ?? "", new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
             var project = doc.RootElement.GetProperty("projects").EnumerateObject().First();
             var build = project.Value.GetProperty("architect").GetProperty("build");
             var builder = build.TryGetProperty("builder", out var b) ? b.GetString() ?? "" : "";
@@ -589,9 +660,18 @@ public sealed partial class ProjectAnalyzer
         }
     }
 
-    private static DetectionResult? DetectStatic(string root)
+    /// <summary>
+    /// The folder a site of plain files is served from when its netlify.toml's publish folder (or else its build settings'
+    /// output folder) is one the repo has with an index.html: that one, as its host published it. Null: the usual search.
+    /// </summary>
+    private static string? StaticFolder(string repoRoot, string appDir, string appRoot, Apps.BuildSettings? settings) =>
+        (NetlifyConfig.Find(repoRoot, appDir)?.Publish ?? settings?.OutputDirectory) is { } publish && NormalizeDir(publish) is { } dir
+        && (dir.Length == 0 || NodeScripts.IsSafePath(dir)) && File.Exists(Path.Combine(appRoot, dir.Replace('/', Path.DirectorySeparatorChar), "index.html"))
+            ? dir : null;
+
+    private static DetectionResult? DetectStatic(string root, string? published = null)
     {
-        foreach (var dir in StaticDirs)
+        foreach (var dir in published is null ? StaticDirs : StaticDirs.Prepend(published).Distinct(StringComparer.Ordinal))
         {
             if (!File.Exists(Path.Combine(root, dir, "index.html"))) continue;
             var r = new DetectionResult
@@ -615,8 +695,7 @@ public sealed partial class ProjectAnalyzer
             var path = Path.Combine(root, name);
             try
             {
-                var info = new FileInfo(path);
-                if (info.Exists && info.Length <= 256 * 1024) return File.ReadAllText(path);
+                if (RepoFiles.ReadBounded(path, 256 * 1024) is { } text) return text;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

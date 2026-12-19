@@ -12,8 +12,9 @@ public static class LogEndpoints
     public const string ExportPath = "/logs/export";
 
     public static IEndpointConventionBuilder Map(IEndpointRouteBuilder app) =>
-        app.MapGet(ExportPath, async (HttpContext context, LogStore store) =>
+        app.MapGet(ExportPath, async (HttpContext context, LogStore store, [Microsoft.AspNetCore.Mvc.FromServices] Workbench.WorkbenchTickets tickets) =>
         {
+            if (!await Security.ExportTickets.AllowsAsync(context, tickets, ExportPath)) return;
             var q = context.Request.Query;
             var keys = q["key"].OfType<string>().Where(IsKey).Distinct(StringComparer.Ordinal).Take(8).ToList();
             if (keys.Count == 0)

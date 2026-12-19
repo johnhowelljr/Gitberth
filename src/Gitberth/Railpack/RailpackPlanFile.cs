@@ -5,7 +5,7 @@ namespace Gitberth.Railpack;
 
 /// <summary>
 /// The plan railpack prepare writes (railpack-plan.json), as Gitberth edits and reads it before Railpack's frontend builds
-/// it. Pure: it works on the JSON alone. The shape is Railpack 0.43.0's (core/plan), so a Railpack bump checks it again.
+/// it. Pure: it works on the JSON alone. The shape is Railpack's (core/plan, the same from 0.43.0 to 0.46.1), so a Railpack bump checks it again.
 /// </summary>
 public static class RailpackPlanFile
 {
@@ -29,7 +29,7 @@ public static class RailpackPlanFile
     public static string Write(JsonObject plan) => plan.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
 
     /// <summary>
-    /// Gitberth's edits, in place: <c>.git</c> excluded (Railpack 0.43.0 copies the clone's into the image), and every
+    /// Gitberth's edits, in place: <c>.git</c> excluded (Railpack copies the clone's into the image), and every
     /// step that names a subset of the secrets given all of them (<c>"*"</c>): for a subset the frontend hashes the values in
     /// an unpinned <c>alpine:latest</c> that sees them. Without the build cache, every step that runs a command takes all
     /// of them too, so the salted secrets-hash reaches each one and every step runs again (the frontend ignores
@@ -50,6 +50,34 @@ public static class RailpackPlanFile
 
         if (leftOut is { Count: > 0 } && plan["secrets"] is JsonArray named)
             plan["secrets"] = new JsonArray(Strings(named).Where(n => !leftOut.Contains(n)).Select(n => (JsonNode?)n).ToArray());
+        return plan;
+    }
+
+    /// <summary>A file the build's steps get at its path: its asset's name in each step, its path, its contents and its mode.</summary>
+    public sealed record PlanFile(string Name, string Path, string Content, int Mode)
+    {
+        public override string ToString() => $"PlanFile {{ Name = {Name}, Path = {Path} }}";
+    }
+
+    /// <summary>
+    /// <paramref name="files"/> written at their paths, in place, first thing in every step that runs a command: a file
+    /// command (path, name, mode) per file, from an asset of the step's own by that name. Railpack makes the file's
+    /// folders as it writes it. A step that runs nothing, and the plan's deploy, are left as they are.
+    /// </summary>
+    public static JsonObject AddFiles(JsonObject plan, IReadOnlyList<PlanFile> files)
+    {
+        if (files.Count == 0) return plan;
+        foreach (var step in Steps(plan))
+        {
+            if (step["commands"] is not JsonArray commands || !Commands(step).Any(c => c.ContainsKey("cmd"))) continue;
+            if (step["assets"] is not JsonObject assets) step["assets"] = assets = new JsonObject();
+            for (var i = files.Count - 1; i >= 0; i--)
+            {
+                var file = files[i];
+                assets[file.Name] = file.Content;
+                commands.Insert(0, new JsonObject { ["path"] = file.Path, ["name"] = file.Name, ["mode"] = file.Mode & 511 });
+            }
+        }
         return plan;
     }
 

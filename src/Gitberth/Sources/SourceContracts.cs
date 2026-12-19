@@ -79,6 +79,36 @@ public sealed record NewAppDraft
     /// for this host. On a server it's a deployed app: its first deploy pulls the image here and ships it there.
     /// </summary>
     public string? EngineId { get; init; }
+
+    /// <summary>
+    /// Made without being started (Move in): its container is created and left stopped, and its row says so, until whoever
+    /// made it starts it, once its databases and their data are there. Its first-start checks run then.
+    /// </summary>
+    public bool StartLater { get; init; }
+
+    /// <summary>Where it came from, when it moved in from another host: its page's line.</summary>
+    public MoveIn.MovedFrom? MovedFrom { get; init; }
+}
+
+/// <summary>
+/// A host's service that runs an image, as Move in brings it (<see cref="AppCreator.DraftFromServiceAsync"/>): its name,
+/// its image, its variables, the port it listened on, what it is (a web app on the LAN, a private one reached only on
+/// Gitberth's network, or a worker with no port), its health path, its limits and its volumes (made empty).
+/// </summary>
+public sealed record ServiceImage(string Name, string Image)
+{
+    public IReadOnlyList<EnvSetting> Env { get; init; } = [];
+    /// <summary>The port it listened on; null: the ones the image exposes.</summary>
+    public int? Port { get; init; }
+    /// <summary>Its port answers other apps only (a private service): on Gitberth's network, never published on the LAN.</summary>
+    public bool Private { get; init; }
+    /// <summary>A worker: no web port (what the image exposes stays inside its container).</summary>
+    public bool Worker { get; init; }
+    public string? HealthPath { get; init; }
+    public int? MemoryMb { get; init; }
+    public double? Cpus { get; init; }
+    /// <summary>Its volumes, each by a short name (gb-&lt;app&gt;-&lt;name&gt;) and where it's mounted.</summary>
+    public IReadOnlyList<GitAppVolume> Volumes { get; init; } = [];
 }
 
 public sealed record CreatePlan(NewAppDraft Draft, string Slug, string Container, string? NameTaken, string DockerRun, bool NeedsPull, DiskSpace Disk,

@@ -21,6 +21,11 @@ opens.
 
 ![New app, choosing where the app comes from: Git repository, Registry image, Local image, By hand or Templates](../images/new-app-sources.webp)
 
+Under the cards, **Move in from another host** has a button per host: **Vercel**, **Netlify**, **Heroku**, **Render**,
+**Railway** and **Fly.io**. Each opens **Move in** on that host's token, and brings its apps over with their variables,
+databases and domains: see [Move in from another host](move-in.md). **No token? Read a repo's host files** beside them
+does the same from a repo's render.yaml, fly.toml, Procfile, netlify.toml or vercel.json.
+
 Other ways in: **Paste docker run** on the **Apps** page opens **By hand**, and a search on the Apps list that matches
 no app offers **New app from …** with what you typed.
 

@@ -1,0 +1,292 @@
+@inject DatabaseService Databases
+@inject IJSRuntime JS
+@implements IDisposable
+
+@*
+    Import data into one of an app's Postgres databases on this host: another Postgres's data copied in from its connection
+    string (pg_dump into pg_restore, its objects owned by the database's role), or from a dump uploaded here (plain SQL,
+    gzipped SQL, or pg_dump's custom or tar format), which goes straight to Gitberth (POST databases/dump-upload, the page's
+    token first) and is loaded by Import, as the database's role. The connection string goes in a masked field that the
+    page never writes back (its value isn't rendered). Replace what's there is offered only when the database holds
+    something: a copy of what it holds is kept first, in a new file each time (never written over), until the owner
+    deletes it. While it runs, the dialog can't be closed (its Cancel is off, and
+    its opener turns off Escape and a click outside); then it says what came of it: copied, copied with what was gone on
+    past, or why not.
+*@
+<MudDialog>
+    <TitleContent>
+        <div class="gb-dialog-title"><span class="gb-banner-icon" style="width:30px;height:30px"><SvgIcon Icon="@Icons.Material.Outlined.Download" /></span>Import data into @Database.Name</div>
+        <div class="gb-dialog-sub">Copies another Postgres database into it: its tables and their rows, views, sequences and functions, owned by @(Database.Role ?? Database.Name).</div>
+    </TitleContent>
+    <DialogContent>
+        <div class="gb-stack" style="gap:12px" id="gb-import-dialog">
+            @if (result is null)
+            {
+                <Field Label="From" Tip="app.settings.databases.import.from">
+                    <Seg T="ImportFrom" Value="from" ValueChanged="PickFromAsync" Label="Where the data comes from" Options="FromOptions" Disabled="@(busy || uploading)" />
+                </Field>
+                @if (from == ImportFrom.Url)
+                {
+                    <Field Label="Connection string" For="gb-import-source" Tip="app.settings.databases.import.source" Error="@refused"
+                           Help="postgres://user:password@host:5432/database. It's used for this copy only, and never kept or shown. An encrypted connection unless it says ?sslmode=disable.">
+                        @* No value attribute: what's typed is never written back into the page. *@
+                        <input @key="fieldKey" id="gb-import-source" type="password" class="gb-input gb-input--mono" placeholder="postgres://user:password@host:5432/database"
+                               autocomplete="off" spellcheck="false" disabled="@busy" @oninput="e => { source = e.Value?.ToString() ?? string.Empty; refused = null; }" />
+                    </Field>
+                }
+                else
+                {
+                    <Field Label="Dump" Tip="app.settings.databases.import.file" Error="@refused"
+                           Help="@($"Plain SQL (.sql), gzipped SQL (.sql.gz), or pg_dump's custom (.dump, .backup) or tar (.tar) format, up to {DumpFiles.Size(DumpFiles.MaxSize)}. It's loaded as {Database.Role ?? Database.Name}, then removed.")">
+                        @* The picker stays in the page, hidden, while its file uploads: gitberth.js reads the file from it. *@
+                        <div class="gb-row gb-row--wrap" hidden="@(uploading || uploaded is not null)">
+                            <label class="gb-btn" data-tip="app.settings.databases.import.choose">
+                                <SvgIcon Icon="@Icons.Material.Outlined.UploadFile" />Choose a dump file…
+                                <input id="gb-import-file" type="file" accept="@DumpFiles.Accept" class="gb-sr-only" disabled="@busy" @onchange="UploadAsync" />
+                            </label>
+                        </div>
+                        @if (uploading)
+                        {
+                            <div class="gb-stack" style="gap:6px" role="status">
+                                <div class="gb-progress"><i style="width:@((total > 0 ? Math.Min(1, sent / (double)total) * 100 : 0).ToString("0.#", CultureInfo.InvariantCulture))%"></i></div>
+                                <div class="gb-row gb-row--wrap" style="justify-content:space-between">
+                                    <span class="gb-help">Uploading @fileName: @DumpFiles.Size(sent)@(total > 0 ? $" of {DumpFiles.Size(total)}" : "")</span>
+                                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Close" OnClick="CancelUploadAsync">Cancel</Btn>
+                                </div>
+                            </div>
+                        }
+                        else if (uploaded is { } file)
+                        {
+                            <div class="gb-impact-row" id="gb-import-uploaded"><SvgIcon Icon="@Icons.Material.Outlined.InsertDriveFile" /><span>@file.Name, @DumpFiles.Size(file.Size), uploaded</span>
+                                <button type="button" class="gb-iconbtn" aria-label="@($"Take {file.Name} away")" data-tip-text="Choose another" disabled="@busy" @onclick="DropUpload"><SvgIcon Icon="@Icons.Material.Outlined.Close" /></button>
+                            </div>
+                        }
+                    </Field>
+                }
+                @if (empty == false)
+                {
+                    <SwitchRow Title="Replace what's there" Tip="app.settings.databases.import.replace" Value="replace" ValueChanged="v => { replace = v; refused = null; }" Disabled="busy"
+                               Sub="@($"{Database.Name} isn't empty. It's emptied first, and a copy of what it holds is kept in a new file in Gitberth's data folder, under dumps/{Database.Server}/, until you delete it.")" />
+                }
+                @if (busy)
+                {
+                    <p class="gb-help" role="status" style="margin:0">@(from == ImportFrom.Url ? "Copying the data" : "Loading the file"): this takes as long as the data takes. Leave this open until it's done.</p>
+                }
+            }
+            else if (result.Ok)
+            {
+                <Banner Tone="@(result.Warnings.Count == 0 ? "good" : "warn")" Title="@(result.Warnings.Count == 0 ? "Copied" : "Copied, with some things left out")">@result.Message</Banner>
+                @if (result.Warnings.Count > 0)
+                {
+                    <ul class="gb-import-warnings gb-mono" style="margin:0;padding-left:18px;font-size:12px;overflow-wrap:anywhere">
+                        @foreach (var warning in result.Warnings)
+                        {
+                            <li>@warning</li>
+                        }
+                    </ul>
+                }
+            }
+            else
+            {
+                <Banner Tone="critical" Title="The copy didn't go through">@result.Message</Banner>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        @if (result is null)
+        {
+            <Btn Kind="BtnKind.Ghost" OnClick="Close" Disabled="@(busy || uploading)">Cancel</Btn>
+            <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Download" OnClick="ImportAsync" Busy="busy" Tip="app.settings.databases.import.run"
+                 Disabled="@(!Ready || empty == false && !replace)">@(replace ? "Replace and import" : "Import")</Btn>
+        }
+        else
+        {
+            @if (!result.Ok)
+            {
+                <Btn Kind="BtnKind.Ghost" OnClick="Again">Back</Btn>
+            }
+            <Btn Kind="BtnKind.Primary" OnClick="() => MudDialog.Close(DialogResult.Ok(result))">Close</Btn>
+        }
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter, EditorRequired] public int AppId { get; set; }
+    [Parameter, EditorRequired] public DatabaseView Database { get; set; } = default!;
+
+    /// <summary>Where the data comes from: another Postgres's connection string, or a dump uploaded here.</summary>
+    public enum ImportFrom { Url, Dump }
+
+    private static readonly IReadOnlyList<SegOption<ImportFrom>> FromOptions =
+    [
+        new(ImportFrom.Url, "Connection string", Tip: "app.settings.databases.import.from-url"),
+        new(ImportFrom.Dump, "Upload a dump", Tip: "app.settings.databases.import.from-dump"),
+    ];
+
+    private ImportFrom from;
+    private string source = "";
+    private bool replace, busy, uploading;
+    // Whether the database holds nothing yet: Replace is offered only when it holds something (null: it can't be told, and
+    // the import says so).
+    private bool? empty;
+    private string? refused;
+    private ImportResult? result;
+    // A new one empties the field (its value is never written back into the page).
+    private int fieldKey;
+    // The upload under way (its name, what's sent of it) and the one that's up, waiting for Import.
+    private string fileName = "";
+    private long sent, total;
+    private UploadedDump? uploaded;
+    private DotNetObjectReference<ImportDataDialog>? self;
+
+    private bool Ready => from == ImportFrom.Url ? source.Trim().Length > 0 : uploaded is not null && !uploading;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            empty = await Databases.IsEmptyAsync(AppId, Database.Id);
+        }
+        catch (Exception)
+        {
+            empty = null;
+        }
+    }
+
+    private Task PickFromAsync(ImportFrom value)
+    {
+        (from, refused) = (value, null);
+        return Task.CompletedTask;
+    }
+
+    private async Task ImportAsync()
+    {
+        if (busy) return;
+        // A connection string that can't be read is said under the field, to fix there.
+        if (from == ImportFrom.Url && DatabaseUrls.ReadImportSource(source).Refusal is { } why)
+        {
+            refused = why;
+            return;
+        }
+        busy = true;
+        refused = null;
+        try
+        {
+            // Never cut off: the dialog stays until it's done, whatever happens to the page meanwhile.
+            result = from == ImportFrom.Url
+                ? await Databases.ImportAsync(AppId, Database.Id, source, replace && empty == false, CancellationToken.None)
+                : await Databases.ImportDumpAsync(AppId, Database.Id, uploaded?.Id, replace && empty == false, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            result = new ImportResult(false, ex.Message, []);
+        }
+        finally
+        {
+            busy = false;
+            source = "";
+            fieldKey++;
+            // Tried: Gitberth removed the file.
+            if (from == ImportFrom.Dump) uploaded = null;
+        }
+    }
+
+    // ---- The dump's upload: straight to Gitberth, never through the page's own connection ----
+
+    private async Task UploadAsync(ChangeEventArgs e)
+    {
+        var path = e.Value?.ToString();
+        if (string.IsNullOrEmpty(path) || uploading) return;
+        // The browser says C:\fakepath\name: the name alone.
+        fileName = path.Replace('\\', '/').Split('/')[^1];
+        if (DumpFiles.NameProblem(fileName) is { } wrong)
+        {
+            refused = wrong;
+            return;
+        }
+        (uploading, sent, total, refused) = (true, 0, 0, null);
+        self ??= DotNetObjectReference.Create(this);
+        try
+        {
+            await JS.InvokeVoidAsync("gitberth.backupUpload", "gb-import-file", DumpEndpoints.UrlFor(AppId, Database.Id), self);
+        }
+        catch (Exception ex)
+        {
+            (uploading, refused) = (false, $"The file wasn't uploaded: {ex.Message.TrimEnd('.')}.");
+        }
+    }
+
+    [JSInvokable]
+    public void Uploading(long sentBytes, long totalBytes)
+    {
+        (sent, total) = (sentBytes, totalBytes);
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public void Uploaded(bool ok, bool aborted, int status, string? answer)
+    {
+        uploading = false;
+        if (ok)
+        {
+            try
+            {
+                using var json = System.Text.Json.JsonDocument.Parse(answer ?? "");
+                var root = json.RootElement;
+                var id = root.GetProperty("id").GetString();
+                uploaded = Databases.FindDump(id, AppId, Database.Id);
+                if (uploaded is null) refused = "The file went up, but Gitberth doesn't have it: try again.";
+            }
+            catch (Exception ex) when (ex is System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException)
+            {
+                refused = "The file went up, but Gitberth's answer couldn't be read: try again.";
+            }
+        }
+        else if (!aborted)
+            refused = status switch
+            {
+                0 => "The upload was cut off: check the connection, then try again.",
+                401 => "You're signed out. Sign in again, then upload the file.",
+                _ => (answer ?? "").Trim() is { Length: > 0 } said ? said : $"The upload failed (HTTP {status.ToString(CultureInfo.InvariantCulture)}).",
+            };
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private async Task CancelUploadAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("gitberth.backupUploadCancel");
+        }
+        catch (JSException)
+        {
+            // The page's script went away: the upload went with it.
+        }
+    }
+
+    // Another file instead: the one that's up goes.
+    private void DropUpload()
+    {
+        Databases.DiscardDump(uploaded?.Id);
+        uploaded = null;
+    }
+
+    // Closed without importing: an uploaded file doesn't wait its hour for nothing.
+    private void Close()
+    {
+        DropUpload();
+        MudDialog.Cancel();
+    }
+
+    // After a failure: the form again, to fix the connection string, upload the file again or choose Replace (what it holds
+    // is read again).
+    private async Task Again()
+    {
+        result = null;
+        replace = false;
+        await OnInitializedAsync();
+    }
+
+    public void Dispose() => self?.Dispose();
+}

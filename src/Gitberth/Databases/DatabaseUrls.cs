@@ -8,6 +8,20 @@ namespace Gitberth.Databases;
 /// <param name="Rest">Its query and fragment as written, "" for none: a preview's URL keeps them.</param>
 public sealed record PostgresUrl(string Scheme, string? User, string? Password, string Host, int? Port, string? Database, string Rest);
 
+/// <summary>
+/// The Postgres that Import data copies from, read from its connection string (<see cref="DatabaseUrls.ReadImportSource"/>):
+/// each part unescaped, as libpq takes them one by one from the environment of the command that reads it. It's kept in
+/// memory only, and its text form never holds the user or the password.
+/// </summary>
+/// <param name="Password">"" for none.</param>
+/// <param name="Database">The URL's, else the user's name, as libpq takes it.</param>
+/// <param name="SslMode">The URL's ?sslmode=, else require: the connection is encrypted unless the URL says otherwise.</param>
+public sealed record ImportSource(string Host, int Port, string User, string Password, string Database, string SslMode)
+{
+    /// <summary>db.example.com:5432/shop: never the user or the password.</summary>
+    public override string ToString() => $"{Host}:{Port.ToString(CultureInfo.InvariantCulture)}/{Database}";
+}
+
 /// <summary>Connection URLs: written for a database Gitberth made, read from one an app has, and rewritten for a preview. Pure.</summary>
 public static partial class DatabaseUrls
 {
@@ -30,6 +44,55 @@ public static partial class DatabaseUrls
         var database = Part("db");
         return new PostgresUrl(m.Groups["scheme"].Value, Part("user") is { Length: > 0 } user ? user : null, Part("pass"), host.Trim('[', ']'), port,
             database is { Length: > 0 } ? database : null, m.Groups["rest"].Value);
+    }
+
+    /// <summary>The sslmode values libpq knows, from no encryption to a certificate checked against the host's name.</summary>
+    public static readonly IReadOnlyList<string> SslModes = ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"];
+
+    /// <summary>What Import data says when the connection string isn't a Postgres one.</summary>
+    public const string NotPostgres = "That isn't a Postgres connection string: it starts with postgres:// or postgresql://.";
+
+    /// <summary>
+    /// The Postgres a connection string names, for Import data, or why it can't be used, said so its owner can fix it: it's
+    /// a postgres:// or postgresql:// URL with a host and a user; an @, : or / in its user or password is written %40, %3A,
+    /// %2F; its port is 5432 unless it names one; its database is the user's name unless it names one (as libpq takes it);
+    /// its ?sslmode= is one libpq knows, require when it names none. The text is never part of what it says.
+    /// </summary>
+    public static (ImportSource? Source, string? Refusal) ReadImportSource(string? text)
+    {
+        var value = text?.Trim() ?? "";
+        if (value.Length == 0) return (null, "Paste the connection string of the database to copy from: postgres://user:password@host:5432/database.");
+        if (!value.StartsWith("postgres://", StringComparison.OrdinalIgnoreCase) && !value.StartsWith("postgresql://", StringComparison.OrdinalIgnoreCase))
+            return (null, NotPostgres);
+        if (ParsePostgres(value) is not { } url)
+            return (null, "That connection string can't be read. It's postgres://user:password@host:5432/database, with an @, : or / in the user or password written as %40, %3A or %2F.");
+        // libpq takes the first @ for the end of the user and password: one more is the password's own, unescaped.
+        if (url.Host.Contains('@')) return (null, "It has more than one @: write an @ in the user or password as %40.");
+        if (url.User is not { } user) return (null, "It names no user: postgres://user:password@host:5432/database.");
+        if (url.Port is 0 or > 65535) return (null, $"{url.Port} isn't a port: it's from 1 to 65535.");
+        var sslMode = "require";
+        foreach (var (key, given) in Query(url.Rest))
+        {
+            if (key != "sslmode") continue;
+            sslMode = given.ToLowerInvariant();
+            if (!SslModes.Contains(sslMode))
+                return (null, $"sslmode={given} isn't one Postgres knows: it's {string.Join(", ", SslModes.Take(SslModes.Count - 1))} or {SslModes[^1]}.");
+        }
+        return (new ImportSource(url.Host, url.Port ?? 5432, user, url.Password ?? "", url.Database ?? user, sslMode), null);
+    }
+
+    // A URL's query (?a=b&c=d, before any #fragment) as its keys and values, each unescaped.
+    private static IEnumerable<(string Key, string Value)> Query(string rest)
+    {
+        if (!rest.StartsWith('?')) yield break;
+        var query = rest[1..];
+        var hash = query.IndexOf('#', StringComparison.Ordinal);
+        if (hash >= 0) query = query[..hash];
+        foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var equals = pair.IndexOf('=', StringComparison.Ordinal);
+            yield return equals < 0 ? (Unesc(pair), "") : (Unesc(pair[..equals]), Unesc(pair[(equals + 1)..]));
+        }
     }
 
     /// <summary>

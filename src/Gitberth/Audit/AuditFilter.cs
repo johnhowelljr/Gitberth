@@ -126,8 +126,9 @@ public static class AuditEndpoints
 
     /// <summary>/audit/export?format=csv|jsonl and the page's filters: every entry they match, as a download.</summary>
     public static IEndpointConventionBuilder Map(IEndpointRouteBuilder app) =>
-        app.MapGet(ExportPath, async (HttpContext context, AuditLog audit) =>
+        app.MapGet(ExportPath, async (HttpContext context, AuditLog audit, [Microsoft.AspNetCore.Mvc.FromServices] Workbench.WorkbenchTickets tickets) =>
         {
+            if (!await Security.ExportTickets.AllowsAsync(context, tickets, ExportPath)) return;
             var q = context.Request.Query;
             var format = string.Equals(q["format"], "jsonl", StringComparison.OrdinalIgnoreCase) ? AuditExportFormat.JsonLines : AuditExportFormat.Csv;
             var filter = AuditFilter.Parse(q["range"], q["who"], q["app"], q["area"], q["outcome"], q["q"]);

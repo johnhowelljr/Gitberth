@@ -32,6 +32,11 @@ public sealed partial class ProjectAnalyzer
     {
         var files = RepoFiles.Scan(repoRoot);
         var vercelMain = VercelConfig.MainFolder(repoRoot);
+        // The base folder the root's netlify.toml names is offered as the app, as a root vercel.json's rootDirectory is: New
+        // app saves it as the app's Subfolder. A deploy never moves an app there by itself (an app of the repo's root stays one).
+        var netlifyBase = NetlifyConfig.BaseFolder(repoRoot);
+        var main = vercelMain ?? netlifyBase;
+        var mainReason = vercelMain is not null ? "the repo's vercel.json points here" : "the repo's netlify.toml builds here";
         var found = new List<AppCandidate>();
         var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -53,10 +58,10 @@ public sealed partial class ProjectAnalyzer
             if (r.Kind.IsDotNet()) hint ??= r.SelectedProject;
             var where = r.Kind == ProjectKind.Dockerfile ? r.RepoDockerfile! : r.Kind.IsDotNet() ? r.SelectedProject ?? "" : dir.Length == 0 ? "repo root" : dir + "/";
             var reasons = new List<string> { where };
-            if (vercelMain is not null && vercelMain.Equals(dir, StringComparison.OrdinalIgnoreCase)) reasons.Add("the repo's vercel.json points here");
-            else if (HasDeployConfig(repoRoot, dir, vercelMain)) reasons.Add("has its own deploy config");
+            if (main is not null && main.Equals(dir, StringComparison.OrdinalIgnoreCase)) reasons.Add(mainReason);
+            else if (HasDeployConfig(repoRoot, dir, vercelMain, netlifyBase)) reasons.Add("has its own deploy config");
             var title = r.Kind == ProjectKind.Dockerfile ? "Your Dockerfile" : r.Title;
-            var score = Score(dir, hint, r.Kind, HasDeployConfig(repoRoot, dir, vercelMain), vercelMain);
+            var score = Score(dir, hint, r.Kind, HasDeployConfig(repoRoot, dir, vercelMain, netlifyBase), main);
             // A worker or a one-off script in another language has no port to open.
             if (Languages.For(r.Kind) is not null && r.ContainerPort is null) score -= 25;
             found.Add(new AppCandidate(dir, hint, r.Kind, title, string.Join(" · ", reasons), score));
@@ -78,6 +83,12 @@ public sealed partial class ProjectAnalyzer
 
         Consider("", null, rootLevel: true);
         ConsiderOthers("", rootLevel: true);
+        // The folder a root vercel.json or netlify.toml points at, even when it's only files (a plain site's index.html).
+        if (main is { Length: > 0 })
+        {
+            Consider(main, null, rootLevel: false);
+            ConsiderOthers(main, rootLevel: false);
+        }
 
         var others = new List<(string Dir, string? Hint)>();
         foreach (var file in files.Files)
@@ -93,7 +104,7 @@ public sealed partial class ProjectAnalyzer
         }
         // Most promising folders first, so a big monorepo spends the budget on likely apps rather than in alphabetical order.
         foreach (var (dir, hint) in others.Distinct()
-                     .OrderBy(o => vercelMain is not null && vercelMain.Equals(o.Dir, StringComparison.OrdinalIgnoreCase) ? -1 : Promise(o.Dir))
+                     .OrderBy(o => main is not null && main.Equals(o.Dir, StringComparison.OrdinalIgnoreCase) ? -1 : Promise(o.Dir))
                      .ThenBy(o => o.Dir.Count(c => c == '/'))
                      .ThenBy(o => o.Dir, StringComparer.OrdinalIgnoreCase))
         {
@@ -111,9 +122,10 @@ public sealed partial class ProjectAnalyzer
 
     /// <summary>
     /// How likely a candidate is the app to run. A Dockerfile and server frameworks beat static front ends, the repo root
-    /// and names like web/site/frontend win, docs/examples/admin lose, and a root vercel.json pointing at a folder decides it.
+    /// and names like web/site/frontend win, docs/examples/admin lose, and a root vercel.json or netlify.toml pointing at a
+    /// folder (<paramref name="mainFolder"/>) decides it.
     /// </summary>
-    internal static int Score(string dir, string? hint, ProjectKind kind, bool hasDeployConfig, string? vercelMain)
+    internal static int Score(string dir, string? hint, ProjectKind kind, bool hasDeployConfig, string? mainFolder)
     {
         var score = kind switch
         {
@@ -137,7 +149,7 @@ public sealed partial class ProjectAnalyzer
         // Dockerfile.dev, Dockerfile.test, Dockerfile.e2e-appliance: build helpers more often than the app.
         if (hint is not null && IsDockerfileName(hint) && hint.Split('.', '-', '_').Any(p => p is "dev" or "test" or "tests" or "e2e" or "ci" or "debug" or "local")) score -= 25;
         if (hasDeployConfig) score += 5;
-        if (vercelMain is not null && vercelMain.Equals(dir, StringComparison.OrdinalIgnoreCase)) score += 30;
+        if (mainFolder is not null && mainFolder.Equals(dir, StringComparison.OrdinalIgnoreCase)) score += 30;
         return score;
     }
 
@@ -150,11 +162,14 @@ public sealed partial class ProjectAnalyzer
         return MainNames.Contains(name) ? 0 : ServiceNames.Contains(name) ? 1 : SecondaryNames.Contains(name) ? 3 : 2;
     }
 
-    // A vercel.json at the root that points elsewhere (rootDirectory) belongs to that folder, not the root.
-    private static bool HasDeployConfig(string repoRoot, string dir, string? vercelMain)
+    // A vercel.json at the root that points elsewhere (rootDirectory), or a netlify.toml there naming a base folder, belongs
+    // to that folder, not the root.
+    private static bool HasDeployConfig(string repoRoot, string dir, string? vercelMain, string? netlifyBase)
     {
         var folder = dir.Length == 0 ? repoRoot : Path.Combine(repoRoot, dir.Replace('/', Path.DirectorySeparatorChar));
-        return DeployConfigs.Any(f => File.Exists(Path.Combine(folder, f)) && !(dir.Length == 0 && f == "vercel.json" && vercelMain is not null));
+        return DeployConfigs.Any(f => File.Exists(Path.Combine(folder, f))
+            && !(dir.Length == 0 && f == "vercel.json" && vercelMain is not null)
+            && !(dir.Length == 0 && f == "netlify.toml" && netlifyBase is not null));
     }
 
     // A package.json with no framework, start script or server dependency is a library, not something to run, unless

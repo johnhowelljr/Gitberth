@@ -1,0 +1,19 @@
+@using Gitberth.MoveIn
+@* A host's mark on Move in's and New app's cards: its logo in the text's colour, an icon, or its first letter. *@
+@{ var host = MoveHosts.Of(Kind); }
+@if (host.Mark is { } mark)
+{
+    <SvgIcon Icon="@($"<path d=\"{mark}\"/>")" Class="gb-mv-logo" />
+}
+else if (host.Icon is { } icon)
+{
+    <SvgIcon Icon="@icon" />
+}
+else
+{
+    <span class="gb-mv-letter">@host.Name[..1]</span>
+}
+
+@code {
+    [Parameter, EditorRequired] public HostKind Kind { get; set; }
+}

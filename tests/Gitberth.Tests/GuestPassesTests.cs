@@ -196,7 +196,8 @@ public sealed class GuestPassesTests
         Assert.Equal(current.ToJsonString(), TunnelRoutes.PlanGuests(plan.Ingress, [("3fa94c21.example.net", MarkerHosts.Guest("3fa94c21"))], null).Ingress.ToJsonString());
     }
 
-    // The gate, as Program.cs has it: the public pages' middleware first, then sign-ins, and Gitberth's pages behind them.
+    // The gate, as Program.cs has it: every response's headers, the public pages' middleware, then sign-ins, and Gitberth's
+    // pages behind them.
     private sealed class Gate : IAsyncDisposable
     {
         public Rig Rig { get; } = new();
@@ -223,6 +224,7 @@ public sealed class GuestPassesTests
             });
             builder.Services.AddAuthorization();
             gate._app = builder.Build();
+            gate._app.Use(UiHeaders.Middleware);
             gate._app.Use(PublicPages.Middleware);
             gate._app.UseAuthentication();
             gate._app.UseAuthorization();
@@ -235,10 +237,12 @@ public sealed class GuestPassesTests
             return gate;
         }
 
-        public async Task<(HttpResponseMessage Response, string Body)> SendAsync(string host, HttpMethod method, string path, string? cookie = null, string? key = null)
+        public async Task<(HttpResponseMessage Response, string Body)> SendAsync(string host, HttpMethod method, string path, string? cookie = null, string? key = null,
+            string? origin = null)
         {
             using var request = new HttpRequestMessage(method, $"http://{host}{path}");
             if (cookie is not null) request.Headers.Add("Cookie", cookie);
+            if (origin is not null) request.Headers.Add("Origin", origin);
             if (key is not null) request.Content = new FormUrlEncodedContent([new KeyValuePair<string, string>("key", key)]);
             var response = await _client.SendAsync(request);
             return (response, WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync()));
@@ -285,6 +289,9 @@ public sealed class GuestPassesTests
         var (home, ui) = await gate.SendAsync(host, HttpMethod.Get, "/", cookie);
         Assert.Equal(HttpStatusCode.OK, home.StatusCode);
         Assert.Equal($"UI guest {made.Pass.Label} at https://{made.Pass.Host}", ui);
+        // Never in another site's frame, and no Referer with the pass's address to a site the guest opens from it.
+        Assert.Equal(("DENY", "frame-ancestors 'none'", "same-origin"), (string.Join(",", home.Headers.GetValues("X-Frame-Options")),
+            string.Join(",", home.Headers.GetValues("Content-Security-Policy")), string.Join(",", home.Headers.GetValues("Referrer-Policy"))));
         // Not the API, and not the sign-in page.
         Assert.Equal(HttpStatusCode.NotFound, (await gate.SendAsync(host, HttpMethod.Get, "/api/v1/tools", cookie)).Response.StatusCode);
         var login = (await gate.SendAsync(host, HttpMethod.Get, "/login", cookie)).Response;
@@ -299,6 +306,37 @@ public sealed class GuestPassesTests
         var (after, ended) = await gate.SendAsync(host, HttpMethod.Get, "/", cookie);
         Assert.Equal(HttpStatusCode.NotFound, after.StatusCode);
         Assert.Contains("This guest pass doesn't work", ended);
+    }
+
+    [Fact]
+    public async Task A_key_sent_from_another_sites_page_isnt_tried_so_a_page_that_learned_the_address_cant_end_the_pass()
+    {
+        await using var gate = await Gate.StartAsync();
+        var made = (await gate.Rig.Passes.CreateAsync(oneTime: false, GuestOpenFor.Day, "admin")).Made!;
+        var host = MarkerHosts.Guest(made.Pass.Label);
+        var own = $"https://{made.Pass.Host}";
+
+        // The prompt's own form sends its address as the Origin (a no-referrer page's would say "null").
+        var (prompt, _) = await gate.SendAsync(host, HttpMethod.Get, "/");
+        Assert.Equal("same-origin", string.Join(",", prompt.Headers.GetValues("Referrer-Policy")));
+
+        // An app's page on another port of Gitberth's host, a site under the pass's domain, an opaque origin: three wrong
+        // keys from each, none tried.
+        foreach (var origin in new[] { "https://evil.example.net", "http://10.1.1.80:3002", "null" })
+            for (var i = 0; i < 3; i++)
+            {
+                var (refused, said) = await gate.SendAsync(host, HttpMethod.Post, GuestGate.KeyPath, key: "nope", origin: origin);
+                Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+                Assert.Contains("This key wasn't tried", said);
+            }
+
+        // The pass has all its tries: a wrong key from its own page is the first, and the right one signs in.
+        var (wrong, counted) = await gate.SendAsync(host, HttpMethod.Post, GuestGate.KeyPath, key: "nope", origin: own);
+        Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
+        Assert.Contains("2 more wrong keys end the pass.", counted);
+        var (right, _) = await gate.SendAsync(host, HttpMethod.Post, GuestGate.KeyPath, key: made.Key, origin: own);
+        Assert.Equal(HttpStatusCode.Redirect, right.StatusCode);
+        Assert.NotNull(Gate.CookieOf(right));
     }
 
     [Fact]

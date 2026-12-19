@@ -387,6 +387,38 @@ class DockerHub:
             return status, hdrs, text
 
 
+class Hosts:
+    """The stand-ins for the hosts Move in brings apps from (standins/hosts.py): Vercel, Netlify, Heroku, Render, Railway
+    and Fly.io, each answering its own API from what a scenario loaded, in its own shapes. Only a token loaded for a host
+    gets in; any other is the host's 401. Every call Gitberth makes to them is recorded (kind "host-<name>")."""
+
+    NAMES = ("vercel", "netlify", "heroku", "render", "railway", "fly")
+
+    def __init__(self, standins):
+        self.s = standins
+
+    def load(self, name, state):
+        """What the host knows from now on, in its own JSON shapes (hosts.py's docstring says each host's): its tokens,
+        teams, projects or apps, their variables, domains... Returns it as the stand-in keeps it (IDs, times, links filled in)."""
+        return self.s.api("POST", f"/hosts/{name}/load", state)
+
+    def state(self, name):
+        return self.s.api("GET", f"/hosts/{name}")
+
+    def reset(self):
+        """Every host empty again: no tokens, nothing to list (the rig's reset does it too)."""
+        return self.s.api("POST", "/hosts/reset", {})
+
+    def calls(self, since=0, name=None, path=None, method=None):
+        """Gitberth's calls to the hosts' APIs after the marker (one host's, with name), in order, however they were
+        answered (a 401 for a wrong token, an injected failure); path is a regex."""
+        out = []
+        for n in [name] if name else self.NAMES:
+            out += self.s.calls(since, kind=f"host-{n}", path=path, method=method)
+        out.sort(key=lambda c: c["seq"])
+        return [c for c in out if (c.get("headers") or {}).get("User-Agent") != RUNNER_AGENT]
+
+
 class Cloudflare:
     """The Cloudflare stand-in: one account with one tunnel (the fake cloudflared runs it), and Cloudflare's edge."""
 

@@ -25,16 +25,8 @@ public sealed class SiteVisitsMigrationTests
         using (var db = new GitberthDb(options)) db.GetService<IMigrator>().Migrate(Before);
         foreach (var (name, ofAnApp) in sites)
         {
-            int? appId = null;
-            if (ofAnApp)
-            {
-                // The Apps table is the same then and now, so today's model can add the app.
-                using var db = new GitberthDb(options);
-                var app = new AppDefinition { Name = name, Slug = name };
-                db.Apps.Add(app);
-                db.SaveChanges();
-                appId = app.Id;
-            }
+            // The Apps table as it was then: today's model has columns it hadn't (Move in's), so the app goes in with SQL.
+            int? appId = ofAnApp ? OldAppRows.Insert(connection, name) : null;
             // As 1.14.0 kept a site, put up the day before: its table had no VisitedAt yet.
             using var insert = connection.CreateCommand();
             insert.CommandText = """INSERT INTO "Sites" ("Name", "AppId", "CreatedAt", "UpdatedAt") VALUES ($name, $app, '2026-12-14 13:00:00', '2026-12-14 13:00:00')""";

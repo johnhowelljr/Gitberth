@@ -5,21 +5,27 @@ public static class RailpackRelease
 {
     /// <summary>The CLI in Gitberth's image (railpack prepare): the frontend's own binary, so both are this release.</summary>
     /// <remarks>
-    /// Gitberth's sandbox leans on how 0.43.0 behaves (the security review of 2026-11-22). Before a newer release ships, check
-    /// again in its source that: mise still gets an environment Railpack makes itself (core/mise/mise.go), so no value an app
-    /// sets (CI, MISE_YES…) can make mise say yes to a plugin a repo's railpack.json names; each cache mount's ID is still
-    /// &lt;cache-key&gt;-&lt;name&gt; (<see cref="CacheKey"/>); secrets still reach the plan by name only.
+    /// Gitberth's sandbox leans on how Railpack behaves (the security review of 2026-11-22, on 0.43.0; checked again in
+    /// 0.46.1's source on 2026-12-18, where none of it changed). Before a newer release ships, check again in its source
+    /// that: mise still gets an environment Railpack makes itself (core/mise/mise.go), so no value an app sets (CI,
+    /// MISE_YES…) can make mise say yes to a plugin a repo's railpack.json names; each cache mount's ID is still
+    /// &lt;cache-key&gt;-&lt;name&gt; (<see cref="CacheKey"/>); secrets still reach the plan by name only; and the plan's shape
+    /// (core/plan), the logs' keys (core/logger) and the providers' order (core/providers) are still what Gitberth reads.
     /// </remarks>
-    public const string Version = "0.43.0";
+    public const string Version = "0.46.1";
 
     /// <summary>Railpack's BuildKit frontend (BUILDKIT_SYNTAX), by digest. Gitberth's image copies its /railpack as the CLI.</summary>
-    public const string Frontend = "ghcr.io/railwayapp/railpack-frontend:v0.43.0@sha256:355ef61fae6f2551103cd8b10c710cb07167dd353d561f15c69b8d7ac1c676cc";
+    public const string Frontend = "ghcr.io/railwayapp/railpack-frontend:v0.46.1@sha256:b496b103f716c43992c61bb525411f505942136811c336b30329421a038a59ef";
 
-    /// <summary>The mise release Railpack 0.43.0 runs to look up the tools' versions (its core/mise/version.txt).</summary>
-    public const string MiseVersion = "2026.10.14";
+    /// <summary>The mise release Railpack 0.46.1 runs to look up the tools' versions (its core/mise/version.txt).</summary>
+    public const string MiseVersion = "2026.12.3";
 
-    /// <summary>moby/buildkit by the digest of its multi-arch index (amd64 and arm64), the image gitberth-buildkit runs.</summary>
-    public const string BuildKitImage = "moby/buildkit:v0.34.0@sha256:b059f8d7226d0b326bc871af489a5dddf65e36af4d20d14251b072974d9ee87c";
+    /// <summary>
+    /// moby/buildkit by the digest of its multi-arch index (amd64 and arm64), the image gitberth-buildkit runs. v0.35.2 since
+    /// 2026-12-17: v0.34.0's image had 15 critical vulnerabilities (OpenSSH, brotli) in a container that runs privileged and
+    /// builds repos' code; v0.35.2's has none.
+    /// </summary>
+    public const string BuildKitImage = "moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c";
 
     /// <summary>The container, its volume and the buildx builder.</summary>
     public const string BuildKitContainer = "gitberth-buildkit";
@@ -105,7 +111,7 @@ public interface IRailpackPlanner
     /// </summary>
     Task<RailpackPlanResult> PlanAsync(RailpackPlanRequest request, Action<string>? onLine, CancellationToken ct);
 
-    /// <summary>The CLI's version ("0.43.0"), or null when this image has none.</summary>
+    /// <summary>The CLI's version ("0.46.1"), or null when this image has none.</summary>
     Task<string?> VersionAsync(CancellationToken ct);
 }
 

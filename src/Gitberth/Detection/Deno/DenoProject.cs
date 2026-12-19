@@ -132,8 +132,7 @@ internal static partial class DenoSources
     {
         try
         {
-            var info = new FileInfo(path);
-            return info.Exists && info.Length <= MaxBytes ? File.ReadAllText(path).Replace("\r\n", "\n") : "";
+            return RepoFiles.ReadBounded(path, MaxBytes)?.Replace("\r\n", "\n") ?? "";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

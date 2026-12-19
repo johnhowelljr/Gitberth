@@ -1,6 +1,7 @@
 """The stand-ins' server. HTTPS on 443 answers for github.com (git), api.github.com, api.cloudflare.com, GitLab
-(gitlab.e2e.test and gitlab.com: its API and git), Docker Hub's search and tags API (hub.docker.com, index.docker.io)
-and a registry (registry.e2e.test), chosen by Host; plain HTTP on 8099 is the control API (/__control/...) the scenarios
+(gitlab.e2e.test and gitlab.com: its API and git), Docker Hub's search and tags API (hub.docker.com, index.docker.io),
+a registry (registry.e2e.test) and the hosts Move in reads apps from (Vercel, Netlify, Heroku, Render, Railway, Fly.io:
+hosts.py), chosen by Host; plain HTTP on 8099 is the control API (/__control/...) the scenarios
 and the fake cloudflared use. Every call to 443 is recorded, and failures can be injected per host, method and path.
 
 GitHub's and GitLab's webhook deliveries go through the Cloudflare stand-in's edge (DNS, Access) to the fake cloudflared,
@@ -36,6 +37,7 @@ from common import ApiError, Failures, Recorder, Request, Response, injected_res
 from dh import DockerHub, control_routes as dockerhub_control_routes  # noqa: E402
 from gh import GitHub  # noqa: E402
 from gl import GitLab, control_routes as gitlab_control_routes  # noqa: E402
+from hosts import Hosts, control_routes as hosts_control_routes  # noqa: E402
 
 STATE = os.environ.get("STANDIN_STATE", "/state")
 TRUST = os.environ.get("STANDIN_TRUST", "/trust")
@@ -92,13 +94,16 @@ DH = DockerHub()
 # (builder A) Bitbucket Cloud (its API and git) and a plain Git server, git.e2e.test (bb.py).
 BB = Bitbucket(os.environ.get("STANDIN_BITBUCKET_REPOS", "/var/lib/standin/bitbucket"), TEMPLATES, REC, edge=CF.edge)
 PLAIN = PlainGit(os.environ.get("STANDIN_PLAIN_REPOS", "/var/lib/standin/plaingit"), TEMPLATES, REC)
+# The hosts Move in reads apps from: api.vercel.com, api.netlify.com, api.heroku.com, api.render.com, backboard.railway.com,
+# api.fly.io and api.machines.dev (hosts.py), each answering from what a scenario loaded.
+MOVE_HOSTS = Hosts()
 # Cloudflare's edge certificates, for visitors' HTTPS requests to any other host name (see handle_edge).
 EDGE_CERTS = certs.EdgeCerts(STATE, CF.zone_for)
 
 # The names the HTTPS side answers as an API or a service; any other host name is a visitor's, through Cloudflare's edge.
 API_HOSTS = {"github.com", "www.github.com", "api.github.com", "api.cloudflare.com", "codeload.github.com", "uploads.github.com",
              "raw.githubusercontent.com", "objects.githubusercontent.com", "gbe2e-standin", *GitLab.HOSTS, *DockerHub.HOSTS,
-             *Bitbucket.HOSTS, *PlainGit.HOSTS}
+             *Bitbucket.HOSTS, *PlainGit.HOSTS, *Hosts.HOSTS}
 
 
 # ---- notifications: where Gitberth sends them ----
@@ -294,6 +299,7 @@ def handle_api(req):
         else DH.kind_of(req) if req.host in DockerHub.HOSTS \
         else BB.kind_of(req) if req.host in Bitbucket.HOSTS \
         else "plaingit" if req.host in PlainGit.HOSTS \
+        else MOVE_HOSTS.kind_of(req) if req.host in Hosts.HOSTS \
         else "other" if req.host in API_HOSTS or not req.host else "edge"
     call = REC.start(req, kind)
     try:
@@ -309,6 +315,8 @@ def handle_api(req):
             BB.describe(req, call)
         elif kind == "plaingit":
             PLAIN.describe(req, call)
+        elif kind.startswith("host-"):
+            MOVE_HOSTS.describe(req, call)
         rule = FAILS.match(req)
         if rule:
             call["injected"] = rule["id"]
@@ -319,6 +327,12 @@ def handle_api(req):
                 return None
             if kind in ("gitlab", "gitlab-git"):
                 resp = GL.injected_response(rule, req)
+                if resp is not None:
+                    call["status"] = resp.status
+                    return resp
+            elif kind.startswith("host-"):
+                # In the host's own error shape (a 429 with Retry-After) when the rule gives no body.
+                resp = MOVE_HOSTS.injected_response(rule, req)
                 if resp is not None:
                     call["status"] = resp.status
                     return resp
@@ -350,6 +364,8 @@ def handle_api(req):
             resp = BB.api(req, call)
         elif kind == "plaingit":
             resp = PLAIN.git_http(req, call)
+        elif kind.startswith("host-"):
+            resp = MOVE_HOSTS.api(req, call)
         elif kind == "edge":
             return handle_edge(req, call)
         else:
@@ -411,6 +427,7 @@ def c_reset(req):
     DH.reset()
     BB.reset()
     PLAIN.reset()
+    MOVE_HOSTS.reset()
     FAILS.remove()
     REC.clear()
     MAIL.clear()
@@ -926,6 +943,8 @@ CONTROL.extend(gitlab_control_routes(GL))
 CONTROL.extend(dockerhub_control_routes(DH))
 # Bitbucket's and the plain Git server's: /__control/bitbucket/... and /__control/plaingit/... (bb.py).
 CONTROL.extend(bitbucket_control_routes(BB, PLAIN))
+# The Move in hosts': /__control/hosts/... (hosts.py).
+CONTROL.extend(hosts_control_routes(MOVE_HOSTS))
 
 
 def handle_control(req):
@@ -1028,7 +1047,8 @@ def main():
     threading.Thread(target=https.serve_forever, name="https", daemon=True).start()
     threading.Thread(target=serve_smtp, name="smtp", daemon=True).start()
     log("stand-ins up: HTTPS on 443 for github.com, api.github.com, api.cloudflare.com, GitLab (gitlab.e2e.test, gitlab.com), "
-        "Docker Hub (hub.docker.com, index.docker.io), registry.e2e.test and the notification hosts, and Cloudflare's edge "
+        "Docker Hub (hub.docker.com, index.docker.io), registry.e2e.test, the notification hosts and the Move in hosts "
+        "(Vercel, Netlify, Heroku, Render, Railway, Fly.io), and Cloudflare's edge "
         "for any other name; SMTP on 2525; "
         f"control on 8099; deliveries go through the tunnel's connector (or straight to {GITBERTH_URL} when a scenario asks)")
     control.serve_forever()

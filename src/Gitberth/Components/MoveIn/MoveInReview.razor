@@ -1,0 +1,627 @@
+@using Gitberth.MoveIn
+@*
+    Move in's review of one project, all of it editable before anything is made: first whether it comes right up (what
+    would stop it, said plainly), then the apps it becomes (repo, branch, folder, or the image it runs; what it runs as,
+    its port and health path; how it's built and started; its release command and schedules), their variables (scopes,
+    secret ones masked with a show toggle, a box for each one the host never shows again, those still empty named once
+    above them with Paste a .env, and how many the app gets), the shared variables, the databases (none picked at first:
+    Copy it here, Start empty here or Leave it where it is, with the host's suggestion as a hint; Where a Postgres made here
+    goes, a server or a new one; one its app can only reach where it is says so; what its variables get), the domains
+    (their DNS left alone), and the notes: what doesn't come over, what's for the owner to do, what's worth knowing. Limits
+    and volumes are only listed: limits change on the app's Settings once it's made.
+*@
+<section class="gb-card gb-sec gb-mv-project" aria-label="@($"{Project.Name}, as it moves in")">
+    <div class="gb-sec-head">
+        <span class="gb-sec-icon gb-mv-mark" aria-hidden="true"><HostMark Kind="Project.Host" /></span>
+        <div style="min-width:0">
+            <div class="gb-h3">@Project.Name</div>
+            <p>@Summary</p>
+        </div>
+    </div>
+    <div class="gb-sec-body">
+        @if (Project.Services.Any(s => s.Include))
+        {
+            var points = ComesUp.Points(Project, Code, Unreadable, Repos);
+            var stops = points.Count(x => x.Stops);
+            @* Will it come right up: everything it needs comes over, or what would stop it, then what's only worth saying. *@
+            <div class="gb-mv-ready @(stops == 0 ? "gb-mv-ready--good" : "gb-mv-ready--warn")">
+                <SvgIcon Icon="@(stops == 0 ? Icons.Material.Outlined.CheckCircle : Icons.Material.Outlined.WarningAmber)" />
+                <div class="gb-grow" style="min-width:0">
+                    <div class="gb-mv-ready-t"><Tip Key="movein.review.ready">@(stops == 0 ? $"Everything {Project.Name} needs comes over: it should come right up." : $"What would stop {Project.Name} coming right up:")</Tip></div>
+                    @if (points.Count > 0)
+                    {
+                        <ul class="gb-mv-ready-list">
+                            @foreach (var point in points.Where(x => x.Stops).Concat(points.Where(x => !x.Stops)))
+                            {
+                                <li class="@(point.Stops ? "gb-mv-ready-stop" : null)">@point.Text</li>
+                            }
+                        </ul>
+                    }
+                </div>
+            </div>
+        }
+        @foreach (var s in Project.Services)
+        {
+            var id = $"mv-{Index}-{Project.Services.IndexOf(s)}";
+            <div class="gb-mv-svc @(s.Include ? null : "gb-mv-svc--off")">
+                <div class="gb-mv-svc-head">
+                    <button type="button" role="switch" aria-checked="@(s.Include ? "true" : "false")" aria-label="@($"Bring {s.Name} over")" class="gb-switch @(s.Include ? "on" : null)"
+                            @onclick="() => Toggle(s)"></button>
+                    <div style="min-width:0" class="gb-grow">
+                        <div class="gb-mv-svc-t"><Tip Key="movein.review.service">@s.Name</Tip></div>
+                        <div class="gb-mv-svc-s">@Cap(MoveInService.RoleWord(s.Role))@(s.Instances is > 1 ? $" · ran {s.Instances} copies there, one here" : "")@(s.Region is { Length: > 0 } region ? $" · was in {region}" : "")</div>
+                    </div>
+                </div>
+                @if (s.Include)
+                {
+                    var image = FromImage(s);
+                    <div class="gb-fgrid">
+                        <Field Label="Name" For="@($"{id}-name")" Tip="newapp.name">
+                            <input id="@($"{id}-name")" class="gb-input" value="@s.Name" @onchange="e => Set(() => s.Name = Text(e) ?? s.Name)" />
+                        </Field>
+                        @if (image)
+                        {
+                            @* It runs an image, as New app › Registry image makes one: there's no repo to build. *@
+                            <Field Label="Image" For="@($"{id}-image")" Tip="movein.review.image">
+                                <input id="@($"{id}-image")" class="gb-input gb-input--mono" value="@s.Code.Image" readonly />
+                            </Field>
+                        }
+                        else
+                        {
+                            <Field Label="Repository" For="@($"{id}-repo")" Tip="movein.review.repo" Error="@(s.Code.NeedsRepo ? "Give the repo its code is in." : null)">
+                                <input id="@($"{id}-repo")" class="gb-input gb-input--mono" placeholder="https://github.com/you/app" value="@s.Code.RepoUrl" spellcheck="false"
+                                       @onchange="e => Set(() => s.Code = s.Code with { RepoUrl = Text(e) })" />
+                            </Field>
+                            <Field Label="Branch" For="@($"{id}-branch")" Tip="movein.review.branch">
+                                <input id="@($"{id}-branch")" class="gb-input gb-input--mono" placeholder="the repo's default" value="@s.Code.Branch" spellcheck="false"
+                                       @onchange="e => Set(() => s.Code = s.Code with { Branch = Text(e) })" />
+                            </Field>
+                            <Field Label="Folder" For="@($"{id}-folder")" Tip="movein.review.folder">
+                                <input id="@($"{id}-folder")" class="gb-input gb-input--mono" placeholder="the repo's root" value="@s.Code.Folder" spellcheck="false"
+                                       @onchange="e => Set(() => s.Code = s.Code with { Folder = Text(e) })" />
+                            </Field>
+                        }
+                    </div>
+                    <div class="gb-fgrid gb-fgrid--3">
+                        <Field Label="Runs as" Tip="movein.review.role">
+                            @if (s.Role is ServiceRole.Web or ServiceRole.Private or ServiceRole.Worker)
+                            {
+                                <Seg T="ServiceRole" Value="s.Role" ValueChanged="r => Set(() => s.Role = r)" Label="@($"What {s.Name} runs as")" Options="RoleOptions" />
+                            }
+                            else
+                            {
+                                @* A site stays a site, and a scheduled job a scheduled command: as their host had them. *@
+                                <input class="gb-input" value="@Cap(MoveInService.RoleWord(s.Role))" readonly aria-label="@($"What {s.Name} runs as")" />
+                            }
+                        </Field>
+                        @if (s.Role is ServiceRole.Web or ServiceRole.Private)
+                        {
+                            <Field Label="Port" For="@($"{id}-port")" Tip="movein.review.port" Error="@PortProblem(s)">
+                                <input id="@($"{id}-port")" type="number" min="1" max="65535" class="gb-input gb-input--mono" placeholder="detected"
+                                       value="@s.Port" @onchange="e => Set(() => s.Port = Number(e))" />
+                            </Field>
+                            <Field Label="Health path" For="@($"{id}-health")" Tip="movein.review.health" Error="@HealthProblem(s)">
+                                <input id="@($"{id}-health")" class="gb-input gb-input--mono" placeholder="none" value="@s.HealthPath" spellcheck="false"
+                                       @onchange="e => Set(() => s.HealthPath = Text(e))" />
+                            </Field>
+                        }
+                    </div>
+                    @if (!image)
+                    {
+                        <div class="gb-mv-sub"><Tip Key="movein.review.build">Build and start</Tip></div>
+                        <div class="gb-fgrid gb-fgrid--4">
+                            <Field Label="Install" For="@($"{id}-install")" Tip="app.settings.build-start.install">
+                                <input id="@($"{id}-install")" class="gb-input gb-input--mono" placeholder="detected" value="@s.Build.InstallCommand" spellcheck="false"
+                                       @onchange="e => Set(() => s.Build = s.Build with { InstallCommand = Text(e) })" />
+                            </Field>
+                            <Field Label="Build" For="@($"{id}-build")" Tip="app.settings.build-start.build">
+                                <input id="@($"{id}-build")" class="gb-input gb-input--mono" placeholder="detected" value="@s.Build.BuildCommand" spellcheck="false"
+                                       @onchange="e => Set(() => s.Build = s.Build with { BuildCommand = Text(e) })" />
+                            </Field>
+                            <Field Label="Start" For="@($"{id}-start")" Tip="app.settings.build-start.start">
+                                <input id="@($"{id}-start")" class="gb-input gb-input--mono" placeholder="detected" value="@s.Build.StartCommand" spellcheck="false"
+                                       @onchange="e => Set(() => s.Build = s.Build with { StartCommand = Text(e) })" />
+                            </Field>
+                            <Field Label="Output folder" For="@($"{id}-output")" Tip="app.settings.build-start.output">
+                                <input id="@($"{id}-output")" class="gb-input gb-input--mono" placeholder="the framework's" value="@s.Build.OutputDirectory" spellcheck="false"
+                                       @onchange="e => Set(() => s.Build = s.Build with { OutputDirectory = Text(e) })" />
+                            </Field>
+                        </div>
+                    }
+                    @if (s.Role != ServiceRole.Cron)
+                    {
+                        <Field Label="Release command" For="@($"{id}-release")" Tip="movein.review.release" Error="@ReleaseProblem(s)">
+                            <input id="@($"{id}-release")" class="gb-input gb-input--mono" placeholder="none" value="@s.ReleaseCommand" spellcheck="false"
+                                   @onchange="e => Set(() => s.ReleaseCommand = Text(e))" />
+                        </Field>
+                    }
+                    @if (s.Schedules.Count > 0)
+                    {
+                        <div class="gb-mv-sub"><Tip Key="movein.review.schedules">Schedules</Tip></div>
+                        <div class="gb-mv-scheds" role="list" aria-label="@($"{s.Name}'s schedules")">
+                            @for (var i = 0; i < s.Schedules.Count; i++)
+                            {
+                                var at = i;
+                                var schedule = s.Schedules[at];
+                                var sid = $"{id}-sched-{at}";
+                                <div class="gb-mv-sched" role="listitem">
+                                    <Field Label="Name" For="@($"{sid}-name")" Tip="movein.review.schedule.name">
+                                        <input id="@($"{sid}-name")" class="gb-input" value="@schedule.Name" placeholder="Scheduled command"
+                                               @onchange="e => Set(() => s.Schedules[at] = s.Schedules[at] with { Name = Text(e) ?? string.Empty })" />
+                                    </Field>
+                                    <Field Label="Schedule" For="@($"{sid}-cron")" Tip="movein.review.schedule.cron" Error="@ScheduleProblem(s, schedule)">
+                                        <input id="@($"{sid}-cron")" class="gb-input gb-input--mono" value="@schedule.Cron" placeholder="0 3 * * *" spellcheck="false"
+                                               @onchange="e => Set(() => s.Schedules[at] = s.Schedules[at] with { Cron = Text(e) ?? string.Empty })" />
+                                    </Field>
+                                    <Field Label="Command" For="@($"{sid}-command")" Tip="movein.review.schedule.command">
+                                        <input id="@($"{sid}-command")" class="gb-input gb-input--mono" value="@schedule.Command" spellcheck="false"
+                                               placeholder="@(s.Role == ServiceRole.Cron && s.Build.StartCommand is { Length: > 0 } start ? start : "npm run cleanup")"
+                                               @onchange="e => Set(() => s.Schedules[at] = s.Schedules[at] with { Command = Text(e) ?? string.Empty })" />
+                                    </Field>
+                                    <button type="button" class="gb-iconbtn gb-mv-sched-x" aria-label="@($"Leave out the schedule {(schedule.Name.Length > 0 ? schedule.Name : (at + 1).ToString(CultureInfo.InvariantCulture))}")"
+                                            data-tip="movein.review.schedule.remove" @onclick="() => Set(() => s.Schedules.RemoveAt(at))"><SvgIcon Icon="@Icons.Material.Outlined.Delete" /></button>
+                                </div>
+                            }
+                        </div>
+                        @if (s.Schedules.Any(x => x.TimeZone is { Length: > 0 } tz && !tz.Equals("UTC", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            <p class="gb-help" style="margin:0">Each runs in Gitberth's time zone here: check the hours of the ones that ran in another.</p>
+                        }
+                    }
+                    @if (s.Volumes.Count > 0 || s.MemoryMb is not null || s.Cpus is not null)
+                    {
+                        <dl class="gb-read gb-mv-facts">
+                            @foreach (var volume in s.Volumes)
+                            {
+                                <dt>Volume</dt>
+                                <dd><span class="gb-mono">@volume.MountPath</span><span class="gb-t3">made empty: copy its files in with the app's Files tab</span></dd>
+                            }
+                            @if (LimitsText(s) is { } limits)
+                            {
+                                <dt><Tip Key="movein.review.limits">Limits</Tip></dt>
+                                <dd><span>@limits</span><span class="gb-t3">as on @MovedFrom.HostName(Project.Host): change them on its Settings › Resources once it's made</span></dd>
+                            }
+                        </dl>
+                    }
+                    @if (s.Role != ServiceRole.Cron && (s.Variables.Count > 0 || ComesUp.OwnNames(Project, s).Count + ComesUp.SharedNames(Project, s).Count > 0))
+                    {
+                        <div class="gb-mv-sub"><Tip Key="movein.review.variables">Variables</Tip></div>
+                        @* How many it gets, its own and the shared ones it takes, set beside what Gitberth sets itself. *@
+                        <p class="gb-mv-count" data-tip="movein.review.count">@ComesUp.CountLine(Project, s)</p>
+                        @if (s.Variables.Count > 0)
+                        {
+                            @Variables(s.Variables, $"{id}-var", s)
+                        }
+                    }
+                    else if (s.Variables.Count > 0)
+                    {
+                        <div class="gb-mv-sub"><Tip Key="movein.review.variables">Variables</Tip></div>
+                        @Variables(s.Variables, $"{id}-var", s)
+                    }
+                    @if (s.Domains.Count > 0 && !Serves(s))
+                    {
+                        <div class="gb-mv-sub"><Tip Key="movein.review.domains">Domains</Tip></div>
+                        <p class="gb-help gb-mv-dns">@(s.Role == ServiceRole.Worker ? "A worker" : "A private web app") answers no visitors, so its domains (@MoveInService.Join(s.Domains.Select(d => d.Hostname).ToList())) aren't added.</p>
+                    }
+                    else if (s.Domains.Count > 0)
+                    {
+                        <div class="gb-mv-sub"><Tip Key="movein.review.domains">Domains</Tip></div>
+                        <ul class="gb-mv-list">
+                            @foreach (var d in s.Domains)
+                            {
+                                <li>
+                                    <button type="button" class="gb-mv-pick" role="checkbox" aria-checked="@(d.Include ? "true" : "false")" aria-label="@($"Add {d.Hostname}")"
+                                            @onclick="() => Set(() => d.Include = !d.Include)"><span class="gb-check @(d.Include ? "on" : null)" aria-hidden="true"></span></button>
+                                    <span class="gb-mono">@d.Hostname</span>
+                                    @if (d.RedirectTo is { } to)
+                                    {
+                                        <span class="gb-t3">redirects to @to</span>
+                                    }
+                                    else if (d.Main && s.Domains.Count > 1)
+                                    {
+                                        <span class="gb-t3">its main domain</span>
+                                    }
+                                </li>
+                            }
+                        </ul>
+                        <p class="gb-help gb-mv-dns">DNS stays where it is: visitors keep reaching @MovedFrom.HostName(Project.Host) until you press Point it here on each domain (its app's Network tab).</p>
+                    }
+                }
+            </div>
+        }
+
+        @if (Project.Shared.Count > 0)
+        {
+            <div class="gb-mv-sub"><Tip Key="movein.review.shared">Shared variables</Tip></div>
+            @Variables(Project.Shared, $"mv-{Index}-shared", null)
+        }
+
+        @if (Project.Datastores.Count > 0)
+        {
+            <div class="gb-mv-sub"><Tip Key="movein.review.databases">Databases</Tip></div>
+            @for (var i = 0; i < Project.Datastores.Count; i++)
+            {
+                var d = Project.Datastores[i];
+                var did = $"mv-{Index}-db-{i}";
+                var choice = MoveInService.ChoiceOf(d);
+                var hint = ComesUp.HintOf(Project, d, Code);
+                @* Nothing is picked at first: the host's reading is a hint beside the choice, until the owner picks. *@
+                <div class="gb-mv-store gb-mv-db @(choice is null && Uses(d) ? "gb-mv-db--open" : null)" role="group" aria-label="@d.Name">
+                    <div class="gb-mv-db-head">
+                        <div style="min-width:0" class="gb-grow">
+                            <div class="gb-mv-svc-t">@d.Name</div>
+                            <div class="gb-mv-svc-s">@MoveInService.KindWord(d.Kind)@(d.Version is { Length: > 0 } v ? $" {v}" : "")@(UsedByText(d) is { } used ? $" · used by {used}" : "")</div>
+                        </div>
+                        <Seg T="DataChoice?" Value="choice" ValueChanged="c => PickAsync(d, c)" Label="@($"What happens to {d.Name}")" Options="ChoicesFor(d)" />
+                    </div>
+                    @if (d.Kind is not (DatastoreKind.Postgres or DatastoreKind.Redis))
+                    {
+                        <div class="gb-mv-db-note">@hint.Why</div>
+                    }
+                    else if (choice is null || choice != hint.Choice)
+                    {
+                        <div class="gb-mv-hint" data-hint="@hint.Choice.ToString().ToLowerInvariant()">
+                            <SvgIcon Icon="@Icons.Material.Outlined.Lightbulb" />
+                            <span><b>Suggested: @ComesUp.ChoiceWords(hint.Choice).</b> @hint.Why</span>
+                        </div>
+                    }
+                    @if (ComesUp.TieLine(Project, d, Code) is { } tie)
+                    {
+                        @* Its app reaches it only where it is (a host's own driver, Neon Auth's users): kept, why; made here, that the app stops working. *@
+                        <div class="gb-mv-tie @(tie.Warn ? "gb-mv-tie--warn" : null)" role="@(tie.Warn ? "alert" : null)">@tie.Text</div>
+                    }
+                    @if (MoveInService.NeedsServer(d))
+                    {
+                        @* Where it goes: a Postgres server Gitberth can use, or a new one the move sets up first; picked by the owner. *@
+                        <Field Label="Where" For="@($"{did}-where")" Tip="movein.review.where" Class="gb-mv-where"
+                               Help="@(d.Server == MoveDatastore.NewServer ? "Set up by the move first, as Settings › Databases' Create a Postgres server does: Postgres 18, on Gitberth's network." : null)">
+                            <select id="@($"{did}-where")" class="gb-input" value="@(d.Server ?? "")" @onchange="e => Set(() => d.Server = Text(e))">
+                                @if (d.Server is null)
+                                {
+                                    <option value="">Pick a server…</option>
+                                }
+                                @foreach (var server in ServersFor(d))
+                                {
+                                    <option value="@server.Container">@server.Label</option>
+                                }
+                                <option value="@MoveDatastore.NewServer">A new Postgres server</option>
+                            </select>
+                        </Field>
+                        @if (ComesUp.VersionWarning(d, Servers) is { } older)
+                        {
+                            <div class="gb-mv-tie gb-mv-tie--warn" role="alert">@older</div>
+                        }
+                    }
+                    @if (ComesUp.VariablesLine(Project, d) is { } variables)
+                    {
+                        <div class="gb-mv-db-vars">@variables</div>
+                    }
+                </div>
+            }
+        }
+
+        @{
+            var notes = Notes().ToList();
+        }
+        @foreach (var (kind, title, tip) in NoteGroups)
+        {
+            var group = notes.Where(n => n.Note.Kind == kind).ToList();
+            if (group.Count == 0) continue;
+            <div class="gb-mv-sub"><Tip Key="@tip">@title</Tip></div>
+            <ul class="gb-mv-notes gb-mv-notes--@kind.ToString().ToLowerInvariant()">
+                @foreach (var (origin, note) in group)
+                {
+                    <li>@if (origin is not null) { <span class="gb-mv-from">@(origin):</span> }@note.Text</li>
+                }
+            </ul>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public MoveProject Project { get; set; } = default!;
+    /// <summary>Its place on the page, for its fields' IDs.</summary>
+    [Parameter] public int Index { get; set; }
+    /// <summary>Something was changed: the page checks again whether it can move.</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+    /// <summary>What the page read of each app's code, by the app's key: a database driver that only reaches its own host.</summary>
+    [Parameter] public IReadOnlyDictionary<string, AppCode> Code { get; set; } = new Dictionary<string, AppCode>();
+    /// <summary>The repositories Gitberth can't read yet (the page's Repository access card): the line at the top names this project's.</summary>
+    [Parameter] public IReadOnlyList<RepoAccess> Unreadable { get; set; } = [];
+    /// <summary>Every repository as Gitberth read it, with its own variables on its host: the line at the top says which value of a name wins.</summary>
+    [Parameter] public IReadOnlyList<RepoAccess> Repos { get; set; } = [];
+    /// <summary>The Postgres servers a database can move to (each one Gitberth can use): Where lists them, then A new Postgres server.</summary>
+    [Parameter] public IReadOnlyList<MoveServer> Servers { get; set; } = [];
+
+    // The secret values shown for now (Show), by the variable.
+    private readonly HashSet<MoveVariable> shown = [];
+
+    private static readonly (NoteKind Kind, string Title, string Tip)[] NoteGroups =
+    [
+        (NoteKind.Cant, "Not brought over", Tip: "movein.review.cant"),
+        (NoteKind.Step, "Steps for you", Tip: "movein.review.steps"),
+        (NoteKind.Info, "Worth knowing", Tip: "movein.review.info"),
+    ];
+
+    private string Summary
+    {
+        get
+        {
+            var apps = Project.Services.Count(s => s.Include && s.Role != ServiceRole.Cron);
+            var jobs = Project.Services.Count(s => s.Include && s.Role == ServiceRole.Cron);
+            var parts = new List<string> { MoveInService.Count(apps, "app") };
+            if (jobs > 0) parts.Add(MoveInService.Count(jobs, "scheduled job"));
+            var made = Project.Datastores.Count(d => MoveInService.ChoiceOf(d) is DataChoice.Copy or DataChoice.Empty);
+            if (made > 0) parts.Add(MoveInService.Count(made, "database"));
+            var domains = Project.Services.Where(s => s.Include && Serves(s)).Sum(s => s.Domains.Count(d => d.Include));
+            if (domains > 0) parts.Add(MoveInService.Count(domains, "domain"));
+            return $"From {MovedFrom.HostName(Project.Host)}'s {MovedFrom.UnitName(Project.Host)} {Project.Name}: {MoveInService.Join(parts)}.";
+        }
+    }
+
+    // What a web app, a private one or a worker can be made instead (a site and a scheduled job stay as they are).
+    private static readonly IReadOnlyList<SegOption<ServiceRole>> RoleOptions =
+    [
+        new(ServiceRole.Web, "Web app", Tip: "movein.review.role.web"),
+        new(ServiceRole.Private, "Private", Tip: "movein.review.role.private"),
+        new(ServiceRole.Worker, "Worker", Tip: "movein.review.role.worker"),
+    ];
+
+    /// <summary>It runs an image (no repo): made as New app › Registry image makes one.</summary>
+    internal static bool FromImage(MoveService s) => string.IsNullOrWhiteSpace(s.Code.RepoUrl) && s.Code.Image is { Length: > 0 };
+
+    /// <summary>It answers visitors, so its domains are added: not a worker, not a private web app, not a scheduled job.</summary>
+    internal static bool Serves(MoveService s) => s.Role is ServiceRole.Web or ServiceRole.Static;
+
+    internal static string? PortProblem(MoveService s) => s.Port is { } port && port is < 1 or > 65535 ? "A port is from 1 to 65535." : null;
+
+    internal static string? HealthProblem(MoveService s) =>
+        s.HealthPath is { Length: > 0 } path && (!path.StartsWith('/') || path.Any(char.IsWhiteSpace)) ? "A health path starts with /, like /health, and has no spaces." : null;
+
+    internal static string? ReleaseProblem(MoveService s) => s.ReleaseCommand is { Length: > 0 } c ? ReleaseCommands.Problem(c, null) : null;
+
+    // A schedule as the scheduled command it becomes is checked (its name is made fit: a blank one gets one, a long one is cut);
+    // a scheduled job's own runs its start command when it gives none.
+    internal static string? ScheduleProblem(MoveService s, MoveSchedule schedule)
+    {
+        var command = schedule.Command is { Length: > 0 } c ? c : s.Role == ServiceRole.Cron ? s.Build.StartCommand ?? "" : "";
+        return CommandJobs.Problem(new JobInput("Scheduled command", schedule.Cron.Trim(), command.Trim(), CommandPlace.NewContainer, null, CommandJobs.DefaultMinutes));
+    }
+
+    /// <summary>
+    /// What has to be fixed on the review before the move can start, a line each ("shop of store: a port is from 1 to
+    /// 65535."): a port, a health path, a release command or a schedule that the app couldn't be given as it is.
+    /// </summary>
+    public static IEnumerable<string> Problems(MoveProject p)
+    {
+        foreach (var s in p.Services.Where(s => s.Include))
+        {
+            var serves = s.Role is ServiceRole.Web or ServiceRole.Private;
+            var problems = new[]
+            {
+                serves ? PortProblem(s) : null,
+                serves ? HealthProblem(s) : null,
+                s.Role != ServiceRole.Cron ? ReleaseProblem(s) : null,
+            }.Concat(s.Schedules.Select(x => ScheduleProblem(s, x) is { } why ? $"{(x.Name.Length > 0 ? x.Name : "a schedule")}: {why}" : null));
+            foreach (var problem in problems.OfType<string>())
+                yield return $"{s.Name} of {p.Name}: {char.ToLowerInvariant(problem[0])}{problem[1..]}";
+        }
+    }
+
+    // "512 MB of memory, 1 CPU".
+    private static string? LimitsText(MoveService s)
+    {
+        var parts = new List<string>();
+        if (s.MemoryMb is int mb) parts.Add(mb >= 1024 && mb % 1024 == 0 ? $"{(mb / 1024).ToString(CultureInfo.InvariantCulture)} GB of memory" : $"{mb.ToString(CultureInfo.InvariantCulture)} MB of memory");
+        if (s.Cpus is double cpus) parts.Add($"{cpus.ToString("0.##", CultureInfo.InvariantCulture)} CPU{(cpus == 1 ? "" : "s")}");
+        return parts.Count == 0 ? null : string.Join(", ", parts);
+    }
+
+    // A number field's value; empty is none (detected), and one too large to be a port stays too large, to be said.
+    private static int? Number(ChangeEventArgs e) =>
+        long.TryParse(e.Value?.ToString()?.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var n) ? (int)Math.Clamp(n, int.MinValue, int.MaxValue) : null;
+
+    // A list of variables (an app's, or the shared ones: s null), under the values its host didn't give that are still
+    // empty, named once, with Paste a .env; a box's own line about typing it is said there once, not on each row.
+    private RenderFragment Variables(List<MoveVariable> list, string id, MoveService? s) => @<div class="gb-mv-varlist">
+        @{
+            var boxes = list.Where(v => ComesUp.Fillable(Project, s, v)).ToList();
+            var missing = boxes.Where(v => v.Value is not { Length: > 0 }).Select(v => v.Key).Distinct().ToList();
+        }
+        @if (boxes.Count > 0)
+        {
+            <div class="gb-mv-missing @(missing.Count == 0 ? "gb-mv-missing--done" : null)">
+                <div class="gb-mv-missing-head">
+                    <SvgIcon Icon="@(missing.Count == 0 ? Icons.Material.Outlined.CheckCircle : Icons.Material.Outlined.Key)" />
+                    <span class="gb-grow"><Tip Key="movein.review.missing">@(missing.Count == 0 ? ComesUp.AllGiven(Project.Host) : ComesUp.NotGivenLine(Project.Host, missing))</Tip></span>
+                    @if (!pasting.Contains(id))
+                    {
+                        <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ContentPaste" OnClick="() => pasting.Add(id)" Tip="movein.review.paste">Paste a .env</Btn>
+                    }
+                </div>
+                @* Why they're missing, each reason once (each value's own note isn't shown under its box; Vercel's plain Sensitive one is the line above). *@
+                @if (missing.Count > 0 && boxes.Where(v => v.Value is not { Length: > 0 }).Select(v => ComesUp.WhyMissing(v.Note)).OfType<string>().Distinct().ToList() is { Count: > 0 } why)
+                {
+                    <ul class="gb-mv-missing-why">
+                        @foreach (var reason in why)
+                        {
+                            <li>@reason</li>
+                        }
+                    </ul>
+                }
+                @if (pasting.Contains(id))
+                {
+                    <div class="gb-mv-paste">
+                        @* What's pasted is never written back into the page: Fill in and Cancel empty the box (its @key). *@
+                        <textarea @key="@($"{id}-env-{pasteBoxes.GetValueOrDefault(id)}")" id="@($"{id}-env")" class="gb-input gb-input--mono" rows="5" spellcheck="false"
+                                  autocomplete="off" placeholder="KEY=value, one a line" aria-label="@($"A .env for {(s is null ? "the shared variables" : s.Name)}")"
+                                  @oninput="e => pasteText[id] = e.Value?.ToString() ?? string.Empty"></textarea>
+                        <div class="gb-row">
+                            <Btn Kind="BtnKind.Primary" Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Check" OnClick="() => FillAsync(id, boxes)" Disabled="@(!CanFill(id))">Fill in</Btn>
+                            <Btn Kind="BtnKind.Ghost" Size="BtnSize.Sm" OnClick="() => ClosePaste(id)">Cancel</Btn>
+                        </div>
+                    </div>
+                }
+                @if (pasteSaid.GetValueOrDefault(id) is { } done)
+                {
+                    <p class="gb-mv-pasted" role="status">@done</p>
+                }
+            </div>
+        }
+        <div class="gb-mv-vars" role="table" aria-label="Variables">
+        @foreach (var v in list)
+        {
+            var row = $"{id}-{list.IndexOf(v)}";
+            <div class="gb-mv-var @(v.Include ? null : "gb-mv-var--off")" role="row">
+                <button type="button" class="gb-mv-pick" role="checkbox" aria-checked="@(v.Include ? "true" : "false")" aria-label="@($"Bring {v.Key} over")"
+                        @onclick="() => Set(() => v.Include = !v.Include)"><span class="gb-check @(v.Include ? "on" : null)" aria-hidden="true"></span></button>
+                <span class="gb-mono gb-mv-var-k" role="cell">@v.Key</span>
+                <span class="gb-mv-scope" role="cell">@ScopeWord(v.Scope)</span>
+                <span class="gb-mv-var-v" role="cell">
+                    @if (v.Unreadable)
+                    {
+                        @* A value filled in from a .env isn't shown either: its box starts empty again (its @key), and says so. *@
+                        <input @key="@((v, inputs.GetValueOrDefault(v)))" id="@row" type="password" class="gb-input gb-input--mono" autocomplete="off" spellcheck="false"
+                               placeholder="@(fromEnv.Contains(v) ? "Filled in from the .env" : "Type its value")"
+                               aria-label="@($"{v.Key}'s value")" @oninput="e => Type(v, e)" @onchange="_ => Changed.InvokeAsync()" />
+                    }
+                    else if (v.Secret && !shown.Contains(v))
+                    {
+                        <span class="gb-mono gb-t3">••••••••</span>
+                        <button type="button" class="gb-iconbtn" aria-label="@($"Show {v.Key}")" data-tip-text="Show" @onclick="() => shown.Add(v)"><SvgIcon Icon="@Icons.Material.Outlined.Visibility" /></button>
+                    }
+                    else
+                    {
+                        <span class="gb-mono gb-mv-val">@v.Value</span>
+                        @if (v.Secret)
+                        {
+                            <button type="button" class="gb-iconbtn" aria-label="@($"Hide {v.Key}")" data-tip-text="Hide" @onclick="() => shown.Remove(v)"><SvgIcon Icon="@Icons.Material.Outlined.VisibilityOff" /></button>
+                        }
+                    }
+                </span>
+                @if (v.Note is { Length: > 0 } note && !boxes.Contains(v))
+                {
+                    <span class="gb-mv-var-n" role="cell">@note</span>
+                }
+                @if (ComesUp.FromNewDatabase(Project, s, v) is { } fromNew)
+                {
+                    @* Its value above is the old database's: what it gets once the database is made here. *@
+                    <span class="gb-mv-var-n gb-mv-var-db" role="cell"><SvgIcon Icon="@Icons.Material.Outlined.SubdirectoryArrowRight" />@fromNew</span>
+                }
+            </div>
+        }
+        </div>
+    </div>;
+
+    // ---- Paste a .env: which lists have the box open, what's pasted in each (never rendered), each box's own key (a new
+    // one empties it), and what the last paste did; the values it filled, whose boxes say so, and each box's own key. ----
+
+    private readonly HashSet<string> pasting = [];
+    private readonly Dictionary<string, string> pasteText = [];
+    private readonly Dictionary<string, int> pasteBoxes = [];
+    private readonly Dictionary<string, string> pasteSaid = [];
+    private readonly HashSet<MoveVariable> fromEnv = [];
+    private readonly Dictionary<MoveVariable, int> inputs = [];
+
+    private bool CanFill(string id) => pasteText.GetValueOrDefault(id)?.Trim().Length > 0;
+
+    private void ClosePaste(string id)
+    {
+        pasting.Remove(id);
+        pasteText.Remove(id);
+        pasteBoxes[id] = pasteBoxes.GetValueOrDefault(id) + 1;
+    }
+
+    // Fill in: every box of the list named in the .env gets its value; the box empties, and what it did is said by name.
+    private async Task FillAsync(string id, IReadOnlyList<MoveVariable> boxes)
+    {
+        var done = ComesUp.Paste(boxes, pasteText.GetValueOrDefault(id) ?? "");
+        ClosePaste(id);
+        foreach (var v in boxes.Where(v => done.Filled.Contains(v.Key)))
+        {
+            fromEnv.Add(v);
+            inputs[v] = inputs.GetValueOrDefault(v) + 1;
+        }
+        pasteSaid[id] = ComesUp.PastedLine(done);
+        await Changed.InvokeAsync();
+    }
+
+    // A value typed in its box, as it's typed: spaces may be part of a secret.
+    private void Type(MoveVariable v, ChangeEventArgs e)
+    {
+        v.Value = Raw(e);
+        fromEnv.Remove(v);
+    }
+
+    private static string ScopeWord(EnvScope scope) => scope switch
+    {
+        EnvScope.Production => "Production",
+        EnvScope.Preview => "Previews",
+        _ => "All",
+    };
+
+    // Copy it here only for a Postgres with an address to copy from (a Redis here always starts empty); Start empty here
+    // where Gitberth makes the kind; Leave it where it is always (the only one for a kind Gitberth doesn't make).
+    private static IReadOnlyList<SegOption<DataChoice?>> ChoicesFor(MoveDatastore d)
+    {
+        var makes = d.Kind is DatastoreKind.Postgres or DatastoreKind.Redis;
+        var options = new List<SegOption<DataChoice?>>();
+        if (d.Kind != DatastoreKind.Redis)
+            options.Add(new(DataChoice.Copy, ComesUp.ChoiceWords(DataChoice.Copy), Disabled: !makes || d.Url is null, Tip: "movein.review.copy"));
+        options.Add(new(DataChoice.Empty, ComesUp.ChoiceWords(DataChoice.Empty), Disabled: !makes, Tip: "movein.review.empty"));
+        options.Add(new(DataChoice.Keep, ComesUp.ChoiceWords(DataChoice.Keep), Tip: "movein.review.keep"));
+        return options;
+    }
+
+    // A choice picked: a Postgres made here whose only place is a new server (a Gitberth with none yet) gets it, shown.
+    private Task PickAsync(MoveDatastore d, DataChoice? choice) => Set(() =>
+    {
+        d.Pick = choice;
+        Settle(d);
+    });
+
+    // The only place a Postgres made here can go when Gitberth has no server for it yet is a new one: picked for it.
+    private void Settle(MoveDatastore d)
+    {
+        if (MoveInService.NeedsServer(d) && d.Server is null && ServersFor(d).Count == 0) d.Server = MoveDatastore.NewServer;
+    }
+
+    // The servers a database can move to: every one Gitberth can use, but the one it's on now (a Postgres on Gitberth's own
+    // network holding the old database), where a copy can't go.
+    private List<MoveServer> ServersFor(MoveDatastore d) => Servers.Where(s => !s.Holds(d)).ToList();
+
+    protected override void OnParametersSet()
+    {
+        foreach (var d in Project.Datastores) Settle(d);
+    }
+
+    // A ticked app uses it: what happens to it has to be picked.
+    private bool Uses(MoveDatastore d) => ComesUp.UsersOf(Project, d).Count > 0;
+
+    // "shop (DATABASE_URL and PGHOST) and jobs (REPORTS_URL)": each app once, with the variables it reaches it by.
+    private string? UsedByText(MoveDatastore d)
+    {
+        var names = d.UsedBy.GroupBy(u => u.ServiceKey)
+            .Select(g => $"{Project.Services.FirstOrDefault(s => s.Key == g.Key)?.Name ?? g.Key} ({MoveInService.Join(g.Select(u => u.Variable).Distinct().ToList())})").ToList();
+        return names.Count == 0 ? null : MoveInService.Join(names);
+    }
+
+    // The project's notes, then each service's, with the service's name.
+    private IEnumerable<(string? From, MoveNote Note)> Notes() =>
+        Project.Notes.Select(n => ((string?)null, n)).Concat(Project.Services.Where(s => s.Include).SelectMany(s => s.Notes.Select(n => ((string?)s.Name, n))));
+
+    private Task Toggle(MoveService s) => Set(() => s.Include = !s.Include);
+
+    private async Task Set(Action change)
+    {
+        change();
+        await Changed.InvokeAsync();
+    }
+
+    private static string? Text(ChangeEventArgs e) => e.Value?.ToString()?.Trim() is { Length: > 0 } t ? t : null;
+
+    private static string Cap(string text) => text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..];
+
+    // A typed value as it was typed: spaces may be part of a secret.
+    private static string? Raw(ChangeEventArgs e) => e.Value?.ToString() is { Length: > 0 } t ? t : null;
+}

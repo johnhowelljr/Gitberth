@@ -1310,6 +1310,21 @@ settings.uptime.save:
 
 # ---- Keep apps running (Shared/KeepRunningSection.razor) ----
 
+settings.features:
+  title: Features
+  text: >-
+    Parts of Gitberth that stay hidden until you turn them on. For now, Move in's hosts: turn on the ones you want to move
+    apps in from, and each gets its button on New app.
+  more: reference/gitberth-settings#features
+
+settings.features.move-in:
+  title: Move in from another host
+  text: >-
+    Each host you turn on gets its button on New app, under Move in from another host, and Move in brings apps over from
+    it: their repos, variables, databases and domains. A host that's off isn't shown anywhere, and no move starts from
+    it. All of them are off until you turn them on.
+  more: guides/move-in
+
 settings.keep:
   title: Keep apps running
   text: >-
@@ -2382,7 +2397,7 @@ settings.system.railpack:
   text: >-
     The version of Railpack in this Gitberth image. It builds the projects Gitberth doesn't know and the apps set to
     Railpack, in **gitberth-buildkit**, a BuildKit container Gitberth starts when a build needs it.
-  example: 0.43.0
+  example: 0.46.1
   more: reference/railpack#which-builder-runs-it
 
 settings.system.data:

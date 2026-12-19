@@ -18,7 +18,8 @@ configs.add:
 configs.path:
   title: Path in the container
   text: >-
-    Where the app reads the file, like /etc/nginx/conf.d/site.conf. Whatever the image has there is hidden by it.
+    Where the app reads the file, like /etc/nginx/conf.d/site.conf. Whatever the image has there is hidden by it. A
+    build-time variable that holds the path gives the file to the app's build too.
   more: guides/terminal-and-files#add-a-config-file
 
 configs.mode:

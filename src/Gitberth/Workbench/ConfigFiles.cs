@@ -19,6 +19,12 @@ public sealed record ConfigFileView(int Id, string Path, string? Content, bool S
 /// <summary>A config file of an app on a server as its deploy ships it: its path in the container, its file in the layer's build context, and its mode.</summary>
 public sealed record ImageConfigFile(string Path, string File, int Mode);
 
+/// <summary>A config file a build-time value names by its path, as the app's build gets it there too: its text form never holds the contents.</summary>
+public sealed record BuildConfigFile(string Path, string Content, int Mode, bool Secret)
+{
+    public override string ToString() => $"BuildConfigFile {{ Path = {Path}, Mode = {ConfigFiles.ModeText(Mode)}, Secret = {Secret} }}";
+}
+
 /// <summary>What a save or a removal did: why it was refused, or what it says now.</summary>
 /// <param name="Rewritten">Only its contents changed, rewritten where the container has it: the app sees them at once.</param>
 public sealed record ConfigOutcome(bool Ok, string Message, int? Id = null, string? HostPath = null, bool Rewritten = false);
@@ -258,6 +264,21 @@ public sealed partial class ConfigFiles(IDbContextFactory<GitberthDb> dbFactory,
             list.Add(new ImageConfigFile(f.Path, name, f.Mode));
         }
         return list;
+    }
+
+    /// <summary>
+    /// The app's config files (its web service's) whose path one of <paramref name="values"/> is, as written
+    /// (NODE_EXTRA_CA_CERTS=/etc/gitberth/neon-ca.pem names /etc/gitberth/neon-ca.pem): what its build gets at that path
+    /// too (Deploy.DeployPipeline), by path, with their contents and whether each is secret.
+    /// </summary>
+    public async Task<IReadOnlyList<BuildConfigFile>> ForBuildAsync(AppDefinition app, IEnumerable<string> values, CancellationToken ct = default)
+    {
+        var paths = values.Select(v => v.Trim()).Where(v => v.StartsWith('/')).Distinct(StringComparer.Ordinal).ToList();
+        if (paths.Count == 0) return [];
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var rows = await db.ConfigFiles.AsNoTracking().Where(f => f.AppId == app.Id && paths.Contains(f.Path)).OrderBy(f => f.Path).ToListAsync(ct);
+        var web = app.IsCompose ? app.WebService : null;
+        return rows.Where(f => (f.Service ?? web) == web).Select(f => new BuildConfigFile(f.Path, protector.TryUnprotect(f.ContentProtected), f.Mode, f.Secret)).ToList();
     }
 
     /// <summary>

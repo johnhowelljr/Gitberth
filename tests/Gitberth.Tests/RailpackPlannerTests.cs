@@ -126,7 +126,7 @@ public sealed partial class RailpackPlannerTests : IDisposable
             // By name, its value in the docker CLI's environment; a name that can't go there, on the line: a plain value only.
             "-e", "RAILPACK_NODE_VERSION", "-e", "API_KEY", "-e", "CGO_ENABLED", "-e", "my.flag=on",
             "--entrypoint", "/bin/sh", OwnImage,
-            "-c", "mkdir -p /tmp/railpack/mise && ln -sf /usr/local/lib/railpack/mise /tmp/railpack/mise/mise-2026.10.14 && exec railpack \"$@\"", "railpack",
+            "-c", "mkdir -p /tmp/railpack/mise && ln -sf /usr/local/lib/railpack/mise /tmp/railpack/mise/mise-2026.12.3 && exec railpack \"$@\"", "railpack",
             "prepare", "/workspace/web", "--plan-out", "/out/railpack-plan.json", "--info-out", "/out/railpack-info.json",
             "--error-missing-start", "--previous", "node@22.11.0",
             "--env", "RAILPACK_NODE_VERSION", "--env", "API_KEY", "--env", "CGO_ENABLED", "--env", "my.flag",

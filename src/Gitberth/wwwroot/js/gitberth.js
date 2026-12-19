@@ -92,6 +92,8 @@
         },
 
         submitForm(id) {
+            // Signing out: this browser's key for the sign-in goes too.
+            if (id === 'gb-logout') window.gitberth.forgetKey?.();
             document.getElementById(id)?.submit();
         },
 
@@ -174,6 +176,8 @@
             xhr.onerror = () => end(false);
             xhr.onabort = () => end(true);
             xhr.open('POST', url);
+            // The sign-in's key (key.js): a copy of the cookie alone uploads nothing (LiveKey).
+            xhr.setRequestHeader('X-Gitberth-Key', window.gitberth.liveKey?.() ?? '');
             xhr.send(form);
         },
 

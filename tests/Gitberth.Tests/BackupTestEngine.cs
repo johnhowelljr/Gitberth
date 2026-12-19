@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Gitberth.Backup;
 using Gitberth.Data;
+using Gitberth.Databases;
 using Gitberth.Docker;
 using Gitberth.Security;
 using Microsoft.AspNetCore.DataProtection;
@@ -116,6 +117,9 @@ internal sealed class BackupHost : IDisposable
     }
 }
 
+/// <summary>A database of the fake Postgres server: its owner, its rows, the roles owning something in it, and extensions a superuser made in it.</summary>
+internal sealed record FakePgDatabase(string Name, string Owner, string Contents, string[]? Holds = null, string[]? Extensions = null);
+
 /// <summary>
 /// A Docker engine for save and restore's tests, in memory: containers, volumes (their files as a tar), images and
 /// networks, every change written to <see cref="Calls"/> in order. A helper container's archive is its volume's; a
@@ -145,6 +149,78 @@ internal sealed class BackupTestEngine : IBackupEngine
 
     public List<string> Loaded { get; } = [];
 
+    /// <summary>What pg_dumpall --globals-only prints: the server's roles.</summary>
+    public string Globals { get; set; } = "CREATE ROLE shop;\nALTER ROLE shop WITH LOGIN PASSWORD 'SCRAM-SHA-256$4096:c2FsdA==$x:y';\n";
+
+    /// <summary>
+    /// The Postgres server's databases, as its catalog lists them for a save a database at a time: each one's owner, what its
+    /// pg_dump holds, and the roles that own something in it (what pg_restore -l's list of it ends its lines in).
+    /// </summary>
+    public List<FakePgDatabase> PgDatabases { get; } =
+    [
+        new("postgres", "postgres", ""),
+        new("shop", "shop", "INSERT INTO orders VALUES (1, 'row-7f3a');\n" + string.Concat(Enumerable.Range(2, 300).Select(i => $"INSERT INTO orders VALUES ({i}, 'note {i % 7}');\n")), ["shop"]),
+        new("site", "site", "INSERT INTO pages VALUES (1, 'page-4c1e');\n", ["site"]),
+    ];
+
+    /// <summary>The server's roles, and whether each has more than an app's rights (the restore's roles query).</summary>
+    public Dictionary<string, bool> PgRoles { get; } = new(StringComparer.Ordinal) { ["postgres"] = true, ["shop"] = false, ["site"] = false, ["pg_database_owner"] = false };
+
+    /// <summary>The databases' listing fails (a Postgres older than 10): the save dumps the server whole with pg_dumpall.</summary>
+    public bool PgListFails { get; set; }
+
+    /// <summary>Roles that can't sign in on the server's socket without a password.</summary>
+    public HashSet<string> PgNoSignIn { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>What the save's look inside a database finds its owner can't read, by database.</summary>
+    public Dictionary<string, int> PgUnreadable { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Each database's tables, by database (the restore's Relations count): none when it isn't here.</summary>
+    public Dictionary<string, int> PgRelations { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Every pg_dump, in order: the database, who it signed in as, and whether it had a password.</summary>
+    public List<(string Database, string User, bool Password)> Dumped { get; } = [];
+
+    /// <summary>Files a restore put in a container (sh's cat), by path: what they hold.</summary>
+    public Dictionary<string, string> Spooled { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The host's other spellings of folders, for the real-path helper (HostFolders.RealAsync): a path (a link, a bind mount
+    /// of the host's) and what it really is. Every other path is itself, its identity its own path.
+    /// </summary>
+    public Dictionary<string, string> RealPaths { get; } = new(StringComparer.Ordinal);
+
+    // A path as the real-path helper finds it: .. and . gone, then each spelling in RealPaths replaced by what it really is.
+    private string Real(string path)
+    {
+        var parts = new List<string>();
+        foreach (var part in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            if (part == "..") { if (parts.Count > 0) parts.RemoveAt(parts.Count - 1); }
+            else if (part != ".") parts.Add(part);
+        var real = "/" + string.Join('/', parts);
+        for (var hops = 0; hops < 10; hops++)
+        {
+            var link = RealPaths.Keys.Where(k => real == k || real.StartsWith(k.TrimEnd('/') + "/", StringComparison.Ordinal)).OrderByDescending(k => k.Length).FirstOrDefault();
+            if (link is null) break;
+            real = RealPaths[link] + real[link.Length..];
+        }
+        return real;
+    }
+
+    // HostFolders.RealScript's lines: the target's real path and each folder above it, then each source.
+    private string RealLines(IReadOnlyList<string> args)
+    {
+        var sb = new StringBuilder();
+        var target = Real(args[0]);
+        for (var a = target; ; a = a.LastIndexOf('/') <= 0 ? "/" : a[..a.LastIndexOf('/')])
+        {
+            sb.Append("a\tid:").Append(a).Append('\t').Append(a).Append('\n');
+            if (a == "/") break;
+        }
+        foreach (var source in args.Skip(1)) sb.Append("s\tid:").Append(Real(source)).Append('\t').Append(Real(source)).Append('\n');
+        return sb.ToString();
+    }
+
     /// <summary>What psql prints for the names query (PostgresSql.Names): "d:shop", "r:shop"…</summary>
     public List<string> PgNames { get; } = ["d:postgres", "r:postgres"];
 
@@ -153,6 +229,18 @@ internal sealed class BackupTestEngine : IBackupEngine
 
     /// <summary>What pg_restore was given, by "&lt;container&gt;/&lt;database&gt;": pg_dump's archive and the role it ran as.</summary>
     public Dictionary<string, string> Restored { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Who pg_restore signed in as, by the same key as <see cref="Restored"/>: its -U, and the PGPASSWORD it was given.</summary>
+    public Dictionary<string, (string User, string? Password)> RestoredBy { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Who ran each of <see cref="Scripts"/>, in the same order: psql's -U, and the PGPASSWORD it was given.</summary>
+    public List<(string User, string? Password)> ScriptsBy { get; } = [];
+
+    /// <summary>A script of Gitberth's own that Postgres refuses, by a part of it, with Postgres's message: once.</summary>
+    public Dictionary<string, string> ScriptFails { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>The roles the privilege check (PostgresSql.Privileged) finds with more than an app's rights.</summary>
+    public HashSet<string> PrivilegedRoles { get; } = new(StringComparer.Ordinal);
 
     /// <summary>Every change and stream, in order: "create web", "start web", "pause web", "volume web-data", "put helper v", "exec db pg_dumpall"…</summary>
     public List<string> Calls { get; } = [];
@@ -359,12 +447,16 @@ internal sealed class BackupTestEngine : IBackupEngine
         lock (_gate) return Task.FromResult(new JsonArray([.. Networks.Select(n => (JsonNode?)n.DeepClone())]));
     }
 
+    /// <summary>Every create's body, helpers' too (which are gone once they've run), in order.</summary>
+    public List<JsonObject> Made { get; } = [];
+
     public Task<string> CreateContainerAsync(string name, JsonObject body, CancellationToken ct = default)
     {
         Call("create " + name);
         lock (_gate)
         {
             if (Containers.ContainsKey(name)) throw new DockerApiException(409, "Conflict: the name is in use.");
+            Made.Add((JsonObject)body.DeepClone());
             var id = (++_ids).ToString("x8") + new string('a', 56);
             var mounts = new JsonArray();
             foreach (var bind in (body["HostConfig"]?["Binds"] as JsonArray ?? []).Select(b => (string)b!))
@@ -459,6 +551,35 @@ internal sealed class BackupTestEngine : IBackupEngine
         return Task.CompletedTask;
     }
 
+    /// <summary>Host paths that are links to elsewhere (a container swapped a folder for one): a way check stops at them.</summary>
+    public HashSet<string> Links { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Host paths that are files where a folder should be: a way check stops at them.</summary>
+    public HashSet<string> NotFolders { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Host folders a way check can't look into (SELinux's labels, say): it stops at them.</summary>
+    public HashSet<string> Unsearchable { get; } = new(StringComparer.Ordinal);
+
+    // A way check (HostFolders.CheckWayAsync), as its script answers: 3 at a link on the way to a folder, 5 when one that
+    // mustn't be there yet is (its files, or a link); else 0.
+    private int WayCheck(JsonObject c)
+    {
+        var above = ((string)(c["Mounts"] as JsonArray)!.OfType<JsonObject>().First(m => (string?)m["Destination"] == "/a")["Source"]!).TrimEnd('/');
+        foreach (var spec in (c["Config"]!["Cmd"] as JsonArray)!.Skip(3).Select(n => (string)n!))
+        {
+            var path = above;
+            foreach (var part in spec[2..].Split('/'))
+            {
+                if (Unsearchable.Contains(path.Length == 0 ? "/" : path)) return 6;
+                path += "/" + part;
+                if (Links.Contains(path)) return 3;
+                if (NotFolders.Contains(path)) return 4;
+            }
+            if (spec[0] == 'n' && Files.ContainsKey(path)) return 5;
+        }
+        return 0;
+    }
+
     // A helper that runs to its end (emptying a volume): its volume's files are gone.
     public Task<int> WaitContainerAsync(string idOrName, CancellationToken ct = default)
     {
@@ -466,6 +587,11 @@ internal sealed class BackupTestEngine : IBackupEngine
         lock (_gate)
         {
             var c = Get(idOrName);
+            if ((c["Config"]?["Cmd"] as JsonArray) is { Count: >= 3 } cmd && (string?)cmd[1] == HostFolders.WayScript)
+            {
+                c["State"] = State(false);
+                return Task.FromResult(WayCheck(c));
+            }
             if ((c["Config"]?["Entrypoint"] as JsonArray)?.FirstOrDefault()?.GetValue<string>() == "find")
                 foreach (var m in (c["Mounts"] as JsonArray ?? []).OfType<JsonObject>().Where(m => (string?)m["Destination"] == "/v"))
                     Files.Remove((string)m["Name"]!);
@@ -613,21 +739,85 @@ internal sealed class BackupTestEngine : IBackupEngine
             case "tar":
                 return await TarAsync(container, command, stdin, stdout, ct);
             case "pg_dumpall":
-                if (stdout is not null) await stdout.WriteAsync(Encoding.UTF8.GetBytes(Dump), ct);
+                if (stdout is not null) await stdout.WriteAsync(Encoding.UTF8.GetBytes(command.Contains("--globals-only") ? Globals : Dump), ct);
                 return new ExecResult(0, "");
-            case "psql" when command.Contains("ON_ERROR_STOP=1"):
-                // A script of Gitberth's own, as the server's admin: the names query answers PgNames.
+            case "psql" when command.Contains("ON_ERROR_STOP=1") || command.Contains(PostgresSql.CatalogOnly):
+                // A script of Gitberth's own, as the server's admin: the names query answers PgNames, the privilege check
+                // PrivilegedRoles, a save's and a restore's looks at the catalog PgDatabases and PgRoles; one ScriptFails names is
+                // refused (a script that goes on past its errors says it, and goes on).
                 var script = await TextAsync(stdin, ct);
-                lock (_gate) Scripts.Add($"{container}: {script}");
+                var each = command.Contains("ON_ERROR_STOP=0");
+                lock (_gate)
+                {
+                    Scripts.Add($"{container}: {script}");
+                    ScriptsBy.Add((command[command.ToList().IndexOf("-U") + 1], env?.GetValueOrDefault("PGPASSWORD")));
+                    if (ScriptFails.FirstOrDefault(f => script.Contains(f.Key, StringComparison.Ordinal)) is { Key: not null } refused)
+                    {
+                        ScriptFails.Remove(refused.Key);
+                        return new ExecResult(each ? 0 : 3, $"psql:<stdin>:1: ERROR:  {refused.Value}");
+                    }
+                }
+                if (stdout is not null && CatalogAnswer(script, Unwrap(command[command.ToList().IndexOf("-d") + 1])) is { } answer)
+                {
+                    if (answer.Length == 0) return new ExecResult(1, "ERROR:  relation \"pg_subscription\" does not exist");
+                    await stdout.WriteAsync(Encoding.UTF8.GetBytes(answer + "\n"), ct);
+                    return new ExecResult(0, "");
+                }
                 if (script.Contains("FROM pg_database", StringComparison.Ordinal) && stdout is not null)
                     await stdout.WriteAsync(Encoding.UTF8.GetBytes(string.Join("\n", PgNames) + "\n"), ct);
+                if (script.Contains("rolsuper", StringComparison.Ordinal) && stdout is not null)
+                    await stdout.WriteAsync(Encoding.UTF8.GetBytes(PrivilegedRoles.Any(r => script.Contains($"'{r}'", StringComparison.Ordinal)) ? "t\n" : "f\n"), ct);
                 return new ExecResult(0, "");
+            case "psql" when command.Contains("-w") && command.Contains("SELECT 1"):
+                // Signing in on the socket without a password.
+                return PgNoSignIn.Contains(command[command.ToList().IndexOf("-U") + 1]) ? new ExecResult(2, "psql: error: fe_sendauth: no password supplied") : new ExecResult(0, "");
             case "pg_dump":
-                if (stdout is not null) await stdout.WriteAsync(Encoding.UTF8.GetBytes($"PGDMP {command[command.ToList().IndexOf("-d") + 1]}"), ct);
+            {
+                var name = Unwrap(command[command.ToList().IndexOf("-d") + 1]);
+                var user = command[command.ToList().IndexOf("-U") + 1];
+                lock (_gate) Dumped.Add((name, user, env?.ContainsKey("PGPASSWORD") == true));
+                // A throwaway server holds what the dump loaded into it made: no more than its name here.
+                var held = container.StartsWith("gitberth-helper", StringComparison.Ordinal) ? null : PgDatabases.FirstOrDefault(d => d.Name == name);
+                if (held is not null && PgUnreadable.GetValueOrDefault(name) > 0 && user == held.Owner)
+                    return new ExecResult(1, $"pg_dump: error: query failed: ERROR:  permission denied for table secret");
+                if (stdout is not null)
+                    await stdout.WriteAsync(Encoding.UTF8.GetBytes($"PGDMP {name}" + (held is null ? "" : $"\nholds: {string.Join(',', held.Holds ?? [])}\n{held.Contents}")), ct);
                 return new ExecResult(0, "");
+            }
+            case "pg_restore" when command.Contains("-l"):
+            {
+                // pg_restore -l of a file put in the container: a line for each thing in it, ending in its owner.
+                var text = Spooled.GetValueOrDefault(command[^1]) ?? "";
+                var holds = text.Split('\n').FirstOrDefault(l => l.StartsWith("holds: ", StringComparison.Ordinal))?["holds: ".Length..]
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries) ?? [];
+                if (stdout is not null)
+                    await stdout.WriteAsync(Encoding.UTF8.GetBytes(";\n; Archive created at 2026-12-18\n;\n3417; 0 0 ACL - SCHEMA public pg_database_owner\n"
+                        + string.Concat(holds.Select((h, i) => $"{215 + i}; 1259 {16436 + i} TABLE public t{i} {h}\n"))), ct);
+                return new ExecResult(0, "");
+            }
             case "pg_restore":
-                var archive = await TextAsync(stdin, ct);
-                lock (_gate) Restored[$"{container}/{command[command.ToList().IndexOf("-d") + 1]}"] = $"{archive} {command.First(c => c.StartsWith("--role=", StringComparison.Ordinal))}";
+            {
+                var file = command[^1].StartsWith('/') ? command[^1] : null;
+                var archive = file is null ? await TextAsync(stdin, ct) : Spooled.GetValueOrDefault(file) ?? "";
+                var into = $"{container}/{Unwrap(command[command.ToList().IndexOf("-d") + 1])}";
+                lock (_gate)
+                {
+                    Restored[into] = $"{archive} {command.FirstOrDefault(c => c.StartsWith("--role=", StringComparison.Ordinal)) ?? "as " + command[command.ToList().IndexOf("-U") + 1]}";
+                    RestoredBy[into] = (command[command.ToList().IndexOf("-U") + 1], env?.GetValueOrDefault("PGPASSWORD"));
+                }
+                return new ExecResult(0, "");
+            }
+            case "sh" when command[2] == HostFolders.RealScript:
+                if (stdout is not null) await stdout.WriteAsync(Encoding.UTF8.GetBytes(RealLines(command.Skip(4).ToList())), ct);
+                return new ExecResult(0, "");
+            case "sh" when command[2].StartsWith("umask 077 && cat", StringComparison.Ordinal):
+            {
+                var text = await TextAsync(stdin, ct);
+                lock (_gate) Spooled[command[^1]] = text;
+                return new ExecResult(0, "");
+            }
+            case "rm" when command.Contains("--"):
+                lock (_gate) Spooled.Remove(command[^1]);
                 return new ExecResult(0, "");
             case "psql":
                 var dump = new MemoryStream();
@@ -637,6 +827,37 @@ internal sealed class BackupTestEngine : IBackupEngine
             default:
                 return new ExecResult(0, "");
         }
+    }
+
+    // A database's name as -d has it, out of the connection string Gitberth gives a name of any kind (dbname='…').
+    private static string Unwrap(string arg) =>
+        arg.StartsWith("dbname='", StringComparison.Ordinal) ? arg["dbname='".Length..^1].Replace("\\'", "'", StringComparison.Ordinal).Replace("\\\\", "\\", StringComparison.Ordinal) : arg;
+
+    // What a look at the catalog answers (PostgresApart's queries, PostgresSql.Relations), from PgDatabases and PgRoles; null
+    // for any other script, empty when the listing fails.
+    private string? CatalogAnswer(string script, string database)
+    {
+        if (script.Contains("'subscriptions'", StringComparison.Ordinal))
+            return PgListFails ? "" : new JsonArray([.. PgDatabases.Where(d => !script.Contains(PostgresSql.Literal(d.Name) + ", ", StringComparison.Ordinal)
+                    && !script.Contains(PostgresSql.Literal(d.Name) + "]", StringComparison.Ordinal))
+                .Select(d => (JsonNode)new JsonObject
+                {
+                    ["name"] = d.Name, ["owner"] = d.Owner, ["ownerSuper"] = PgRoles.GetValueOrDefault(d.Owner) && d.Owner == "postgres", ["encoding"] = "UTF8",
+                    ["collate"] = "en_US.utf8", ["ctype"] = "en_US.utf8", ["provider"] = "c", ["connectionLimit"] = -1, ["isTemplate"] = false,
+                    ["grants"] = d.Owner == "postgres" ? null : new JsonArray(new JsonObject { ["grantee"] = d.Owner, ["privilege"] = "CONNECT", ["grantable"] = false }),
+                    ["settings"] = d.Owner == "postgres" ? null : new JsonArray("work_mem=8MB"), ["comment"] = null, ["subscriptions"] = false,
+                })]).ToJsonString();
+        if (script.Contains("'unreadable'", StringComparison.Ordinal))
+            return new JsonObject
+            {
+                ["unreadable"] = PgUnreadable.GetValueOrDefault(database),
+                ["extensions"] = new JsonArray([.. (PgDatabases.FirstOrDefault(d => d.Name == database)?.Extensions ?? [])
+                    .Select(e => (JsonNode)new JsonObject { ["name"] = e, ["schema"] = "public" })]),
+            }.ToJsonString();
+        if (script.Contains("json_object_agg(r.rolname", StringComparison.Ordinal))
+            return new JsonObject([.. PgRoles.Select(r => KeyValuePair.Create(r.Key, (JsonNode?)JsonValue.Create(r.Value)))]).ToJsonString();
+        if (script.Contains("relkind OPERATOR", StringComparison.Ordinal)) return PgRelations.GetValueOrDefault(database).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return null;
     }
 
     private static async Task<string> TextAsync(Stream? stream, CancellationToken ct)

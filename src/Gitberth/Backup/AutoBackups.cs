@@ -13,7 +13,9 @@ namespace Gitberth.Backup;
 /// <summary>Automatic backups as their card shows them: the settings, the runs, the next one, and the one running now.</summary>
 /// <param name="Running">The backup being made now (its progress), null between them.</param>
 /// <param name="Waiting">Why a backup that's due waits (a restore runs), null when none does.</param>
-public sealed record AutoBackupStatus(AutoBackupConfig Config, AutoBackupState State, DateTime? Next, SaveProgress? Running, string? Waiting);
+/// <param name="MarkMissing">The key pair marks its files, but its mark key isn't on this machine: set the passphrase again.</param>
+public sealed record AutoBackupStatus(AutoBackupConfig Config, AutoBackupState State, DateTime? Next, SaveProgress? Running, string? Waiting,
+    bool MarkMissing = false);
 
 /// <summary>Test the destination's answer: each step as it went, and the first that failed.</summary>
 public sealed record DestinationTest(bool Ok, IReadOnlyList<string> Steps, string? Problem);
@@ -36,6 +38,9 @@ public sealed class AutoBackups(BackupService backup, RestoreService restore, Re
 
     /// <summary>Its item on the attention board, and the source that keeps it.</summary>
     public const string ItemKey = "backup-auto";
+
+    /// <summary>The dashboard's item while the key pair is from before Gitberth marked its files.</summary>
+    public const string UnmarkedItemKey = "backup-auto-unmarked";
     public const string Source = "backup";
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
@@ -73,7 +78,7 @@ public sealed class AutoBackups(BackupService backup, RestoreService restore, Re
     {
         var config = await ConfigAsync(ct);
         var state = await StateAsync(ct);
-        return new AutoBackupStatus(config, state, NextRun(config, state), backup.AutoJob?.Snapshot(), _waiting);
+        return new AutoBackupStatus(config, state, NextRun(config, state), backup.AutoJob?.Snapshot(), _waiting, MarkMissing(config.Key));
     }
 
     public async Task<AutoBackupConfig> ConfigAsync(CancellationToken ct = default) =>
@@ -122,7 +127,15 @@ public sealed class AutoBackups(BackupService backup, RestoreService restore, Re
     public async Task SetPassphraseAsync(string passphrase, string again, CancellationToken ct = default)
     {
         if (AutoBackupRules.PassphraseProblem(passphrase, again) is { } problem) throw new ArgumentException(problem);
+        // A key from before Gitberth marked its files is in every copy of its settings made since (old backups, the
+        // updater's copies), and makes a file the passphrase it was sealed with opens: the new key's passphrase is another,
+        // so a file made that way never opens with it (the security review of 2026-12-17).
+        if ((await ConfigAsync(ct)).Key is { Marks: false } old && await Task.Run(() => SealedKeys.Opens(old, passphrase), ct))
+            throw new ArgumentException(SamePassphrase);
         var pair = await Task.Run(() => SealedKeys.Make(passphrase, Iterations, Now), ct);
+        // Its mark key goes in a file of its own first, beside Gitberth's data and never in a backup; the pair, which every
+        // backup's copy of the settings holds, after it. Without the mark key, the public key makes no file that opens.
+        SealedKeys.WriteMark(restore.Paths.MarkKey, pair.Id, pair.Mark!);
         var current = await ConfigAsync(ct);
         await WriteConfigAsync(current with { Key = pair }, ct);
         audit?.Record(new AuditEntry("settings.backup.auto.passphrase",
@@ -134,8 +147,27 @@ public sealed class AutoBackups(BackupService backup, RestoreService restore, Re
         Changed?.Invoke();
     }
 
+    /// <summary>Why the passphrase that sealed a key from before Gitberth marked its files can't seal the new one.</summary>
+    public const string SamePassphrase =
+        "Pick a passphrase you haven't used for automatic backups: the old key, which copies of Gitberth's settings hold, could still make a file that opens with it. Files made before keep opening with the old one.";
+
     /// <summary>PBKDF2's iterations for a new key pair (fewer in tests).</summary>
     internal int Iterations { get; init; } = BackupFormat.DefaultIterations;
+
+    // Whether the pair marks its files but its mark key isn't here (Gitberth's data came back from a backup made by hand, or
+    // from another machine): a run can't go until the passphrase is set again.
+    private bool MarkMissing(SealedKeyPair? pair)
+    {
+        if (pair is not { Marks: true }) return false;
+        var mark = SealedKeys.ReadMark(restore.Paths.MarkKey, pair.Id);
+        if (mark is null) return true;
+        System.Security.Cryptography.CryptographicOperations.ZeroMemory(mark);
+        return false;
+    }
+
+    /// <summary>What a run says when the mark key of its pair isn't here.</summary>
+    internal const string MarkMissingProblem =
+        "The mark key of automatic backups isn't on this machine (it's never in a backup): set the passphrase for automatic backups again.";
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
@@ -329,12 +361,15 @@ public sealed class AutoBackups(BackupService backup, RestoreService restore, Re
         try
         {
             if (config.Key is not { } pair) throw new DestinationException("No passphrase is set for automatic backups, so there's no key to encrypt them with.");
+            if (MarkMissing(pair)) throw new DestinationException(MarkMissingProblem);
             if (AutoBackupRules.DestinationProblem(config, HasSecret(config)) is { } bad) throw new DestinationException(bad);
             var host = AutoBackupRules.HostWord(BackupInventory.Str(await home.Backup.InfoAsync(ct), "Name"));
             file = AutoBackupRules.FileName(host, started);
             await using var destination = await destinations.OpenAsync(config, ct);
             where = destination.Where;
-            var key = BackupKey.ForNewFile(pair);
+            var mark = pair.Marks ? SealedKeys.ReadMark(restore.Paths.MarkKey, pair.Id) ?? throw new DestinationException(MarkMissingProblem) : null;
+            var key = BackupKey.ForNewFile(pair, mark: mark);
+            if (mark is not null) System.Security.Cryptography.CryptographicOperations.ZeroMemory(mark);
             var made = await StreamAsync(destination, file, key, config, manual, ct);
             bytes = made;
             var state = await StateAsync(ct);
@@ -494,7 +529,17 @@ public sealed class AutoBackups(BackupService backup, RestoreService restore, Re
                 Problem = "Automatic backups are failing: " + text,
             };
         }
-        board.Replace(Source, item is null ? [] : [item]);
+        // A key from before Gitberth marked its files: until a new passphrase is set, someone with a copy of its settings
+        // can make a file that opens with it.
+        var unmarked = config.Key is { Marks: false }
+            ? new AttentionItem(UnmarkedItemKey, Source, AttentionLevel.Warn, "Automatic backups aren't marked as Gitberth's", Components.Shared.AutoBackupView.UnmarkedKey,
+                "settings#auto-backup", Tip: "dashboard.backups-unmarked", Actions: [new AttentionAction("Set a new passphrase", "settings#auto-backup")])
+            {
+                Pill = "Backups not marked",
+                Problem = "Automatic backups aren't marked as Gitberth's: " + Components.Shared.AutoBackupView.UnmarkedKey,
+            }
+            : null;
+        board.Replace(Source, new[] { item, unmarked }.OfType<AttentionItem>().ToList());
     }
 
     // ---- the destination ----
@@ -556,7 +601,7 @@ public sealed class AutoBackups(BackupService backup, RestoreService restore, Re
     internal static string? KeyIdOf(byte[]? header)
     {
         if (header is null || header.Length < BackupFormat.SealedFixedBytes || !header.AsSpan(0, 8).SequenceEqual(BackupFormat.Magic)) return null;
-        if (System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(8)) != BackupFormat.Sealed) return null;
+        if (!BackupFormat.IsSealed(System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(8)))) return null;
         return SealedKeys.ShortId(header.AsSpan(44, BackupFormat.KeyIdBytes));
     }
 

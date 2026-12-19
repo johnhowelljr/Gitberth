@@ -51,8 +51,13 @@ public static class GuestGate
         var path = context.Request.Path.Value ?? "/";
         if (path.Equals(KeyPath, StringComparison.OrdinalIgnoreCase))
         {
-            if (HttpMethods.IsPost(context.Request.Method)) await KeyAsync(context, passes, pass);
-            else context.Response.Redirect("/");
+            if (!HttpMethods.IsPost(context.Request.Method)) context.Response.Redirect("/");
+            // A key sent from another site's page (one that learned the pass's address) isn't tried: three wrong ones would
+            // end the pass and sign its guest out. A browser sends the page's Origin with a POST; the prompt's own is this.
+            else if (context.Request.Headers.Origin.Count > 0 && !Workbench.TerminalEndpoint.SameOrigin(context.Request))
+                await PageAsync(context, StatusCodes.Status403Forbidden, "This key wasn't tried",
+                    "<p>It was sent from another site's page. Type it on this address's own page instead.</p>");
+            else await KeyAsync(context, passes, pass);
             return false;
         }
         var signedIn = await context.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);
@@ -93,6 +98,8 @@ public static class GuestGate
             case GuestKeyResult.SignedIn:
                 var auth = context.RequestServices.GetRequiredService<AdminAuthService>();
                 var signedIn = answer.Pass!;
+                // Not tied to an address, as the admin's sign-in is: its cookie is the pass address's own, which only Gitberth
+                // answers, so no app ever gets it; and a guest's phone changes address, which would end a one-time key's sign-in.
                 await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, GuestPasses.Principal(signedIn, await auth.StampAsync(context.RequestAborted)),
                     new AuthenticationProperties { IsPersistent = true, ExpiresUtc = signedIn.ClosesAt ?? DateTime.UtcNow.AddDays(30), AllowRefresh = signedIn.ClosesAt is null });
                 context.Response.Redirect("/");
@@ -136,7 +143,7 @@ public static class GuestGate
         response.ContentType = "text/html; charset=utf-8";
         response.Headers.CacheControl = "no-store";
         response.Headers["X-Robots-Tag"] = "noindex, nofollow";
-        response.Headers["Referrer-Policy"] = "no-referrer";
+        response.Headers["Referrer-Policy"] = "same-origin";
         response.Headers["X-Content-Type-Options"] = "nosniff";
         response.Headers["X-Frame-Options"] = "DENY";
         response.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";

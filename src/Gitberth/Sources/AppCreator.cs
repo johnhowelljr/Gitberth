@@ -125,6 +125,56 @@ public sealed class AppCreator
         };
     }
 
+    /// <summary>
+    /// Move in's draft of a host's service that runs an image: the one New app › Registry image makes
+    /// (<see cref="DraftFromImageAsync"/>), with what the service had there. Its variables over the image's own (the secret
+    /// ones masked); its port as the web port, the only one published on the LAN (a private service's stays on Gitberth's
+    /// network, a worker has none); its health path, memory and CPUs; a named volume at each of its folders. Made without
+    /// being started (<see cref="NewAppDraft.StartLater"/>): the move starts it once its databases are there.
+    /// </summary>
+    public async Task<NewAppDraft> DraftFromServiceAsync(ServiceImage service, CancellationToken ct = default)
+    {
+        var draft = await DraftFromImageAsync(service.Image, AppSource.Registry, null, ct);
+        var settings = draft.Settings;
+        var env = settings.Env.Where(e => service.Env.All(v => v.Key != e.Key)).ToList();
+        env.AddRange(service.Env.Select(v => v with { FromImage = false }));
+
+        // Its port: the one the host sent traffic to, else the image's web port; only it is on the LAN, and only for a web app.
+        var webPort = service.Worker ? null : service.Port ?? draft.Options.WebPort;
+        var ports = settings.Ports.Select(p => p.Protocol == "tcp" && p.ContainerPort == webPort && !service.Private ? p : new PortRule(p.ContainerPort, p.Protocol, PortAccess.Internal)).ToList();
+        if (webPort is int port && !ports.Any(p => p.Protocol == "tcp" && p.ContainerPort == port))
+            ports.Add(new PortRule(port, "tcp", service.Private ? PortAccess.Internal : PortAccess.Lan));
+        ports = await SuggestedAsync(ports, ports.Where(p => p.HostPort is not null).Select(p => p.HostPort!.Value), ct);
+
+        var mounts = settings.Mounts.ToList();
+        foreach (var volume in service.Volumes.Where(v => mounts.All(m => m.Target != v.Target)))
+        {
+            var named = $"gb-{draft.Slug}-{volume.Name}";
+            var unique = named;
+            for (var n = 2; mounts.Any(m => m.Source == unique); n++) unique = $"{named}-{n.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+            mounts.Add(new MountSetting(MountKind.Volume, unique, volume.Target));
+        }
+        var resources = settings.Resources with
+        {
+            MemoryBytes = service.MemoryMb is int mb and > 0 ? mb * 1024L * 1024L : settings.Resources.MemoryBytes,
+            Cpus = service.Cpus is double cpus and > 0 ? cpus : settings.Resources.Cpus,
+        };
+        var name = service.Name.Trim();
+        return draft with
+        {
+            Name = name,
+            Settings = settings with { Env = env, Ports = ports, Mounts = mounts, Resources = resources },
+            Options = draft.Options with
+            {
+                Name = name,
+                WebPort = webPort,
+                HealthCheckPath = string.IsNullOrWhiteSpace(service.HealthPath) ? null : service.HealthPath.Trim(),
+                SecretKeys = draft.Options.SecretKeys.Concat(service.Env.Where(v => v.Secret).Select(v => v.Key)).Distinct(StringComparer.Ordinal).ToList(),
+            },
+            StartLater = true,
+        };
+    }
+
     /// <summary>Configure's prefill from a pasted command or service: host ports suggested where none were given.</summary>
     public async Task<NewAppDraft> DraftFromParsedAsync(ParsedApp parsed, CancellationToken ct = default)
     {
@@ -292,7 +342,9 @@ public sealed class AppCreator
         return new CreatePlan(draft, slug, container, nameTaken, ContainerSettingsJson.DockerRun(container, settings, networks, secretKeys), needsPull, disk,
             problems, notes)
         {
-            Consequence = Consequence(container, slug, settings, draft.Options.WebPort, lanHost, needsPull),
+            Consequence = draft.StartLater
+                ? needsPull ? $"Pulls {settings.Image}, then creates {container} without starting it." : $"Creates {container} without starting it."
+                : Consequence(container, slug, settings, draft.Options.WebPort, lanHost, needsPull),
             Settings = settings,
             Networks = networks,
         };
@@ -448,15 +500,16 @@ public sealed class AppCreator
                 SecretKeys = secretKeys.ToList(),
                 WebPort = webPort,
                 Updates = ImageReference.Parse(settings.Image) is { Digest: null } ? draft.Options.Updates : UpdatePolicy.Off,
-            }, plan.Container), CancellationToken.None);
+            }, plan.Container) { Stopped = draft.StartLater, MovedFrom = MoveIn.MovedFrom.ToJson(draft.MovedFrom) }, CancellationToken.None);
 
-        // 3. The container, with every network and its alias in the create body, through the change engine's checks.
+        // 3. The container, with every network and its alias in the create body, through the change engine's checks (a
+        // container made to start later is only created: its checks come with its first start).
         var request = new NewContainerRequest
         {
             Name = plan.Container,
             Settings = settings,
             Networks = plan.Networks,
-            Start = true,
+            Start = !draft.StartLater,
             HealthPath = draft.Options.HealthCheckPath,
             WebPort = webPort,
             SecretKeys = secretKeys,
@@ -515,9 +568,9 @@ public sealed class AppCreator
         {
             _logger.LogWarning(ex, "Couldn't bring {Container}'s row in line after creating it", plan.Container);
         }
-        await NoteAsync(plan.Container, row.Id, ActivityKind.Created, $"Created from {familiar}", ActivityTone.Good);
+        await NoteAsync(plan.Container, row.Id, ActivityKind.Created, draft.StartLater ? $"Created from {familiar}, to be started later" : $"Created from {familiar}", ActivityTone.Good);
         job.Enter("Done");
-        var message = $"Created {plan.Container} from {familiar}." + (result.Message.Length > 0 ? " " + result.Message : "");
+        var message = $"Created {plan.Container} from {familiar}{(draft.StartLater ? ", not started yet" : "")}." + (result.Message.Length > 0 ? " " + result.Message : "");
         return new CreateResult(true, message, plan.Container, row.Id, null);
     }
 

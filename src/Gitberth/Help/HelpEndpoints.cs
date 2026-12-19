@@ -23,7 +23,7 @@ public static class HelpEndpoints
             context.Response.Headers.XContentTypeOptions = "nosniff";
             // A picture and nothing more: an SVG opened on its own runs no script and loads nothing.
             if (media.ContentType == "image/svg+xml")
-                context.Response.Headers.ContentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+                context.Response.Headers.ContentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'";
             return Results.Bytes(media.Bytes, media.ContentType);
         }).RequireAuthorization();
 

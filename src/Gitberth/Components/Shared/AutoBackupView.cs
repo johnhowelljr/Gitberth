@@ -10,6 +10,14 @@ namespace Gitberth.Components.Shared;
 /// </summary>
 public static class AutoBackupView
 {
+    /// <summary>Under a key pair from before Gitberth marked its files: why to set the passphrase again.</summary>
+    public const string UnmarkedKey =
+        "Set a new passphrase: Gitberth then marks the files it makes, so no one with a copy of its settings can make one that opens with it. Files made before keep opening with the passphrase they were made with.";
+
+    /// <summary>Under a key pair whose mark key isn't on this machine: why the runs stop.</summary>
+    public const string MarkMissing =
+        "This key's mark isn't on this machine (it never leaves it, and a backup made by hand doesn't bring it back): set the passphrase again, or automatic backups can't run.";
+
     /// <summary>"27 Nov 2026 03:00", in Gitberth's time zone.</summary>
     public static string When(DateTime utc, TimeZoneInfo zone) =>
         TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), zone).ToString("d MMM yyyy HH:mm", CultureInfo.InvariantCulture);

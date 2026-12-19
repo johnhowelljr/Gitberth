@@ -105,7 +105,7 @@ internal sealed partial class PhpApp
         DocRoots.Cast<string?>().FirstOrDefault(d => File.Exists(Path.Combine(folder, d!, "index.php")));
 
     private static JsonDocument Parse(string path) =>
-        JsonDocument.Parse(File.ReadAllText(path), new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+        JsonDocument.Parse(RepoFiles.ReadBounded(path, RepoFiles.MaxJson) ?? "", new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
 
     private static JsonElement? Object(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Object ? v : null;

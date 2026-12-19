@@ -6,7 +6,7 @@ namespace Gitberth.Railpack;
 
 /// <summary>
 /// What railpack prepare's info file (railpack-info.json) says, read into <see cref="RailpackInfo"/>, and what a prepare
-/// that failed ends with (<see cref="Classify"/>). Pure. Railpack 0.43.0 writes the logs' keys capitalised (Level, Msg,
+/// that failed ends with (<see cref="Classify"/>). Pure. Railpack (0.43.0 to 0.46.1) writes the logs' keys capitalised (Level, Msg,
 /// DocsPath); lower-case ones are read too. A failed prepare's info has its logs only.
 /// </summary>
 public static partial class RailpackInfoParser

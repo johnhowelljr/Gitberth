@@ -65,7 +65,7 @@ It shows in **Apps** like any other app, and becomes the default server unless y
 
 | | Postgres | Redis |
 |---|---|---|
-| What Gitberth makes | A database and a role of the app's own, both named after the app (`website`, `orders_api`; `website_2` when the server has a `website` already). The role owns the database, and only it (and the server's superusers) may connect. | A container of the app's own, `gb-website_redis`, from `redis:8-alpine`, with a password, its data appended to a named volume of its own (`gb-website_redis-data`). |
+| What Gitberth makes | A database and a role of the app's own, both named after the app (`website`, `orders_api`; `website_2` when the server has a `website` already). The role owns the database, and only it (and the server's superusers) may connect. The database starts as a copy of `template0`, which nobody connects to, so nothing another app put in `template1` is in it. | A container of the app's own, `gb-website_redis`, from `redis:8-alpine`, with a password, its data appended to a named volume of its own (`gb-website_redis-data`). |
 | Where the app reaches it | The server's name on Gitberth's network | `website-redis` on Gitberth's network, a name no app can ever take |
 | The variable | `postgres://website:<password>@postgres:5432/website` | `redis://:<password>@website-redis:6379` |
 
@@ -128,6 +128,129 @@ To connect another app, put the **Internal** URL in one of its variables on its 
 `DATABASE_URL`: the two must be on the same network, and every app Gitberth makes is on `gitberth`. A database added to
 an app in **Settings › Databases** needs none of this: Gitberth sets the variable for it (see
 [Add a database to an app](#add-a-database-to-an-app)).
+
+## Import data
+
+**Import data** copies another Postgres database into one of the app's: its tables and their rows, views, sequences and
+functions, owned by the app's role. It's how an app's data comes over from another host, and
+[Move in](move-in.md#databases) copies databases with it too. It's on each Postgres database of the app's on this host
+(not on a Redis, and not on an app on a Proxmox server).
+
+1. Open the app's **Settings** tab and go to **Databases**.
+2. Click **Import data** on the database.
+3. Under **From**, choose **Connection string** or **Upload a dump**, and give it (see below).
+4. When the database already holds something, the dialog offers **Replace what's there**: turn it on to empty it first
+   (see [Empty, or replace](#empty-or-replace)).
+5. Click **Import** (**Replace and import**). It takes as long as the data does: the dialog stays until it's done.
+
+It ends with one of three banners:
+
+- **Copied**: everything went in.
+- **Copied, with some things left out**: the lines under it are what the copy went on past (see
+  [What was left out](#what-was-left-out)).
+- **The copy didn't go through**, with why. **Back** goes back to the dialog to try again. When part of the data went in
+  before it stopped, the message says so: import again with **Replace what's there** to start over.
+
+While it runs, the app's databases can't be added or removed, and a deploy of the app waits for it. Each import is in
+the [audit log](audit-log.md) (`app.database.imported`) with the source's host or the file's name, never a user or a
+password.
+
+### From a connection string
+
+Paste the other database's connection string, like `postgres://shop:…@db.example.com:5432/shop`, as hosts give it.
+Gitberth reaches it from this host and copies it with Postgres's own tools: `pg_dump` from the source into `pg_restore`,
+inside the database's Postgres server, with nothing written in between.
+
+- The connection string is used for this copy only: never saved, logged or shown.
+- The connection is encrypted (`sslmode=require`) unless the string says otherwise: end it with `?sslmode=disable` for a
+  server on your own network without TLS.
+- The source has to answer from this host within 30 seconds, and can't run a newer Postgres than the server here: the
+  `postgres:18` server Gitberth makes copies from any Postgres up to 18.
+- An address that would be the server itself is refused: `localhost`, `127.0.0.1` or `0.0.0.0` in any spelling (`::1`,
+  `0`, `2130706433`…), a name that resolves to one in the server's container, and the server's own name or address.
+  Inside the server's container those are the server. Give the address the database is reached at from this host.
+
+### From an uploaded dump
+
+For a database Gitberth can't reach (one on a host's private network, say), make a dump where it is and upload it.
+
+- **Choose a dump file…** sends the file to Gitberth's data folder, with its progress. Nothing is loaded until
+  **Import**. An uploaded file waits an hour at most, and it's removed once it's loaded or failed. One left behind (a
+  closed tab, a dropped connection) is removed after its hour, within ten minutes, and whenever Gitberth starts.
+- It can be plain SQL (`.sql`), gzipped SQL (`.sql.gz`), or `pg_dump`'s custom format (`.dump` or `.backup`, from
+  `pg_dump -Fc`) or tar format (`.tar`, from `pg_dump -Ft`). Gitberth tells them apart by their contents.
+- Up to 2 GiB, as for every upload. A bigger database comes over by its connection string.
+- It's loaded as the database's own role, never as the server's superuser: plain SQL by `psql` in its restricted mode,
+  which doesn't run the file's own backslash commands, like `\!` or `\connect`, and the custom and tar formats by
+  `pg_restore --no-owner --no-privileges`. So a file can do nothing the app's role can't.
+- Plain SQL needs the `psql` in the server's container to be from the release of August 2025 or later (18, 17.6, 16.10,
+  15.14, 14.19 or 13.22), which has that mode: Gitberth asks that `psql` its version before anything changes, and a load
+  whose `psql` can't enter the mode after all stops before the file runs. An older one takes the custom and tar formats
+  only.
+
+For example, a dump made through a tunnel to the database on your computer:
+
+```bash
+pg_dump -Fc -d "postgres://shop:<password>@localhost:15432/shop" -f shop.dump
+```
+
+### Empty, or replace
+
+Data goes into an empty database as it is. One that holds tables, views or sequences is refused unless **Replace
+what's there** is on. Then:
+
+1. Gitberth keeps a copy of what the database holds, in its data folder: `/data/dumps/<server>/<database>-<time>.dump`,
+   the time in UTC, like `/data/dumps/postgres/shop-20261216T193512Z.dump`, in `pg_dump`'s custom format. Each
+   **Replace** keeps a new one, and none is ever written over: a **Replace** that failed and the one you run again each
+   keep their own. The message names the file. They stay until you delete them, and backups don't carry them. If that
+   copy can't be kept, nothing is emptied.
+2. The database is made again, empty, with the same name, role and password, so the app's connection string doesn't
+   change.
+3. The data goes in.
+
+Only a database Gitberth made is ever emptied: one it took over takes data only while it's empty.
+
+To put a kept copy back, copy it out of Gitberth's container on the host, then import it with **Upload a dump** and
+**Replace what's there**:
+
+```bash
+docker cp gitberth:/data/dumps/postgres/shop-20261216T193512Z.dump .
+```
+
+To see the kept copies, and to delete one you no longer need:
+
+```bash
+docker exec gitberth ls -l /data/dumps/postgres
+docker exec gitberth rm /data/dumps/postgres/shop-20261216T193512Z.dump
+```
+
+### What was left out
+
+`pg_restore` and `psql` go on past an object they can't make, and the rest still goes in. Then the banner is **Copied,
+with some things left out**, its message ends **without what pg_restore went on past below** (or `psql`, for plain SQL),
+and each line under it is one such object, like:
+
+- an extension only a superuser can make, like `pg_stat_statements`, and its comment;
+- in plain SQL, a line that gives an object to a role this server doesn't have (`ALTER TABLE … OWNER TO …`; the object
+  stays the database role's), or a command the restricted mode refuses.
+
+Most apps never miss these. When one needs something listed, like an extension, make it in the database as the
+server's superuser.
+
+### What's refused
+
+| The dialog says | Why |
+|---|---|
+| shop isn't empty: it holds 12 tables, views or sequences. Choose Replace what's there to empty it first… | Data goes only into an empty database, unless you replace what it holds. |
+| shop is being deployed: import the data once its deploy is done… | Its release command could reach the database meanwhile. |
+| Gitberth didn't make shop, so it never empties it… | **Replace what's there** is for a database Gitberth made. |
+| That's shop's own connection string… | It would copy the database into itself. |
+| localhost would be postgres itself… | Inside the server's container, `localhost` is the server. |
+| db.example.com runs Postgres 19.1, newer than postgres's Postgres 18.1… | A server's `pg_dump` reads servers up to its own version. |
+| Gitberth couldn't reach the source at db.example.com: … | It didn't answer from this host, or turned the sign-in away. When it has no TLS, add `?sslmode=disable`. |
+| The file is larger than 2 GiB… | The most Gitberth takes in an upload: import it from its connection string. |
+| postgres's psql is 16.4, which can't keep a SQL file's own commands from running… | Upload the custom format (`pg_dump -Fc`), or update the server. |
+| The uploaded file is gone (it waits an hour at most)… | Upload it again. |
 
 ## Previews
 
@@ -198,6 +321,7 @@ their data kept: its Redis's container goes with the record rather than run on w
 ## Related
 
 - [App templates](templates.md): apps that come with their database, made at install
+- [Move in from another host](move-in.md): apps and their databases' data from Vercel, Heroku and others
 - [Preview deployments](previews.md)
 - [Environment variables](environment-variables.md)
 - [App settings](../reference/app-settings.md#databases)

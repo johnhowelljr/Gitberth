@@ -1,6 +1,7 @@
 @page "/apps/new"
 @* Pages outside Components/Pages don't get its [Authorize]: without this, New app opened without signing in. *@
 @attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using Gitberth.Components.MoveIn
 @implements IDisposable
 @inject AppCreator Creator
 @inject ImageService Images
@@ -11,6 +12,7 @@
 @inject NetworkService Networks
 @inject NavigationManager Nav
 @inject ISnackbar Snackbar
+@inject Gitberth.MoveIn.MoveInFeatures MoveInHosts
 
 @*
     New app (new-app.html, new-app-configure.html): one wizard for every source, and every app it makes is a first-class
@@ -74,6 +76,32 @@
                 </button>
             }
         </div>
+        if (Shown == NewAppStep.Source && hostsOn.Count > 0)
+        {
+            @* Move in: a button per host, as big as the sources' (the owner: "front and center like the others"). Each
+               opens Move in on its own token; a repo's host files need none. Only the hosts Settings › Features turned on
+               show, and none at all until one is. *@
+            <section class="gb-mv-from" aria-labelledby="gb-mv-from-t">
+                <div class="gb-mv-from-head">
+                    <div class="gb-h3" id="gb-mv-from-t">Move in from another host<Tip Key="newapp.source.move-in" /></div>
+                    @if (hostsOn.Contains(Gitberth.MoveIn.HostKind.Repo))
+                    {
+                        <a class="gb-mv-from-repo" href="@MoveHosts.Address(MoveHosts.Of(Gitberth.MoveIn.HostKind.Repo))" data-tip="movein.host.repo">No token? Read a repo's host files<SvgIcon Icon="@Icons.Material.Outlined.ArrowForward" Size="xs" /></a>
+                    }
+                </div>
+                <div class="gb-srcgrid gb-srcgrid--6">
+                    @foreach (var moveHost in MoveHosts.WithToken.Where(h => hostsOn.Contains(h.Kind)))
+                    {
+                        <a class="gb-srccard gb-mv-hostcard" href="@MoveHosts.Address(moveHost)" data-tip="@moveHost.Tip">
+                            <span class="gb-srccard-ic gb-mv-mark" aria-hidden="true"><HostMark Kind="moveHost.Kind" /></span>
+                            <span class="gb-srccard-t">@moveHost.Name</span>
+                            <span class="gb-srccard-d">@moveHost.Card</span>
+                            <span class="gb-srccard-f gb-mv-go">Move in<SvgIcon Icon="@Icons.Material.Outlined.ArrowForward" Size="xs" /></span>
+                        </a>
+                    }
+                </div>
+            </section>
+        }
         }
         @switch (source)
         {
@@ -208,8 +236,20 @@ else if (form is not null)
     private IReadOnlyList<string> SharedMembers =>
         networks.FirstOrDefault(n => n.Network.Name == Networks.Shared)?.Members.Select(m => m.Title.Replace(" (app)", "")).Take(4).ToList() ?? [];
 
+    // The Move in hosts Settings › Features turned on: none until one is.
+    private IReadOnlySet<Gitberth.MoveIn.HostKind> hostsOn = new HashSet<Gitberth.MoveIn.HostKind>();
+
+    private void HostsChanged() => _ = InvokeAsync(async () =>
+    {
+        if (disposed) return;
+        hostsOn = await MoveInHosts.OnAsync();
+        StateHasChanged();
+    });
+
     protected override async Task OnInitializedAsync()
     {
+        MoveInHosts.Changed += HostsChanged;
+        hostsOn = await MoveInHosts.OnAsync();
         if (From == "paste") (source, hand) = (NewAppSource.Hand, HandMode.DockerRun);
         else if (From == "templates" || !string.IsNullOrWhiteSpace(TemplateId)) source = NewAppSource.Templates;
         else if (!string.IsNullOrWhiteSpace(Url)) source = NewAppSource.Git;
@@ -674,6 +714,7 @@ else if (form is not null)
     public void Dispose()
     {
         disposed = true;
+        MoveInHosts.Changed -= HostsChanged;
         typing?.Cancel();
         if (job is not null) job.Changed -= JobChanged;
     }

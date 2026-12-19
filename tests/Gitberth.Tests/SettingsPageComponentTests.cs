@@ -53,7 +53,7 @@ public sealed class SettingsPageComponentTests
         await using var page = new PageRig();
         var cut = Open(page);
 
-        Assert.Equal(28, cut.FindAll("nav.gb-toc a").Count);
+        Assert.Equal(29, cut.FindAll("nav.gb-toc a").Count);
         Assert.Equal("settings#password", cut.Find("nav.gb-toc a").GetAttribute("href"));
         Assert.Contains("No token", Text(Section(cut, "github")));
         // No Docker answer to "docker version", no Railpack in this image.
@@ -326,6 +326,31 @@ public sealed class SettingsPageComponentTests
             "The webhook isn't added to your repos: GitHub refused the token GitHub refused the token for webhooks.",
             "Pull request comments aren't made on acme/web No access to acme/web's pull requests.",
         ], titles);
+    }
+
+    [Fact]
+    public async Task Save_token_in_github_access_saves_it_as_move_ins_review_does_and_says_who_it_is()
+    {
+        await using var page = new PageRig();
+        page.Http.Answer = request => request.RequestUri!.AbsoluteUri == "https://api.github.com/user" && request.Headers.Authorization?.Parameter == "tok-9f8e7d6c5b4a"
+            ? FakeHttp.Json("""{"login":"octocat"}""") : FakeHttp.Json("""{"message":"Bad credentials"}""", HttpStatusCode.Unauthorized);
+        var cut = Open(page);
+        var box = () => Section(cut, "github").QuerySelector("#gh-token")!;
+
+        // One GitHub refuses: said, and not saved.
+        await page.TypeAsync(box, "tok-wrong");
+        await page.PressAsync(() => PageRig.Button(Section(cut, "github"), "Save token"));
+        Assert.Equal((Severity.Error, "GitHub says this token is invalid or expired."), page.Said[^1]);
+        Assert.Null(await page.Rig.Settings.GetAsync(SettingKeys.GitHubToken));
+
+        await page.TypeAsync(box, "tok-9f8e7d6c5b4a");
+        await page.PressAsync(() => PageRig.Button(Section(cut, "github"), "Save token"));
+        Assert.Equal((Severity.Success, "Token saved for octocat"), page.Said[^1]);
+        Assert.Equal("tok-9f8e7d6c5b4a", await page.Rig.Settings.GetSecretAsync(SettingKeys.GitHubToken));
+        Assert.Equal(["Didn't save the GitHub token: GitHub refused it.", "Saved the GitHub token for octocat."],
+            page.Audit.Entries.Where(e => e.Action == "settings.github.token.saved").Select(e => e.Summary));
+        Assert.Contains("Token saved for octocat", Text(Section(cut, "github")));
+        Assert.Null(box().GetAttribute("value"));
     }
 
     [Fact]

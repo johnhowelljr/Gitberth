@@ -44,6 +44,8 @@ public sealed class BuildFilterPipelineTests : IDisposable
         public HashSet<string> Gone { get; } = new(StringComparer.Ordinal);
         public bool DiffFails { get; set; }
         public List<string> Commands { get; } = [];
+        /// <summary>The Dockerfile a checkout has.</summary>
+        public string Dockerfile { get; set; } = "FROM alpine:3.22\nEXPOSE 8080\nCMD [\"true\"]\n";
 
         public Task<ProcessResult> RunAsync(IReadOnlyList<string> args, ProcessOptions options, CancellationToken ct)
         {
@@ -51,7 +53,7 @@ public sealed class BuildFilterPipelineTests : IDisposable
             var subject = Message.Split('\n')[0];
             return Task.FromResult(args[0] switch
             {
-                "clone" or "init" => Checkout(args[^1]),
+                "clone" or "init" => Checkout(args[^1], Dockerfile),
                 "fetch" when args[^1].StartsWith("refs/", StringComparison.Ordinal) => Ok(""),
                 "fetch" => Gone.Contains(args[^1]) ? new ProcessResult(128, "", $"fatal: remote error: upload-pack: not our ref {args[^1]}") : Ok(""),
                 "log" => Ok($"{Tip}\u001fAda\u001f2026-11-12T10:00:00+00:00\u001f{subject}\u001f{Message}\n"),
@@ -70,10 +72,10 @@ public sealed class BuildFilterPipelineTests : IDisposable
             lock (Commands) return Commands.Any(c => c.StartsWith(start, StringComparison.Ordinal));
         }
 
-        private static ProcessResult Checkout(string dir)
+        private static ProcessResult Checkout(string dir, string dockerfile)
         {
             Directory.CreateDirectory(dir);
-            File.WriteAllText(Path.Combine(dir, "Dockerfile"), "FROM alpine:3.22\nEXPOSE 8080\nCMD [\"true\"]\n");
+            File.WriteAllText(Path.Combine(dir, "Dockerfile"), dockerfile);
             return Ok("");
         }
     }
@@ -393,6 +395,69 @@ public sealed class BuildFilterPipelineTests : IDisposable
         Assert.True(_git.Ran($"fetch --depth 1 --no-tags {CloneUrl} refs/pull/12/head"));
         Assert.Equal(1, _git.Count($"fetch --depth 1 --no-tags {CloneUrl} {previewRunning}"));
         Assert.False(_git.Ran($"fetch --depth 1 --no-tags {CloneUrl} {Running}"));
+    }
+
+    [Fact]
+    public async Task A_forks_preview_builds_from_registries_images_only_off_the_hosts_network_and_never_with_railpack()
+    {
+        // Someone else's code: a Dockerfile with FROM gitberth/orb:<sha> read production's image, and its RUN steps reached
+        // the host's 127.0.0.1 and every container (the security review, 2026-12-17).
+        var parentId = await AddAppAsync();
+        await using (var db = _db.CreateDbContext())
+        {
+            var parent = await db.Apps.SingleAsync(a => a.Id == parentId);
+            (parent.PreviewMode, parent.PreviewForks) = (PreviewMode.PullRequests, true);
+            await db.SaveChangesAsync();
+        }
+        var preview = new AppDefinition { Name = "orb · PR #12", Slug = "orb-pr-12", Owner = "acme", Repo = "orb", ParentAppId = parentId, AutoDeploy = false };
+        preview.Ports.Add(new PortMapping { ContainerPort = 8080, HostPort = 8201, IsWeb = true });
+        var previewId = (await _db.AddAsync(preview)).Id;
+        await using (var db = _db.CreateDbContext())
+        {
+            db.Previews.Add(new PreviewInfo
+            {
+                AppId = previewId, ParentAppId = parentId, Kind = PreviewKind.PullRequest, PullRequest = 12, Branch = "patch-1", Ref = "refs/pull/12/head", FromFork = true,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var (_, _, log) = await DeployAsync(previewId, DeployTrigger.Poll);
+
+        var build = Assert.Single(_docker.Builds);
+        Assert.Contains("--pull", build);
+        Assert.DoesNotContain("--network", build);
+        Assert.DoesNotContain("--add-host", build);
+        Assert.Contains(DeployPipeline.ForkBuildLine, log);
+        // The official frontend, pinned, whatever a # syntax= line says: one of the fork's own ignores --pull and reads any
+        // image here (the verification of the security fixes, 2026-12-18).
+        var args = build.ToList();
+        var syntax = args.IndexOf("BUILDKIT_SYNTAX=" + ForkBuilds.Frontend);
+        Assert.True(syntax > 0 && args[syntax - 1] == "--build-arg", string.Join(' ', args));
+
+        // A base only this host has isn't handed to it: no build again without pulling.
+        _docker.PullError = "ERROR: failed to solve: gitberth/orb:1111111: failed to resolve source metadata for docker.io/gitberth/orb:1111111: "
+            + "pull access denied, repository does not exist or may require authorization";
+        await DeployAsync(previewId, DeployTrigger.Manual, noCache: true);
+        Assert.Equal(2, _docker.Builds.Count);
+        Assert.Contains("--pull", _docker.Builds[1]);
+
+        // An ADD from the network is fetched by Docker's daemon on the host's own network (its 127.0.0.1, every Docker network):
+        // not in a fork's build.
+        _git.Dockerfile = "FROM alpine:3.22\nADD http://127.0.0.1:9000/api/export /loot\nCMD [\"true\"]\n";
+        var (fetching, _, _) = await DeployAsync(previewId, DeployTrigger.Poll);
+        Assert.Equal((DeployStatus.Failed, ForkBuilds.FetchRefused("Dockerfile", "ADD http://127.0.0.1:9000/api/export /loot")), (fetching.Status, fetching.Error));
+        Assert.Equal(2, _docker.Builds.Count);
+        _git.Dockerfile = "FROM alpine:3.22\nEXPOSE 8080\nCMD [\"true\"]\n";
+
+        // Railpack builds run where Gitberth's containers are reachable: not a fork's.
+        await using (var db = _db.CreateDbContext())
+        {
+            (await db.Apps.SingleAsync(a => a.Id == parentId)).DockerfileMode = DockerfileMode.Railpack;
+            await db.SaveChangesAsync();
+        }
+        var (refused, _, _) = await DeployAsync(previewId, DeployTrigger.Poll);
+        Assert.Equal((DeployStatus.Failed, DeployPipeline.ForkRailpack), (refused.Status, refused.Error));
+        Assert.Equal(2, _docker.Builds.Count);
     }
 
     [Fact]

@@ -128,6 +128,9 @@ serves the app:
   line under each domain reads **Port 3000, through Gitberth's edge with vercel.json's rules**.
 - **A Compose app** from a repo or a folder gets them the same way, on its web service's domains.
 
+Either way, a rewrite to another site goes only to the public addresses Gitberth looked that site up at, never to one
+on your network (see `rewrites` in [Routing rules from vercel.json](deploy-from-github.md#routing-rules-from-verceljson)).
+
 At the edge the app comes first, as Vercel's own files do: an address goes to the app as it is, and only when the app
 answers 404 there does the edge try what applies once nothing is at an address (`cleanUrls`' `page.html`, a rewrite, an
 older route's error page). With nothing to try, the app's own answer comes through untouched.

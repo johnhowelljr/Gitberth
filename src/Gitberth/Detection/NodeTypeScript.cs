@@ -40,7 +40,7 @@ internal sealed record TsConfig(string Folder, string? OutDir, string? RootDir, 
             JsonElement json;
             try
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(current), Jsonc);
+                using var doc = JsonDocument.Parse(RepoFiles.ReadBounded(current, RepoFiles.MaxJson) ?? "", Jsonc);
                 json = doc.RootElement.Clone();
             }
             catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
@@ -249,8 +249,7 @@ internal static partial class TypeStripping
     {
         try
         {
-            var info = new FileInfo(Path.Combine(root, file));
-            return info.Exists && info.Length <= 256 * 1024 ? File.ReadAllText(info.FullName) : null;
+            return RepoFiles.ReadBounded(Path.Combine(root, file), 256 * 1024);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

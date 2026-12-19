@@ -65,6 +65,12 @@ public sealed class BackupFileException(UploadProblem problem, string message) :
 /// their ECDH secret. The body is format 1's, the whole header still every chunk's additional data
 /// (<see cref="SealedKeys"/>). The file and its passphrase are enough to open it anywhere.
 /// </para>
+/// <para>
+/// Format 3 (automatic backups since 2026-12-17): format 2's header (version 3), but its chunks' key is HKDF of the file's
+/// random key salted with the key pair's mark key, which Gitberth keeps beside its data and never in a backup, and which
+/// is sealed with the passphrase too. So only this Gitberth, or the passphrase, makes a file whose chunks open: the public
+/// key, which every backup's copy of Gitberth's settings holds, no longer makes one (the security review, 2026-12-17).
+/// </para>
 /// </summary>
 public static class BackupFormat
 {
@@ -77,8 +83,23 @@ public static class BackupFormat
     /// <summary>The format automatic backups write: sealed to a key pair, so Gitberth needs no passphrase to make one.</summary>
     public const ushort Sealed = 2;
 
+    /// <summary>The format automatic backups write since 2026-12-17: format 2, its chunks keyed with the mark key too.</summary>
+    public const ushort Marked = 3;
+
     /// <summary>The newest format this Gitberth reads (it reads every one up to it).</summary>
-    public const ushort Newest = Sealed;
+    public const ushort Newest = Marked;
+
+    /// <summary>
+    /// The manifest's format when it holds a Postgres saved a database at a time (<see cref="SavedDatabase.Apart"/>): above
+    /// every file format a Gitberth before it reads, so it refuses the file rather than restore such a server's roles alone.
+    /// </summary>
+    public const int DatabasesApart = 4;
+
+    /// <summary>The newest manifest format this Gitberth reads (it reads every one up to it).</summary>
+    public const int NewestManifest = DatabasesApart;
+
+    /// <summary>A format whose file key is sealed to a key pair: 2, or 3.</summary>
+    public static bool IsSealed(ushort version) => version is Sealed or Marked;
 
     /// <summary>Format 2's key mode: ECDH-ES on P-256, HKDF-SHA256, AES-256-GCM.</summary>
     public const byte KeyModeEcdhP256 = 1;
@@ -193,7 +214,7 @@ public sealed class BackupHeader
     public byte[] ToBytes()
     {
         var fixedPart = FixedBytes();
-        if (Version != BackupFormat.Sealed) return fixedPart;
+        if (!BackupFormat.IsSealed(Version)) return fixedPart;
         var blobs = new[] { SealedPrivateKey!, EphemeralPublicKey!, WrappedKey! };
         var b = new byte[fixedPart.Length + blobs.Sum(x => 2 + x.Length)];
         fixedPart.CopyTo(b, 0);
@@ -213,7 +234,7 @@ public sealed class BackupHeader
     /// </summary>
     internal byte[] FixedBytes()
     {
-        var sealedFile = Version == BackupFormat.Sealed;
+        var sealedFile = BackupFormat.IsSealed(Version);
         var b = new byte[sealedFile ? BackupFormat.SealedFixedBytes : BackupFormat.HeaderBytes];
         var s = b.AsSpan();
         BackupFormat.Magic.CopyTo(s);
@@ -246,7 +267,7 @@ public sealed class BackupHeader
         var version = BinaryPrimitives.ReadUInt16BigEndian(b[8..]);
         if (version > BackupFormat.Newest)
             throw new BackupFileException(UploadProblem.TooNew, "This backup was made by a newer Gitberth. Update Gitberth, then restore it.");
-        if (version != BackupFormat.Sealed)
+        if (!BackupFormat.IsSealed(version))
         {
             complete = true;
             return BackupFormat.HeaderBytes;
@@ -271,7 +292,7 @@ public sealed class BackupHeader
         var version = BinaryPrimitives.ReadUInt16BigEndian(b[8..]);
         if (version > BackupFormat.Newest)
             throw new BackupFileException(UploadProblem.TooNew, "This backup was made by a newer Gitberth. Update Gitberth, then restore it.");
-        if (version is not (BackupFormat.Version or BackupFormat.Sealed) || b.Length < BackupFormat.HeaderBytes)
+        if (version is not (BackupFormat.Version or BackupFormat.Sealed or BackupFormat.Marked) || b.Length < BackupFormat.HeaderBytes)
             throw new BackupFileException(UploadProblem.NotABackup, "This isn't a Gitberth backup file.");
         if (b[10] != BackupFormat.KdfPbkdf2Sha256 || b[31] != BackupFormat.CipherAes256Gcm)
             throw new BackupFileException(UploadProblem.TooNew, "This backup is encrypted in a way this Gitberth doesn't know. Update Gitberth, then restore it.");
@@ -302,7 +323,7 @@ public sealed class BackupHeader
         }
         return new BackupHeader
         {
-            Version = BackupFormat.Sealed,
+            Version = version,
             Iterations = (int)iterations,
             Salt = b[15..31].ToArray(),
             ChunkSize = (int)chunk,
@@ -323,15 +344,22 @@ public sealed class BackupKey : IDisposable
 {
     private readonly byte[] _key;
 
-    private BackupKey(BackupHeader header, byte[] key)
+    private BackupKey(BackupHeader header, byte[] key, byte[]? mark = null)
     {
         Header = header;
         _key = key;
+        Mark = mark;
     }
 
     public BackupHeader Header { get; }
 
     internal ReadOnlySpan<byte> Bytes => _key;
+
+    /// <summary>
+    /// A format 3 file's mark key, as the passphrase unsealed it: a whole restore puts it back beside Gitberth's data, so
+    /// the restored settings' key pair goes on marking its files.
+    /// </summary>
+    internal byte[]? Mark { get; }
 
     /// <summary>A key for a new file: a new header, and the passphrase's key under it.</summary>
     public static BackupKey ForNewFile(string passphrase, int iterations = BackupFormat.DefaultIterations, int chunkSize = BackupFormat.ChunkBytes)
@@ -341,26 +369,34 @@ public sealed class BackupKey : IDisposable
     }
 
     /// <summary>
-    /// A key for a new format 2 file, sealed to the key pair: a random file key, which only the pair's private key (and so
-    /// the passphrase) unwraps. No passphrase is needed to make one.
+    /// A key for a new automatic backup, sealed to the key pair: a random file key, which only the pair's private key (and
+    /// so the passphrase) unwraps; for a pair that marks (format 3), keyed with its mark key too (<paramref name="mark"/>, or
+    /// the one a pair just made carries). No passphrase is needed to make one.
     /// </summary>
-    public static BackupKey ForNewFile(SealedKeyPair pair, int chunkSize = BackupFormat.ChunkBytes)
+    public static BackupKey ForNewFile(SealedKeyPair pair, int chunkSize = BackupFormat.ChunkBytes, byte[]? mark = null)
     {
-        var (header, key) = SealedKeys.NewFile(pair, chunkSize);
+        var (header, key) = SealedKeys.NewFile(pair, mark ?? pair.Mark, chunkSize);
         return new BackupKey(header, key);
     }
 
     /// <summary>
     /// The passphrase's key for a file with this header: derived from it (format 1), or unwrapped with the private key it
-    /// unseals (format 2). A wrong passphrase is a <see cref="BackupFileException"/> (WrongPassphrase) for format 2 here, and
-    /// for format 1 when its first chunk doesn't open.
+    /// unseals (formats 2 and 3). A wrong passphrase is a <see cref="BackupFileException"/> (WrongPassphrase) for formats 2
+    /// and 3 here, and for format 1 when its first chunk doesn't open.
     /// </summary>
-    public static BackupKey ForFile(BackupHeader header, string passphrase) => header.Version == BackupFormat.Sealed
-        ? new(header, SealedKeys.FileKey(header, passphrase))
-        : new(header, BackupFormat.DeriveKey(passphrase, header.Salt, header.Iterations));
+    public static BackupKey ForFile(BackupHeader header, string passphrase)
+    {
+        if (!BackupFormat.IsSealed(header.Version)) return new(header, BackupFormat.DeriveKey(passphrase, header.Salt, header.Iterations));
+        var (key, mark) = SealedKeys.FileKey(header, passphrase);
+        return new(header, key, mark);
+    }
 
     /// <summary>A file's key as a whole restore's first phase sealed it for its second (<see cref="Bytes"/>), under the file's header.</summary>
     internal static BackupKey FromBytes(BackupHeader header, byte[] key) => new(header, key);
 
-    public void Dispose() => CryptographicOperations.ZeroMemory(_key);
+    public void Dispose()
+    {
+        CryptographicOperations.ZeroMemory(_key);
+        if (Mark is not null) CryptographicOperations.ZeroMemory(Mark);
+    }
 }

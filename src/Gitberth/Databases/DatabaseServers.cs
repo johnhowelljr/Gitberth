@@ -19,8 +19,9 @@ namespace Gitberth.Databases;
 /// <param name="Version">Its version number (180001), once Gitberth signed in to it.</param>
 /// <param name="Problem">Why Gitberth can't use it; null when it can.</param>
 /// <param name="Names">Every name it's reached by (its own and its aliases on each network): a production URL's host is matched against them.</param>
+/// <param name="Addresses">Its addresses on its networks: an import's source there would be the server itself.</param>
 public sealed record PostgresServer(string Container, string Image, string? Alias, bool Running, string User, int? Version, string? Problem,
-    IReadOnlyList<string> Names)
+    IReadOnlyList<string> Names, IReadOnlyList<string>? Addresses = null)
 {
     public bool Usable => Problem is null && Version is not null;
 
@@ -163,7 +164,8 @@ public sealed class DatabaseServers(Engines.HomeEngine home, SettingsService set
             }
             (version, problem) = (probe.Version, probe.Problem);
         }
-        var server = new PostgresServer(d.Name, d.Image, alias, d.Running, user, version, problem, names);
+        var addresses = d.Networks.Select(n => n.IpAddress).OfType<string>().Where(a => a.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+        var server = new PostgresServer(d.Name, d.Image, alias, d.Running, user, version, problem, names, addresses);
         return (server, server.Usable ? new ServerLogin(d.Name, user, info?.Password, version!.Value, alias!) : null);
     }
 

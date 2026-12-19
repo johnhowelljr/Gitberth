@@ -1,6 +1,7 @@
 @using Gitberth.Logs
 @inject LogStore Store
 @inject IJSRuntime JS
+@inject Gitberth.Workbench.WorkbenchTickets Tickets
 @implements IDisposable
 
 @* The History of an app's Logs tab: what Gitberth kept of its output (src/Gitberth/Logs), newest at the bottom, in a time
@@ -25,7 +26,7 @@
         </label>
         <Seg T="LogStreams" Options="StreamOptions" Value="streams" ValueChanged="SetStreamsAsync" Label="Streams" />
         <span class="gb-spacer"></span>
-        <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Download" Href="@ExportUrl" Tip="logs.download" download="">Download</Btn>
+        <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Download" OnClick="() => DownloadAsync(ExportUrl)" Tip="logs.download">Download</Btn>
     </div>
 
     <div class="gb-terminal" style="height: 62vh">
@@ -101,6 +102,10 @@
 </div>
 
 @code {
+    // A download with a one-time ticket of its own (ExportTickets): the browser saves what its address answers.
+    private async Task DownloadAsync(string url) =>
+        await JS.InvokeVoidAsync("gitberthFiles.download", Gitberth.Security.ExportTickets.For(Tickets, Gitberth.Security.ExportTickets.User, url));
+
     /// <summary>The most lines the page holds; past it, Download has the rest.</summary>
     private const int MaxShown = 5000;
     private const int PageSize = 500;

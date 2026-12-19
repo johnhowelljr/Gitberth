@@ -169,7 +169,7 @@ Each saved sign-in shows its registry, user name, when it was added, and **signe
 
 Gitberth's own new versions, how often images are checked for a newer version, and when apps may update on their own. See [Updating Gitberth](../guides/updating-gitberth.md) and [Image updates](../guides/updates.md).
 
-**Gitberth** comes first: the version this Gitberth runs (and its commit), the newest release and when it came out, **What's new in …** with the release's notes, and how the last update of Gitberth ended (**Updated to 1.17.0.**, or why it went back).
+**Gitberth** comes first: the version this Gitberth runs (and its commit), the newest release and when it came out, **What's new in …** with the release's notes, and how the last update of Gitberth ended (**Updated to 1.18.0.**, or why it went back).
 
 | Field or button | What it does | Default |
 |---|---|---|
@@ -231,6 +231,16 @@ Sites of files, each at its own name under a domain of yours (one or several): d
 
 Each change is recorded in the [audit log](../guides/audit-log.md): `sites.domain` (a domain added, made the default or
 taken off), `sites.names` and `sites.lifetime`.
+
+## Features
+
+Parts of Gitberth that stay hidden until you turn them on.
+
+- **Move in from another host**: a switch for each host [Move in](../guides/move-in.md) brings apps over from (Vercel,
+  Netlify, Heroku, Render, Railway, Fly.io, and A repository). Each is off until you turn it on. A host that's on gets
+  its button on **New app**, under **Move in from another host**, and Move in lists it; one that's off isn't shown
+  anywhere, and no move starts from it. With every host off, New app shows only its own sources. Each change is in the
+  [audit log](../guides/audit-log.md).
 
 ## Uptime and status page
 
@@ -559,9 +569,9 @@ What this Gitberth installation is talking to. Nothing here can be changed.
 |---|---|
 | **Docker engine** | The engine's version and the docker CLI's, or **Not reachable** with the reason. |
 | **git** | The version of git Gitberth uses, or **Not found**. |
-| **Railpack** | The version of Railpack in this image, and the state of gitberth-buildkit, where its builds run: `0.43.0 · builds in gitberth-buildkit (running)`, `(stopped until a build needs it)` or `(made on the first Railpack build)`. **Not in this image** for an image built without it. See [Railpack builds](railpack.md#which-builder-runs-it). |
+| **Railpack** | The version of Railpack in this image, and the state of gitberth-buildkit, where its builds run: `0.46.1 · builds in gitberth-buildkit (running)`, `(stopped until a build needs it)` or `(made on the first Railpack build)`. **Not in this image** for an image built without it. See [Railpack builds](railpack.md#which-builder-runs-it). |
 | **Data folder** | Where Gitberth keeps its data inside its container, `/data` in the published image. |
-| **Version** | Gitberth's version, and the commit a published image was built from, like `1.17.0 (3f9c2ab)`. |
+| **Version** | Gitberth's version, and the commit a published image was built from, like `1.18.0 (3f9c2ab)`. |
 
 ## Related
 

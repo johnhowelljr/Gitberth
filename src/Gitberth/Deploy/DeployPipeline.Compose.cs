@@ -135,18 +135,36 @@ public sealed partial class DeployPipeline
             log.Line($"Their tags moved on since that release, so these run the images it ran: {string.Join(", ", pins.Select(p => $"{p.Key} ({p.Value})"))}.");
 
         log.Step($"Reading {source.Shown} with docker compose config");
-        var (resolved, error) = await Composer.ConfigAsync(app.ComposeProject, source.ComposePath, source.ProjectDir, source.ReleaseDir, sandbox: preview is not null, ct);
+        // Read in a helper that has the release alone, every deploy's: an env_file, extends or include the file names gets
+        // nothing of Gitberth's own container (another app's .env, Gitberth's environment), which the host-access guard below
+        // couldn't see once Compose has copied it in (the security review of 2026-12-17).
+        var (resolved, error) = await Composer.ConfigAsync(app.ComposeProject, source.ComposePath, source.ProjectDir, source.ReleaseDir, sandbox: true, ct);
         if (resolved is null) throw new DeployException($"Compose couldn't read {source.Shown}: {error}");
-        var target = await TargetAsync(app, dep, source, values, preview is not null);
+        var target = await TargetAsync(app, dep, source, values, preview);
         // The repo's vercel.json routing goes on the web service's container: Gitberth's edge applies it on the app's domains.
         if (app.Source != Apps.AppSource.Compose) target = target with { Routes = RoutesLabel(source.ReleaseDir, app.Subdirectory?.Trim().Trim('/') ?? "", log) };
         var plan = ComposeTransform.Apply(resolved, target);
         foreach (var note in plan.Notes) log.Line(note);
         if (plan.Problems.Count > 0) throw new DeployException(string.Join(" ", plan.Problems));
+        // Whoever can push to the branch decides what the file asks of the host: only what the admin does on Gitberth's page
+        // (making the app, Deploy, an upload) or a rollback to a release that ran takes more of it than the release that runs
+        // has (privileged mode, the Docker socket, a host folder…); a push, a poll, a hook, the watcher's retry, a promote, a
+        // restart or an API token doesn't, and with no release that ran, none at all (the security review of 2026-12-17).
+        // Nothing has changed yet.
+        if (!target.Preview && !AdminsOwn(dep))
+        {
+            var more = ComposeTransform.HostAccess(plan.Model, target);
+            var ran = runningFile is not null && JsonNode.Parse(await File.ReadAllTextAsync(runningFile, CancellationToken.None)) is JsonObject runningModel
+                ? runningModel : null;
+            if (ran is not null) more.ExceptWith(ComposeTransform.HostAccess(ran, target));
+            if (more.Count > 0)
+                throw new DeployException($"This commit gives {app.Slug} more of this host than {(ran is null ? "an app gets without you" : "the release that runs has")}: "
+                    + $"{string.Join("; ", more)}. Gitberth deploys that only when you do: press Deploy on its page.");
+        }
         log.Line($"Services: {string.Join(", ", plan.Services.Select(s => s == target.WebService ? $"{s} (the web service, {plan.Members[s]})" : s))}");
 
         Keep(plan.Kept, releases.DataDir, running, log);
-        if (plan.Builds.Count > 0) await BuildServicesAsync(app, dep, plan, source, buildEnv, gitHubKeys, workDir, log, ct);
+        if (plan.Builds.Count > 0) await BuildServicesAsync(app, dep, plan, source, buildEnv, gitHubKeys, workDir, log, ct, fork: target.FromFork);
         else if (!request.Build && source.Images is { Count: > 0 }) log.Line("Nothing is built: the release's images are run again.");
         ct.ThrowIfCancellationRequested();
 
@@ -344,14 +362,24 @@ public sealed partial class DeployPipeline
     }
 
     // What the transform needs: the app, the deploy, and the release's folders as Gitberth and the Docker host see them.
-    private async Task<ComposeTarget> TargetAsync(AppDefinition app, Deployment dep, ComposeSource source, IReadOnlyList<(string Key, string Value)> values, bool preview)
+    /// <summary>
+    /// A deploy that's the admin's own say on what the Compose file takes of the host: the app made, Deploy or an upload by
+    /// someone signed in to Gitberth's page (not an API token), or a rollback to a release that ran.
+    /// </summary>
+    internal static bool AdminsOwn(Deployment dep) =>
+        dep.Trigger == DeployTrigger.Rollback
+        || dep.Trigger is DeployTrigger.Created or DeployTrigger.Manual or DeployTrigger.Upload
+            && Audit.AuditActors.Parse(dep.RequestedBy)?.Kind == Audit.AuditActorKind.User;
+
+    private async Task<ComposeTarget> TargetAsync(AppDefinition app, Deployment dep, ComposeSource source, IReadOnlyList<(string Key, string Value)> values, PreviewInfo? preview)
     {
         var releases = ComposeReleases.For(options, app.Slug);
         var releaseHost = await Composer.HostPathAsync(source.ReleaseDir);
         var dataHost = await Composer.HostPathAsync(releases.DataDir);
         if (releaseHost is null || dataHost is null)
             throw new DeployException("Gitberth couldn't find where its data folder is on the Docker host, so the Compose file's bind mounts can't be given their host paths.");
-        var raw = ComposeFiles.Read(await File.ReadAllTextAsync(source.ComposePath, CancellationToken.None));
+        var raw = ComposeFiles.Read(RepoFiles.ReadBounded(source.ComposePath, RepoFiles.MaxJson)
+            ?? throw new DeployException("The Compose file is too big, or a link Gitberth doesn't read through."));
         var (_, lanIpv4Only) = await HostTraitsAsync();
         return new ComposeTarget
         {
@@ -364,7 +392,8 @@ public sealed partial class DeployPipeline
             ReleaseHostDir = releaseHost,
             DataDir = releases.DataDir,
             DataHostDir = dataHost,
-            Preview = preview,
+            Preview = preview is not null,
+            FromFork = preview is { FromFork: true },
             Tag = source.Tag,
             Images = source.Images,
             Pins = source.Pins,
@@ -477,14 +506,33 @@ public sealed partial class DeployPipeline
     /// and the file that runs no longer builds them.
     /// </summary>
     private async Task BuildServicesAsync(AppDefinition app, Deployment dep, ComposePlan plan, ComposeSource source, List<EnvValue> buildEnv,
-        IReadOnlySet<string> gitHubKeys, string workDir, DeployLog log, CancellationToken ct)
+        IReadOnlySet<string> gitHubKeys, string workDir, DeployLog log, CancellationToken ct, bool fork = false)
     {
+        // A fork's builds start from registries' images only (--pull, never this host's copy of one: Gitberth's builds of
+        // other apps are only here), and stay off the host's network and the names of Gitberth's containers.
+        if (fork) log.Line(ForkBuildLine);
         var services = (JsonObject)plan.Model["services"]!;
+        // Nor does it ADD from the network: each built service's Dockerfile, as the file names it or has it inline.
+        if (fork)
+            foreach (var build in plan.Builds)
+            {
+                var b = build.Build;
+                var context = Text(b["context"]) ?? source.ProjectDir;
+                var text = Text(b["dockerfile_inline"]) ?? RepoFiles.ReadBounded(Path.IsPathRooted(Text(b["dockerfile"]) ?? "") ? Text(b["dockerfile"])!
+                    : Path.Combine(context, Text(b["dockerfile"]) ?? "Dockerfile"), RepoFiles.MaxDockerfile);
+                if (text is not null && ForkBuilds.Fetch(text) is { } add) throw new DeployException(ForkBuilds.FetchRefused($"the service {build.Service}'s Dockerfile", add));
+            }
         var byCompose = new List<ComposeBuild>();
         var can = await BuildsCanAsync(ct);
         foreach (var build in plan.Builds)
         {
             var args = await RunnerArgsAsync(app, dep, build, buildEnv, gitHubKeys, workDir, log);
+            if (fork && args is { } forks)
+            {
+                if (!forks.Args.Contains("--pull")) forks.Args.Insert(1, "--pull");
+                // The official frontend, after the file's own args and before the context.
+                forks.Args.InsertRange(forks.Args.Count - 1, ForkBuilds.FrontendArgs);
+            }
             if (args is null)
             {
                 byCompose.Add(build);
@@ -497,8 +545,8 @@ public sealed partial class DeployPipeline
                 // Its image lands in the engine; and it reaches the other containers by name where builds can (EngineBuilds):
                 // on the host's network with each of them added, or where buildx's builder joins Gitberth's network.
                 var list = Engines.EngineBuilds.Landing(can, built);
-                var hosts = await _docker.NetworkHostsAsync(CancellationToken.None);
-                var reach = list.Contains("--network") || !Engines.EngineBuilds.ReachesContainers(can) ? []
+                var hosts = fork ? new List<(string Host, string Ip)>() : await _docker.NetworkHostsAsync(CancellationToken.None);
+                var reach = fork || list.Contains("--network") || !Engines.EngineBuilds.ReachesContainers(can) ? []
                     : (List<string>)["--network", "host", .. hosts.SelectMany(h => new[] { "--add-host", $"{h.Host}:{h.Ip}" })];
                 if (hosts.Count > 0 && !list.Contains("--network") && !Engines.EngineBuilds.ReachesContainers(can)) await JoinBuilderAsync(log, ct);
                 var context = list[^1];
@@ -508,8 +556,8 @@ public sealed partial class DeployPipeline
                 var basesDir = Path.Combine(workDir, $"bases-{build.Service}");
                 try
                 {
-                    var result = await WithLocalBasesAsync(can, basesDir, bases,
-                        () => _docker.BuildAsync(Command(true), new ProcessOptions { Environment = env, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct), log, ct);
+                    Task<ProcessResult> Built() => _docker.BuildAsync(Command(true), new ProcessOptions { Environment = env, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);
+                    var result = fork ? await Built() : await WithLocalBasesAsync(can, basesDir, bases, Built, log, ct);
                     if (!result.Ok && (result.StdOut + result.StdErr).Contains("entitlement network.host", StringComparison.Ordinal))
                         result = await _docker.BuildAsync(Command(false), new ProcessOptions { Environment = env, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);
                     if (!result.Ok)
@@ -532,9 +580,11 @@ public sealed partial class DeployPipeline
                 await GatedAsync(log, async () =>
                 {
                     log.Step($"Building {string.Join(", ", byCompose.Select(b => b.Service))} with docker compose build");
-                    // Where buildx builds in a container of its own, it joins Gitberth's network first, as for Gitberth's own builds.
-                    if (!Engines.EngineBuilds.ReachesContainers(can)) await JoinBuilderAsync(log, ct);
-                    List<string> command = ["build", .. dep.NoCache ? new[] { "--no-cache", "--pull" } : [], .. byCompose.Select(b => b.Service)];
+                    // Where buildx builds in a container of its own, it joins Gitberth's network first, as for Gitberth's own builds
+                    // (never for a fork's, which pulls its images).
+                    if (!fork && !Engines.EngineBuilds.ReachesContainers(can)) await JoinBuilderAsync(log, ct);
+                    List<string> command = ["build", .. dep.NoCache ? new[] { "--no-cache", "--pull" } : fork ? ["--pull"] : [], "--build-arg", await CacheNamespaceAsync(app.Id),
+                        .. fork ? ForkBuilds.FrontendArgs : [], .. byCompose.Select(b => b.Service)];
                     var result = await Composer.RunAsync(app.ComposeProject, buildFile, source.ProjectDir, command, log.Line, ct);
                     if (!result.Ok) throw new DeployException("docker compose build failed; the log above shows why. The running services weren't touched.");
                 }, ct);
@@ -627,9 +677,15 @@ public sealed partial class DeployPipeline
             }
             else args.Add($"{key}={text}");
         }
+        // The service's cache mounts under the app's own scope, after the file's own args so none of them takes it.
+        args.AddRange(["--build-arg", await CacheNamespaceAsync(app.Id)]);
         args.Add(context);
         return (args, env);
     }
+
+    // BuildKit's namespace for a build's cache mounts (CacheMounts): the app's own, which no other build can work out.
+    private async Task<string> CacheNamespaceAsync(int appId) =>
+        $"BUILDKIT_CACHE_MOUNT_NS={CacheMounts.Scope(await BuildSecrets.KeyAsync(dbFactory, protector, CancellationToken.None), appId)}";
 
     // extra_hosts as Compose resolves them: ["host=ip"], ["host:ip"] or {"host": "ip"}, as docker build's host:ip.
     private static IEnumerable<string> Hosts(JsonNode? node)

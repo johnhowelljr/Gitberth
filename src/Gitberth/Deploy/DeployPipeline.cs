@@ -113,8 +113,25 @@ public sealed partial class DeployPipeline(
     ContainerSnapshot? containers = null,
     ServerApps? servers = null,
     IAgentFiles? agentFiles = null,
-    Images.RegistryService? registries = null)
+    Images.RegistryService? registries = null,
+    RewriteTargets? rewrites = null)
 {
+    /// <summary>
+    /// A static site's Dockerfile (Gitberth's own) with its upstreams' checked addresses built in (NginxRouting.WithProxies),
+    /// each other site with none said in the deploy's log; as it was without upstreams, or without the look-ups.
+    /// </summary>
+    internal async Task<string> PinnedAsync(string dockerfile, DeployLog log, CancellationToken ct)
+    {
+        if (NginxRouting.ProxiesIn(dockerfile) is not { Count: > 0 } targets) return dockerfile;
+        var hosts = targets.Select(t => t.Host).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+        log.Step($"Rewrites to {string.Join(", ", hosts)} go only to the public addresses Gitberth finds for them: the ones it finds now are built in, and on this host it looks again as the site starts and every 5 minutes");
+        if (rewrites is null) return dockerfile;
+        var addresses = await rewrites.AddressesAsync(hosts, ct);
+        foreach (var host in hosts.Where(h => addresses.GetValueOrDefault(h) is not { Count: > 0 }))
+            log.Line($"warning: rewrites to {host} aren't proxied: Gitberth finds no public address for it, and the site reaches no other.");
+        return NginxRouting.WithProxies(dockerfile, addresses);
+    }
+
     // How long a report may hold a deploy up: GitHub being slow never delays the next deploy for long.
     private static readonly TimeSpan ReportTimeout = TimeSpan.FromSeconds(10);
 
@@ -1163,8 +1180,9 @@ public sealed partial class DeployPipeline(
         var folder = Inside(srcDir, appDir) ?? throw new DeployException($"The subfolder '{app.Subdirectory}' doesn't exist {Where(app)}.");
 
         // Vercel's variables are there while it builds too (front ends build NEXT_PUBLIC_VERCEL_URL in). What the build
-        // finds out goes on the image, so a later recreate from it sets the same ones.
-        var traits = VercelEnv.Detect(folder, srcDir);
+        // finds out goes on the image, so a later recreate from it sets the same ones. A framework its build settings name
+        // counts where its vercel.json names none.
+        var traits = VercelEnv.Detect(folder, srcDir, Apps.BuildSettings.FromJson(app.BuildSettings).Framework);
         return await BuildFetchedAsync(db, app, dep, commit, srcDir, appDir, folder, traits, buildEnv, gitHubKeys, vercelFor, runtimeKeys, railpackValues, buildDir,
             log, ct);
     }
@@ -1230,6 +1248,10 @@ public sealed partial class DeployPipeline(
             : VercelEnv.ForBuild(vercelFor.Facts(app, commit.Sha, dep.CommitMessage, commit.Author, traits));
         var vercelKeys = vercel.Select(v => v.Key).ToHashSet(StringComparer.Ordinal);
         buildEnv = VercelEnv.AddTo(buildEnv, vercel, runtimeKeys);
+        // A pull request from a fork is someone else's code: its build starts from registries' images only (--pull, and never
+        // this host's copy of one: Gitberth's builds of other apps are only here), and stays off the host's network and the
+        // names of Gitberth's containers. Railpack doesn't build it: its builds run where those containers are reachable.
+        var fork = app.ParentAppId is not null && await db.Previews.AsNoTracking().AnyAsync(p => p.AppId == app.Id && p.FromFork, ct);
         // vercel.json's cron jobs travel with the image too, so a rollback runs the jobs of the image it goes back to.
         var (cronLabel, cronWarnings) = CronJobs.ForBuild(srcDir, appDir);
         foreach (var warning in cronWarnings) log.Line("warning: " + warning);
@@ -1241,6 +1263,10 @@ public sealed partial class DeployPipeline(
         // but unlike build args they're never written into the image's history.
         var plainKeys = buildEnv.Where(e => !e.IsSecret).Select(e => e.Key).ToList();
         var secretKeys = buildEnv.Where(e => e.IsSecret).Select(e => e.Key).ToList();
+        // A config file a build-time value names by its path (NODE_EXTRA_CA_CERTS=/etc/gitberth/neon-ca.pem) is there while
+        // the image builds too, where Gitberth fills in the Dockerfile, or Railpack builds it.
+        var files = await BuildFilesAsync(app, buildEnv, log);
+        var fileMounts = files.Select((f, i) => new DockerfileMarkers.BuildFileMount(DockerfileMarkers.FileId(i), f.Path, f.Mode)).ToList();
         string dockerfilePath;
         string context;
         // The Dockerfile as written, before Gitberth fills in its marker lines: whether it has them decides how values go in.
@@ -1250,35 +1276,42 @@ public sealed partial class DeployPipeline(
         int? movedPort = null, detectedPort = null;
         // vercel.json's routing, for an image whose app serves itself: Gitberth's edge applies it on the app's domains.
         string? routesLabel = null;
+        // The app's build settings: what its repo doesn't say about how it's built and started, and its routing.
+        var settings = Apps.BuildSettings.FromJson(app.BuildSettings);
         if (app.DockerfileMode == DockerfileMode.Custom && !string.IsNullOrWhiteSpace(app.CustomDockerfile))
         {
             log.Step("Using your custom Dockerfile");
             // One started from a generated Dockerfile for a sub-folder app keeps building from the repo root, as it was written to.
             context = app.CustomDockerfile.Contains(DockerfileMarkers.RepoRootContext, StringComparison.Ordinal) ? srcDir : folder;
             source = app.CustomDockerfile;
-            dockerfilePath = WriteDockerfile(buildDir, context, DockerfileMarkers.Expand(source, plainKeys, volumeTargets, secretKeys), null, dep.Id, log);
+            dockerfilePath = WriteDockerfile(buildDir, context, await OwnCachesAsync(await PinnedAsync(DockerfileMarkers.Expand(source, plainKeys, volumeTargets, secretKeys, fileMounts), log, ct), app.Id, ct),
+                null, dep.Id, log);
             // One started from a generated nginx site with routing applies it itself.
-            if (!app.CustomDockerfile.Contains(NginxRouting.Marker, StringComparison.Ordinal)) routesLabel = RoutesLabel(srcDir, appDir, log);
+            if (!app.CustomDockerfile.Contains(NginxRouting.Marker, StringComparison.Ordinal)) routesLabel = RoutesLabel(srcDir, appDir, log, settings.Routing, settings.OutputDirectory);
         }
         else if (app.DockerfileMode == DockerfileMode.Railpack)
         {
             // Always Railpack: Gitberth's analyzer doesn't run, and a Dockerfile of the repo's isn't used.
+            if (fork) throw new DeployException(ForkRailpack);
             log.Step(Railpack.RailpackText.Chosen);
             if (HasDockerfile(folder)) log.Line(Railpack.RailpackText.RepoDockerfileUnused);
             return await BuildWithRailpackAsync(db, app, dep, commit, srcDir, appDir, folder, traits, buildEnv, railpackValues, cronLabel, unrecognized: null,
-                buildDir, log, ct, RoutesLabel(srcDir, appDir, log));
+                buildDir, log, ct, RoutesLabel(srcDir, appDir, log, settings.Routing, settings.OutputDirectory), files);
         }
         else
         {
-            var detection = analyzer.Analyze(srcDir, new AnalyzeOptions(app.ProjectHint, AppDir: appDir));
+            var detection = analyzer.Analyze(srcDir, new AnalyzeOptions(app.ProjectHint, AppDir: appDir, Build: settings));
             // Apps from before Gitberth remembered the port detection gave start from what it gave their kind.
             app.DetectedPort ??= DefaultPort(app.DetectedKind);
+            // Its build settings name what the repo doesn't have (a Procfile process, a Dockerfile): said as it is.
+            if (detection.SettingsProblem is { } problem) throw new DeployException(problem);
             if (detection.Unrecognized)
             {
                 // Nothing Gitberth knows: Railpack's turn, without the analyzer's advice to customize the Dockerfile.
+                if (fork) throw new DeployException(ForkRailpack);
                 log.Step(Railpack.RailpackText.Fallback);
                 return await BuildWithRailpackAsync(db, app, dep, commit, srcDir, appDir, folder, traits, buildEnv, railpackValues, cronLabel, detection,
-                    buildDir, log, ct, RoutesLabel(srcDir, appDir, log));
+                    buildDir, log, ct, RoutesLabel(srcDir, appDir, log, settings.Routing, settings.OutputDirectory), files);
             }
             if (detection.ContainerPort is int port)
             {
@@ -1300,7 +1333,7 @@ public sealed partial class DeployPipeline(
             }
             else if (detection.Kind != ProjectKind.Unknown)
             {
-                routesLabel = RoutesLabel(srcDir, appDir, log);
+                routesLabel = RoutesLabel(srcDir, appDir, log, settings.Routing, settings.OutputDirectory);
             }
             context = Inside(srcDir, detection.BuildContext) ?? throw new DeployException($"The build folder '{detection.BuildContext}' isn't inside the repo.");
             switch (detection.Kind)
@@ -1311,7 +1344,9 @@ public sealed partial class DeployPipeline(
                     log.Step($"Using the repo's {detection.RepoDockerfile}");
                     dockerfilePath = Inside(srcDir, detection.RepoDockerfile!, mustBeFolder: false)
                         ?? throw new DeployException($"{detection.RepoDockerfile} isn't inside the repo.");
-                    source = File.ReadAllText(dockerfilePath);
+                    source = RepoFiles.ReadBounded(dockerfilePath, RepoFiles.MaxDockerfile)
+                        ?? throw new DeployException($"{detection.RepoDockerfile} is too big for a Dockerfile, or a link Gitberth doesn't read through.");
+                    if (fork && ForkBuilds.Fetch(source) is { } add) throw new DeployException(ForkBuilds.FetchRefused(detection.RepoDockerfile!, add));
                     filledIn = false;
                     break;
                 default:
@@ -1319,9 +1354,12 @@ public sealed partial class DeployPipeline(
                     // A sub-folder app built from the root uses Gitberth's ignore file: the repo's root one was written for its own images.
                     var ownIgnore = appDir.Length > 0 && detection.BuildContext.Length == 0;
                     source = detection.Dockerfile!;
-                    dockerfilePath = WriteDockerfile(buildDir, context, DockerfileMarkers.Expand(source, plainKeys, volumeTargets, secretKeys), detection.DockerIgnore, dep.Id, log, ownIgnore);
+                    dockerfilePath = WriteDockerfile(buildDir, context, await OwnCachesAsync(await PinnedAsync(DockerfileMarkers.Expand(source, plainKeys, volumeTargets, secretKeys, fileMounts), log, ct), app.Id, ct),
+                        detection.DockerIgnore, dep.Id, log, ownIgnore);
                     break;
             }
+            // What came from its build settings, where the repo said nothing.
+            foreach (var used in detection.SettingsUsed) log.Line(used);
             // An app in a sub-folder that reaches the rest of the repo (`cd ..`, "file:../server", COPY website/) builds from the root.
             if (appDir.Length > 0 && detection.BuildContext.Length == 0) log.Step($"Building {appDir}/ from the repo root, so it can use the rest of the repo");
         }
@@ -1336,13 +1374,31 @@ public sealed partial class DeployPipeline(
         ]);
         // Every step runs again, and the base images are pulled: for a build the cache got wrong, or a base image that moved.
         if (dep.NoCache) args.AddRange(["--no-cache", "--pull"]);
+        else if (fork) args.Add("--pull");
         // The port the image's app listens on: its web port.
         if ((movedPort ?? PortRules.WebOf(app.Ports)?.ContainerPort) is int published)
             args.AddRange(["--label", $"{ImageLabels.Port}={published}"]);
         args.AddRange(traits.LabelArgs());
         if (cronLabel is not null) args.AddRange(["--label", $"{ImageLabels.Crons}={cronLabel}"]);
         if (routesLabel is not null) args.AddRange(["--label", $"{ImageLabels.Routes}={routesLabel}"]);
-        var values = await BuildValuesAsync(source, filledIn, buildEnv, gitHubKeys, vercelKeys, () => BuildSecrets.KeyAsync(dbFactory, protector, ct));
+        // A static site's rewrites to other sites (Gitberth's Dockerfile, generated or the app's own in its settings): their
+        // upstreams in its nginx, which Gitberth fills with their checked addresses once the container runs.
+        if (filledIn && NginxRouting.ProxiesIn(source) is { Count: > 0 } proxies)
+            args.AddRange(["--label", $"{ImageLabels.Proxies}={NginxRouting.ProxiesLabel(proxies)}"]);
+        // Every cache mount of the build under the app's own scope (BuildKit's namespace for them), the repo's own
+        // Dockerfile's too: a cache mount is keyed by its id alone, for every build on the engine, so otherwise one repo's
+        // build (a fork's preview) could leave files where another app's build takes them as downloaded packages.
+        args.AddRange(["--build-arg", $"BUILDKIT_CACHE_MOUNT_NS={CacheMounts.Scope(await BuildSecrets.KeyAsync(dbFactory, protector, ct), app.Id)}"]);
+        // A fork's build runs the official frontend, whatever its # syntax= says.
+        if (fork) args.AddRange(ForkBuilds.FrontendArgs);
+        // The files go where Gitberth filled in the build-args line; the repo's own Dockerfile is built as it is.
+        var mountsFiles = filledIn && DockerfileMarkers.TakesSecrets(source);
+        if (files.Count > 0)
+            log.Line(mountsFiles ? BuildFilesLine(files)
+                : !filledIn ? $"Not there while it builds, as the repo's own Dockerfile is built as it is: {string.Join(", ", files.Select(f => f.Path))}."
+                : $"Not there while it builds, as its Dockerfile has no {DockerfileMarkers.BuildArgs} line: {string.Join(", ", files.Select(f => f.Path))}.");
+        var values = await BuildValuesAsync(source, filledIn, buildEnv, gitHubKeys, vercelKeys, () => BuildSecrets.KeyAsync(dbFactory, protector, ct),
+            mountsFiles ? files.Select((f, i) => (DockerfileMarkers.FileId(i), f.Path, f.Content)).ToList() : null);
         if (values.SetBeforeFrom.Count > 0) log.Line($"Not passed to the build, because the Dockerfile sets them before its first FROM: {string.Join(", ", values.SetBeforeFrom)}");
         args.AddRange(values.Args);
         var processEnv = values.Environment;
@@ -1359,14 +1415,15 @@ public sealed partial class DeployPipeline(
             // network added by name: the build reaches the same database or API the app uses when it runs. On an engine
             // without BuildKit of its own the build runs in buildx's BuildKit container, which joins Gitberth's network
             // instead, and the network's own DNS answers the names.
-            var hosts = await _docker.NetworkHostsAsync(CancellationToken.None);
-            var reachable = Engines.EngineBuilds.ReachesContainers(can);
-            if (hosts.Count > 0) log.Line(reachable || await JoinBuilderAsync(log, ct) ? "Reachable by name while building: " + string.Join(", ", hosts.Select(h => h.Host)) : NoReachLine);
+            var hosts = fork ? new List<(string Host, string Ip)>() : await _docker.NetworkHostsAsync(CancellationToken.None);
+            var reachable = !fork && Engines.EngineBuilds.ReachesContainers(can);
+            if (fork) log.Line(ForkBuildLine);
+            else if (hosts.Count > 0) log.Line(reachable || await JoinBuilderAsync(log, ct) ? "Reachable by name while building: " + string.Join(", ", hosts.Select(h => h.Host)) : NoReachLine);
             List<string> reach = ["--network", "host", .. hosts.SelectMany(h => new[] { "--add-host", $"{h.Host}:{h.Ip}" })];
             var bases = new List<string>();
             Task<ProcessResult> Build() => _docker.BuildAsync(reachable ? [.. args, .. bases, .. reach, context] : [.. args, .. bases, context],
                 new ProcessOptions { Environment = processEnv, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);
-            var result = await WithLocalBasesAsync(can, basesDir, bases, Build, log, ct);
+            var result = fork ? await Build() : await WithLocalBasesAsync(can, basesDir, bases, Build, log, ct);
             // "granting entitlement network.host is not allowed": a Docker host set up to refuse it.
             if (!result.Ok && (result.StdOut + result.StdErr).Contains("entitlement network.host", StringComparison.Ordinal))
             {
@@ -1376,7 +1433,7 @@ public sealed partial class DeployPipeline(
             }
             // --pull asks a registry for every base image, and one only this host has (built or loaded here) is in none: it's
             // built again with the host's copy, still without the cache.
-            if (!result.Ok && dep.NoCache && BasePullFailed(result.StdOut + result.StdErr))
+            if (!result.Ok && dep.NoCache && !fork && BasePullFailed(result.StdOut + result.StdErr))
             {
                 log.Step("A base image is only on this host, not in a registry, so it's built again without pulling the base images…");
                 args.Remove("--pull");
@@ -1499,8 +1556,12 @@ public sealed partial class DeployPipeline(
     /// <param name="gitHubKeys">Which of <paramref name="buildEnv"/> come from the repo's GitHub variables.</param>
     /// <param name="vercelKeys">Which of <paramref name="buildEnv"/> are Vercel's.</param>
     /// <param name="key">This installation's key for the secrets' stamp, asked for only when secrets are mounted.</param>
+    /// <param name="files">
+    /// The files its steps get at their paths (<see cref="DockerfileMarkers.BuildFileMount"/>), each from a BuildKit secret of
+    /// its ID: only where Gitberth filled in the build-args line, which mounts them. They key the steps' cache as secrets do.
+    /// </param>
     internal static async Task<BuildValues> BuildValuesAsync(string source, bool filledIn, IReadOnlyList<EnvValue> buildEnv, IReadOnlySet<string> gitHubKeys,
-        IReadOnlySet<string> vercelKeys, Func<Task<byte[]>> key)
+        IReadOnlySet<string> vercelKeys, Func<Task<byte[]>> key, IReadOnlyList<(string Id, string Path, string Content)>? files = null)
     {
         var args = new List<string>();
         var processEnv = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -1535,12 +1596,43 @@ public sealed partial class DeployPipeline(
                 args.Add($"{e.Key}={e.Value}");
             }
         }
+        foreach (var (id, path, content) in files ?? [])
+        {
+            var name = $"GITBERTH_SECRET_{mounted.Count}";
+            args.AddRange(["--secret", $"id={id},env={name}"]);
+            processEnv[name] = content;
+            mounted.Add(new EnvValue($"{id}:{path}", content, IsSecret: true));
+        }
         // BuildKit keeps secret values out of its cache, so the steps that see them are keyed to them by a build arg that
-        // gives nothing away (BuildSecrets): a changed value, or another scope's, builds them again.
+        // gives nothing away (BuildSecrets): a changed value (or file), or another scope's, builds them again.
         if (filledIn && mounted.Count > 0)
             args.AddRange(["--build-arg", $"{DockerfileMarkers.SecretsArg}={BuildSecrets.Stamp(await key(), mounted)}"]);
         return new BuildValues(args, processEnv, setBeforeFrom);
     }
+
+    /// <summary>
+    /// The app's config files that a build-time value names by their path (NODE_EXTRA_CA_CERTS=/etc/gitberth/neon-ca.pem,
+    /// <see cref="Workbench.ConfigFiles.ForBuildAsync"/>), which its build gets there too: not a secret one, which the build's steps
+    /// would hold, nor one at a path a build can't mount a file at. The log says which is left out, and why.
+    /// </summary>
+    private async Task<IReadOnlyList<Workbench.BuildConfigFile>> BuildFilesAsync(AppDefinition app, IReadOnlyList<EnvValue> buildEnv, DeployLog log)
+    {
+        if (configFiles is null || buildEnv.Count == 0) return [];
+        var named = await configFiles.ForBuildAsync(app, buildEnv.Select(e => e.Value), CancellationToken.None);
+        var files = new List<Workbench.BuildConfigFile>();
+        foreach (var f in named)
+        {
+            var by = string.Join(", ", buildEnv.Where(e => e.Value.Trim() == f.Path).Select(e => e.Key).Distinct());
+            if (f.Secret) log.Line($"Not there while it builds, as it's a secret config file: {f.Path} ({by} names it).");
+            else if (!DockerfileMarkers.Mountable(f.Path)) log.Line($"Not there while it builds, as a build can't put a file at a path with those characters: {f.Path} ({by} names it).");
+            else files.Add(f);
+        }
+        return files;
+    }
+
+    /// <summary>"There while it builds too, as build-time values name them: /etc/gitberth/neon-ca.pem."</summary>
+    internal static string BuildFilesLine(IReadOnlyList<Workbench.BuildConfigFile> files) =>
+        $"There while it builds too, as build-time values name {(files.Count == 1 ? "it" : "them")}: {string.Join(", ", files.Select(f => f.Path))}.";
 
     /// <summary>Every ARG a Dockerfile declares, in any stage.</summary>
     internal static HashSet<string> DeclaredArgs(string dockerfile) =>
@@ -1560,6 +1652,18 @@ public sealed partial class DeployPipeline(
     }
 
     /// <param name="preferOwnIgnore">Use Gitberth's ignore file even when the context has its own .dockerignore.</param>
+    /// <summary>What a fork's preview build says instead of the names it reaches: it reaches none.</summary>
+    internal const string ForkBuildLine =
+        "A pull request from a fork builds on its own: from registries' images only (pulled), without the host's network or Gitberth's containers.";
+
+    /// <summary>Why a fork's preview isn't built with Railpack.</summary>
+    internal const string ForkRailpack = "A pull request from a fork isn't built with Railpack, whose builds run where Gitberth's containers are reachable: "
+        + "add a Dockerfile to it, or build the app with one (its Build and start settings).";
+
+    // A Dockerfile Gitberth writes (a generated one, the app's custom one) with cache mounts of the app's own (CacheMounts).
+    private async Task<string> OwnCachesAsync(string dockerfile, int appId, CancellationToken ct) =>
+        CacheMounts.Apply(dockerfile, CacheMounts.IdPrefix(await BuildSecrets.KeyAsync(dbFactory, protector, ct), appId));
+
     private string WriteDockerfile(string buildDir, string context, string content, string? dockerIgnore, int deploymentId, DeployLog log, bool preferOwnIgnore = false)
     {
         // The Dockerfile lives outside the clone, so the repo is never modified. BuildKit reads Dockerfile.dockerignore,

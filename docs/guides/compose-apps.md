@@ -104,6 +104,22 @@ Gitberth runs every `docker compose` from a folder of its own, never from a rele
 | An absolute path: `/srv/photos:/photos`, `/var/run/docker.sock` | The host's own, as written: it's your file. |
 | A named volume: `data:/data` | `gb-<app>_data`, kept from one deploy to the next. |
 
+Whoever can push to the app's branch decides what its file asks of this host. So only what you do on Gitberth's page
+(making the app, **Deploy**, an upload) or a rollback to a release that ran gives the app more of the host than the
+release that runs has. A push, a poll, a deploy hook, the watcher's retry, a promote, a scheduled restart or an API
+token never does, and an app with no release that ran gets none of it that way. More of the host is anything a preview's
+file would lose: privileged mode, a device or a device rule, an added capability or security option, the host's (or
+another container's) network, processes or namespaces, another container's volumes, the Docker API, a host folder or
+file (such as `/var/run/docker.sock`, or a path that climbs out of the app's own folder), a writable folder of the app's
+above another it mounts, a volume or network that's external, named like another one (Gitberth's own data, another app's
+network) or bound to the host by its driver's options, a network with addresses of its own (an `ipam` range), a build on
+the host's network or with Gitberth's SSH, and any setting Gitberth doesn't know. Such a commit stops before anything
+changes, and says what it asks for: **This commit gives shop more of this host than the release that runs has: web:
+privileged mode…** Press **Deploy** on the app's page to take it; after that, the same file deploys by itself.
+
+Gitberth reads every Compose file in a helper container that has the release alone, without a network: an `env_file`,
+`extends` or `include` that names a file outside the repo (another app's `.env`, Gitberth's own environment) gets nothing.
+
 ## Use the app
 
 ![A Compose app's Services card: web, worker and redis, each with its state, image, container, ports, CPU and memory](../images/app-compose-services.webp)

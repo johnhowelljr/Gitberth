@@ -107,7 +107,7 @@ public sealed record DomainAdd(string? Error, SyncReport Report, bool NeedsHostB
 public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactory, SettingsService settings, CloudflareApi cloudflare, TunnelLocator tunnels, Engines.HomeEngine home,
     ILogger<DomainService> logger, Lazy<HostPortMap>? hostPorts = null, Lazy<AppActions>? actions = null, Lazy<AppSettingsService>? appSettings = null,
     GitberthOptions? options = null, DownStates? down = null, Audit.AuditLog? audit = null, Backup.RestoreGate? restoreGate = null, EdgeService? edge = null,
-    Deploy.ServerApps? servers = null)
+    Deploy.ServerApps? servers = null, RewriteTargets? rewrites = null)
 {
     public const string TurnedOff = "Domains are turned off in Settings, so Gitberth leaves Cloudflare alone.";
 

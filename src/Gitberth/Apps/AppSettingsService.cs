@@ -556,6 +556,9 @@ public sealed class AppSettingsService
         if (before.ProjectHint != after.ProjectHint) yield return Line("Project to run", before.ProjectHint ?? "detected", after.ProjectHint ?? "detected");
         if (before.AutoDeploy != after.AutoDeploy) yield return new SettingLine(null, "Deploy on push", before.AutoDeploy ? "on" : "off", after.AutoDeploy ? "on" : "off", ApplyKind.Gitberth);
         if (before.VercelVariables != after.VercelVariables) yield return Line("Vercel's variables", before.VercelVariables ? "on" : "off", after.VercelVariables ? "on" : "off");
+        // The Build and start card: each field the next build takes. Null settings (options loaded without them) stay as they are.
+        if (after.Build is not null)
+            foreach (var (label, from, to) in BuildSettingsRules.Changes(before.Build, after.Build)) yield return Line(label, from, to);
         // Build filters only decide whether a new commit deploys by itself: nothing restarts, and nothing is built again.
         if (Deploy.BuildFilters.Normalize(before.WatchPaths) != Deploy.BuildFilters.Normalize(after.WatchPaths))
             yield return new SettingLine(null, "Watch paths", FilterWords(before.WatchPaths, "any file"), FilterWords(after.WatchPaths, "any file"), ApplyKind.Gitberth);
@@ -574,6 +577,8 @@ public sealed class AppSettingsService
         if (Deploy.BuildFilters.Normalize(after.IgnoredPaths) != Deploy.BuildFilters.Normalize(before?.IgnoredPaths)
             && Deploy.BuildFilters.Problem(after.IgnoredPaths, "Ignored paths") is { } ignored)
             problems.Add(new(null, ignored));
+        if (after.Build is { } build && build.Normalized() != (before?.Build?.Normalized() ?? new BuildSettings()))
+            problems.AddRange(BuildSettingsRules.Problems(build.Normalized()).Select(p => new SettingProblem(null, p)));
         return problems;
     }
 

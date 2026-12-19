@@ -43,7 +43,7 @@ It does every step below for you, checking each one, and ends with Gitberth's ad
 password it made up:
 
 ```text
-Gitberth 1.17.0 is running.
+Gitberth 1.18.0 is running.
 
   Open      http://192.168.50.10:8080
   Sign in   admin
@@ -143,13 +143,13 @@ Docker pulls the image and starts a container called `gitberth`.
 
 ![The Gitberth sign-in page, with the username admin filled in](../images/login.webp)
 
-If you left the password empty, find the generated one in the log:
+If you left the password empty, Gitberth made one and wrote it to a file in its data folder (never to its log):
 
 ```bash
-docker compose logs gitberth
+docker exec gitberth cat /data/initial-admin-password
 ```
 
-Look for the line that starts with `No GITBERTH_ADMIN_PASSWORD was set. Sign in as 'admin' with this generated password:`.
+The file goes once you change the password.
 
 To change the password later, go to **Settings** › **Admin password**. The new one needs at least 10 characters, and
 changing it signs every other browser out.

@@ -1,0 +1,436 @@
+# Tips for Move in (Components/MoveIn: MoveInPage, MoveInReview): apps brought over from another host, or from what a
+# repository's host files say. See Help/TipCatalog.cs.
+
+movein.page:
+  title: Move in
+  text: >-
+    Brings apps over from another host: their repos, build settings, variables, databases and domains become Gitberth
+    apps. Nothing changes on the old host, and DNS stays where it is until you switch each domain yourself.
+  more: guides/move-in
+
+movein.step.host:
+  title: Where from
+  text: >-
+    The host the apps run on now, or a repository whose host files (render.yaml, fly.toml, a Procfile and app.json,
+    netlify.toml, vercel.json) say how it's run.
+  more: guides/move-in#where-from
+
+movein.step.token:
+  title: Token
+  text: >-
+    A token Gitberth reads the host's projects with. It's used for this move only, never saved and never shown again.
+  more: guides/move-in#the-token
+
+movein.step.projects:
+  title: Projects
+  text: >-
+    The projects to bring over. Pick several: each becomes one or more apps, with its databases and domains.
+  more: guides/move-in#the-projects
+
+movein.step.review:
+  title: Review
+  text: >-
+    What each project becomes, all of it editable: the apps, how they're built, their variables, databases and domains,
+    and what can't come over.
+  more: guides/move-in#the-review
+
+movein.step.move:
+  title: Move
+  text: >-
+    The move itself, step by step: apps made, variables set, databases made and their data copied, domains added, then
+    each app's first deploy. The page can be left: it goes on.
+  more: guides/move-in#the-move
+
+movein.host.vercel:
+  title: Vercel
+  text: >-
+    Projects on Vercel: their Git repo, build settings, variables by environment, domains and redirects, and a Postgres
+    from its storage with the data.
+  more: guides/move-in#vercel
+
+movein.host.netlify:
+  title: Netlify
+  text: >-
+    Sites on Netlify: their repo, build settings and netlify.toml, variables by context, domains, and the redirects and
+    headers they serve.
+  more: guides/move-in#netlify
+
+movein.host.heroku:
+  title: Heroku
+  text: >-
+    Apps on Heroku: an app per process of the Procfile, config vars, the release phase, domains, and Heroku Postgres with
+    its data.
+  more: guides/move-in#heroku
+
+movein.host.render:
+  title: Render
+  text: >-
+    Services on Render: web services, workers, private services, cron jobs and static sites, env groups, Postgres with its
+    data and the pre-deploy command.
+  more: guides/move-in#render
+
+movein.host.railway:
+  title: Railway
+  text: >-
+    A Railway project's services: their repos, commands, variables with references resolved, shared variables, cron
+    schedules and Postgres with its data when Public Access is on.
+  more: guides/move-in#railway
+
+movein.host.fly:
+  title: Fly.io
+  text: >-
+    Apps on Fly.io: their fly.toml read from the repo you give, an app per process, certificates and volumes, and their
+    secrets, read inside one of each app's machines with an organization token.
+  more: guides/move-in#flyio
+
+movein.host.repo:
+  title: A repository
+  text: >-
+    Any repository, no token: Gitberth reads its render.yaml, fly.toml, Procfile and app.json, netlify.toml or vercel.json
+    from the branch you pick, and shows the same review as a host's.
+  more: guides/move-in#a-repository
+
+movein.token:
+  title: Token
+  text: >-
+    Paste a token of the host's. Gitberth asks the host's API with it while you plan and move, keeps it in memory only,
+    and forgets it when the move ends.
+  more: guides/move-in#the-token
+
+movein.token.page:
+  title: Make a token
+  text: >-
+    Opens the host's page where tokens are made, in a new tab (for Fly.io, its guide to the command that makes them).
+    A read-only token is enough where the host has them.
+  more: guides/move-in#the-token
+
+movein.step.repo:
+  title: Repository
+  text: >-
+    The repository whose host files say how its apps ran, and the branch to read them from. No token: it's read the way
+    New app reads a repository.
+  more: guides/move-in#a-repository
+
+movein.repo:
+  title: The repository
+  text: >-
+    Gitberth clones the branch you pick and reads the host files at the repo's root: a Render Blueprint (render.yaml),
+    fly.toml, a Procfile and app.json, netlify.toml, vercel.json. Every app they describe is built from this repo and
+    branch.
+  more: guides/move-in#a-repository
+
+movein.repo.url:
+  title: Repository
+  text: >-
+    The repository's URL, as New app › Git repository takes it: github.com, your GitLab, a Forgejo, Gitea or Bitbucket
+    host, or any Git server over https or ssh. A private one is read with the sign-in Gitberth has for its host, as New
+    app reads it.
+  more: guides/move-in#a-repository
+
+movein.repo.branch:
+  title: Branch
+  text: >-
+    The branch whose host files are read, and that every app is built from. It starts at the repo's default branch, or
+    the one a pasted link names.
+  more: guides/move-in#a-repository
+
+movein.team:
+  title: Team
+  text: >-
+    The token reaches more than one team, workspace or account: pick the one whose projects to bring over.
+  more: guides/move-in#the-token
+
+movein.projects:
+  title: Projects to bring over
+  text: >-
+    Every project the token sees in the team picked, with its repo and what it runs. Tick the ones to move in; each is
+    read whole on the next step.
+  more: guides/move-in#the-projects
+
+movein.review.ready:
+  title: Will it come right up?
+  text: >-
+    Whether everything the project needs comes over, so its apps start here as they ran there. When something would stop
+    them (a value still missing, a repository Gitberth can't read yet, files that start empty), it's listed, with what to
+    do. A database that stays where it is is only said: the apps keep reaching it as they do now.
+  more: guides/move-in#will-it-come-right-up
+
+movein.review.missing:
+  title: Values the host didn't give
+  text: >-
+    Values the host never showed to the token. Type each in its box, or paste a .env with them: each box named in it is
+    filled in. An app moves without a value left empty, and the end of the move lists it to add on its Environment tab.
+  more: guides/move-in#values-still-missing
+
+movein.review.paste:
+  title: Paste a .env
+  text: >-
+    Paste KEY=value lines (a .env file, or `vercel env pull`'s): every box above named in it is filled in at once. Lines
+    with export, quotes and # comments are read as a .env reads them. What you paste is never shown again; only the names
+    it filled, and the ones it didn't use, are said.
+  more: guides/move-in#values-still-missing
+
+movein.review.service:
+  title: App
+  text: >-
+    One app this project becomes: a site, a web app, a private web app, a worker or a scheduled job. Turn it off to
+    leave it out.
+  more: guides/move-in#the-review
+
+movein.review.repo:
+  title: Repository
+  text: >-
+    Where its code is. A host that doesn't say (Fly.io, Heroku without its GitHub link) leaves it to you: give the repo's
+    URL, as New app takes it.
+  more: guides/move-in#the-review
+
+movein.review.branch:
+  title: Branch
+  text: >-
+    The branch it deploys from: its host's production branch. Empty takes the repo's default.
+  more: guides/move-in#the-review
+
+movein.review.folder:
+  title: Folder
+  text: >-
+    The folder the app is in, when it isn't the repo's root (its host's root directory).
+  more: guides/move-in#the-review
+
+movein.review.image:
+  title: Image
+  text: >-
+    The image its host ran it from. It's made as New app › Registry image makes an app: pulled, with its variables,
+    port, volumes and limits. A private registry needs its sign-in in Settings › Registries first.
+  more: guides/move-in#the-review
+
+movein.review.role:
+  title: Runs as
+  text: >-
+    What the app is here. A web app answers on its port and gets its domains; a private one is reached only by the
+    other apps, by its name; a worker has no port at all. A site and a scheduled job stay as their host had them.
+  more: guides/move-in#the-review
+
+movein.review.role.web:
+  title: Web app
+  text: >-
+    Answers on its port, on the LAN and on its domains.
+  more: guides/move-in#the-review
+
+movein.review.role.private:
+  title: Private web app
+  text: >-
+    Answers on its port, reached only by Gitberth's other apps by its name. Its domains aren't added.
+  more: guides/move-in#the-review
+
+movein.review.role.worker:
+  title: Worker
+  text: >-
+    Runs all the time with no port: a queue worker, a bot. Its domains aren't added.
+  more: guides/move-in#the-review
+
+movein.review.port:
+  title: Port
+  text: >-
+    The port the app listens on, as its host sent traffic to it. Empty: the one Gitberth detects, with PORT set to it.
+  more: guides/move-in#the-review
+
+movein.review.health:
+  title: Health path
+  text: >-
+    The path its health check asks, like /health: a new version takes over only once it answers there. Empty: none.
+  more: guides/move-in#the-review
+
+movein.review.release:
+  title: Release command
+  text: >-
+    Runs before each new version takes over, in the new image: database migrations, say. Empty: none.
+  more: guides/move-in#the-review
+
+movein.review.schedules:
+  title: Schedules
+  text: >-
+    Commands its host ran on a schedule. Each becomes a scheduled command of the app, run in a new container of its
+    image. Change one, or leave it out.
+  more: guides/move-in#the-review
+
+movein.review.schedule.name:
+  title: Name
+  text: >-
+    What the scheduled command is called on the app's page. Empty gets a name of its own.
+  more: guides/move-in#the-review
+
+movein.review.schedule.cron:
+  title: Schedule
+  text: >-
+    When it runs, as a cron expression (minute, hour, day, month, weekday), in Gitberth's time zone.
+  more: guides/move-in#the-review
+
+movein.review.schedule.command:
+  title: Command
+  text: >-
+    What it runs, on one line. A scheduled job's own runs its start command when it gives none.
+  more: guides/move-in#the-review
+
+movein.review.schedule.remove:
+  title: Leave it out
+  text: >-
+    This schedule isn't brought over. It can be added later on the app's Overview tab, under Scheduled commands.
+  more: guides/move-in#the-review
+
+movein.review.limits:
+  title: Limits
+  text: >-
+    The memory and CPUs its host gave it, which it gets here too. Change them on the app's Settings › Resources once it's
+    made.
+  more: guides/move-in#the-review
+
+movein.review.build:
+  title: Build and start
+  text: >-
+    How its host built and started it. A file in the repo still wins (vercel.json, netlify.toml, a Procfile); these fill
+    in what it doesn't say, on every deploy, and stay editable in its Settings.
+  more: reference/app-settings#build-and-start
+
+movein.review.variables:
+  title: Variables
+  text: >-
+    Its variables, each for production, previews or both. Secret ones are masked: show one to check it. One the host
+    never shows again has a box: type its value, or leave it empty to add it later.
+  more: guides/move-in#the-review
+
+movein.review.count:
+  title: Variables it gets
+  text: >-
+    How many names the app gets from the move: its own, in the scopes they had, and the shared ones it takes, beside what
+    Gitberth sets itself. A name set in more than one place gets one value: a database made here first, then the app's
+    own, then shared variables, then the repo's variables.
+  more: guides/move-in#variables-and-which-value-wins
+
+movein.review.shared:
+  title: Shared variables
+  text: >-
+    Values several of its apps use (an env group, shared variables). They go to Settings › Shared variables, picked by
+    the apps that used them.
+  more: guides/move-in#the-review
+
+movein.review.databases:
+  title: Databases
+  text: >-
+    Each database the project used. Pick what happens to each: nothing is picked for you, and Move in waits for it. A
+    Postgres can be copied here or start empty, a Redis can start empty, or each can stay where it is.
+  more: guides/move-in#databases
+
+movein.review.copy:
+  title: Copy it here
+  text: >-
+    A Postgres of the app's own on the server you pick, with the data copied in from the old one before the first
+    deploy. Every variable that held the old one's address gets the new one's. An app on Neon's own driver works
+    unchanged: Gitberth stands in for Neon in front of the copy.
+  more: guides/move-in#what-copied-means
+
+movein.review.empty:
+  title: Start empty here
+  text: >-
+    A Gitberth database of the same kind, empty: the app's migrations or its own setup fill it. Every variable that held
+    the old one's address gets the new one's.
+  more: guides/move-in#databases
+
+movein.review.keep:
+  title: Leave it where it is
+  text: >-
+    Nothing is made: the apps' variables keep pointing at the old database, which must stay reachable from here. A Neon
+    database whose app signs people in with Neon Auth stays best: its users live there.
+  more: guides/move-in#databases
+
+movein.review.where:
+  title: Where
+  text: >-
+    The Postgres server the database goes on: one Gitberth can use, with its version and how many databases it has, or a
+    new one the move sets up first, as Settings › Databases does. Pick one with the same Postgres as the old database, or
+    newer.
+  more: guides/move-in#where-a-database-goes
+
+movein.review.domains:
+  title: Domains
+  text: >-
+    Added to the app as they were on the host, with www redirects. Their DNS stays where it is, so visitors keep reaching
+    the old host until you press Point it here on each, in the app's Domains card on its Network tab.
+  more: guides/move-in#domains
+
+movein.review.cant:
+  title: Not brought over
+  text: >-
+    What doesn't come over, and why. Where there's something to do instead, it says what.
+  more: guides/move-in#the-review
+
+movein.review.steps:
+  title: Steps for you
+  text: >-
+    What only you can do, before or after the move, with how.
+  more: guides/move-in#the-review
+
+movein.review.info:
+  title: Worth knowing
+  text: >-
+    Differences that change nothing you need to do: how something works here compared to the old host.
+  more: guides/move-in#the-review
+
+movein.start:
+  title: Move in
+  text: >-
+    Makes everything above, project by project, and starts each app's first deploy at the end. Nothing changes on the old
+    host, and no DNS record is touched.
+  more: guides/move-in#the-move
+
+movein.job:
+  title: The move
+  text: >-
+    Each step as it's done. A step that fails doesn't stop the rest: it says why, and the end lists what's left to do.
+  more: guides/move-in#the-move
+
+movein.done:
+  title: Moved in
+  text: >-
+    Check each app on its LAN address. When one works, switch its domains over with Point it here, in its Domains card on
+    the Network tab.
+  more: guides/move-in#after-the-move
+
+# ---- The review's repository access: each repo read before the move, and a token given right there ----
+
+movein.access:
+  title: Repository access
+  text: >-
+    Gitberth reads each app's repository before the move, as making the app will, and Move in waits until it can read
+    them all. Give it a GitHub or GitLab token here, add another host's sign-in in **Settings › Git hosts**, or untick
+    the app.
+  more: guides/move-in#repository-access
+
+movein.access.github:
+  title: GitHub token
+  text: >-
+    A fine-grained token that can read the repositories listed, with **Contents: Read-only** and the rest Settings ›
+    GitHub access asks for. It's checked on them first, then saved there, encrypted, in place of any token saved before.
+  example: github_pat_...
+  more: guides/move-in#repository-access
+
+movein.access.gitlab:
+  title: GitLab token
+  text: >-
+    A personal access token with the **read_api** and **read_repository** scopes (**api** does everything), whose user
+    is a member of the projects listed. It's checked on them first, then saved in Settings › GitLab, encrypted.
+  example: glpat-...
+  more: guides/move-in#repository-access
+
+movein.access.save:
+  title: Check and save
+  text: >-
+    Tries the token on each repository listed. One that can't read them all isn't saved, and says which it can't; one
+    that can is saved as Settings saves it, and every repository is read again.
+  more: guides/move-in#repository-access
+
+movein.access.check:
+  title: Check again
+  text: >-
+    Reads every repository again, as making its app will: after you give Gitberth access on GitHub or GitLab, or in
+    Settings › Git hosts.
+  more: guides/move-in#repository-access

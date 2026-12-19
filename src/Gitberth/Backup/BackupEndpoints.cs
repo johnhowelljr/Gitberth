@@ -17,11 +17,14 @@ namespace Gitberth.Backup;
 /// </summary>
 public static class BackupEndpoints
 {
+    /// <summary>Where a backup file is uploaded: with the sign-in's key (<see cref="Security.LiveKey"/>).</summary>
+    public const string UploadPath = "/backup/upload";
+
     public static void Map(WebApplication app)
     {
         app.MapGet("/backup/download/{id}", DownloadAsync).RequireAuthorization();
         // Signed in only, checked here: a page's upload is told 401, not sent to the sign-in page.
-        app.MapPost("/backup/upload", UploadAsync);
+        app.MapPost(UploadPath, UploadAsync);
     }
 
     private static async Task DownloadAsync(HttpContext context, BackupService backup, string id)

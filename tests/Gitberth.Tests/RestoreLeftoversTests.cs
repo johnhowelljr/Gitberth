@@ -77,10 +77,12 @@ public sealed class RestoreLeftoversTests
     // The host the apps' backup is made on: a Postgres server (db), and the Git app site with its container, a volume of
     // files, a host port, a domain, a network it joined, a database on db, its own Redis, two config files and saved
     // container settings (its volume, a host folder it reads, a tmpfs, its port).
-    private static async Task<(byte[] File, string Item)> SiteAsync()
+    /// <param name="whole">Its server dumped whole, as a Gitberth before databases were saved apart did (pg_dumpall).</param>
+    private static async Task<(byte[] File, string Item)> SiteAsync(bool whole = false)
     {
         using var old = new BackupHost(migrated: true);
         var engine = old.Engine;
+        engine.PgListFails = whole;
         Postgres(engine);
         engine.AddContainer("db", "postgres:18", "sha256:pg", env: ["POSTGRES_PASSWORD=" + Secret], volumes: ["db-data:/var/lib/postgresql"]);
         var container = engine.AddContainer("gb-site", "gitberth/site:1d2948c", "sha256:site", volumes: ["gb-site-data:/app/data"],
@@ -435,7 +437,7 @@ public sealed class RestoreLeftoversTests
     [Fact]
     public async Task A_database_taken_out_of_a_dump_that_fails_at_both_ends_goes_again_and_says_what_it_couldnt_remove()
     {
-        var (file, item) = await SiteAsync();
+        var (file, item) = await SiteAsync(whole: true);
         using var host = await HereAsync();
         // pg_restore gives up at once; pg_dump then can't write into the pipe it read from. The database made for it can't be
         // dropped, nor the throwaway server's volume removed.
@@ -463,7 +465,7 @@ public sealed class RestoreLeftoversTests
         var database = Step(status, item + ":database");
         Assert.Equal(RestoreStepState.Failed, database.State);
         Assert.StartsWith("Restoring site_restoring_", database.Note);
-        Assert.EndsWith("ERROR:  permission denied for schema public.", database.Note);
+        Assert.EndsWith("failed: permission denied for schema public.", database.Note);
         Assert.Contains("a restore made couldn't be removed: remove it on db.", log);
         Assert.Equal(RestoreStepState.Skipped, Step(status, item + ":app").State);
     }
@@ -529,8 +531,9 @@ public sealed class RestoreLeftoversTests
 
         Assert.Equal("Pulled postgres@sha256:" + A64 + ".", Step(status, "container:db:images").Note);
         Assert.Equal("db-data: made, empty.", Step(status, "container:db:volumes").Note);
-        Assert.Equal("db: its dump loaded.", Step(status, "container:db:dump").Note);
-        Assert.Equal(old.Engine.Dump, Assert.Single(host.Engine.Loaded));
+        Assert.Equal("db: its databases restored a database at a time. postgres: restored. shop: restored with shop's rights. site: restored with site's rights.",
+            Step(status, "container:db:dump").Note);
+        Assert.Equal(old.Engine.Globals, Assert.Single(host.Engine.Loaded));
         Assert.Contains("/srv/photos: filled", Step(status, "container:photos:volumes").Note);
         Assert.Equal(old.Engine.Files["/srv/photos"], host.Engine.Files["/srv/photos"]);
         Assert.Contains("photos: port 8081 is taken here, so it's 8082.", log);

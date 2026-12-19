@@ -17,7 +17,7 @@ public class RailpackContractTests
         new(RailpackRelease.Version, provider, [provider], packages ?? [], metadata ?? [], logs ?? [], start, []);
 
     private static RailpackPlanResult Planned(RailpackInfo info) =>
-        new(true, null, null, info, """{"steps":[],"deploy":{"startCommand":"sh start.sh"}}""", ["Railpack 0.43.0", "Steps", "build: chmod +x start.sh"]);
+        new(true, null, null, info, """{"steps":[],"deploy":{"startCommand":"sh start.sh"}}""", ["Railpack 0.46.1", "Steps", "build: chmod +x start.sh"]);
 
     private static RailpackPlanResult Failed(RailpackFailure failure, string error, RailpackInfo? info = null, params string[] output) =>
         new(false, failure, error, info, null, output);
@@ -113,7 +113,7 @@ public class RailpackContractTests
         // Still Gitberth's catch-all: the card is a fallback, and the app's Build stays Detect automatically.
         Assert.True(r.Unrecognized);
         Assert.Same(plan, r.RailpackPlan);
-        Assert.Equal(["start.sh", "Railpack 0.43.0 plans the build: no Dockerfile needed", "Starts with `sh start.sh`", "Gets PORT=8080, the port Gitberth publishes"],
+        Assert.Equal(["start.sh", "Railpack 0.46.1 plans the build: no Dockerfile needed", "Starts with `sh start.sh`", "Gets PORT=8080, the port Gitberth publishes"],
             r.Evidence);
         Assert.Empty(r.Warnings);
         Assert.Null(r.Dockerfile);
@@ -139,7 +139,7 @@ public class RailpackContractTests
         Assert.False(r.Unrecognized);
         Assert.Equal(
         [
-            "mix.exs", "railpack.json", "Railpack 0.43.0 plans the build: no Dockerfile needed", "Elixir 1.18.4", "Erlang 27.3.4",
+            "mix.exs", "railpack.json", "Railpack 0.46.1 plans the build: no Dockerfile needed", "Elixir 1.18.4", "Erlang 27.3.4",
             "Starts with `/app/_build/prod/rel/hello/bin/hello start`", "Gets PORT=4000, the port Gitberth publishes",
         ], r.Evidence);
         // Railpack's warnings and deprecations are the card's; its info and suggestions aren't.
@@ -236,7 +236,7 @@ public class RailpackContractTests
         Assert.Equal("Building with Railpack, as the app's settings say", RailpackText.Chosen);
         Assert.Equal("The repo's Dockerfile isn't used: Railpack builds from the source.", RailpackText.RepoDockerfileUnused);
         Assert.Equal("Tool versions are looked up again, since the image that ran is gone.", RailpackText.VersionsLookedUpAgain);
-        Assert.Equal("Planning the build with Railpack 0.43.0", RailpackText.Planning);
+        Assert.Equal("Planning the build with Railpack 0.46.1", RailpackText.Planning);
         Assert.Equal("Railpack found Shell script with Railpack", RailpackText.Found(Info("shell")));
         Assert.Equal("Railpack found Elixir with Railpack: elixir 1.18.4, erlang 27.3.4",
             RailpackText.Found(Info("Elixir", packages: [new("elixir", null, "1.18.4", null), new("erlang", null, "27.3.4", null)])));
@@ -251,7 +251,7 @@ public class RailpackContractTests
         Assert.Equal("warning: the repo's railpack.json asks for NPM_TOKEN, which this app doesn't set: the build gets it empty.", RailpackText.MissingSecret("NPM_TOKEN"));
         Assert.Equal(("Adding Gitberth's labels to the image, and PORT=8080", "Adding Gitberth's labels to the image"), (RailpackText.Finishing(8080), RailpackText.Finishing(null)));
         Assert.Equal("The app gets PORT=8080, the port Gitberth sends visitors to.", RailpackText.GetsPort(8080));
-        Assert.Equal("Downloading BuildKit (moby/buildkit v0.34.0) for Railpack builds, once", RailpackText.DownloadingBuildKit);
+        Assert.Equal("Downloading BuildKit (moby/buildkit v0.35.2) for Railpack builds, once", RailpackText.DownloadingBuildKit);
         Assert.Equal("Starting gitberth-buildkit, Gitberth's BuildKit for Railpack builds", RailpackText.StartingBuildKit);
         // prepare's output dimmed as a generated Dockerfile's lines are, Railpack's warnings as the log's own, buildkitd's lines tagged.
         Assert.Equal(("dim", "build: chmod +x start.sh"), (LogLine.Parse(RailpackText.Output("build: chmod +x start.sh")).Kind, LogLine.Parse(RailpackText.Output("build: chmod +x start.sh")).Text));
@@ -277,10 +277,10 @@ public class RailpackContractTests
     [Fact]
     public void One_railpack_release_and_its_buildkit_are_pinned()
     {
-        Assert.Equal("0.43.0", RailpackRelease.Version);
+        Assert.Equal("0.46.1", RailpackRelease.Version);
         Assert.StartsWith($"ghcr.io/railwayapp/railpack-frontend:v{RailpackRelease.Version}@sha256:", RailpackRelease.Frontend);
-        Assert.StartsWith("moby/buildkit:v0.34.0@sha256:", RailpackRelease.BuildKitImage);
-        Assert.Equal(("2026.10.14", "/usr/local/lib/railpack/mise"), (RailpackRelease.MiseVersion, RailpackRelease.MisePath));
+        Assert.StartsWith("moby/buildkit:v0.35.2@sha256:", RailpackRelease.BuildKitImage);
+        Assert.Equal(("2026.12.3", "/usr/local/lib/railpack/mise"), (RailpackRelease.MiseVersion, RailpackRelease.MisePath));
         // Every app and preview has mount caches of its own.
         Assert.Equal("gb-12-shop", RailpackRelease.CacheKey(12, "shop"));
         Assert.Equal((8080, "gitberth-buildkit", "railpack", "buildkit"),

@@ -83,7 +83,7 @@ public sealed partial class RailpackPipelineTests : IDisposable
         var json = RailpackFixtures.Plan(plan);
         var names = secrets.ToList();
         if (names.Count > 0) json["secrets"] = new JsonArray(names.Select(n => (JsonNode?)n).ToArray());
-        return new RailpackPlanResult(true, null, null, RailpackInfoParser.Parse(RailpackFixtures.Info(info), json), RailpackPlanFile.Write(json), ["Railpack 0.43.0"]);
+        return new RailpackPlanResult(true, null, null, RailpackInfoParser.Parse(RailpackFixtures.Info(info), json), RailpackPlanFile.Write(json), ["Railpack 0.46.1"]);
     }
 
     private static RailpackPlanResult Failed(RailpackFailure failure, string error) => new(false, failure, error, null, null, []);
@@ -293,8 +293,9 @@ public sealed partial class RailpackPipelineTests : IDisposable
         _docker.Containers.Add(new Box { Name = "postgres", Image = "gitberth/postgres:16", Args = [] });
     }
 
-    // The pipeline over the stand-ins, on the engines given (none: Docker, as the other tests have it).
-    private DeployPipeline Pipeline(Gitberth.Engines.IEngines? engines = null)
+    // The pipeline over the stand-ins, on the engines given (none: Docker, as the other tests have it), with the app's config
+    // files when a test gives them.
+    private DeployPipeline Pipeline(Gitberth.Engines.IEngines? engines = null, Workbench.ConfigFiles? configFiles = null)
     {
         var settings = new SettingsService(_db, _protector);
         var cli = new DockerCli(_options) { Runner = _docker.RunAsync };
@@ -304,7 +305,7 @@ public sealed partial class RailpackPipelineTests : IDisposable
         return new DeployPipeline(_db, new GitClient(_options, settings) { Runner = new FakeGit(this).RunAsync }, TestEngines.Of(api: engines?.Home.Api, cli: cli),
             new Detection.ProjectAnalyzer(), new AppLocks(),
             _hub, _protector, _options, http, new RepoVariables(new GitHubApi(http), settings), domains, new WatchState(), new Lifetime(),
-            NullLogger<DeployPipeline>.Instance, audit: _audit, railpack: _planner)
+            NullLogger<DeployPipeline>.Instance, audit: _audit, railpack: _planner, configFiles: configFiles)
         {
             StableFor = TimeSpan.Zero,
             ListenWait = TimeSpan.Zero,
@@ -378,7 +379,7 @@ public sealed partial class RailpackPipelineTests : IDisposable
         string[] said =
         [
             "==> Gitberth doesn't know this kind of project, so Railpack builds it",
-            "==> Planning the build with Railpack 0.43.0",
+            "==> Planning the build with Railpack 0.46.1",
             "  | ↳ Detected Shell",
             "==> Railpack found Shell script with Railpack",
             "Reachable by name while building: postgres",
@@ -396,12 +397,12 @@ public sealed partial class RailpackPipelineTests : IDisposable
         Assert.Equal(new Dictionary<string, string>
         {
             ["gitberth.app"] = "shop", ["gitberth.commit"] = Sha, ["gitberth.port"] = "8080", ["gitberth.traits"] = "1",
-            ["gitberth.builder"] = "railpack", ["gitberth.railpack"] = "0.43.0",
+            ["gitberth.builder"] = "railpack", ["gitberth.railpack"] = "0.46.1",
         }, _docker.Images[Tag]);
         // Railpack's own tag is gone; the plan it used is kept with the deploy's log.
         Assert.False(_docker.Images.ContainsKey(Tag + "-railpack"));
         Assert.Contains("\".git\"", await File.ReadAllTextAsync(DeployPaths.RailpackPlanCopy(_options, dep.Id)));
-        Assert.Contains(_audit.Entries.Last().Changes, c => c == new AuditChange("Built with", null, "Railpack 0.43.0"));
+        Assert.Contains(_audit.Entries.Last().Changes, c => c == new AuditChange("Built with", null, "Railpack 0.46.1"));
     }
 
     [Fact]
@@ -454,7 +455,7 @@ public sealed partial class RailpackPipelineTests : IDisposable
         [
             "build", "--progress=plain", "--provenance=false", "--sbom=false", "-f", Work(dep.Id, "railpack", "finish", "Dockerfile"), "-t", Tag,
             "--label", "gitberth.app=shop", "--label", $"gitberth.commit={Sha}", "--label", "gitberth.port=8080", "--label", "gitberth.traits=1",
-            "--label", "gitberth.builder=railpack", "--label", "gitberth.railpack=0.43.0", "--label", "gitberth.railpack.packages=node@24.22.2",
+            "--label", "gitberth.builder=railpack", "--label", "gitberth.railpack=0.46.1", "--label", "gitberth.railpack.packages=node@24.22.2",
             Work(dep.Id, "railpack", "finish"),
         ], args);
         // A Command of its own starts it (Railpack needn't find one), as one word through the image's bash -c.
@@ -490,7 +491,7 @@ public sealed partial class RailpackPipelineTests : IDisposable
         [
             "build", "-f", Work(dep.Id, "railpack", "finish", "Dockerfile"), "-t", Tag,
             "--label", "gitberth.app=shop", "--label", $"gitberth.commit={Sha}", "--label", "gitberth.port=8080", "--label", "gitberth.traits=1",
-            "--label", "gitberth.builder=railpack", "--label", "gitberth.railpack=0.43.0", "--label", "gitberth.railpack.packages=node@24.22.2",
+            "--label", "gitberth.builder=railpack", "--label", "gitberth.railpack=0.46.1", "--label", "gitberth.railpack.packages=node@24.22.2",
             Work(dep.Id, "railpack", "finish"),
         ], args);
         Assert.Equal("0", _docker.FinishOptions.Single()!.Environment!["DOCKER_BUILDKIT"]);

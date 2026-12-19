@@ -19,8 +19,7 @@ internal static class PythonFiles
     {
         try
         {
-            var info = new FileInfo(path);
-            return info.Exists && info.Length <= MaxBytes ? File.ReadAllText(path) : null;
+            return RepoFiles.ReadBounded(path, MaxBytes);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

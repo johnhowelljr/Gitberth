@@ -192,7 +192,7 @@ The log shows each step, in order:
 - **Detected …** with the generated Dockerfile, **Using the repo's …** Dockerfile, or **Using your custom Dockerfile**,
   with any warnings. For a [Railpack build](../reference/railpack.md): **Gitberth doesn't know this kind of project, so
   Railpack builds it** (or **Building with Railpack, as the app's settings say**), then **Planning the build with
-  Railpack 0.43.0** with Railpack's plan, and what it found, such as **Railpack found Shell script with Railpack**.
+  Railpack 0.46.1** with Railpack's plan, and what it found, such as **Railpack found Shell script with Railpack**.
 - **Building** the image, and **without the build cache** when you chose that. Gitberth builds one image at a time;
   another deploy waits with **Waiting for another build to finish…**. A build reaches the containers on Gitberth's
   network by name, such as `postgres:5432`, so it can run database migrations; the log lists them after **Reachable by

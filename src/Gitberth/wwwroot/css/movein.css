@@ -1,0 +1,214 @@
+/* Move in (Components/MoveIn: MoveInPage, MoveInReview, HostMark, TokenSteps) and New app's host buttons. Built from the
+   design system's tokens, as the source cards and New app's sections are. */
+
+/* ---------- New app: Move in from another host, a card per host under the source cards ---------- */
+
+.gb-mv-from { display: flex; flex-direction: column; gap: 14px; margin-top: 30px; }
+.gb-mv-from-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; }
+.gb-mv-from-head .gb-h3 { display: flex; align-items: center; gap: 6px; }
+.gb-mv-from-repo { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--gb-text-2); text-decoration: none; transition: color var(--gb-t); }
+.gb-mv-from-repo:hover { color: var(--gb-text-1); }
+.gb-mv-from-repo .gb-i { transition: transform var(--gb-t); }
+.gb-mv-from-repo:hover .gb-i { transform: translateX(2px); }
+.gb-mv-go { align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; color: var(--gb-text-3); transition: color var(--gb-t); }
+.gb-mv-go .gb-i { transition: transform var(--gb-t); }
+.gb-mv-hostcard:hover .gb-mv-go, .gb-mv-hostcard:focus-visible .gb-mv-go { color: var(--gb-accent-text); }
+.gb-mv-hostcard:hover .gb-mv-go .gb-i { transform: translateX(2px); }
+
+/* ---------- The hosts' cards and marks ---------- */
+
+.gb-mv-hosts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.gb-mv-hosts .gb-srccard[disabled] { cursor: default; opacity: .55; transform: none; }
+.gb-mv-mark { color: var(--gb-text-1); }
+.gb-mv-mark .gb-mv-logo { width: 22px; height: 22px; }
+.gb-sec-icon.gb-mv-mark .gb-i { width: 16px; height: 16px; }
+.gb-mv-letter { font-size: 19px; font-weight: 750; line-height: 1; letter-spacing: -.02em; }
+.gb-sec-icon .gb-mv-letter { font-size: 14px; }
+
+/* ---------- The token ---------- */
+
+.gb-mv-once { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--gb-text-3); }
+.gb-mv-once .gb-i { width: 15px; height: 15px; flex: none; }
+
+/* Where to make the host's token (TokenSteps): small numbered steps above the box. */
+.gb-mv-howto { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: var(--gb-r-lg); border: 1px solid var(--gb-line-2); background: var(--gb-surface-2); }
+.gb-mv-howto-t { font-size: 12.5px; font-weight: 600; color: var(--gb-text-2); }
+.gb-mv-howto-steps { list-style: none; counter-reset: gb-mv-step; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }
+.gb-mv-howto-steps li { counter-increment: gb-mv-step; position: relative; padding-left: 32px; font-size: 13.5px; line-height: 1.55; color: var(--gb-text-1); }
+.gb-mv-howto-steps li::before {
+    content: counter(gb-mv-step); position: absolute; left: 0; top: 0; width: 21px; height: 21px; border-radius: 50%;
+    display: grid; place-items: center; font-size: 11.5px; font-weight: 700; color: var(--gb-text-2);
+    background: var(--gb-surface-3); box-shadow: inset 0 0 0 1px var(--gb-line-2);
+}
+.gb-mv-howto-steps b, .gb-mv-howto-steps strong { font-weight: 600; }
+.gb-mv-howto-steps i { font-style: normal; font-family: var(--gb-mono); font-size: 12.5px; }
+.gb-mv-howto-steps code { font-family: var(--gb-mono); font-size: 12.5px; padding: 1px 5px; border-radius: 5px; background: var(--gb-surface-3); }
+
+/* ---------- The projects ---------- */
+
+.gb-mv-projects { border: 1px solid var(--gb-line-2); border-radius: var(--gb-r-lg); overflow: hidden; }
+.gb-mv-row { width: 100%; font: inherit; color: inherit; text-align: left; background: none; border-left: 0; border-right: 0; border-bottom: 0; cursor: pointer; }
+.gb-mv-row:first-child { border-top: 0; }
+.gb-mv-row > span { display: block; }
+.gb-mv-row[disabled] { cursor: default; }
+
+/* ---------- The review: a project's apps, variables, databases, domains and notes ---------- */
+
+.gb-mv-svc { display: flex; flex-direction: column; gap: 14px; padding: 16px; border-radius: var(--gb-r-lg); border: 1px solid var(--gb-line-2); background: var(--gb-surface-2); }
+.gb-mv-svc--off { background: none; }
+.gb-mv-svc--off .gb-mv-svc-t { color: var(--gb-text-3); }
+.gb-mv-svc-head { display: flex; gap: 12px; align-items: flex-start; }
+.gb-mv-svc-t { font-weight: 650; font-size: 14px; letter-spacing: -.01em; }
+.gb-mv-svc-s { font-size: 12.5px; color: var(--gb-text-3); margin-top: 2px; }
+.gb-mv-sub { font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--gb-text-2); margin-top: 4px; }
+.gb-mv-facts { margin: 0; }
+
+.gb-mv-vars { display: flex; flex-direction: column; border: 1px solid var(--gb-line-1); border-radius: var(--gb-r-md); overflow: hidden; }
+.gb-mv-var { display: grid; grid-template-columns: 24px minmax(120px, 2fr) 84px minmax(0, 3fr); gap: 10px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--gb-line-1); font-size: 13px; }
+.gb-mv-var:first-child { border-top: 0; }
+.gb-mv-var--off .gb-mv-var-k, .gb-mv-var--off .gb-mv-var-v { opacity: .5; }
+.gb-mv-var-k { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gb-mv-var-v { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.gb-mv-var-v .gb-input { height: 30px; font-size: 13px; }
+.gb-mv-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gb-text-2); }
+.gb-mv-var-n { grid-column: 2 / -1; font-size: 12px; color: var(--gb-text-3); }
+.gb-mv-scope { font-size: 12px; color: var(--gb-text-3); }
+.gb-mv-pick { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; background: none; cursor: pointer; }
+
+.gb-mv-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.gb-mv-list li { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.gb-mv-dns { margin: 0; }
+
+.gb-mv-store { display: flex; align-items: center; gap: 16px; padding: 12px 14px; border-radius: var(--gb-r-md); border: 1px solid var(--gb-line-2); }
+
+.gb-mv-notes { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--gb-text-2); line-height: 1.5; }
+.gb-mv-notes--cant li::marker { color: var(--gb-critical); }
+.gb-mv-notes--step li::marker { color: var(--gb-warn); }
+.gb-mv-notes--info li::marker { color: var(--gb-info); }
+.gb-mv-from { font-weight: 600; color: var(--gb-text-1); margin-right: 4px; }
+
+/* ---------- The move ---------- */
+
+.gb-mv-job .gb-csteps + .gb-mv-sub { margin-top: 12px; }
+.gb-mv-job .gb-cstep-time a { font-size: 12.5px; }
+
+@media (max-width: 1180px) {
+    .gb-mv-hosts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .gb-mv-var { grid-template-columns: 24px minmax(0, 1fr) 72px; }
+    .gb-mv-var-v { grid-column: 2 / -1; }
+}
+@media (max-width: 640px) {
+    .gb-mv-hosts { grid-template-columns: minmax(0, 1fr); }
+    .gb-mv-store { flex-direction: column; align-items: flex-start; }
+}
+
+/* ---------- The review's schedules: name, schedule and command, and a button that leaves one out ---------- */
+
+.gb-mv-scheds { display: flex; flex-direction: column; gap: 10px; }
+.gb-mv-sched { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 2fr) minmax(0, 4fr) 32px; gap: 10px; align-items: end; }
+.gb-mv-sched .gb-input { height: 30px; font-size: 13px; }
+.gb-mv-sched-x { margin-bottom: 1px; }
+@media (max-width: 760px) {
+    .gb-mv-sched { grid-template-columns: minmax(0, 1fr) 32px; }
+    .gb-mv-sched > .gb-field { grid-column: 1; }
+    .gb-mv-sched-x { grid-column: 2; grid-row: 1; }
+}
+
+/* ---------- Repository access (the review) and a move that made nothing ----------
+   The review's Repository access card (MoveInAccess): the repos Gitberth can't read yet, each host's numbered steps with
+   a token box and Check and save, then one quiet line once it can read them; the line beside Move in while it waits; and
+   the job's red line under a project that wasn't moved in. */
+
+.gb-mv-access-host { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid var(--gb-line-1); }
+.gb-mv-access-host:first-child { padding-top: 0; border-top: 0; }
+.gb-mv-access-host > .gb-mv-sub { margin-top: 0; }
+.gb-mv-access-host > .gb-help { font-size: 13px; color: var(--gb-text-2); }
+.gb-mv-access-save { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.gb-mv-access-other { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--gb-text-2); line-height: 1.5; }
+.gb-mv-access-other li::marker { color: var(--gb-critical); }
+.gb-mv-access-elsewhere { margin: 0; font-size: 13px; color: var(--gb-text-2); line-height: 1.55; }
+.gb-mv-access-saved,
+.gb-mv-access-ok { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--gb-text-2); }
+.gb-mv-access-saved .gb-i,
+.gb-mv-access-ok .gb-i { flex: none; color: var(--gb-good); }
+.gb-mv-access-ok { padding: 0 2px; }
+
+/* Beside Move in while it waits for the repos: why, quietly. */
+.gb-mv-why { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--gb-text-3); }
+.gb-mv-why .gb-i { width: 15px; height: 15px; flex: none; }
+
+/* The move: one that made nothing says so in its headline, in the critical tone; a project that made no app, under its name. */
+.gb-mv-nothing .gb-sec-head .gb-h3 { color: var(--gb-critical-text); }
+.gb-mv-unmoved { margin: -2px 0 2px; font-size: 13px; line-height: 1.5; color: var(--gb-critical-text); }
+
+/* ---------- Will it come right up (the review) and where it came up (the move) ----------
+   At the top of each project's review (MoveInReview): one line, good when everything it needs comes over, else what would
+   stop it, then what's only worth saying. Under a database its app can only reach where it is, why it stays there (or, made
+   here, that the app stops working). Above an app's variables, the values the host didn't give that are still empty, named
+   once, with Paste a .env and what it filled. In the move's list, a step's link (the address an app came up on, a log). */
+
+.gb-mv-ready {
+    --tone: var(--gb-good);
+    display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border-radius: var(--gb-r-md);
+    border: 1px solid color-mix(in srgb, var(--tone) 28%, transparent);
+    background: linear-gradient(90deg, color-mix(in srgb, var(--tone) 9%, transparent), color-mix(in srgb, var(--tone) 2%, transparent));
+}
+.gb-mv-ready--warn { --tone: var(--gb-warn); }
+.gb-mv-ready > .gb-i { color: var(--tone); margin-top: 1px; }
+.gb-mv-ready-t { font-weight: 600; font-size: 13.5px; line-height: 1.45; }
+.gb-mv-ready-list { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--gb-text-2); line-height: 1.5; }
+.gb-mv-ready-list li::marker { color: var(--gb-text-3); }
+.gb-mv-ready-list li.gb-mv-ready-stop { color: var(--gb-text-1); }
+.gb-mv-ready-list li.gb-mv-ready-stop::marker { color: var(--gb-warn); }
+
+.gb-mv-tie { margin-top: 6px; font-size: 12.5px; line-height: 1.5; color: var(--gb-text-2); }
+.gb-mv-tie--warn { color: var(--gb-warn-text); }
+
+.gb-mv-varlist { display: flex; flex-direction: column; gap: 8px; }
+.gb-mv-missing {
+    display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: var(--gb-r-md);
+    border: 1px solid rgba(var(--gb-warn-rgb), .28); background: rgba(var(--gb-warn-rgb), .06);
+}
+.gb-mv-missing--done { border-color: rgba(var(--gb-good-rgb), .28); background: rgba(var(--gb-good-rgb), .05); }
+.gb-mv-missing-head { display: flex; align-items: center; gap: 10px; font-size: 13px; line-height: 1.45; color: var(--gb-text-1); }
+.gb-mv-missing-head > .gb-i { color: var(--gb-warn); }
+.gb-mv-missing--done .gb-mv-missing-head > .gb-i { color: var(--gb-good); }
+.gb-mv-missing-head .gb-mono { font-size: 12.5px; }
+.gb-mv-paste { display: flex; flex-direction: column; gap: 8px; }
+.gb-mv-paste textarea { min-height: 104px; resize: vertical; font-size: 12.5px; line-height: 1.5; }
+.gb-mv-pasted { margin: 0; font-size: 12.5px; color: var(--gb-text-2); line-height: 1.5; }
+
+.gb-mv-job .gb-cstep-next a { font-weight: 550; }
+@media (max-width: 640px) {
+    .gb-mv-missing-head { flex-wrap: wrap; }
+}
+
+/* Why the missing values are missing, each reason once, under their line. */
+.gb-mv-missing-why { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--gb-text-2); line-height: 1.5; }
+
+/* ---------- Each database's choice (the review), and what's still to pick beside Move in ----------
+   MoveInReview: a database's row stacks its head (its name, kind and who uses it; Copy it here, Start empty here, Leave it
+   where it is, none picked at first) over the host's suggestion as a hint, the line about an app that only reaches it
+   where it is, Where a Postgres made here goes (with a warning for an older server), and which variables get its address.
+   One still to pick is outlined in the warning tone. Under an app's Variables, how many it gets, and on a variable that
+   held a database's address, what it gets from the new one; beside Move in, what's left to pick. */
+
+.gb-mv-db { flex-direction: column; align-items: stretch; gap: 10px; }
+.gb-mv-db--open { border-color: rgba(var(--gb-warn-rgb), .45); background: rgba(var(--gb-warn-rgb), .04); }
+.gb-mv-db-head { display: flex; align-items: center; gap: 16px; }
+.gb-mv-db-head > .gb-seg { flex: none; }
+.gb-mv-hint { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; line-height: 1.5; color: var(--gb-text-2); }
+.gb-mv-hint > .gb-i { width: 15px; height: 15px; flex: none; margin-top: 2px; color: var(--gb-accent-text); }
+.gb-mv-hint b { font-weight: 600; color: var(--gb-text-1); }
+.gb-mv-db .gb-mv-tie { margin-top: 0; }
+.gb-mv-db-note,
+.gb-mv-db-vars { font-size: 12.5px; line-height: 1.5; color: var(--gb-text-3); }
+.gb-mv-where { max-width: 460px; }
+.gb-mv-count { margin: -4px 0 0; font-size: 12.5px; color: var(--gb-text-3); }
+.gb-mv-why--pick .gb-i { color: var(--gb-warn); }
+.gb-mv-var-db { display: flex; align-items: center; gap: 6px; color: var(--gb-accent-text); }
+.gb-mv-var-db .gb-i { width: 14px; height: 14px; flex: none; }
+@media (max-width: 760px) {
+    .gb-mv-db-head { flex-direction: column; align-items: flex-start; }
+    .gb-mv-db-head > .gb-seg { flex-wrap: wrap; }
+}

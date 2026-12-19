@@ -50,6 +50,11 @@ public static class DockerfileTemplates
         var spa = dockerfile.Contains(SpaNginx, StringComparison.Ordinal);
         if (!spa && !dockerfile.Contains(StaticNginx, StringComparison.Ordinal)) return null;
         var block = "COPY <<'EOF' /etc/nginx/conf.d/default.conf\n" + NginxRouting.StaticConfig(rules, spa) + "EOF\n"
+            // The upstreams of the other sites its rewrites proxy to, each down until Gitberth writes their checked
+            // addresses in the container (Domains.StaticProxies); the image's label names them (DeployPipeline).
+            + (NginxRouting.ProxyTargets(rules) is { Count: > 0 } targets
+                ? "COPY <<'EOF' " + NginxRouting.ProxiesFile + "\n" + NginxRouting.ProxiesConfig(targets) + "EOF\n"
+                : "")
             // A rule nginx can't take fails the build here, with nginx's own words, rather than the container later.
             + "RUN nginx -t";
         return dockerfile.Replace(spa ? SpaNginx : StaticNginx, block, StringComparison.Ordinal);
@@ -237,8 +242,47 @@ public static class DockerfileTemplates
             .Select(n => "/app" + string.Concat(segments.Take(n).Select(s => "/" + s)) + "/node_modules/.bin"));
     }
 
+    /// <summary>
+    /// The Dockerfile with its last stage started by <paramref name="command"/> through a shell (`sh -c`, so $PORT and the
+    /// like are the container's), in place of the CMD or ENTRYPOINT the template gave it: an app's own start command (its
+    /// build settings'). Its ENV lines (PORT, HOST…), WORKDIR and USER stay. A base image's own entrypoint (node's, nginx's)
+    /// runs whatever command it's given, so that stays too.
+    /// </summary>
+    public static string WithStartCommand(string dockerfile, string command)
+    {
+        var lines = dockerfile.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
+        var starts = new HashSet<int>();
+        string? heredoc = null;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var trimmed = lines[i].Trim();
+            // A file a heredoc writes (an nginx config, a script) is the file's, not the Dockerfile's.
+            if (heredoc is not null)
+            {
+                if (trimmed == heredoc) heredoc = null;
+                continue;
+            }
+            if (HeredocEnd(trimmed) is { } end) heredoc = end;
+            else if (trimmed.StartsWith("FROM ", StringComparison.OrdinalIgnoreCase)) starts.Clear();
+            else if (trimmed.StartsWith("CMD ", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("ENTRYPOINT ", StringComparison.OrdinalIgnoreCase)) starts.Add(i);
+        }
+        return string.Join('\n', lines.Where((_, i) => !starts.Contains(i)).Append($"CMD {Json(["sh", "-c", command])}")) + "\n";
+    }
+
+    // The word a heredoc on this line ends with (COPY <<'EOF' /path → EOF), or null when it starts none.
+    private static string? HeredocEnd(string line)
+    {
+        var at = line.IndexOf("<<", StringComparison.Ordinal);
+        if (at < 0) return null;
+        var word = line[(at + 2)..].TrimStart('-').Trim();
+        var end = word.IndexOfAny([' ', '\t']);
+        word = (end < 0 ? word : word[..end]).Trim('\'', '"');
+        return word.Length > 0 && word.All(c => char.IsLetterOrDigit(c) || c == '_') ? word : null;
+    }
+
+    // Exec form is JSON: a line break or tab in a command goes in as its escape.
     private static string Json(IEnumerable<string> args) =>
-        "[" + string.Join(", ", args.Select(a => "\"" + a.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"")) + "]";
+        "[" + string.Join(", ", args.Select(a => "\"" + a.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "\\r").Replace("\t", "\\t") + "\"")) + "]";
 
     private static string Lines(params IEnumerable<string?> lines) => string.Join('\n', lines.Where(l => l is not null)) + "\n";
 }
@@ -259,17 +303,40 @@ public static class DockerfileMarkers
     public const string SecretsArg = "GITBERTH_SECRETS";
 
     /// <summary>
+    /// A file every step from the build-args line on gets at a path, read-only, from the build's BuildKit secret of that ID:
+    /// an app's config file that a build-time value names (NODE_EXTRA_CA_CERTS=/etc/gitberth/neon-ca.pem). Like a secret,
+    /// it's never part of the image.
+    /// </summary>
+    public sealed record BuildFileMount(string Id, string Target, int Mode);
+
+    /// <summary>The ID of the build's <paramref name="index"/>th file (<see cref="BuildFileMount"/>): gitberth-file-0, …</summary>
+    public static string FileId(int index) => "gitberth-file-" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Whether a build can mount a file at the path: an absolute path of letters, digits and . _ - @ + only, since a mount's
+    /// options are separated by commas, and the RUN line by spaces.
+    /// </summary>
+    public static bool Mountable(string path) =>
+        path.Length > 1 && path[0] == '/' && !path.EndsWith('/') && !path.Contains("//", StringComparison.Ordinal)
+        && path.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or '/' or '@' or '+')
+        && !path.Split('/').Any(segment => segment is "." or "..");
+
+    /// <summary>
     /// Build-time variables become ARG lines. Secret ones are mounted into every RUN from there to the stage's end instead
     /// (`RUN --mount=type=secret,id=KEY,env=KEY`): the steps see them as variables, and the image history never records
-    /// them. With secrets, <see cref="SecretsArg"/> is declared there too, so those steps are cached by the secrets'
-    /// values. Volume targets are created and handed to the image's app user ($APP_UID in .NET images, root elsewhere),
-    /// so a fresh named volume is writable by the app.
+    /// them. <paramref name="files"/> are mounted into the same steps at their paths, read-only
+    /// (`--mount=type=secret,id=gitberth-file-0,target=/etc/gitberth/neon-ca.pem,mode=0644`). With secrets or files,
+    /// <see cref="SecretsArg"/> is declared there too, so those steps are cached by their values. Volume targets are
+    /// created and handed to the image's app user ($APP_UID in .NET images, root elsewhere), so a fresh named volume is
+    /// writable by the app.
     /// </summary>
     public static string Expand(string dockerfile, IReadOnlyCollection<string> buildArgs, IReadOnlyCollection<string> volumeTargets,
-        IReadOnlyCollection<string>? secrets = null)
+        IReadOnlyCollection<string>? secrets = null, IReadOnlyCollection<BuildFileMount>? files = null)
     {
         var sb = new StringBuilder();
-        var mounts = string.Concat((secrets ?? []).Select(k => $"--mount=type=secret,id={k},env={k} "));
+        var mounts = string.Concat((secrets ?? []).Select(k => $"--mount=type=secret,id={k},env={k} "))
+            + string.Concat((files ?? []).Where(f => Mountable(f.Target))
+                .Select(f => $"--mount=type=secret,id={f.Id},target={f.Target},mode=0{Convert.ToString(f.Mode & 511, 8).PadLeft(3, '0')} "));
         var inSecretStage = false;
         foreach (var line in dockerfile.Replace("\r\n", "\n").Split('\n'))
         {

@@ -101,6 +101,29 @@ public sealed class SettingsSectionsMoreComponentTests
     }
 
     [Fact]
+    public async Task Under_the_key_it_says_to_set_the_passphrase_again_when_files_arent_marked_or_the_mark_key_isnt_here()
+    {
+        await using var page = new PageRig();
+        page.Services.AddSingleton<IBackupService>(new BackupStandIn());
+        var auto = page.Services.GetRequiredService<AutoBackups>();
+        await auto.SetPassphraseAsync("correct horse battery", "correct horse battery");
+        var cut = AutoBackup(page);
+        Assert.NotEmpty(cut.FindAll("#ab-key"));
+        Assert.Empty(cut.FindAll("#ab-unmarked, #ab-mark-missing"));
+
+        // Its mark key isn't here (Gitberth's data came back from a backup made by hand): no run until it's set again.
+        File.Delete(new BackupPaths(page.Services.GetRequiredService<GitberthOptions>()).MarkKey);
+        Assert.Contains(AutoBackupView.MarkMissing, PageRig.Text(AutoBackup(page).Find("#ab-mark-missing")), StringComparison.Ordinal);
+
+        // A key pair from before Gitberth marked its files.
+        var config = typeof(AutoBackups).GetField("_config", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        config.SetValue(auto, ((AutoBackupConfig)config.GetValue(auto)!) with { Key = MarkedBackupTests.Legacy() });
+        var legacy = AutoBackup(page);
+        Assert.Contains(AutoBackupView.UnmarkedKey, PageRig.Text(legacy.Find("#ab-unmarked")), StringComparison.Ordinal);
+        Assert.Empty(legacy.FindAll("#ab-mark-missing"));
+    }
+
+    [Fact]
     public async Task The_passphrase_change_is_offered_and_cancelled_and_a_test_that_cant_run_says_why()
     {
         await using var page = new PageRig();

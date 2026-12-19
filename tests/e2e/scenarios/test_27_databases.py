@@ -302,18 +302,23 @@ def test_an_app_and_its_previews_get_databases_of_their_own(page, gitberth, gith
     gitberth.wait_idle(app.id)
     assert "REDIS_URL" not in engine.env(app.container)
 
-    # ---- A create the server refuses halfway takes back what it made, and nothing else. CREATE DATABASE waits 5 s for
-    # template1 to be free and fails while another session is on it: by then the database's role exists, and must go again
-    # (psql says which statement failed only when it reads the script as a file).
+    # ---- A create the server refuses halfway takes back what it made, and nothing else. A database is a copy of template0
+    # (which no app can connect to and put things in); CREATE DATABASE waits 5 s for it to be free and fails while another
+    # session is on it, so for this case the rig lets one in: by then the database's role exists, and must go again (psql
+    # says which statement failed only when it reads the script as a file).
     roles_before, databases_before = roles_on_server(engine), databases_on_server(engine)
-    docker("exec", "-d", SERVER, "psql", "-X", "-U", "postgres", "-d", "template1", "-c", "SELECT pg_sleep(60)")
-    until(lambda: psql(engine, "SELECT count(*) FROM pg_stat_activity WHERE datname = 'template1'") != ["0"], 30, "a session on template1")
-    said = add_database(gitberth, page, app, variable="REFUSED_DATABASE_URL")
-    assert said.startswith(f"{SERVER} refused the database {database}_2:") and "template1" in said, said
-    assert (roles_on_server(engine), databases_on_server(engine)) == (roles_before, databases_before), \
-        (sorted(roles_on_server(engine) ^ roles_before), sorted(databases_on_server(engine) ^ databases_before))
-    assert managed(gitberth, app.id) == []
-    psql(engine, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'template1' AND pid <> pg_backend_pid()")
+    psql(engine, "ALTER DATABASE template0 WITH ALLOW_CONNECTIONS true")
+    try:
+        docker("exec", "-d", SERVER, "psql", "-X", "-U", "postgres", "-d", "template0", "-c", "SELECT pg_sleep(60)")
+        until(lambda: psql(engine, "SELECT count(*) FROM pg_stat_activity WHERE datname = 'template0'") != ["0"], 30, "a session on template0")
+        said = add_database(gitberth, page, app, variable="REFUSED_DATABASE_URL")
+        assert said.startswith(f"{SERVER} refused the database {database}_2:") and "template0" in said, said
+        assert (roles_on_server(engine), databases_on_server(engine)) == (roles_before, databases_before), \
+            (sorted(roles_on_server(engine) ^ roles_before), sorted(databases_on_server(engine) ^ databases_before))
+        assert managed(gitberth, app.id) == []
+    finally:
+        psql(engine, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'template0' AND pid <> pg_backend_pid()")
+        psql(engine, "ALTER DATABASE template0 WITH ALLOW_CONNECTIONS false")
 
     # ---- Any other app takes its database through the change engine: here the server's own app (from a registry) gets
     # a Redis, and its container is recreated with REDIS_URL, then without it.

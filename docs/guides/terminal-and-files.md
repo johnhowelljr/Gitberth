@@ -99,6 +99,15 @@ starts. A new path, or another service, is mounted as a new file is.
 Click the bin next to it. A Git, uploaded or Compose app's next deploy leaves it out; any other app's goes with
 **Review and apply**.
 
+### In the build too
+
+A config file whose path a build-time variable holds, like `NODE_EXTRA_CA_CERTS=/etc/gitberth/neon-ca.pem`, is there while
+a Git app's image builds too, read-only at the same path: the variable would otherwise name a file the build doesn't have.
+In a Dockerfile Gitberth writes (or a custom one with its `# gitberth:build-args` line) it's mounted into every step from
+that line, never into the image; in a Railpack build, each step that runs a command writes it first. A secret config file
+isn't (the build's steps would hold its contents), nor one at a path with a space or a comma in it, nor any in a build of
+the repo's own Dockerfile, which Gitberth runs as it is: the deploy's log says which, and why.
+
 An app on a [Proxmox server](proxmox-servers.md#config-files) has no folder of this host to mount from: its config files
 go into the image each of its deploys ships there, each at its path with its mode, so every change, a file's contents
 too, takes effect at its next deploy, and none can be at or under `/.gitberth`, the agent's own folder there. A secret one

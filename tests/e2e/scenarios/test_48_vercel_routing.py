@@ -56,6 +56,8 @@ STATIC_VERCEL = {
     "rewrites": [
         {"source": "/blog/:slug", "destination": "/post.html"},
         {"source": "/retired", "destination": "/post.html", "statusCode": 410},
+        # Gitberth's own container, by its network's name: kept (it has a dot), but it has no public address.
+        {"source": "/inside/:path*", "destination": "http://gitberth.gitberth:8080/:path*"},
     ],
     "headers": [
         {"source": "/(.*)", "headers": [{"key": "X-Gitberth-Test", "value": "static"}]},
@@ -265,10 +267,29 @@ class TestStaticSite:
         status, _, body = raw(w.site_lan, "/nothing-here")
         assert status == 404 and "vr about" not in body, (status, body)
 
+    def test_a_rewrite_to_a_name_with_no_public_address_reaches_nothing(self, world, gitberth):
+        w = world
+        # The site's nginx looks nothing up itself: the rewrite goes to the addresses Gitberth checked, and gitberth.gitberth
+        # has no public one, so it's a 502, never Gitberth's page.
+        status, _, body = raw(w.site_lan, "/inside/login")
+        assert status == 502 and "gitberth" not in body.lower(), (status, body[:300])
+        # Its image names that site, and Gitberth wrote the site's upstream (down) into the container as it started.
+        labels = json.loads(docker("container", "inspect", "--format", "{{json .Config.Labels}}", w.site.container))
+        assert labels.get("gitberth.proxies") == "http://gitberth.gitberth:8080", labels
+        upstreams = docker("exec", w.site.container, "cat", "/etc/nginx/conf.d/gitberth-proxies.conf")
+        assert " http://gitberth.gitberth:8080\n" in upstreams and "server 127.0.0.1:9 down;" in upstreams, upstreams
+        assert "resolver" not in docker("exec", w.site.container, "cat", "/etc/nginx/conf.d/default.conf")
+        until(lambda: "'s rewrites to gitberth.gitberth go to the addresses Gitberth checked" in gitberth.logs(), 60,
+              "Gitberth to write the site's upstreams into its container", seen=lambda: gitberth.logs(tail=20))
+
     def test_the_deploy_log_says_what_applies(self, world):
         log = world.site_log
-        assert ("Routing from vercel.json: 4 redirects, 2 rewrites, 1 status answer, 3 header rules, 1 error page and clean URLs. "
+        assert ("Routing from vercel.json: 4 redirects, 3 rewrites, 1 status answer, 3 header rules, 1 error page and clean URLs. "
                 "It's in the site's nginx config, so it applies on the LAN port and on every domain.") in log, log[-3000:]
+        assert ("Rewrites to gitberth.gitberth go only to the public addresses Gitberth finds for them: the ones it finds now are "
+                "built in, and on this host it looks again as the site starts and every 5 minutes") in log, log[-3000:]
+        assert ("warning: rewrites to gitberth.gitberth aren't proxied: Gitberth finds no public address for it, and the site "
+                "reaches no other.") in log, log[-3000:]
         assert "Skipped:" not in log, log[-3000:]
         # nginx checks the configuration as the image is built (the Dockerfile the log shows).
         assert "| RUN nginx -t" in log and "# Routing from vercel.json, written by Gitberth." in log, log[-3000:]

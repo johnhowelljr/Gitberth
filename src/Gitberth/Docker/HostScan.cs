@@ -141,6 +141,7 @@ public static class HostScanHelper
         : kind == Domains.EdgeService.HelperKind ? EdgeHelper
         : kind == Workbench.AppFiles.HelperKind ? FilesHelper
         : kind == Health.StatsHelper.Kind ? Health.StatsHelper.What
+        : kind == Databases.NeonStandIn.HelperKind ? Databases.NeonStandIn.What
         : "a Gitberth helper: it only runs for a moment.";
 
     /// <summary>What a Files tab's helper is, after "This is" or "&lt;name&gt; is".</summary>

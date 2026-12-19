@@ -236,7 +236,7 @@ public sealed class BackupReader : IDisposable
             // The first chunk not opening is nearly always the wrong passphrase (or a changed header), unless it opens as
             // the other kind of chunk: then the key is right, and the file was cut short after it or added to. A sealed
             // file's passphrase was proven already (it unsealed the file's key): any chunk that doesn't open is damage.
-            if (_counter != 0 || Header.Version == BackupFormat.Sealed) throw Damaged();
+            if (_counter != 0 || BackupFormat.IsSealed(Header.Version)) throw Damaged();
             BackupFormat.Nonce(_nonce, _prefix, _counter, !last);
             try
             {

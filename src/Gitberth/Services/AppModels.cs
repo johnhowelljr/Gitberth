@@ -14,6 +14,11 @@ public sealed class EnvRow
     public bool BuildTime { get; set; }
     /// <summary>Where a suggested variable came from; shown under the value.</summary>
     public string? Hint { get; set; }
+    /// <summary>
+    /// Which deploys of a new Git app get it: every form's row is All; Move in brings a host's production and preview
+    /// values over, a name with a row per scope.
+    /// </summary>
+    public EnvScope Scope { get; set; } = EnvScope.All;
 }
 
 /// <summary>A row of an app's Ports table, as the UI binds it.</summary>
@@ -62,6 +67,10 @@ public sealed class AppSettingsModel
     public DockerfileMode DockerfileMode { get; set; }
     public string? CustomDockerfile { get; set; }
     public string? ProjectHint { get; set; }
+    /// <summary>A Git app's build settings (Move in fills them from the host it came from); null leaves them as they are.</summary>
+    public Gitberth.Apps.BuildSettings? Build { get; set; }
+    /// <summary>Where a new app was moved in from, for its page's line; null leaves it as it is.</summary>
+    public Gitberth.MoveIn.MovedFrom? MovedFrom { get; set; }
     public string RestartPolicy { get; set; } = "unless-stopped";
     public int? MemoryLimitMb { get; set; }
     public double? CpuLimit { get; set; }
@@ -77,6 +86,15 @@ public sealed class AppSettingsModel
     /// </summary>
     public string? EngineId { get; set; }
     public bool AutoDeploy { get; set; } = true;
+    /// <summary>A new Git app's build filters (gitignore-style patterns, one per line): only <see cref="AppService.CreateAsync"/> reads them.</summary>
+    public string? WatchPaths { get; set; }
+    /// <summary>A new Git app's ignored paths (gitignore-style patterns, one per line): only <see cref="AppService.CreateAsync"/> reads them.</summary>
+    public string? IgnoredPaths { get; set; }
+    /// <summary>
+    /// A new Git app's command in place of its image's (Settings › Command), for a repo whose own Dockerfile its host
+    /// started another way: only <see cref="AppService.CreateAsync"/> reads it. Null: the image's.
+    /// </summary>
+    public IReadOnlyList<string>? Command { get; set; }
     /// <summary>Whether Gitberth sets Vercel's variables for the app (see VercelEnv).</summary>
     public bool VercelVariables { get; set; } = true;
     /// <summary>Whether the Health page gathers this app's CPU, network and memory. Doesn't affect the container.</summary>

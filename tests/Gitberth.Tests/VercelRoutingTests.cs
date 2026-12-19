@@ -167,6 +167,86 @@ public sealed class VercelRoutingTests
         Assert.Equal([new RoutePart("https://api.example.com/"), RoutePart.Of("gb_w4_1")], rules.Rewrites[3].Destination);
     }
 
+    [Fact]
+    public void A_rewrite_is_proxied_only_to_a_public_site_by_the_name_the_rule_itself_says()
+    {
+        // The edge proxies it, on Gitberth's network and the host's: an address only they reach would be anyone's through
+        // the app's domain (the security review of 2026-12-17). An image's label is read with the same rules.
+        (string Destination, string Why)[] refused =
+        [
+            ("http://10.1.1.80:2375/:path*", "it goes to an IP address"),
+            ("http://127.0.0.1/", "it goes to an IP address"),
+            ("http://[::1]:8080/", "it goes to an IP address"),
+            ("http://169.254.169.254/latest/meta-data/", "it goes to an IP address"),
+            ("http://127.1/", "it goes to an IP address"),
+            ("http://gitberth:8080/settings", "gitberth is a name only a private network has"),
+            ("http://LOCALHOST:3000/", "localhost is a name only a private network has"),
+            ("http://nas.lan/", "nas.lan is a name only a private network has"),
+            ("http://host.docker.internal:2375/", "host.docker.internal is a name only a private network has"),
+            ("http://printer.local./", "printer.local is a name only a private network has"),
+            ("https://user@api.example.com/", "its address has a user name in it"),
+        ];
+        foreach (var (destination, why) in refused)
+        {
+            var json = "{ \"rewrites\": [{ \"source\": \"/x/:path*\", \"destination\": \"" + destination + "\" }], \"routes\": [{ \"src\": \"/y/(.*)\", \"dest\": \"" + destination + "\" }] }";
+            var rules = Rules(json);
+            Assert.Empty(rules.Rewrites);
+            Assert.Equal(2, rules.Skipped.Count(m => m.StartsWith("Skipped: ", StringComparison.Ordinal) && m.Contains(": " + why, StringComparison.Ordinal)));
+            // The edge gets no proxy at all for it.
+            Assert.DoesNotContain("/.gitberth-proxy", NginxRouting.EdgeConfig([new EdgeSite("app.example.com", null, "http://gb-web:3000", rules)]), StringComparison.Ordinal);
+        }
+
+        // A part of the request in the site's name would let anyone send it anywhere (the parser can't read these as URLs).
+        Assert.Equal("the request would pick the site it's proxied to", VercelRouting.ProxyProblem("https://$1.example.com/x"));
+        Assert.Equal("the request would pick the site it's proxied to", VercelRouting.ProxyProblem("https://:sub.example.com/"));
+        Assert.Equal("the request would pick the site it's proxied to", VercelRouting.ProxyProblem("https://api.example.com:$port/"));
+
+        // Another public site by its name, the request's parts after it: proxied.
+        foreach (var destination in new[] { "https://api.example.com/:path*", "https://api.example.com:8443/v1/$1", "http://1password.com/x", "https://xn--bcher-kva.example.com/" })
+            Assert.Null(VercelRouting.ProxyProblem(destination));
+        Assert.True(Assert.Single(Rules("{ \"rewrites\": [{ \"source\": \"/api/:path*\", \"destination\": \"https://api.example.com:8443/:path*\" }] }").Rewrites).External);
+
+        // A digit-named part in the port's place (a source's :8080, a has header 443) is a part of the request too: each
+        // request would pick the rest of the host and the port.
+        foreach (var json in new[]
+        {
+            "{ \"rewrites\": [{ \"source\": \"/x/:8080\", \"destination\": \"http://nas.la:8080/\" }] }",
+            "{ \"rewrites\": [{ \"source\": \"/y\", \"has\": [{ \"type\": \"header\", \"key\": \"443\" }], \"destination\": \"https://a.b:443/\" }] }",
+        })
+        {
+            var rules = Rules(json);
+            Assert.Empty(rules.Rewrites);
+            Assert.Contains(rules.Skipped, m => m.EndsWith(": the request would pick the site it's proxied to.", StringComparison.Ordinal));
+        }
+
+        // Each refusal says its own reason; a name the URL parser takes but IDNA refuses is skipped, never thrown.
+        (string Destination, string Why)[] said =
+        [
+            ("http://user:pass@x.y/", "its address has a user name in it"),
+            ("https://[2001:db8::1]/", "it goes to an IP address"),
+            ("http://_x.y/", "its address isn't a site's name Gitberth can read"),
+            ("https://x.y\uff0fz/", "its address isn't a site's name Gitberth can read"),
+        ];
+        foreach (var (destination, why) in said)
+        {
+            var rules = Rules("{ \"rewrites\": [{ \"source\": \"/x\", \"destination\": \"" + destination + "\" }] }");
+            Assert.Empty(rules.Rewrites);
+            Assert.Contains(rules.Skipped, m => m.Contains(": " + why, StringComparison.Ordinal));
+        }
+
+        // A container's name with its network's (gitberth.gitberth) has a dot: it's kept, and Gitberth looks it up itself
+        // (RewriteTargets), keeping public addresses alone: a container's is none, so its upstream is down, and the edge looks
+        // nothing up itself.
+        var docker = Rules("{ \"rewrites\": [{ \"source\": \"/g/:path*\", \"destination\": \"http://gitberth.gitberth:8080/:path*\" }] }");
+        var edge = NginxRouting.EdgeConfig([new EdgeSite("app.example.com", null, "http://gb-web:3000", docker)]);
+        var proxy = edge[edge.IndexOf("location = /.gitberth-proxy {", StringComparison.Ordinal)..];
+        Assert.DoesNotContain("resolver", proxy[..proxy.IndexOf('}')], StringComparison.Ordinal);
+        Assert.Contains($"upstream {new ProxyTarget("http", "gitberth.gitberth", 8080).Upstream} {{\n    server 127.0.0.1:9 down;\n}}\n", edge, StringComparison.Ordinal);
+
+        // A destination with no path: its parts go in its query, after the host, which the rule says whole.
+        Assert.True(Assert.Single(Rules("{ \"rewrites\": [{ \"source\": \"/x/:id\", \"destination\": \"https://api.example.com\" }] }").Rewrites).External);
+    }
+
     // ---- has and missing ----
 
     [Fact]
@@ -376,7 +456,16 @@ public sealed class VercelRoutingTests
         Assert.Contains("if ($gb_rw = \"1\") { rewrite ^ \"/about.html?page=${gb_w1_1}\" last; }", conf);
         Assert.Contains("if ($gb_rw = \"2\") { rewrite ^ /.gitberth-proxy last; }", conf);
         Assert.Contains("proxy_pass $gb_px;", conf);
-        Assert.Contains("resolver 127.0.0.11", conf);
+        // The other site by its upstream (in the site's upstreams file, which Gitberth fills with its checked addresses),
+        // with its own Host and TLS name: nothing is looked up here, Docker's DNS least of all.
+        var other = new ProxyTarget("https", "example.org", 443);
+        Assert.Contains($"{{ set $gb_rw \"2\"; set $gb_px \"https://{other.Upstream}/", conf);
+        Assert.Contains("; set $gb_pxh \"example.org\"; set $gb_pxs \"example.org\"; }", conf);
+        Assert.Contains("proxy_set_header Host $gb_pxh;", conf);
+        Assert.Contains("proxy_ssl_name $gb_pxs;", conf);
+        Assert.DoesNotContain("resolver", conf);
+        Assert.DoesNotContain("upstream ", conf);
+        Assert.DoesNotContain("127.0.0.11", conf);
         Assert.Contains("if ($gb_done) { return 404; }", conf);
     }
 

@@ -119,6 +119,7 @@ public sealed partial class RestoreService : IRestoreService
     /// </summary>
     internal async Task<long> ReceiveAsync(Stream body, CancellationToken ct)
     {
+        _unmarkedTrusted = false;
         if (CantRestore() is { } why) throw new InvalidOperationException(why);
         Directory.CreateDirectory(_paths.RestoreDir);
         try
@@ -140,12 +141,14 @@ public sealed partial class RestoreService : IRestoreService
         if (CantRestore() is { } why) return new UploadCheck(UploadProblem.NotEmpty, why, null);
         BackupManifest manifest;
         Dictionary<int, SavedAppRows> saved;
+        bool unmarked;
         try
         {
             // The key is made once, for the manifest and the backup's own data (its apps, read to compare with what's here).
             await using (var file = OpenUpload())
             {
                 var (header, _) = await BackupReader.ReadHeaderAsync(file, ct);
+                unmarked = header.Version == BackupFormat.Sealed;
                 using var key = await Task.Run(() => BackupKey.ForFile(header, passphrase), ct);
                 manifest = await ReadManifestAsync(key, ct);
                 if (await TooNewAsync(manifest, ct) is { } newer) return new UploadCheck(UploadProblem.TooNew, newer, null);
@@ -157,10 +160,27 @@ public sealed partial class RestoreService : IRestoreService
             return new UploadCheck(ex.Problem, ex.Message, null);
         }
         var warnings = await WarningsAsync(manifest, ct);
+        if (unmarked) warnings.Insert(0, new(RestoreWarningKind.Unmarked, UnmarkedWarning, false));
         return new UploadCheck(UploadProblem.None, null,
             new BackupSummary(manifest.GitberthVersion, manifest.SavedAt, manifest.Host, manifest.Architecture, manifest.DockerVersion, manifest.Items, warnings),
             await TargetsAsync(manifest, saved, ct), CantRestoreEverything() is null);
     }
+
+    /// <summary>
+    /// What the check says of an automatic backup from before Gitberth marked them (format 2): one Gitberth made can't be
+    /// told from one made with a copy of its settings (the security review, 2026-12-17).
+    /// </summary>
+    internal const string UnmarkedWarning =
+        "Gitberth can't tell this file from a forgery: it's an automatic backup sealed to a key from before Gitberth marked the ones it makes, and anyone who once had a copy of Gitberth's settings could make a file like it. Restore it only if you know it's one of yours.";
+
+    /// <summary>Why a restore of such a file doesn't start until the owner says it's theirs.</summary>
+    internal const string UnmarkedRefused =
+        "Gitberth can't tell this file from a forgery: say it's one of yours (the box under its warning) to restore it.";
+
+    // The owner said the uploaded file, an unmarked automatic backup, is theirs; forgotten with the file.
+    private volatile bool _unmarkedTrusted;
+
+    public void TrustUnmarked() => _unmarkedTrusted = true;
 
     public async Task StartAsync(string passphrase, CancellationToken ct = default)
     {
@@ -168,6 +188,7 @@ public sealed partial class RestoreService : IRestoreService
         var check = await CheckAsync(passphrase, ct);
         if (check.Problem != UploadProblem.None || check.Summary is null) throw new InvalidOperationException(check.Message ?? "This file can't be restored.");
         if (check.Summary.Warnings.FirstOrDefault(w => w.Blocks) is { } blocking) throw new InvalidOperationException(blocking.Message);
+        if (!_unmarkedTrusted && check.Summary.Warnings.Any(w => w.Kind == RestoreWarningKind.Unmarked)) throw new InvalidOperationException(UnmarkedRefused);
 
         // The key is made once for the file and used for every pass over it; the passphrase isn't kept.
         BackupKey key;
@@ -213,6 +234,7 @@ public sealed partial class RestoreService : IRestoreService
     public Task DiscardUploadAsync(CancellationToken ct = default)
     {
         if (Running) throw new InvalidOperationException("A restore is running.");
+        _unmarkedTrusted = false;
         TryDelete(_paths.Upload);
         TryDelete(_paths.UploadPart);
         // What a restore that didn't end staged from it (the old machine's key ring and database, unencrypted) goes too.
@@ -395,7 +417,7 @@ public sealed partial class RestoreService : IRestoreService
     private async Task<string?> TooNewAsync(BackupManifest manifest, CancellationToken ct)
     {
         const string update = "This backup was made by a newer Gitberth ({0}). Update Gitberth, then restore it.";
-        if (manifest.Format > BackupFormat.Newest) return string.Format(CultureInfo.InvariantCulture, update, manifest.GitberthVersion);
+        if (manifest.Format > BackupFormat.NewestManifest) return string.Format(CultureInfo.InvariantCulture, update, manifest.GitberthVersion);
         if (manifest.LastMigration is not { Length: > 0 } last) return null;
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         return db.Database.GetMigrations().Contains(last, StringComparer.Ordinal) ? null : string.Format(CultureInfo.InvariantCulture, update, manifest.GitberthVersion);
@@ -572,6 +594,9 @@ public sealed partial class RestoreService : IRestoreService
             await StepAsync("gitberth", () =>
             {
                 var servers = SealServerKey(manifest, key);
+                // An automatic backup's mark key (format 3), for its key pair in the restored settings: they go on as before.
+                if (key.Mark is { } mark && key.Header.KeyId is { } id)
+                    SealedKeys.WriteMark(Path.Combine(_paths.Staged, BackupPaths.MarkFile), Convert.ToHexStringLower(id), mark);
                 File.WriteAllText(_paths.StagedReady, DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
                 return Task.FromResult("Staged: it's put in place when Gitberth starts again." + servers);
             });
@@ -754,23 +779,127 @@ public sealed partial class RestoreService : IRestoreService
     internal async Task<string> FillFolderAsync(string target, SavedHostFolder folder, Stream tar, RestoreAction action, string ownImage, CancellationToken ct)
     {
         var archive = (await _home.ReadCanAsync(ct)).HasFlag(Engines.EngineCan.ArchiveKeepsOwners);
-        if (await HostFolders.HasFilesAsync(_engine, ownImage, target, ct, archive))
+        // Another container that can write in a folder above this one (running or not: a link it made earlier stays) could
+        // swap it, or a folder on its way, for a link to elsewhere on the host, which the helpers' binds would follow (the
+        // security review of 2026-12-17): the running ones are paused while it's filled, one in Docker's restart back-off
+        // stops the restore, the way to it is checked for links first, and the folder Replace keeps its files in gets a
+        // name they couldn't have guessed.
+        var above = await WritersAboveAsync(target, ownImage, ct);
+        if (above.FirstOrDefault(a => a.State == WriterState.Restarting) is { Container: { Length: > 0 } restarting })
+            throw new InvalidOperationException($"{restarting} can write in a folder above {target}, and it's restarting, so it can't be paused while the folder is filled: stop it, then restore the folder again.");
+        var before = action == RestoreAction.Replace
+            ? HostFolders.BeforePath(target, DateTime.UtcNow) + (above.Count == 0 ? "" : "-" + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(3)).ToLowerInvariant())
+            : null;
+        var writers = above.Where(a => a.State == WriterState.Running).Select(a => a.Container).Distinct(StringComparer.Ordinal).ToList();
+        if (writers.Count > 0) Log.Line($"{target}: {string.Join(", ", writers)} can write in a folder above it, so {(writers.Count == 1 ? "it's" : "they're")} paused while it's filled.");
+        return await WhilePausedAsync(writers, async () =>
         {
-            switch (action)
+            foreach (var (source, below) in above.Select(a => (a.Source, a.Below)).Distinct())
             {
-                case RestoreAction.Restore:
-                    return Skip($"{target} holds files here already: it's kept as it is, and the saved files aren't copied over them.");
-                case RestoreAction.Copy:
-                    throw new InvalidOperationException($"The folder {target} holds files here already, and it isn't this copy's.");
-                default:
-                    var before = HostFolders.BeforePath(target, DateTime.UtcNow);
-                    await HostFolders.MoveAsideAsync(_engine, ownImage, target, before, ct);
-                    Log.Line($"{target}: its files as they were are kept in {before}.");
-                    break;
+                var cut = below.LastIndexOf('/');
+                var besideBelow = before is null ? null : (cut < 0 ? "" : below[..(cut + 1)]) + before[(before.LastIndexOf('/') + 1)..];
+                await HostFolders.CheckWayAsync(_engine, ownImage, source, target, below, before, besideBelow, ct);
+            }
+            if (await HostFolders.HasFilesAsync(_engine, ownImage, target, ct, archive))
+            {
+                switch (action)
+                {
+                    case RestoreAction.Restore:
+                        return Skip($"{target} holds files here already: it's kept as it is, and the saved files aren't copied over them.");
+                    case RestoreAction.Copy:
+                        throw new InvalidOperationException($"The folder {target} holds files here already, and it isn't this copy's.");
+                    default:
+                        await HostFolders.MoveAsideAsync(_engine, ownImage, target, before!, ct);
+                        Log.Line($"{target}: its files as they were are kept in {before}.");
+                        break;
+                }
+            }
+            await HostFolders.FillAsync(_engine, ownImage, target, tar, ct, archive);
+            return folder.Bytes is { } bytes ? $"{target}: filled ({Size(bytes)})." : $"{target}: filled.";
+        }, ct);
+    }
+
+    internal enum WriterState { Running, Restarting, Still }
+
+    // A bind's folder as its container has it: cleaned, or as it's spelled when it has a .. or . in it (the host resolves it).
+    private static string? Spelled(string path) =>
+        HostFolders.Clean(path) ?? (path.StartsWith('/') && !path.Contains('\0') && !path.Contains('\n') && !path.Contains('\r') ? path : null);
+
+    // Every container (but Gitberth and its helpers), whatever its state, that can write in a folder above this one: by a
+    // bind that isn't read-only, or a volume whose local driver binds a folder of the host (o=bind, device=…); with that
+    // folder, the way to this one below it (as the host has it), and whether it runs (it's paused then), is restarting, or is
+    // still (stopped, paused, made). Each folder and this one are compared as the host has them (HostFolders.RealAsync), so
+    // one a writer reaches by another spelling of its path (a link on the way, a .., a bind mount of the host's) counts too.
+    private async Task<List<(string Container, string Source, string Below, WriterState State)>> WritersAboveAsync(string path, string ownImage, CancellationToken ct)
+    {
+        var bound = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var volume in (await _engine.ListVolumesAsync(ct)).OfType<JsonObject>())
+            if (BackupInventory.Str(volume, "Driver") is "local" or "" && volume["Options"] is JsonObject options
+                && (BackupInventory.Str(options, "o")).Split(',').Contains("bind") && Spelled(BackupInventory.Str(options, "device")) is { } device)
+                bound[BackupInventory.Str(volume, "Name")] = device;
+        var writers = new List<(string Name, string Source, WriterState State)>();
+        foreach (var c in await _engine.ListAllAsync(ct))
+        {
+            if (await _engine.InspectContainerAsync(c.Id, ct) is not { } inspect) continue;
+            var name = BackupInventory.Name(inspect);
+            if (name.StartsWith(HostScanHelper.NamePrefix, StringComparison.Ordinal)
+                || _options.OwnContainer is { Length: > 0 } self && BackupInventory.Str(inspect, "Id").StartsWith(self, StringComparison.Ordinal)) continue;
+            var state = !BackupInventory.Running(inspect) || BackupInventory.Paused(inspect) ? WriterState.Still
+                : BackupInventory.Restarting(inspect) ? WriterState.Restarting : WriterState.Running;
+            foreach (var m in (inspect["Mounts"] as JsonArray ?? []).OfType<JsonObject>())
+            {
+                if (m["RW"]?.GetValueKind() == System.Text.Json.JsonValueKind.False) continue;
+                var source = BackupInventory.Str(m, "Type") switch
+                {
+                    "bind" => Spelled(BackupInventory.Str(m, "Source")),
+                    "volume" => bound.GetValueOrDefault(BackupInventory.Str(m, "Name")),
+                    _ => null,
+                };
+                if (source is not null) writers.Add((name, source, state));
             }
         }
-        await HostFolders.FillAsync(_engine, ownImage, target, tar, ct, archive);
-        return folder.Bytes is { } bytes ? $"{target}: filled ({Size(bytes)})." : $"{target}: filled.";
+        if (writers.Count == 0) return [];
+        var real = await HostFolders.RealAsync(_engine, ownImage, path, writers.Select(w => w.Source).Distinct(StringComparer.Ordinal).ToList(), ct);
+        var found = new List<(string, string, string, WriterState)>();
+        foreach (var (name, source, state) in writers)
+            if (source != path && HostFolders.Under(path, source)) found.Add((name, source, HostFolders.Below(source, path), state));
+            else if (real.Below(source) is { } below) found.Add((name, source, below, state));
+        return found;
+    }
+
+    // The work done with these containers paused, and each unpaused after it whatever happened. They're on the restore's
+    // own list of paused containers meanwhile (a save keeps another), so a Gitberth that stops in the middle unpauses them
+    // at its next start.
+    private async Task<T> WhilePausedAsync<T>(IReadOnlyList<string> names, Func<Task<T>> work, CancellationToken ct)
+    {
+        if (names.Count == 0) return await work();
+        var paused = new List<string>();
+        await BackupService.WriteListAsync(_paths.RestorePausedList, names, ct);
+        try
+        {
+            foreach (var name in names)
+            {
+                paused.Add(name);
+                await _engine.PauseContainerAsync(name, CancellationToken.None);
+                ct.ThrowIfCancellationRequested();
+            }
+            return await work();
+        }
+        finally
+        {
+            var all = true;
+            foreach (var name in paused)
+                try
+                {
+                    await _engine.UnpauseContainerAsync(name, CancellationToken.None);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    all = false;
+                    _logger.LogWarning(ex, "Couldn't unpause {Container} after a folder's restore", name);
+                }
+            if (all) TryDelete(_paths.RestorePausedList);
+        }
     }
 
     private async Task<string> PullAsync(SavedImage image, CancellationToken ct)
@@ -814,8 +943,9 @@ public sealed partial class RestoreService : IRestoreService
         }
     }
 
-    // A database server: made from its inspect (its data volume empty), started, waited for, then its dump loaded on the
-    // standard input of its own client.
+    // A database server: made from its inspect (its data volume empty), started, waited for, then its dump loaded: a
+    // Postgres a database at a time, each with only its owner's rights (LoadPostgresAsync); a MySQL on the standard input of
+    // its own client.
     private async Task<string> RestoreDatabaseAsync(SavedDatabase database, BackupManifest manifest, BackupKey key, CancellationToken ct)
     {
         var container = manifest.Containers.First(c => c.Name == database.Container);
@@ -829,18 +959,7 @@ public sealed partial class RestoreService : IRestoreService
 
         var plan = BackupInventory.DatabasePlanOf(container.Inspect, container.Image, []) ?? throw new InvalidOperationException("It isn't a database Gitberth can load.");
         await WaitReadyAsync(plan, ct);
-
-        await using var file = OpenUpload();
-        using var reader = await BackupReader.OpenAsync(file, key, ct);
-        while (await reader.NextPartAsync(ct) is { } part)
-        {
-            if (part.Kind != BackupPartKind.Dump || part.Name != database.Part) continue;
-            var r = await _engine.ExecAsync(plan.Container, LoadCommand(plan), BackupInventory.DumpEnv(plan), part.Content, Stream.Null, ct);
-            var errors = Errors(r.StdErr);
-            if (!r.Ok) throw new InvalidOperationException($"Loading its dump failed (exit code {r.ExitCode.ToString(CultureInfo.InvariantCulture)}): {errors.FirstOrDefault() ?? "it said nothing"}");
-            return errors.Count == 0 ? "Made, and its dump loaded." : $"Made, and its dump loaded; it said: {errors[0]}";
-        }
-        throw new InvalidOperationException("Its dump isn't in the file.");
+        return "Made, and " + (plan.Engine == "postgres" ? await LoadPostgresAsync(plan, database, container, key, ct) : await LoadDumpAsync(plan, database, key, ct));
     }
 
     // What a load's client complained about, without what's expected on a fresh server (its own role, made at its start).
@@ -922,7 +1041,14 @@ public sealed partial class RestoreService : IRestoreService
         await part.Content.CopyToAsync(file, ct);
     }
 
-    private Task StageFolderAsync(BackupPart part, CancellationToken ct) => ExtractAsync(part.Content, _paths.Staged, ct);
+    private Task StageFolderAsync(BackupPart part, CancellationToken ct) => ExtractAsync(part.Content, _paths.Staged, ct, name => WithinPart(part.Name, name));
+
+    /// <summary>A data folder's part (data/compose) holds that folder's entries (compose/…) and nothing beside it: the name, or null.</summary>
+    internal static string? WithinPart(string part, string name)
+    {
+        var folder = part.StartsWith("data/", StringComparison.Ordinal) ? part["data/".Length..] : part;
+        return name.TrimEnd('/') == folder || name.StartsWith(folder + "/", StringComparison.Ordinal) ? name : null;
+    }
 
     /// <summary>
     /// A folder's tar extracted under <paramref name="root"/>: each entry must stay inside it, and an entry whose path goes
@@ -936,8 +1062,11 @@ public sealed partial class RestoreService : IRestoreService
         var reader = new TarReader(tar, leaveOpen: true);
         while (await reader.GetNextEntryAsync(copyData: false, ct) is { } entry)
         {
+            // A name with a .. part climbs: out of the folder it was saved under, into another app's or Gitberth's own data
+            // (a save before 2026-12-18 wrote a container's ..\..\ file names that way).
+            if (Climbs(entry.Name)) continue;
             var named = rename is null ? entry.Name : rename(entry.Name);
-            if (named is null) continue;
+            if (named is null || Climbs(named)) continue;
             var target = Path.GetFullPath(Path.Combine(root, named.TrimStart('/')));
             if (!target.StartsWith(root, StringComparison.Ordinal) || ThroughLink(root, target)) continue;
             switch (entry.EntryType)
@@ -958,6 +1087,9 @@ public sealed partial class RestoreService : IRestoreService
             }
         }
     }
+
+    // Whether a name in a tar has a .. part (between / or \\).
+    internal static bool Climbs(string name) => name.Split('/', '\\').Any(part => part == "..");
 
     // Whether the path, or a folder on its way down from the root, is a link: writing there would go wherever it points.
     private static bool ThroughLink(string root, string target)
