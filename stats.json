@@ -2,6 +2,96 @@
  "schema": 1,
  "runs": [
   {
+   "started": 1797948568,
+   "when": "2026-12-22 14:09",
+   "seconds": 6820,
+   "version": "1.19.0",
+   "suites": [
+    {
+     "key": "unit",
+     "name": "Unit tests (xUnit and bUnit)",
+     "short": "unit",
+     "total": 8627,
+     "passed": 8539,
+     "failed": 1,
+     "skipped": 87,
+     "flaky": 0,
+     "seconds": 457
+    },
+    {
+     "key": "ui",
+     "name": "UI tests (Playwright for .NET)",
+     "short": "UI",
+     "total": 65,
+     "passed": 64,
+     "failed": 1,
+     "skipped": 0,
+     "flaky": 1,
+     "seconds": 569
+    },
+    {
+     "key": "tooling",
+     "name": "Tooling tests",
+     "short": "tooling",
+     "total": 59,
+     "passed": 59,
+     "failed": 0,
+     "skipped": 0,
+     "flaky": 0,
+     "seconds": 3
+    },
+    {
+     "key": "e2e",
+     "name": "End-to-end scenarios",
+     "short": "scenarios",
+     "total": 354,
+     "passed": 346,
+     "failed": 8,
+     "skipped": 0,
+     "flaky": 1,
+     "seconds": 3082
+    },
+    {
+     "key": "templates",
+     "name": "App template smoke",
+     "short": "templates",
+     "total": 41,
+     "passed": 41,
+     "failed": 0,
+     "skipped": 0,
+     "flaky": 0,
+     "seconds": 1786
+    },
+    {
+     "key": "shots",
+     "name": "Screenshot suite",
+     "short": "screenshots",
+     "total": 95,
+     "passed": 93,
+     "failed": 2,
+     "skipped": 0,
+     "flaky": 0,
+     "seconds": 1037
+    }
+   ],
+   "tests": {
+    "total": 9241,
+    "passed": 9142,
+    "failed": 12,
+    "skipped": 87,
+    "flaky": 2
+   },
+   "coverage": {
+    "all": 94.86,
+    "csharp": 94.9,
+    "ui": 94.5,
+    "js": 98.84,
+    "branches": 84.62,
+    "lines": 113569,
+    "covered": 107735
+   }
+  },
+  {
    "started": 1797686888,
    "when": "2026-12-19 13:28",
    "seconds": 5711,
