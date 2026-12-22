@@ -103,6 +103,27 @@
             </SectionCard>
         }
 
+        @* Apps Gitberth builds whose base image has a new build (set to Tell me), each with Rebuild. *@
+        @if (BaseUpdates.Count > 0)
+        {
+            <SectionCard Title="Base image updates" Icon="@Icons.Material.Outlined.Layers" Flush="true" Tip="dashboard.base-images" Sub="@($"{BaseUpdates.Count} {(BaseUpdates.Count == 1 ? "app" : "apps")}")">
+                <ChildContent>
+                    <div id="dash-base-images">
+                        @foreach (var app in BaseUpdates.Take(8))
+                        {
+                            <div class="gb-feed-row" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap" data-app="@app.Key">
+                                <a href="@app.Href" style="font-weight:600">@app.Title</a>
+                                <span class="gb-t3" style="font-size:12.5px">@app.Update!.Text</span>
+                                <span style="margin-left:auto">
+                                    <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Build" OnClick="() => RebuildAsync(app)" Disabled="@(rebuilding.Contains(app.Key) || app.State == AppState.Deploying)" Tip="dashboard.base-images.rebuild">Rebuild</Btn>
+                                </span>
+                            </div>
+                        }
+                    </div>
+                </ChildContent>
+            </SectionCard>
+        }
+
         <SectionCard Title="Pinned" Icon="@Icons.Material.Outlined.PushPin" Flush="true" Tip="dashboard.pinned" Sub="@(Pinned.Count > 0 ? $"{Pinned.Count} {(Pinned.Count == 1 ? "app" : "apps")}" : null)">
             <Actions><a class="gb-card-link" href="apps">All @list.Apps.Count apps<SvgIcon Icon="@Icons.Material.Outlined.ChevronRight" /></a></Actions>
             <ChildContent>
@@ -190,6 +211,29 @@
     private List<AppSummary> Trouble => list.Apps.Where(a => AppStatus.Of(a.State).Trouble).ToList();
 
     private List<AppSummary> Updates => list.Apps.Where(a => a.Update is { Available: true }).ToList();
+
+    // Apps Gitberth builds with a new build of a base image (their update badge says it).
+    private List<AppSummary> BaseUpdates => list.Apps.Where(a => a.Source is AppSource.Git or AppSource.Upload && a.AppId is not null && a.Update is { Available: true }).ToList();
+
+    // The apps a Rebuild was asked for here, until the list shows their deploy.
+    private readonly HashSet<string> rebuilding = new(StringComparer.Ordinal);
+
+    private async Task RebuildAsync(AppSummary app)
+    {
+        if (app.AppId is not int id || app.Update?.Text is not { } text) return;
+        rebuilding.Add(app.Key);
+        try
+        {
+            var names = text.StartsWith("Base image update: ", StringComparison.Ordinal) ? text["Base image update: ".Length..] : "A base image";
+            var deployment = await Actions.RebuildForBaseImagesAsync(id, names);
+            Snackbar.Add(deployment is int n ? $"Rebuilding {app.Title}: deploy #{n}" : $"{app.Title} isn't rebuilt now.", deployment is null ? Severity.Warning : Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            rebuilding.Remove(app.Key);
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
 
     private List<AppSummary> Pinned => list.Apps.Where(a => a.Pinned).ToList();
 

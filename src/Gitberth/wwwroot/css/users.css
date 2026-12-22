@@ -1,0 +1,51 @@
+/* Settings › Users: everyone who signs in, each with their role, last sign-in and what can be done about them. */
+.gb-users-list { display: flex; flex-direction: column; border: 1px solid var(--gb-line-1); border-radius: var(--gb-r-md); overflow: hidden; }
+.gb-users-row { display: grid; grid-template-columns: minmax(0, 2fr) 150px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--gb-line-1); font-size: 13px; }
+.gb-users-row:first-child { border-top: 0; }
+.gb-users-row--head { background: var(--gb-surface-1); font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--gb-text-3); }
+.gb-users-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.gb-users-who strong { font-weight: 600; color: var(--gb-text-1); }
+.gb-users-sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gb-text-3); font-size: 12px; }
+.gb-users-act { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.gb-users-role { min-width: 130px; margin: 0; }
+.gb-avatar--sm { width: 28px; height: 28px; flex: none; font-size: 12px; cursor: default; }
+/* A button someone's role doesn't allow: shown, never pressed. */
+.gb-btn--norights { cursor: not-allowed; }
+/* The invitation page: the form under the sign-in card's title. */
+.gb-invite-role { margin: -4px 0 14px; color: var(--gb-text-2); font-size: 13.5px; }
+@media (max-width: 720px) {
+    .gb-users-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .gb-users-row--head { display: none; }
+    .gb-users-row > :nth-child(3) { grid-column: 1 / -1; }
+}
+
+/* The sign-in page's other ways (a passkey, Google, GitHub) under its form, and its second step. */
+.gb-auth-ways { display: flex; flex-direction: column; gap: 10px; margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--gb-border); }
+.gb-auth-ways:not(:has(> :not([hidden]))) { display: none; }
+.gb-btn-secondary { display: flex; align-items: center; justify-content: center; gap: 9px; height: 42px; border: 1px solid var(--gb-border-strong); border-radius: var(--gb-radius);
+    background: var(--gb-canvas); color: var(--gb-text); font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; text-decoration: none !important; transition: border-color .15s, background .15s; }
+.gb-btn-secondary:hover { border-color: var(--gb-primary); }
+.gb-btn-secondary:disabled { opacity: .6; cursor: progress; }
+.gb-btn-secondary svg { width: 18px; height: 18px; flex: none; }
+.gb-btn-secondary[hidden] { display: none; }
+.gb-auth-alt { display: flex; justify-content: center; margin-top: 12px; }
+.gb-btn-text { border: 0; background: none; color: var(--gb-text-2); font: inherit; font-size: 13px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; padding: 4px; }
+.gb-btn-text:hover { color: var(--gb-text); }
+.gb-auth-hint { color: var(--gb-text-2); font-size: 13px; margin: 0 0 14px; line-height: 1.5; }
+.gb-auth-hint code { font-family: var(--gb-font-mono, ui-monospace, monospace); font-size: 12.5px; word-break: break-all; color: var(--gb-text); }
+.gb-auth-form .gb-input--code { font-family: var(--gb-font-mono, ui-monospace, monospace); letter-spacing: .12em; font-size: 16px; }
+/* A QR code for an authenticator app: black on white whatever the theme, as phones read it best. */
+.gb-qr { width: 200px; height: 200px; margin: 0 auto 14px; padding: 0; background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 0 0 1px var(--gb-border); }
+.gb-qr svg { display: block; width: 100%; height: 100%; }
+.gb-qr--page { margin: 0; flex: none; }
+.gb-twostep-setup { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
+/* Recovery codes, shown once: two columns of monospace codes. */
+.gb-codes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 18px; margin: 0 0 16px; padding: 12px 16px 12px 34px; border: 1px solid var(--gb-border);
+    border-radius: var(--gb-radius); background: var(--gb-canvas); font-family: var(--gb-font-mono, ui-monospace, monospace); font-size: 14px; }
+.gb-codes--page { max-width: 420px; margin: 0; }
+/* The account page's lists (passkeys, linked accounts) and Settings › Sign-in's providers. */
+.gb-users-row--simple { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) auto; }
+.gb-users-row--simple .gb-users-who svg { width: 18px; height: 18px; flex: none; color: var(--gb-text-2); }
+.gb-signin-provider { display: flex; flex-direction: column; gap: 10px; padding-top: 16px; margin-top: 6px; border-top: 1px solid var(--gb-line-1); }
+.gb-signin-provider .gb-h3 svg { width: 18px; height: 18px; }
+.gb-help--warn { color: var(--gb-warning-text, var(--gb-text-2)); }

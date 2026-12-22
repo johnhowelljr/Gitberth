@@ -60,6 +60,7 @@ public sealed partial class RegistryService
     /// </summary>
     public async Task<RegistrySaved> SaveAsync(RegistryInput input, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.Settings);
         if (NormalizeHost(input.Host) is not { } host)
             return new RegistrySaved(false, "Give the registry's address, such as ghcr.io or registry.lan:5000.", null);
         var username = input.Username?.Trim() ?? "";
@@ -115,6 +116,7 @@ public sealed partial class RegistryService
     /// <summary>Removes the sign-in, and takes it off the apps that named it (they go back to the one for their host, if any).</summary>
     public async Task RemoveAsync(int id, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.Settings);
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var row = await db.Registries.AsNoTracking().FirstOrDefaultAsync(r => r.Id == id, ct);
         await db.Apps.Where(a => a.RegistryId == id).ExecuteUpdateAsync(s => s.SetProperty(a => a.RegistryId, (int?)null), ct).InPlainWords();

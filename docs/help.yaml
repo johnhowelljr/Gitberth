@@ -27,9 +27,12 @@ sections:
       - guides/environment-variables
       - guides/deploys-and-rollbacks
       - guides/previews
+      - guides/environments
+      - guides/rolling-releases
       - guides/databases
       - guides/updates
       - guides/scheduled-jobs-and-restarts
+      - guides/functions
       - guides/deploy-hooks
       - guides/terminal-and-files
 
@@ -37,6 +40,8 @@ sections:
     pages:
       - guides/networking
       - guides/domains
+      - guides/protection
+      - guides/firewall
       - guides/sites
 
   - title: Watch your apps
@@ -44,6 +49,7 @@ sections:
       - guides/health-and-monitoring
       - guides/logs
       - guides/uptime-and-status-page
+      - guides/analytics
       - guides/notifications
       - guides/audit-log
 
@@ -53,7 +59,9 @@ sections:
       - guides/gitlab-integration
       - guides/git-hosts
       - guides/ai-agents
+      - guides/cli
       - guides/guest-passes
+      - guides/users
 
   - title: Look after Gitberth
     pages:
@@ -108,6 +116,8 @@ routes:
     page: guides/networking
   - route: /apps/*/previews
     page: guides/previews#the-previews-tab
+  - route: /apps/*/environments
+    page: guides/environments
   - route: /apps/*/settings
     page: reference/app-settings#settings-tab
   - route: /apps/*/logs
@@ -118,6 +128,8 @@ routes:
     page: guides/terminal-and-files#the-files-tab
   - route: /apps/*/activity
     page: guides/deploys-and-rollbacks#the-activity-tab
+  - route: /apps/*/analytics
+    page: guides/analytics#the-analytics-tab
   - route: /apps/*/deployments
     page: guides/deploys-and-rollbacks#the-activity-tab
   - route: /apps/*
@@ -134,6 +146,8 @@ routes:
     page: guides/sites
   - route: /sites/*
     page: guides/sites#a-sites-page
+  - route: /sites/*/analytics
+    page: guides/analytics#the-analytics-tab
   - route: /health
     page: guides/health-and-monitoring#the-health-page
   - route: /audit

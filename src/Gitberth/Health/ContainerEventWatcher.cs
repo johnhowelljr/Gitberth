@@ -28,6 +28,13 @@ public sealed class ContainerEventWatcher(Engines.HomeEngine home, StatsStore st
     public IReadOnlyList<ContainerEvent> Events => _events;
 
     /// <summary>
+    /// Where the host's containers' changes stand (<see cref="ContainerSnapshot.Mark"/>): it moves on with every
+    /// change heard of or made, a removal or a rename too, which <see cref="Events"/> doesn't keep; null while Docker's
+    /// events aren't followed.
+    /// </summary>
+    public long? Mark => _docker.Containers.Mark;
+
+    /// <summary>
     /// A container started, by its name then: raised on the watching loop for each start it hears of, as it happens or,
     /// after Gitberth was away, from the ones the engine remembers. A handler hands its work off and returns at once, so
     /// the next event isn't held up; one that throws is logged and the loop goes on.

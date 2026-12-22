@@ -189,7 +189,7 @@ public static class BackupText
 
     /// <summary>What the restore's sign-in will be: the line every summary ends with, and the confirmation repeats.</summary>
     public const string SignInNote =
-        "Gitberth restarts on the saved data partway through. Then you sign in with the admin password of the machine the backup was saved on, not this one's.";
+        "Gitberth restarts on the saved data partway through. Then you sign in with your user name and password from the machine the backup was saved on, not this one's.";
 
     /// <summary>The confirmation's lines before Restore.</summary>
     public static IReadOnlyList<string> ConfirmLines(BackupSummary s) =>
@@ -256,10 +256,10 @@ public static class BackupText
 
     /// <summary>
     /// The Restoring page's line while a restore runs, and the reconnect box's while Gitberth restarts: the page comes back
-    /// by itself, then the saved machine's admin password signs in.
+    /// by itself, then the saved machine's user names and passwords sign in.
     /// </summary>
     public const string RestartNote =
-        "Gitberth restarts on the saved data partway through. This page comes back by itself; then sign in with the admin password of the machine the backup was saved on.";
+        "Gitberth restarts on the saved data partway through. This page comes back by itself; then sign in with your user name and password from the machine the backup was saved on.";
 
     /// <summary>"5 of 12 steps done" (a step skipped counts as done).</summary>
     public static string Steps(RestoreStatus s) =>

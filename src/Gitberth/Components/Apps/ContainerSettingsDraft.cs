@@ -14,8 +14,10 @@ public sealed class EnvRowDraft
     public bool FromImage { get; set; }
     public bool Secret { get; set; }
     public bool BuildTime { get; set; }
-    /// <summary>A Git app's: which deploys get it (every one, production's or previews').</summary>
+    /// <summary>A Git app's: which deploys get it (every one, production's, previews' or one environment's).</summary>
     public Data.EnvScope Scope { get; set; }
+    /// <summary>The environment it's for (staging) when <see cref="Scope"/> is Environment; empty otherwise.</summary>
+    public string Environment { get; set; } = "";
     /// <summary>Taken out: shown struck through until the change is applied or undone.</summary>
     public bool Removed { get; set; }
     /// <summary>As it was loaded; null for a row added here.</summary>
@@ -24,7 +26,7 @@ public sealed class EnvRowDraft
     public bool IsNew => Original is null;
 
     public bool Changed => Original is null || Removed || Original.Key != Key || Original.Value != Value || Original.BuildTime != BuildTime || Original.Secret != Secret
-        || Original.Scope != Scope;
+        || Original.Scope != Scope || Original.Scope == Data.EnvScope.Environment && Original.Environment != Environment;
 
     /// <summary>
     /// Its name or value makes it a secret whatever it's marked (a password-like name, a URL with a password in it): it's
@@ -41,7 +43,7 @@ public sealed class EnvRowDraft
     public void Undo()
     {
         if (Original is null) return;
-        (Key, Value, FromImage, BuildTime, Secret, Scope, Removed) = (Original.Key, Original.Value, Original.FromImage, Original.BuildTime, Original.Secret, Original.Scope, false);
+        (Key, Value, FromImage, BuildTime, Secret, Scope, Environment, Removed) = (Original.Key, Original.Value, Original.FromImage, Original.BuildTime, Original.Secret, Original.Scope, Original.Environment, false);
     }
 }
 
@@ -168,7 +170,7 @@ public sealed class ContainerSettingsDraft
         Command = loadedCommand = s.Command is null ? "" : ShellLine.Join(s.Command);
         WorkingDir = s.WorkingDir ?? "";
         User = s.User ?? "";
-        Env = s.Env.Select(e => new EnvRowDraft { Key = e.Key, Value = e.Value, FromImage = e.FromImage, Secret = e.Secret, BuildTime = e.BuildTime, Scope = e.Scope, Original = e }).ToList();
+        Env = s.Env.Select(e => new EnvRowDraft { Key = e.Key, Value = e.Value, FromImage = e.FromImage, Secret = e.Secret, BuildTime = e.BuildTime, Scope = e.Scope, Environment = e.Environment, Original = e }).ToList();
         Mounts = s.Mounts.Select(m => new MountRowDraft { Kind = m.Kind, Source = m.Source, Target = m.Target, ReadOnly = m.ReadOnly, TmpfsBytes = m.TmpfsBytes, Original = m }).ToList();
         Labels = s.Labels.OrderBy(l => l.Key, StringComparer.Ordinal).Select(l => new LabelRowDraft { Key = l.Key, Value = l.Value, Original = l }).ToList();
         RestartPolicy = string.IsNullOrEmpty(s.Restart.Name) ? "no" : s.Restart.Name;
@@ -254,7 +256,8 @@ public sealed class ContainerSettingsDraft
             WorkingDir = Text(WorkingDir, s.WorkingDir),
             User = Text(User, s.User),
             Env = EnvChanged ? Env.Where(r => !r.Removed && r.Key.Trim().Length > 0)
-                .Select(r => r.Original is { } o && !r.Changed ? o : new EnvSetting(r.Key.Trim(), r.Value, FromImage: r.FromImage && !r.Changed, Secret: r.IsSecret, BuildTime: r.BuildTime, Scope: r.Scope))
+                .Select(r => r.Original is { } o && !r.Changed ? o : new EnvSetting(r.Key.Trim(), r.Value, FromImage: r.FromImage && !r.Changed, Secret: r.IsSecret, BuildTime: r.BuildTime, Scope: r.Scope,
+                    Environment: r.Scope == Data.EnvScope.Environment ? r.Environment : ""))
                 .ToList() : s.Env,
             Mounts = Mounts.Any(m => m.Changed) ? Mounts.Where(m => !m.Removed && m.Target.Trim().Length > 0).Select(m => m.Changed ? m.ToSetting() : m.Original!).ToList() : s.Mounts,
             Labels = Labels.Any(l => l.Changed) ? Labels.Where(l => !l.Removed && l.Key.Trim().Length > 0).GroupBy(l => l.Key.Trim()).ToDictionary(g => g.Key, g => g.Last().Value) : s.Labels,
@@ -465,7 +468,7 @@ public sealed class ContainerSettingsDraft
         var live = Env.Where(r => !r.Removed).ToList();
         var problems = new List<string>();
         if (live.Any(r => r.Key.Trim().Length == 0 && r.Value.Length > 0)) problems.Add("A variable has a value but no name.");
-        foreach (var dup in live.Where(r => r.Key.Trim().Length > 0).GroupBy(r => EnvScopes.Named(r.Key.Trim(), r.Scope)).Where(g => g.Count() > 1))
+        foreach (var dup in live.Where(r => r.Key.Trim().Length > 0).GroupBy(r => EnvScopes.Named(r.Key.Trim(), r.Scope, r.Environment)).Where(g => g.Count() > 1))
             problems.Add($"{dup.Key} is set twice.");
         foreach (var bad in live.Where(r => r.Key.Contains(' ') || r.Key.Contains('=')))
             problems.Add($"“{bad.Key}” can't be a variable's name: no spaces or =.");
@@ -717,6 +720,26 @@ public sealed class GitOptionsDraft
     public string Process { get; set; }
     public string NodeVersion { get; set; }
 
+    /// <summary>The Ignored build step (kept with the build settings, edited under Build filters), as typed: empty is none.</summary>
+    public string IgnoreCommand { get; set; }
+
+    /// <summary>Base image updates: Rebuild (Auto), Tell me (Notify) or Off.</summary>
+    public UpdatePolicy BaseImages { get; set; }
+
+    // Wait for checks before going live, as typed: Off, All checks or These checks (its names, one per line), whether
+    // previews wait too, and the minutes before it gives up.
+    public Deploy.ChecksMode ChecksMode { get; set; }
+    public string CheckNames { get; set; }
+    public bool ChecksPreviews { get; set; }
+    public int ChecksMinutes { get; set; }
+
+    // Rolling releases, as typed: on or off, the stages as one line ("10:5, 50:10", percent:minutes), whether each stage
+    // waits for Advance, and whether it rolls back by itself when errors go up.
+    public bool RollingOn { get; set; }
+    public string RolloutStages { get; set; } = "";
+    public bool RolloutManual { get; set; }
+    public bool RolloutAutoRollback { get; set; }
+
     private GitOptionsDraft(GitOptions g)
     {
         Loaded = g;
@@ -738,6 +761,14 @@ public sealed class GitOptionsDraft
         DockerfilePath = b.DockerfilePath ?? "";
         Process = b.Process ?? "";
         NodeVersion = b.NodeVersion ?? "";
+        IgnoreCommand = b.IgnoreCommand ?? "";
+        BaseImages = g.BaseImages;
+        var checks = LoadedChecks;
+        ChecksMode = checks.Mode;
+        CheckNames = checks.Names ?? "";
+        ChecksPreviews = checks.Previews;
+        ChecksMinutes = checks.Minutes;
+        UndoRollingCore();
     }
 
     public static GitOptionsDraft From(GitOptions options) => new(options);
@@ -750,17 +781,84 @@ public sealed class GitOptionsDraft
     {
         InstallCommand = InstallCommand, BuildCommand = BuildCommand, StartCommand = StartCommand, OutputDirectory = OutputDirectory,
         Framework = Framework, DockerfilePath = DockerfilePath, Process = Process, NodeVersion = NodeVersion, Routing = LoadedBuild.Routing,
+        IgnoreCommand = IgnoreCommand,
     }.Normalized();
 
-    /// <summary>Whether the Build and start card changed from what was loaded.</summary>
-    public bool BuildChanged => Build != LoadedBuild;
+    /// <summary>Whether the Build and start card changed from what was loaded (the Ignored build step isn't on it).</summary>
+    public bool BuildChanged => Build with { IgnoreCommand = LoadedBuild.IgnoreCommand } != LoadedBuild;
+
+    /// <summary>Whether the Ignored build step changed from what was loaded: it needs no build, only the next commits are asked.</summary>
+    public bool IgnoreCommandChanged => Build.IgnoreCommand != LoadedBuild.IgnoreCommand;
+
+    /// <summary>What's wrong with the Ignored build step as typed, said under it; null when it can be saved.</summary>
+    public string? IgnoreCommandProblem => IgnoreCommandChanged ? BuildSettingsRules.IgnoreProblem(Build.IgnoreCommand) : null;
 
     public GitOptions ToOptions() => new(Branch.Trim().Length == 0 ? Loaded.Branch : Branch.Trim(),
         Subdirectory.Trim().Trim('/') is { Length: > 0 } sub ? sub : null, DockerfileMode,
         CustomDockerfile.Length == 0 ? null : CustomDockerfile, ProjectHint.Trim().Length == 0 ? null : ProjectHint.Trim(), AutoDeploy, VercelVariables,
         Deploy.BuildFilters.Normalize(WatchPaths), Deploy.BuildFilters.Normalize(IgnoredPaths),
-        // As loaded until the card changes, so options loaded without build settings stay equal to the draft's.
-        BuildChanged ? Build : Loaded.Build);
+        // As loaded until the card (or the Ignored build step) changes, so options loaded without build settings stay equal to the draft's.
+        BuildChanged || IgnoreCommandChanged ? Build : Loaded.Build, BaseImages,
+        // As loaded until Wait for checks changes, so options loaded without it stay equal to the draft's.
+        ChecksChanged ? Checks : Loaded.Checks,
+        // As loaded until Rolling releases change, so options loaded without them stay equal to the draft's.
+        RollingChanged ? Rolling : Loaded.Rolling);
+
+    /// <summary>Wait for checks as loaded; Off when there's none.</summary>
+    public Deploy.ChecksGate LoadedChecks => Loaded.Checks?.Normalized() ?? Deploy.ChecksGate.Off;
+
+    /// <summary>
+    /// Wait for checks as typed: its names kept as they're saved, its minutes as typed (so a wrong number is said, never
+    /// quietly put back). Off is Off, whatever the other fields still hold.
+    /// </summary>
+    public Deploy.ChecksGate Checks => ChecksMode == Deploy.ChecksMode.Off ? Deploy.ChecksGate.Off : new Deploy.ChecksGate
+    {
+        Mode = ChecksMode, Names = Deploy.ChecksGate.NormalizeNames(CheckNames), Previews = ChecksPreviews, Minutes = ChecksMinutes,
+    };
+
+    /// <summary>Whether Wait for checks changed from what was loaded: only the next new commits wait, so nothing is built again.</summary>
+    public bool ChecksChanged => Checks != LoadedChecks;
+
+    /// <summary>What's wrong with Wait for checks as typed, said under it; null when it can be saved.</summary>
+    public string? ChecksProblem => ChecksChanged ? Deploy.ChecksGate.Problem(Checks) : null;
+
+    /// <summary>Wait for checks back as it was loaded.</summary>
+    public void UndoChecks()
+    {
+        var checks = LoadedChecks;
+        ChecksMode = checks.Mode;
+        CheckNames = checks.Names ?? "";
+        ChecksPreviews = checks.Previews;
+        ChecksMinutes = checks.Minutes;
+    }
+
+    /// <summary>Rolling releases as loaded; off when there are none.</summary>
+    public Deploy.RollingRelease LoadedRolling => Loaded.Rolling ?? Deploy.RollingRelease.Off;
+
+    /// <summary>Rolling releases as typed: off is off, whatever the other fields still hold; stages that can't be read keep none (said as a problem).</summary>
+    public Deploy.RollingRelease Rolling => !RollingOn ? Deploy.RollingRelease.Off : new Deploy.RollingRelease
+    {
+        Stages = Deploy.RollingRelease.ParseStages(RolloutStages).Stages ?? [], Manual = RolloutManual, AutoRollback = RolloutAutoRollback,
+    };
+
+    /// <summary>Whether Rolling releases changed from what was loaded: only the next deploys go live differently, so nothing is built again.</summary>
+    public bool RollingChanged => Rolling != LoadedRolling;
+
+    /// <summary>What's wrong with Rolling releases as typed, said under them; null when they can be saved.</summary>
+    public string? RollingProblem => !RollingChanged || !RollingOn ? null
+        : Deploy.RollingRelease.ParseStages(RolloutStages).Problem ?? Deploy.RollingRelease.Problem(Rolling);
+
+    /// <summary>Rolling releases back as they were loaded.</summary>
+    public void UndoRolling() => UndoRollingCore();
+
+    private void UndoRollingCore()
+    {
+        var rolling = LoadedRolling;
+        RollingOn = rolling.On;
+        RolloutStages = Deploy.RollingRelease.StagesText(rolling.Normalized().Stages);
+        RolloutManual = rolling.Manual;
+        RolloutAutoRollback = rolling.AutoRollback;
+    }
 
     /// <summary>What's wrong with one of the Build and start card's fields as typed, said under it; null when it can be saved.</summary>
     public string? BuildProblem(string field) => BuildChanged ? BuildSettingsRules.Problem(Build, field) : null;
@@ -798,8 +896,8 @@ public sealed class GitOptionsDraft
 
     public bool Dirty => ToOptions() != Loaded;
 
-    /// <summary>The Source section's own fields changed (the Build and start card's aren't counted).</summary>
-    public bool SourceDirty => ToOptions() with { Build = Loaded.Build } != Loaded;
+    /// <summary>The Source section's own fields changed (the Build and start card's aren't counted; the Ignored build step, under its Build filters, is).</summary>
+    public bool SourceDirty => ToOptions() with { Build = Loaded.Build } != Loaded || IgnoreCommandChanged;
 
     /// <summary>Changing the branch, folder or how it's built needs a new build.</summary>
     public bool NeedsBuild

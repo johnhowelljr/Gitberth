@@ -19,7 +19,10 @@ public static class LiveKey
     internal static bool Needs(PathString path) =>
         path.Equals(LiveConnectionOrigin.Path, StringComparison.OrdinalIgnoreCase)
         || path.Equals(LiveConnectionOrigin.Path + "/negotiate", StringComparison.OrdinalIgnoreCase)
-        || path.Equals(Backup.BackupEndpoints.UploadPath, StringComparison.OrdinalIgnoreCase);
+        || path.Equals(Backup.BackupEndpoints.UploadPath, StringComparison.OrdinalIgnoreCase)
+        // A new passkey signs its maker in without a password from then on: never on a copied cookie alone.
+        || path.Equals(SignInEndpoints.AddOptionsPath, StringComparison.OrdinalIgnoreCase)
+        || path.Equals(SignInEndpoints.AddPath, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The key a request comes with: <see cref="Header"/>, or SignalR's for the live connection (its negotiate's

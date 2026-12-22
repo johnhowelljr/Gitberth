@@ -29,6 +29,14 @@ internal sealed class BackupInventory
     /// <summary>[builder B, logs that last] The apps' kept logs: a row under Gitberth's data, left out unless it's ticked.</summary>
     public const string LogsItem = "gitberth-logs";
 
+    /// <summary>File storage's volume (every app's files): a row under Gitberth's data, ticked.</summary>
+    public const string StorageItem = "volume:" + StorageServer.Volume;
+
+    /// <summary>Whether this host has file storage's volume, and its size when known.</summary>
+    public bool HasStorage { get; private set; }
+
+    public long? StorageBytes { get; private set; }
+
     public List<BackupItem> Items { get; } = [];
 
     /// <summary>Every container saved with its item, by name (a Git or Compose app's own are deployed again, not created).</summary>
@@ -190,6 +198,19 @@ internal sealed class BackupInventory
             // Gitberth's own data volume (and anything else its container has) is Gitberth's data, saved as its files.
             if (inv.SelfName is { } own && usedBy.Contains(own)) continue;
             var saved = usedBy.Where(inv.Containers.ContainsKey).ToList();
+            // File storage's volume: its server is Gitberth's helper, made again from Gitberth's data, but the files in it are the
+            // apps' (each one's bucket), so it's saved, under Gitberth's data; a picked app's own bucket comes back from it.
+            if (name == StorageServer.Volume)
+            {
+                var files = sizes.TryGetValue(name, out var filesSize) ? filesSize : (long?)null;
+                inv.Volumes[name] = (new SavedVolume
+                {
+                    Name = name, Driver = Str(volume, "Driver") is { Length: > 0 } d ? d : "local", Options = Map(volume["Options"]), Labels = Map(volume["Labels"]), Users = [], Bytes = files,
+                }, StorageItem);
+                inv.StorageBytes = files;
+                inv.HasStorage = true;
+                continue;
+            }
             if (usedBy.Count > 0 && saved.Count == 0) continue;
             if (saved.Count == 0 && (name.StartsWith(RailpackBuildKitPrefix, StringComparison.Ordinal) || name == Engines.EngineBuilds.BuildxBuilderVolume
                 || previewSlugs.Any(p => name.StartsWith($"gb-{p}-", StringComparison.Ordinal) || name.StartsWith($"gb-{p}_", StringComparison.Ordinal))))
@@ -239,7 +260,7 @@ internal sealed class BackupInventory
         {
             var owner = inv.Containers[plan.Container].Item;
             long? bytes = plan.DataVolumes.Select(v => sizes.TryGetValue(v, out var s) ? s : (long?)null).Aggregate((long?)0, (a, b) => a is null || b is null ? null : a + b);
-            var engineName = plan.Engine == "postgres" ? "Postgres" : "MySQL";
+            var engineName = plan.Engine switch { "postgres" => "Postgres", "mongo" => "MongoDB", _ => "MySQL" };
             var detail = plan.CanDump ? $"{engineName} · dumped while it serves" : plan.Running ? $"{engineName} · its files, paused for the copy" : $"{engineName} · stopped: its files are saved";
             Child(owner, new BackupItem("database:" + plan.Container, BackupItemKind.Database, plan.Container, detail, plan.DataVolumes.Count == 0 ? null : bytes, false, true, owner));
         }
@@ -290,6 +311,9 @@ internal sealed class BackupInventory
         // [builder B, logs that last] The apps' logs (Settings › Logs) can be large: in a backup only when they're ticked.
         if (LogsBytes(options) is { } logs)
             inv.Items.Add(new BackupItem(LogsItem, BackupItemKind.GitberthData, "App logs", "Every app's kept output, from Settings › Logs", logs, false, false, GitberthItem));
+        // Every app's files (file storage), ticked: an app's bucket comes back with it from here.
+        if (inv.HasStorage)
+            inv.Items.Add(new BackupItem(StorageItem, BackupItemKind.Volume, "File storage", $"Every app's files, in the volume {StorageServer.Volume}", inv.StorageBytes, false, true, GitberthItem));
         foreach (var app in apps)
         {
             var id = appItems[app.Id];
@@ -350,17 +374,18 @@ internal sealed class BackupInventory
         _ => "Container app · " + app.ContainerName,
     };
 
-    /// <summary>A Postgres or MySQL/MariaDB server, with how to dump it; null for anything else.</summary>
+    /// <summary>A Postgres, MySQL/MariaDB or MongoDB server, with how to dump it; null for anything else.</summary>
     internal static DatabasePlan? DatabasePlanOf(JsonObject inspect, JsonObject? image, IReadOnlyList<(string Server, string Name)> previewDatabases)
     {
         var name = Name(inspect);
         var reference = ContainerReference(inspect, StrList(image?["RepoTags"]));
-        if (ConnectionDetails.EngineOf(reference) is not ({ } engine and (DatabaseEngine.Postgres or DatabaseEngine.MySql))) return null;
+        if (ConnectionDetails.EngineOf(reference) is not ({ } engine and (DatabaseEngine.Postgres or DatabaseEngine.MySql or DatabaseEngine.MongoDb))) return null;
         var env = (inspect["Config"]?["Env"] as JsonArray ?? []).Select(e => (string?)e ?? "").Select(e => e.Split('=', 2))
             .GroupBy(kv => kv[0], StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Last().Length > 1 ? g.Last()[1] : "", StringComparer.Ordinal);
         string? Env(params string[] keys) => keys.Select(k => env.GetValueOrDefault(k)).FirstOrDefault(v => !string.IsNullOrEmpty(v));
         var dataPaths = engine == DatabaseEngine.Postgres
             ? new[] { Env("PGDATA") ?? "", "/var/lib/postgresql/data", "/var/lib/postgresql" }
+            : engine == DatabaseEngine.MongoDb ? ["/data/db", "/data/configdb", "/bitnami/mongodb"]
             : ["/var/lib/mysql", "/var/lib/mariadb"];
         var data = (inspect["Mounts"] as JsonArray ?? []).OfType<JsonObject>()
             .Where(m => Str(m, "Type") == "volume" && Str(m, "Name").Length > 0)
@@ -372,21 +397,34 @@ internal sealed class BackupInventory
             var excluded = previewDatabases.Where(d => d.Server == name).Select(d => d.Name).Distinct(StringComparer.Ordinal).ToList();
             return new DatabasePlan(name, "postgres", Env("POSTGRES_USER") ?? "postgres", Env("POSTGRES_PASSWORD"), excluded, data, running, running);
         }
+        // MongoDB: as its admin, whose name and password its settings give (one without an admin has its files saved instead).
+        if (engine == DatabaseEngine.MongoDb)
+        {
+            var admin = MongoServers.AdminOf(env.Select(kv => new KeyValuePair<string, string>(kv.Key, kv.Value)).ToList(), out _);
+            var previewsOf = previewDatabases.Where(d => d.Server == name).Select(d => d.Name).Distinct(StringComparer.Ordinal).ToList();
+            return new DatabasePlan(name, "mongo", admin?.User ?? "", admin?.Password, previewsOf, data, running, running && admin is not null);
+        }
         // MySQL: as root, whose password its settings give (a random one can't be known: its files are saved instead).
         var root = Env("MYSQL_ROOT_PASSWORD", "MARIADB_ROOT_PASSWORD");
         var empty = Env("MYSQL_ALLOW_EMPTY_PASSWORD", "MARIADB_ALLOW_EMPTY_ROOT_PASSWORD") is { } yes && yes is "yes" or "1" or "true";
         return new DatabasePlan(name, "mysql", "root", root, [], data, running, running && (root is not null || empty));
     }
 
-    /// <summary>pg_dumpall's or mysqldump's command for a server (its password goes in its environment, never here).</summary>
+    /// <summary>pg_dumpall's, mysqldump's or mongodump's command for a server (its password goes in its environment, never here).</summary>
     internal static IReadOnlyList<string> DumpCommand(DatabasePlan plan) => plan.Engine == "postgres"
         ? ["pg_dumpall", "-U", plan.User, .. plan.Excluded.Select(d => "--exclude-database=" + d)]
+        : plan.Engine == "mongo" ? MongoScripts.WholeDump()
         : ["sh", "-c", "if command -v mariadb-dump >/dev/null 2>&1; then exec mariadb-dump \"$@\"; else exec mysqldump \"$@\"; fi", "sh",
             "-u", plan.User, "--all-databases", "--single-transaction", "--routines", "--events"];
 
     /// <summary>The variables a dump or a load gets: the password, by the client's own variable.</summary>
     internal static Dictionary<string, string>? DumpEnv(DatabasePlan plan) => plan.Password is not { Length: > 0 } password ? null
-        : plan.Engine == "postgres" ? new() { ["PGPASSWORD"] = password } : new() { ["MYSQL_PWD"] = password };
+        : plan.Engine == "postgres" ? new() { ["PGPASSWORD"] = password }
+        : plan.Engine == "mongo" ? new()
+        {
+            ["GB_ADMIN_USER"] = plan.User, ["GB_ADMIN_PASSWORD"] = password, ["GB_ADMIN_DB"] = "admin", [MongoScripts.ConfigVariable] = MongoScripts.PasswordConfig(password),
+        }
+        : new() { ["MYSQL_PWD"] = password };
 
     // Where it comes from, as far as Gitberth knows (ImageOrigins: never by its RepoDigests, which the containerd store gives
     // local builds too): true when a registry has it (a check confirmed it), false when only this host has it (a Local

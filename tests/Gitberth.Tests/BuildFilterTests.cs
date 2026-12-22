@@ -146,6 +146,9 @@ public sealed class BuildFilterTests
     {
         Assert.Null(BuildFilters.Problem(null, "Watch paths"));
         Assert.Null(BuildFilters.Problem("src/\n/website/\n**/*.ts\n# a comment\n\n\\!important.txt", "Watch paths"));
+        // A ! line gives back what an earlier one took.
+        Assert.Null(BuildFilters.Problem("src/**\n!src/**/*.md", "Watch paths"));
+        Assert.Null(BuildFilters.Problem("docs/\n!docs/api.md", "Ignored paths"));
         // 50 patterns are fine, however many comments and blank lines come with them.
         var fifty = string.Join('\n', Enumerable.Range(1, 50).Select(i => $"dir{i}/")) + "\n# one\n# two\n\n";
         Assert.Null(BuildFilters.Problem(fifty, "Watch paths"));
@@ -153,13 +156,34 @@ public sealed class BuildFilterTests
     }
 
     [Theory]
-    [InlineData("src/\n!src/generated/", "Watch paths: line 2 starts with !, and patterns that bring files back aren't supported.")]
+    [InlineData("!src/generated/", "Watch paths: every pattern starts with !, which only gives back files an earlier pattern took. Put the files those come out of first (like src/**), or list the files to leave out under Ignored paths.")]
+    [InlineData("src/\n!", "Watch paths: line 2 (!) doesn't name a file or folder.")]
+    [InlineData("src/\n!../shared/", "Watch paths: line 2 (!../shared/) leaves the repo")]
     [InlineData("/", "Watch paths: line 1 (/) doesn't name a file or folder.")]
     [InlineData("./", "Watch paths: line 1 (./) doesn't name a file or folder.")]
     [InlineData("../shared/", "Watch paths: line 1 (../shared/) leaves the repo")]
     [InlineData("docs//api", "Watch paths: line 1 (docs//api) has an empty folder name (//).")]
     public void A_pattern_that_cant_be_used_is_refused_with_why(string text, string said) =>
         Assert.StartsWith(said, BuildFilters.Problem(text, "Watch paths"));
+
+    [Theory]
+    // Watch paths: src, but not its Markdown.
+    [InlineData("src/**\n!src/**/*.md", null, "src/app.ts", true)]
+    [InlineData("src/**\n!src/**/*.md", null, "src/docs/notes.md", false)]
+    // Taken again by a later line: the last pattern that matches decides.
+    [InlineData("src/**\n!src/**/*.md\nsrc/CHANGELOG.md", null, "src/CHANGELOG.md", true)]
+    // Ignored paths: docs left out, docs/api.md still deploys, though an earlier line took its whole folder (unlike git).
+    [InlineData(null, "docs/\n!docs/api.md", "docs/api.md", true)]
+    [InlineData(null, "docs/\n!docs/api.md", "docs/guide.md", false)]
+    // A ! line before the pattern it would undo gives nothing back.
+    [InlineData(null, "!docs/api.md\ndocs/", "docs/api.md", false)]
+    // Both fields: watched, then left out, then given back.
+    [InlineData("web/**", "web/**/*.test.ts\n!web/e2e/**", "web/e2e/login.test.ts", true)]
+    [InlineData("web/**", "web/**/*.test.ts\n!web/e2e/**", "web/src/cart.test.ts", false)]
+    // \! is a real ! at the start of a name.
+    [InlineData("\\!important.txt", null, "!important.txt", true)]
+    public void The_last_pattern_that_matches_a_file_decides(string? watch, string? ignored, string path, bool deploys) =>
+        Assert.Equal(deploys, BuildFilters.Relevant([path], watch, ignored) is not null);
 
     [Fact]
     public void At_most_fifty_patterns_of_two_hundred_characters_each()
@@ -290,8 +314,8 @@ public sealed class BuildFilterTests
     {
         var before = new GitOptions("main", null, DockerfileMode.Auto, null, null, true, true, IgnoredPaths: "!kept/");
         Assert.Empty(AppSettingsService.GitProblems(before, before));
-        var problem = Assert.Single(AppSettingsService.GitProblems(before, before with { WatchPaths = "src/\n!src/gen/" }));
-        Assert.StartsWith("Watch paths: line 2 starts with !", problem.Message);
+        var problem = Assert.Single(AppSettingsService.GitProblems(before, before with { WatchPaths = "!src/gen/" }));
+        Assert.StartsWith("Watch paths: every pattern starts with !", problem.Message);
     }
 
     [Fact]
@@ -307,8 +331,8 @@ public sealed class BuildFilterTests
         var row = (await rig.RowAsync(a => a.Id == orb))!;
         Assert.Equal(("src/\npackage.json", "*.md", false, false), (row.WatchPaths, row.IgnoredPaths, row.ConfigChangePending, row.RebuildPending));
 
-        var refused = await rig.Apps.SaveSettingsAsync(orb, await EditAsync(rig, orb, g => g with { IgnoredPaths = "*.md\n!README.md" }));
-        Assert.StartsWith("Ignored paths: line 2 starts with !", Assert.Single(refused.Problems).Message);
+        var refused = await rig.Apps.SaveSettingsAsync(orb, await EditAsync(rig, orb, g => g with { IgnoredPaths = "!README.md" }));
+        Assert.Equal("Ignored paths: every pattern starts with !, which only gives back files an earlier pattern took. Put the files those come out of first.", Assert.Single(refused.Problems).Message);
         Assert.Equal("*.md", (await rig.RowAsync(a => a.Id == orb))!.IgnoredPaths);
     }
 
@@ -353,6 +377,8 @@ public sealed class BuildFilterTests
         Assert.False(draft.WatchChanged);
         draft.WatchPaths = "src/\n!src/gen/";
         Assert.True(draft.Dirty);
+        Assert.Null(draft.WatchProblem);
+        draft.WatchPaths = "src/\n!../gen/";
         Assert.StartsWith("Watch paths: line 2", draft.WatchProblem);
         Assert.Null(draft.IgnoredProblem);
         // Not a rebuild: filters only decide which commits deploy by themselves.

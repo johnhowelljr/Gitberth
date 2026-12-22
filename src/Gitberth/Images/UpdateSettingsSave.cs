@@ -28,20 +28,24 @@ public static class UpdateSettingsSave
             : "Pick both times.";
 
     /// <summary>Saves them and records what changed; the problem when one is wrong (then nothing is saved).</summary>
+    /// <param name="basePolicy">The Base image updates new Git and uploaded apps get; null leaves it as it is.</param>
     public static async Task<string?> SaveAsync(SettingsService settings, Audit.AuditLog? audit, int hours, string from, string to, UpdatePolicy policy,
-        CancellationToken ct = default)
+        CancellationToken ct = default, UpdatePolicy? basePolicy = null)
     {
         if ((HoursProblem(hours) ?? WindowProblem(from, to)) is { } problem) return problem;
         var window = $"{from.Trim()}-{to.Trim()}";
         var before = (Hours: await settings.GetIntAsync(UpdateWatcher.CheckHoursKey, 6, ct), Window: await settings.GetAsync(UpdateWatcher.AutoWindowKey, ct) ?? DefaultWindow,
-            Policy: await UpdateWatcher.DefaultPolicyAsync(settings, ct));
+            Policy: await UpdateWatcher.DefaultPolicyAsync(settings, ct), Base: await UpdateWatcher.DefaultBasePolicyAsync(settings, ct));
         await settings.SetAsync(UpdateWatcher.CheckHoursKey, hours.ToString(CultureInfo.InvariantCulture), ct);
         await settings.SetAsync(UpdateWatcher.AutoWindowKey, window, ct);
         await settings.SetAsync(UpdateWatcher.DefaultPolicyKey, policy.ToString(), ct);
+        if (basePolicy is { } basic) await settings.SetAsync(UpdateWatcher.DefaultBasePolicyKey, basic.ToString(), ct);
         var changes = new List<Audit.AuditChange>();
         if (before.Hours != hours) changes.Add(new("Check for updates every", $"{before.Hours} hours", $"{hours} hours"));
         if (before.Window != window) changes.Add(new("Automatic updates run between", before.Window.Replace("-", " and "), window.Replace("-", " and ")));
         if (before.Policy != policy) changes.Add(new("New apps from an image", PolicyName(before.Policy), PolicyName(policy)));
+        if (basePolicy is { } next && before.Base != next)
+            changes.Add(new("Base image updates of new apps", BaseImageWords.Policy(before.Base), BaseImageWords.Policy(next)));
         if (changes.Count > 0)
             audit?.Record(new Audit.AuditEntry("settings.updates.changed",
                 $"Changed the update settings: {Audit.AuditText.Join(changes.Select(c => c.Field.ToLowerInvariant()).ToList())}.") { Target = "updates", Changes = changes });

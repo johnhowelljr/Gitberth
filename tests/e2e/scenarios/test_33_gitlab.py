@@ -686,7 +686,7 @@ def test_an_agent_creates_an_app_from_a_gitlab_project_over_the_api(page, gitber
     done = json.loads(text)
     row = gitberth.db.app_by_id(done["app_id"])
     app = apps.track(App(row["Id"], row["Slug"], row["Name"]))
-    assert (done["status"], done["trigger"], done["requested_by"]) == ("Succeeded", "Created", f"the token {agent}"), done
+    assert (done["status"], done["trigger"], done["requested_by"]) == ("Succeeded", "Created", f"the token {agent} (admin)"), done
     assert (row["Owner"], row["Repo"], row["Name"], row["Branch"]) == (f"gitlab:{namespace}", name, name, "main"), row
     assert gitberth.wait_answers(gitberth.lan_url(app.id), "/")["marker"] == "from an agent"
 

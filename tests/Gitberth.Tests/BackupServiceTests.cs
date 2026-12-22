@@ -171,6 +171,71 @@ public sealed class BackupServiceTests
     }
 
     [Fact]
+    public async Task A_backup_holds_the_analytics_counts_but_never_the_days_salt_or_the_visitors_hashes()
+    {
+        // analytics.db went into every backup whole, with the day's salt and the visitors' 8-byte hashes: whoever had the
+        // backup could test guessed addresses and browsers against them (the security review of 2026-12-21).
+        using var host = new BackupHost();
+        var store = new Gitberth.Analytics.AnalyticsStore(host.Options);
+        var counter = new Gitberth.Analytics.AnalyticsCounter(store);
+        var now = DateTime.UtcNow;
+        var line = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["t"] = (now - DateTime.UnixEpoch).TotalSeconds, ["app"] = "7", ["host"] = "inkwell.example.com", ["m"] = "GET", ["p"] = "/", ["s"] = 200, ["b"] = 512,
+            ["rt"] = 0.042, ["ut"] = "0.040", ["ref"] = "", ["ua"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0 Safari/537.36", ["cc"] = "DE",
+            ["ip"] = "203.0.113.0", ["ct"] = "text/html", ["pu"] = "", ["sp"] = "",
+        });
+        await counter.AddAsync(Gitberth.Analytics.EdgeLogLine.Parse(line)!, "a:7", now);
+        await counter.FlushAsync(now);
+        Assert.NotEmpty(await store.SaltsAsync());
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+
+        var service = host.Backup();
+        var items = await service.ItemsAsync();
+        var ticket = await service.StartSaveAsync(new BackupChoice(items.Where(i => i.Id == "gitberth").Select(i => i.Id).ToHashSet(), StopEverything: false), BackupHost.Passphrase);
+        var file = new MemoryStream();
+        await service.WriteAsync(service.Claim(ticket.Id)!, file, default);
+
+        var copy = Path.Combine(host.Options.DataDir, "analytics-from-backup.db");
+        using (var reader = await BackupReader.OpenAsync(new MemoryStream(file.ToArray()), BackupHost.Passphrase))
+            while (await reader.NextPartAsync() is { } part)
+            {
+                if (part.Name != "data/" + Gitberth.Analytics.AnalyticsStore.FileName) continue;
+                await using var to = File.Create(copy);
+                await part.Content.CopyToAsync(to);
+            }
+        Assert.True(File.Exists(copy), "analytics.db isn't in the backup");
+        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={copy};Pooling=False"))
+        {
+            connection.Open();
+            long Count(string table)
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = $"SELECT COUNT(*) FROM {table}";
+                return (long)cmd.ExecuteScalar()!;
+            }
+            Assert.Equal((0L, 0L), (Count("salts"), Count("seen")));
+            Assert.True(Count("traffic") > 0, "the counts aren't in the backup");
+        }
+        // And nothing of the salt is left in the file's free pages either.
+        var salt = (await store.SaltsAsync()).Values.Single();
+        Assert.Equal(-1, File.ReadAllBytes(copy).AsSpan().IndexOf(salt));
+        // The live file keeps today's.
+        Assert.NotEmpty(await store.SaltsAsync());
+
+        // A file without those tables (one no store ever opened) is copied as it is: the backup never fails on it.
+        var bare = Path.Combine(host.Options.DataDir, "bare.db");
+        using (var made = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={bare};Pooling=False"))
+        {
+            made.Open();
+            using var cmd = made.CreateCommand();
+            cmd.CommandText = "CREATE TABLE traffic (t INTEGER)";
+            cmd.ExecuteNonQuery();
+        }
+        Gitberth.Analytics.AnalyticsStore.ForBackup(bare);
+    }
+
+    [Fact]
     public async Task A_file_that_leads_out_of_its_folder_when_its_opened_isnt_saved_and_the_rest_is()
     {
         // A container swapped a file of its kept folder (or a folder on its way) for a link to Gitberth's keys between the

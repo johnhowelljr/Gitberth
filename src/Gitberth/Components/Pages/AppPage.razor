@@ -18,6 +18,7 @@
 @inject Gitberth.Previews.PreviewService Previews
 @inject DatabaseService Dbs
 @inject DeployPipeline Pipeline
+@inject Gitberth.Analytics.AnalyticsStore AnalyticsStore
 @inject GitLabApi GitLab
 @inject NavigationManager Nav
 @inject ISnackbar Snackbar
@@ -64,6 +65,9 @@
 else
 {
     var app = view.Summary;
+    @* What the hero's parts read is taken here: AppHero draws them after this page, and a link to another app's page can
+       clear view in between (the person cascaded anew draws this page first, then the new key arrives: AppPageLinkTests). *@
+    var details = view.Details;
     var logoKind = LogoCatalog.KindOf(view.Row?.DetectedKind, view.Row?.DetectedSummary);
     var logo = LogoCatalog.Resolve(app.Image, app.Name, logoKind, app.Role == ContainerRole.Self);
     <PageTitle>@app.Title · Gitberth</PageTitle>
@@ -84,7 +88,7 @@ else
     <AppHero Title="@app.Title" Color="@logo.Color">
         <Logo><AppLogo Image="@app.Image" Name="@app.Name" Size="60" Kind="@logoKind" Self="@(app.Role == ContainerRole.Self)" Dim="@(!app.Running)" /></Logo>
         <Status>
-            <StatusLabel State="app.State" Text="@app.StateText" Hero="true" Since="@(app.Running ? (view.Details?.StartedAt ?? app.StartedAt) : null)"
+            <StatusLabel State="app.State" Text="@app.StateText" Hero="true" Since="@(app.Running ? (details?.StartedAt ?? app.StartedAt) : null)"
                          Detail="@(app.Running ? null : StoppedFor)" />
             @if (app.System)
             {
@@ -149,6 +153,9 @@ else
                     <NetworkTab App="view" Changed="ReloadAsync" />
                 }
                 break;
+            case "environments":
+                <AppEnvironmentsTab View="view" LanHost="@lanHost" />
+                break;
             case "previews":
                 <AppPreviewsTab View="view" LanHost="@lanHost" />
                 break;
@@ -173,6 +180,10 @@ else
             case "activity":
                 <AppActivityTab View="view" Changed="ReloadAsync" />
                 break;
+            case "analytics":
+                <AnalyticsView Scope="@($"a:{app.AppId}")" Subject="@app.Title" Range="@Range" RangeChanged="ShowRange"
+                               NotCounting="@notCounting?.Why" NotCountingTitle="@notCounting?.Title" FixHref="@notCounting?.Href" FixText="@notCounting?.Action" />
+                break;
             case "terminal":
                 <AppTerminalTab View="view" Services="ComposeServices" />
                 break;
@@ -188,12 +199,149 @@ else
 }
 
 @code {
-    private static readonly string[] TabKeys = ["overview", "environment", "network", "previews", "settings", "logs", "terminal", "files", "activity"];
+    private static readonly string[] TabKeys = ["overview", "environment", "network", "environments", "previews", "settings", "logs", "analytics", "terminal", "files", "activity"];
 
     [Parameter] public string Key { get; set; } = "";
     [Parameter] public string? Tab { get; set; }
     /// <summary>A Compose app's service whose log the Logs tab shows (?service=worker); its web service's when none is given.</summary>
     [SupplyParameterFromQuery(Name = "service")] public string? Service { get; set; }
+    /// <summary>The Analytics tab's period (?range=7d): 24h, 7d, 30d or 90d.</summary>
+    [SupplyParameterFromQuery(Name = "range")] public string? Range { get; set; }
+
+    private void ShowRange(string range) => Nav.NavigateTo($"{BaseHref}/analytics?range={Uri.EscapeDataString(range)}");
+
+    // The Analytics tab: every app's (its domains are counted), but Gitberth's own containers' (itself and the tunnel,
+    // which carries every domain and has none) and previews' (a preview's page has only what it needs of its own, as it
+    // has no Settings). A container Gitberth has no record of yet has no domain, and its tab says so, as any app's without
+    // one does.
+    private bool HasAnalytics => view?.Summary is { System: false } && !IsPreview;
+
+    // Why the Analytics tab counts nothing new for it now, read when the tab opens; null while it's counted.
+    private sealed record NotCounting(string Title, string Why, string? Href, string? Action);
+    private NotCounting? notCounting;
+
+    private async Task LoadCountingAsync()
+    {
+        notCounting = null;
+        if (view is null) return;
+        var domains = (view.AppAddresses?.Addresses ?? view.Addresses?.Addresses ?? []).Any(a => a.Kind == AddressKind.Domain);
+        try
+        {
+            // A container without a record has no domain, nor switches of its own, until it's given one.
+            var edge = view.Summary.AppId is int id ? await DomainService.EdgeSettingsAsync(id) : null;
+            notCounting = !await DomainService.AnalyticsOnAsync()
+                    ? new NotCounting("Counting visits is off", "Count visits on app domains is off in Settings › Domains (Cloudflare), so the edge counts nothing for any app.", "settings#domains", "Settings")
+                : edge is { Analytics: false }
+                    ? new NotCounting("Counting is off for this app", $"Count visits is off on {view.Summary.Title}'s Domains card, so the edge records nothing of its requests.", $"{BaseHref}/network", "Network tab")
+                : !domains
+                    ? new NotCounting("It has no domain", $"Only visits on its domains are counted, and {view.Summary.Title} has none: its LAN address isn't counted. Add a domain on its Network tab.", $"{BaseHref}/network", "Add a domain")
+                : edge is { ThroughEdge: false }
+                    ? new NotCounting("Its domains go straight to it", "Through Gitberth's edge is off on its Domains card, so the edge doesn't see its requests.", $"{BaseHref}/network", "Network tab")
+                : edge is { Held: { } held }
+                    ? new NotCounting("Its domains go straight to it for now", held, $"{BaseHref}/network", "Network tab")
+                : null;
+        }
+        catch (Exception)
+        {
+            notCounting = null;
+        }
+    }
+
+    // ---- The alert after a deploy (Analytics.DeployErrorAlerts) ----
+
+    // The app's newest deploy whose server errors jumped, and the earlier deploy Roll back goes to (read once per alert).
+    private Gitberth.Analytics.DeployCheck? errorAlert;
+    private Deployment? alertRollback;
+    private int? alertRollbackFor;
+
+    // ---- Rolling releases: the app's page says one is under way, with a link to its deploy ----
+
+    // The app's rolling release under way; null for none.
+    private RolloutView? rollingNow;
+
+    private async Task LoadRolloutAsync(AppView next)
+    {
+        try
+        {
+            rollingNow = next.Row is { Deployed: true, IsPreview: false } && next.Summary.AppId is int id ? await Actions.RolloutAsync(id) : null;
+        }
+        catch (Exception)
+        {
+            rollingNow = null;
+        }
+    }
+
+    private async Task LoadAlertAsync(AppView next)
+    {
+        if (next.Row is not { Deployed: true } row || next.Summary.AppId is not int id)
+        {
+            (errorAlert, alertRollback, alertRollbackFor) = (null, null, null);
+            return;
+        }
+        try
+        {
+            errorAlert = await AnalyticsStore.AlertAsync(id);
+        }
+        catch (Exception)
+        {
+            errorAlert = null;
+        }
+        if (errorAlert is not { } alert || alertRollbackFor == alert.DeploymentId) return;
+        alertRollbackFor = alert.DeploymentId;
+        alertRollback = null;
+        try
+        {
+            var kept = await Actions.RollbackImagesAsync(id);
+            alertRollback = next.Git?.Deployments.Where(d => d.Id < alert.DeploymentId)
+                .FirstOrDefault(d => Gitberth.Components.Apps.AppActivityTab.CanRollBackTo(d, row.CurrentImage, kept));
+        }
+        catch (Exception)
+        {
+            alertRollback = null;
+        }
+    }
+
+    // The banner shows while the deploy it's about is the one running (none succeeded since: a rollback ends it).
+    private bool AlertShown(Gitberth.Analytics.DeployCheck alert) =>
+        view?.Git?.Deployments.FirstOrDefault(d => d.Status == DeployStatus.Succeeded)?.Id == alert.DeploymentId;
+
+    private async Task DismissAlertAsync()
+    {
+        if (errorAlert is not { } alert) return;
+        try
+        {
+            await AnalyticsStore.DismissAsync(alert.DeploymentId);
+            errorAlert = null;
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
+
+    private async Task RollBackAlertAsync()
+    {
+        if (view?.Summary.AppId is not int appId || alertRollback is not { } to) return;
+        var compose = view.Row?.IsCompose == true;
+        var text = compose
+            ? $"Its services run that release again ({(to.ShortSha is { Length: > 0 } sha ? sha : $"deploy #{to.Id}")}), with its images and the app's settings now."
+            : $"The container restarts from the image built from {(to.ShortSha is { Length: > 0 } built ? built : $"deploy #{to.Id}")}. New commits still deploy automatically.";
+        if (await Dialogs.ShowMessageBoxAsync($"Roll back to #{to.Id}?", text, yesText: "Roll back", cancelText: "Cancel") != true) return;
+        busy = true;
+        try
+        {
+            var deploymentId = await Actions.RollbackAsync(appId, to.Id);
+            Nav.NavigateTo($"apps/{appId}/deployments/{deploymentId}");
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
 
     // A Compose app's services, as its current release runs them, the web service first; empty for any other app.
     private IReadOnlyList<string> ComposeServices => view?.Row is { IsCompose: true } row
@@ -246,19 +394,32 @@ else
         "deployments" => "activity",
         // A preview's settings and variables are its parent's: it has neither tab.
         "environment" or "settings" when IsPreview => "overview",
-        "previews" when !HasPreviews => "overview",
+        // The Settings tab is all editors, and deploy hooks' addresses: a Viewer has none.
+        "settings" when !May(Act.ChangeApps) => "overview",
+        // Variables hold secrets: a Viewer has no Environment tab.
+        "environment" when !MaySeeSecrets => "overview",
+        "previews" or "environments" when !HasPreviews => "overview",
         "terminal" or "files" when !HasWorkbench => "overview",
+        "analytics" when !HasAnalytics => "overview",
         { } t when TabKeys.Contains(t) => t,
         _ => "overview",
     };
 
     private bool IsPreview => view?.Row?.IsPreview == true;
 
+    /// <summary>The signed-in person (the layout's): a Viewer gets no Environment, Terminal or Files tab. None in a component's own test.</summary>
+    [CascadingParameter] public Who? Person { get; set; }
+
+    private bool MaySeeSecrets => May(Act.SeeSecrets);
+
+    // Whether the signed-in person may do it (Security.Rights); anyone in a component's own test.
+    private bool May(Act act) => Person is null || Rights.Allows(Person, act);
+
     // A Git app's Previews tab (a preview has no previews of its own); an app on a server's previews run on the same server.
     private bool HasPreviews => view is { Summary.Source: AppSource.Git, Row.IsPreview: false };
 
     // The Terminal and Files tabs (B3): every app but Gitberth's own containers (itself, its tunnel, its helpers).
-    private bool HasWorkbench => view is not null && Gitberth.Workbench.TerminalSessions.Offered(view.Summary);
+    private bool HasWorkbench => view is not null && Gitberth.Workbench.TerminalSessions.Offered(view.Summary) && (Person is null || Rights.Allows(Person, Act.Terminal));
 
     private string BaseHref => "apps/" + Uri.EscapeDataString(view?.Summary.Key ?? Key);
 
@@ -272,11 +433,16 @@ else
     private IReadOnlyList<TabItem> TabItems =>
     [
         new("overview", "Overview", Icons.Material.Outlined.GridView, BaseHref, Tip: "app.tab.overview"),
-        .. IsPreview ? [] : new TabItem[] { new("environment", "Environment", Icons.Material.Outlined.Key, $"{BaseHref}/environment", EnvChanges, Short: "Env", Tip: "app.tab.environment") },
+        .. IsPreview || !MaySeeSecrets ? [] : new TabItem[] { new("environment", "Environment", Icons.Material.Outlined.Key, $"{BaseHref}/environment", EnvChanges, Short: "Env", Tip: "app.tab.environment") },
         new("network", "Network", Icons.Material.Outlined.Lan, $"{BaseHref}/network", Tip: "app.tab.network", More: true),
-        .. HasPreviews ? new TabItem[] { new("previews", "Previews", Icons.Material.Outlined.Preview, $"{BaseHref}/previews", Tip: "app.tab.previews", More: true) } : [],
-        .. IsPreview ? [] : new TabItem[] { new("settings", "Settings", Icons.Material.Outlined.Tune, $"{BaseHref}/settings", SettingsChanges, Tip: "app.tab.settings") },
+        .. HasPreviews ? new TabItem[]
+        {
+            new("environments", "Environments", Icons.Material.Outlined.Layers, $"{BaseHref}/environments", Tip: "app.tab.environments", More: true),
+            new("previews", "Previews", Icons.Material.Outlined.Preview, $"{BaseHref}/previews", Tip: "app.tab.previews", More: true),
+        } : [],
+        .. IsPreview || !May(Act.ChangeApps) ? [] : new TabItem[] { new("settings", "Settings", Icons.Material.Outlined.Tune, $"{BaseHref}/settings", SettingsChanges, Tip: "app.tab.settings") },
         new("logs", "Logs", Icons.Material.Outlined.Article, $"{BaseHref}/logs", Tip: "app.tab.logs"),
+        .. HasAnalytics ? new TabItem[] { new("analytics", "Analytics", Icons.Material.Outlined.Insights, $"{BaseHref}/analytics", Tip: "app.tab.analytics", More: true) } : [],
         .. HasWorkbench ? new TabItem[]
         {
             new("terminal", "Terminal", Icons.Material.Outlined.Terminal, $"{BaseHref}/terminal", Short: "Shell", Tip: "terminal.tab", More: true),
@@ -389,6 +555,7 @@ else
             }, null, 5000, 5000);
         }
         if (ActiveTab is "settings" or "environment" or "overview" && settings is null && !OnOtherEngine) await LoadSettingsAsync();
+        if (ActiveTab == "analytics") await LoadCountingAsync();
     }
 
     private async Task LoadFamilyAsync()
@@ -428,6 +595,8 @@ else
             }
             else if (next?.Row is not { IsPreview: true }) (previewOf, previewOfFor) = (null, null);
             whyNotStart = next is { Summary.Running: false } ? await Changer.WhyNotStartAsync(next.Summary.Container) : null;
+            if (next is not null) await LoadAlertAsync(next);
+            if (next is not null) await LoadRolloutAsync(next);
             if (next is { Summary.State: AppState.Missing, Row: { Deployed: true } row })
             {
                 if (lastImage?.Image != row.CurrentImage || lastImage is null) lastImage = (row.CurrentImage, await Actions.HasLastImageAsync(row));
@@ -496,7 +665,7 @@ else
         string.Join(',', (view.AppAddresses?.Addresses ?? view.Addresses?.Addresses ?? []).Select(a => $"{a.Kind}{a.Text}{a.Live}")),
         view.Git?.Deployments.FirstOrDefault()?.Status, whyNotStart, Health?.Recent.Count, Health?.Recent.LastOrDefault().Cpu.ToString("0.0", CultureInfo.InvariantCulture),
         Stale, plan?.Consequence, update?.Available, update?.Text, update?.Previous, update?.CheckedAt, lastImage?.There, view.OnEngine?.Problem,
-        string.Join(',', view.OnEngine?.Facts.Select(f => f.Value) ?? []), serverRefusal);
+        string.Join(',', view.OnEngine?.Facts.Select(f => f.Value) ?? []), serverRefusal, errorAlert?.DeploymentId, alertRollback?.Id);
 
     private async Task ReloadAsync()
     {
@@ -740,21 +909,29 @@ else
                 <button type="button" class="gb-btn gb-btn--icon" aria-label="More actions" data-tip-text="More" @onclick="context.ToggleAsync"><SvgIcon Icon="@Icons.Material.Outlined.MoreHoriz" /></button>
             </ActivatorContent>
             <ChildContent>
-                @if (Deployed && view?.Row is not { OnServer: true, Built: false })
+                @if (May(Act.Operate) && Deployed && view?.Row is not { OnServer: true, Built: false })
                 {
                     @* For a build the cache got wrong, or a base image that moved: every step runs again. (An image app on a server builds nothing.) *@
                     <MudMenuItem Icon="@Icons.Material.Outlined.LayersClear" OnClick="DeployWithoutCacheAsync" Disabled="@(busy || app.State == AppState.Deploying)" data-tip="app.menu.deploy-no-cache">Deploy without the build cache</MudMenuItem>
+                }
+                @if (May(Act.Operate) && Deployed && view?.Row is { FromRepo: true, IsPreview: false } waits && ChecksGate.FromJson(waits.ChecksGate).Mode != ChecksMode.Off)
+                {
+                    @* Deploy goes live once built; this one waits for the commit's checks first, as a new commit's deploy does. *@
+                    <MudMenuItem Icon="@Icons.Material.Outlined.HourglassTop" OnClick="DeployAfterChecksAsync" Disabled="@(busy || app.State == AppState.Deploying)" data-tip="app.menu.deploy-after-checks">Deploy after its checks pass</MudMenuItem>
                 }
                 @if (app.OnServer && view?.OnEngine?.ConsoleUrl is { } console)
                 {
                     <MudMenuItem Icon="@Icons.Material.Outlined.OpenInNew" Href="@console" Target="_blank" data-tip="app.hero.open-engine">Open in @app.Engine!.Product</MudMenuItem>
                 }
-                <MudMenuItem Icon="@(app.Pinned ? Icons.Material.Outlined.PushPin : Icons.Material.Outlined.PushPin)" OnClick="TogglePinAsync" data-tip="app.menu.pin">@(app.Pinned ? "Unpin from the menu" : "Pin to the menu")</MudMenuItem>
-                @if (!IsPreview)
+                @if (May(Act.ChangeApps))
+                {
+                    <MudMenuItem Icon="@(app.Pinned ? Icons.Material.Outlined.PushPin : Icons.Material.Outlined.PushPin)" OnClick="TogglePinAsync" data-tip="app.menu.pin">@(app.Pinned ? "Unpin from the menu" : "Pin to the menu")</MudMenuItem>
+                }
+                @if (!IsPreview && May(Act.ChangeApps))
                 {
                     <MudMenuItem Icon="@Icons.Material.Outlined.DriveFileRenameOutline" Href="@($"{BaseHref}/settings#sec-general")" data-tip="app.menu.rename">Rename…</MudMenuItem>
                 }
-                @if (app.Source != AppSource.Git && (!Deployed || ServerImage) && app.Role != ContainerRole.Self)
+                @if (May(Act.Operate) && app.Source != AppSource.Git && (!Deployed || ServerImage) && app.Role != ContainerRole.Self)
                 {
                     <MudMenuItem Icon="@Icons.Material.Outlined.CloudDownload" OnClick="() => CheckUpdateAsync()" data-tip="app.check-update">@(BuiltHere(app) ? "Check for a newer build" : "Check for update")</MudMenuItem>
                     @if (update?.Previous is { } previous)
@@ -763,7 +940,11 @@ else
                     }
                 }
                 <MudMenuItem Icon="@Icons.Material.Outlined.MonitorHeart" Href="@($"health#hc-title-{app.Container}")">On the Health page</MudMenuItem>
-                @if (CanForget)
+                @if (!May(Act.ChangeApps))
+                {
+                    @* A Viewer's menu: what they may see, nothing they may not do. *@
+                }
+                else if (CanForget)
                 {
                     <MudDivider />
                     <MudMenuItem Icon="@Icons.Material.Outlined.Delete" IconColor="Color.Error" OnClick="ForgetAsync" data-tip="app.menu.forget">Forget…</MudMenuItem>
@@ -966,6 +1147,36 @@ else
     // ---- Banners ----
 
     private RenderFragment Banners(AppSummary app) => @<text>
+        @if (rollingNow is { State.Running: true } rolling)
+        {
+            @* A rolling release is under way: the new version has a share of the visitors (its deploy's page has the numbers). *@
+            <Banner Tone="info" Icon="@Icons.Material.Outlined.Tune" Title="@($"A rolling release is under way: deploy #{rolling.DeploymentId}")" Tip="app.banner.rolling-release" Class="gb-rollout-banner">
+                <ChildContent>
+                    @rolling.State.StageWords(TimeSpan.FromMinutes(1)) The new version so far: @Rollouts.Count(rolling.Counts.NewRequests, "request"), @Rollouts.Percent(rolling.Counts.NewShare) server errors; the running one @Rollouts.Percent(rolling.Counts.OldShare).
+                </ChildContent>
+                <Actions>
+                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Primary" Href="@($"apps/{view?.Summary.AppId}/deployments/{rolling.DeploymentId}")" Icon="@Icons.Material.Outlined.OpenInNew" Tip="app.banner.rolling-release.open">Open the deploy</Btn>
+                </Actions>
+            </Banner>
+        }
+        @if (errorAlert is { } alert && AlertShown(alert))
+        {
+            @* Its server errors jumped in the 10 minutes after its last deploy (Analytics.DeployErrorAlerts): Roll back goes to the deploy before. *@
+            <Banner Tone="critical" Icon="@Icons.Material.Outlined.ErrorOutline" Title="@($"Errors jumped after deploy #{alert.DeploymentId}")" Tip="app.banner.errors-after-deploy"
+                    OnDismiss="DismissAlertAsync" Class="gb-errors-alert">
+                <ChildContent>
+                    @Gitberth.Analytics.DeployErrorAlerts.Text(alert.DeploymentId, alert)
+                    @(alertRollback is { } back ? $" Roll back goes to deploy #{back.Id}{(back.ShortSha is { Length: > 0 } sha ? $" ({sha})" : "")}." : " There's no earlier deploy kept to roll back to.")
+                </ChildContent>
+                <Actions>
+                    @if (alertRollback is not null)
+                    {
+                        <Btn Size="BtnSize.Sm" Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Undo" OnClick="RollBackAlertAsync" Disabled="busy" Tip="app.banner.errors-rollback">Roll back</Btn>
+                    }
+                    <Btn Size="BtnSize.Sm" Href="@($"{BaseHref}/analytics")" Icon="@Icons.Material.Outlined.Insights">Analytics</Btn>
+                </Actions>
+            </Banner>
+        }
         @if (serverRefusal is { } refused && app.State != AppState.Deploying)
         {
             @* What its server would refuse, said before a deploy rather than only in a failed deploy's log. *@
@@ -981,7 +1192,27 @@ else
                 <Actions><Btn Size="BtnSize.Sm" Href="settings#engines">Settings</Btn></Actions>
             </Banner>
         }
-        @if (previewOf is { } of)
+        @if (previewOf is { Info.IsEnvironment: true } lasting)
+        {
+            <Banner Tone="accent" Icon="@Icons.Material.Outlined.Layers" Tip="app.banner.environment"
+                    Title="@($"The {lasting.Info.Environment} environment of {lasting.ParentName}, following {(lasting.Info.Pattern is { } glob ? $"{glob}{(lasting.Info.Branch.Length > 0 ? $" ({lasting.Info.Branch} now)" : "")}" : lasting.Info.Branch)}")">
+                <ChildContent>
+                    Its settings come from <a href="@($"apps/{Uri.EscapeDataString(lasting.ParentKey)}/settings")">@lasting.ParentName</a>, and so do its variables:
+                    the ones for all deploys and the ones for @lasting.Info.Environment, on <a href="@($"apps/{Uri.EscapeDataString(lasting.ParentKey)}/environment")">@(lasting.ParentName)'s Environment tab</a>.
+                    Every push to the branch deploys it.
+                    @if (lasting.LeftOut.Count > 0)
+                    {
+                        <span> @lasting.ParentName's host @(lasting.LeftOut.Count == 1 ? "folder" : "folders") (@string.Join(", ", lasting.LeftOut)) @(lasting.LeftOut.Count == 1 ? "isn't" : "aren't") mounted: an environment never writes into production's files.</span>
+                    }
+                </ChildContent>
+                <Actions>
+                    <Btn Size="BtnSize.Sm" Href="@($"apps/{Uri.EscapeDataString(lasting.ParentKey)}/environment")" Icon="@Icons.Material.Outlined.Key" Tip="app.environments.variables">Variables</Btn>
+                    <Btn Size="BtnSize.Sm" OnClick="PromoteEnvironmentAsync" Disabled="@(busy || view?.Row?.CurrentCommit is null)" Icon="@Icons.Material.Outlined.Upgrade" Tip="app.environments.promote">Promote to production…</Btn>
+                    <Btn Size="BtnSize.Sm" Href="@($"apps/{Uri.EscapeDataString(lasting.ParentKey)}/environments")" Icon="@Icons.Material.Outlined.Layers">All environments</Btn>
+                </Actions>
+            </Banner>
+        }
+        else if (previewOf is { } of)
         {
             <Banner Tone="accent" Icon="@Icons.Material.Outlined.Preview" Tip="app.banner.preview" Title="@($"Preview of {of.ParentName} for {(of.Info.Kind == PreviewKind.PullRequest ? of.Label : $"the branch {of.Label}")}")">
                 <ChildContent>
@@ -1131,9 +1362,11 @@ else
             databases = [];
         }
         var touched = databases.Count == 0 ? "No container, volume or image is touched" : "Its container, volumes and image aren't touched";
+        var redis = databases.Any(d => d.Kind == DatabaseKind.Redis);
         var letGo = databases.Count == 0 ? ""
             : $" Gitberth lets go of its databases ({string.Join(", ", databases.Select(DatabaseService.From))}), their data kept"
-              + (databases.Any(d => d.Kind == DatabaseKind.Redis) ? ": its Redis's container goes, and its data stays in its volume." : ".");
+              + (redis ? ": its Redis's container goes, and its data stays in its volume" : "")
+              + (databases.Any(d => d.Kind == DatabaseKind.Storage) ? (redis ? "; " : ": ") + "its file storage's key stops working, and its files stay in their bucket" : "") + ".";
         var confirmed = await Dialogs.ShowMessageBoxAsync($"Forget {app.Title}?",
             $"Gitberth deletes its record: {what}. {touched}{(app.RenamedTo is { } other ? $", and {other} carries on as an app of its own" : "")}.{letGo}",
             yesText: "Forget it", cancelText: "Cancel");
@@ -1205,12 +1438,12 @@ else
     }
 
     private RenderFragment ApplySection() => @<text>
-        @if (plan?.ComposeSnippet is { } yaml && Dirty)
+        @if (plan is { ComposeSnippet: { } yaml } compose && Dirty)
         {
             <SectionCard Title="Change it in Compose" Icon="@Icons.Material.Outlined.AccountTree" Class="gb-mt" Tip="app.compose-change" Sub="Compose created this container, so the change goes in its file">
                 <p class="gb-help" style="margin-bottom:12px">Gitberth doesn't recreate a Compose service behind Compose's back. Put this in the service's section, then run the command on the host.</p>
                 <CodeBlock Title="docker-compose.yml" Code="@yaml" Icon="@Icons.Material.Outlined.Description" />
-                @if (plan.ComposeCommand is { } command)
+                @if (compose.ComposeCommand is { } command)
                 {
                     <div style="height:12px"></div>
                     <CodeBlock Title="Then run" Code="@command" Icon="@Icons.Material.Outlined.Terminal" />
@@ -1362,13 +1595,15 @@ else
 
     private Task DeployWithoutCacheAsync() => StartDeployAsync(noCache: true);
 
-    private async Task StartDeployAsync(bool noCache)
+    private Task DeployAfterChecksAsync() => StartDeployAsync(noCache: false, waitForChecks: true);
+
+    private async Task StartDeployAsync(bool noCache, bool waitForChecks = false)
     {
         if (view?.Summary.AppId is not int id) return;
         busy = true;
         try
         {
-            var deploymentId = await Actions.DeployAsync(id, noCache: noCache);
+            var deploymentId = await Actions.DeployAsync(id, noCache: noCache, waitForChecks: waitForChecks);
             Nav.NavigateTo($"apps/{id}/deployments/{deploymentId}");
         }
         catch (Exception ex)
@@ -1567,6 +1802,32 @@ else
 
     // Remove: a Git app's delete (its images and volumes are a choice); any other app's container, its volumes a choice
     // too, with the name typed in since they may hold a database.
+    // Promote on an environment's page: production builds its commit, as the Environments tab's Promote does.
+    private async Task PromoteEnvironmentAsync()
+    {
+        if (previewOf is not { Info.IsEnvironment: true } lasting || view?.Row is not { } row) return;
+        var commit = row.CurrentCommit is { Length: >= 7 } sha ? sha[..7] : "its commit";
+        var confirmed = await Dialogs.ShowMessageBoxAsync($"Promote {lasting.Info.Environment} to production?",
+            $"{lasting.ParentName} builds {commit} from {lasting.Info.Branch} again, with production's variables, and runs it on its own address. It stays on that commit until "
+            + "its production branch gets a new one, or until you deploy it by hand. This environment keeps running.",
+            yesText: "Promote", cancelText: "Cancel");
+        if (confirmed != true) return;
+        busy = true;
+        try
+        {
+            var deployment = await Previews.PromoteAsync(row.Id);
+            Nav.NavigateTo($"apps/{lasting.ParentId}/deployments/{deployment}");
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
     private async Task RemoveAsync()
     {
         if (view is null) return;
@@ -1574,6 +1835,35 @@ else
         if (AppCommands.Refusal(app, ContainerAction.Remove) is { } refusal)
         {
             Snackbar.Add(refusal, Severity.Warning);
+            return;
+        }
+        // An environment goes as its Environments tab removes it: everything of its own and its variables, noted on its parent's Activity.
+        if (previewOf is { Info.IsEnvironment: true } lasting && view.Row is { IsPreview: true } environmentRow)
+        {
+            var own = await DatabasesOfAsync(environmentRow.Id);
+            var variables = await Previews.EnvironmentVariablesAsync(lasting.ParentId, lasting.Info.Environment!);
+            var confirmed = await Dialogs.ShowMessageBoxAsync($"Remove the {lasting.Info.Environment} environment?",
+                $"Its container, images and volumes go{(own.Count > 0 ? ", and its own databases with their data" : "")}"
+                + $"{(environmentRow.Domains.Count > 0 ? $", and {string.Join(", ", environmentRow.Domains.Select(d => d.Hostname))} leaves the tunnel" : "")}"
+                + (variables > 0 ? $". {(variables == 1 ? "The variable" : $"The {variables} variables")} you gave {lasting.Info.Environment} on the Environment tab go too." : ".")
+                + " Production isn't touched.",
+                yesText: "Remove", cancelText: "Cancel");
+            if (confirmed != true) return;
+            busy = true;
+            try
+            {
+                await Previews.RemoveEnvironmentAsync(environmentRow.Id);
+                Snackbar.Add($"Removed the {lasting.Info.Environment} environment.", Severity.Success);
+                Nav.NavigateTo($"apps/{Uri.EscapeDataString(lasting.ParentKey)}/environments");
+            }
+            catch (Exception ex)
+            {
+                Snackbar.Add(ex.Message, Severity.Error);
+            }
+            finally
+            {
+                busy = false;
+            }
             return;
         }
         // A preview goes as its Previews tab removes it: everything of its own, noted on its parent's Activity.

@@ -17,6 +17,11 @@ with a small Node.js server.
   your other sites. It can be a domain you already use: names that have a DNS record or a route of their own (the
   domain itself, `www`, an app's domain) keep going where they go now, and every other name becomes a site.
 
+Who does what: everyone with an account sees the sites. Developers, Admins and Owners put sites up, roll them back,
+rename, move and delete them, and give apps site names. The sites' domains, new sites' names and the time to live are
+Gitberth's own settings: only Owners and Admins change them, on the **Sites** page or in **Settings › Sites** (for the
+others those controls are greyed out, saying why).
+
 ## Choose the sites' domain
 
 1. Click **Sites** in the menu (or open **Settings › Sites**, which has the same settings).
@@ -136,7 +141,9 @@ With no `index.html` anywhere, Gitberth says so and makes nothing.
 ## A site's page
 
 Click a site's name in the list. Its page has its address (**Open** opens it, the copy button copies it), the version it
-serves, its files to browse, its versions, and its name (and domain).
+serves, its files to browse, its versions, its **Password** (see [Password protection](protection.md#protect-a-site)),
+and its name (and domain). Its **Analytics** tab has what Gitberth's edge counted on its address (an app's site name
+shows the app's counts); see [Analytics](analytics.md#the-analytics-tab).
 
 **Browse** shows the site's folders and files as the version it serves has them, with their sizes: click a folder to go
 in, the path above to go back up, and a file for a look at its text (or its picture). Each file opens at the site's

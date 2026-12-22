@@ -1,0 +1,59 @@
+@page "/no-access"
+@using Gitberth.Security
+@inject UserAccounts Users
+
+@* A page the signed-in person's role doesn't open, said plainly: who may not, what, and who can change that. Shown in place
+   of the page (Routes' NotAuthorized), and at /no-access?page=… when the page was opened by its address. *@
+<PageTitle>No access · Gitberth</PageTitle>
+
+<div class="gb-card" id="no-access">
+    <EmptyState Icon="@Icons.Material.Outlined.Lock" Title="@($"You can't open {What}")">
+        <ChildContent>@Why</ChildContent>
+        <Actions><Btn Href="apps" Icon="@Icons.Material.Outlined.GridView" Needs="Act.See">All apps</Btn></Actions>
+    </EmptyState>
+</div>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    /// <summary>The page refused, when it's shown in its place.</summary>
+    [Parameter] public Type? PageType { get; set; }
+
+    /// <summary>The page refused, by its address, when it's shown at /no-access.</summary>
+    [SupplyParameterFromQuery(Name = "page")] public string? Page { get; set; }
+
+    private Who? who;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (AuthState is not null) who = Rights.ActingFor((await AuthState).User, Users);
+    }
+
+    private Type? Refused => PageType ?? PageAt(Page);
+
+    private string What => Refused?.Name switch
+    {
+        "SettingsPage" => "Settings",
+        "NewAppPage" => "New app",
+        "MoveInPage" => "Move in",
+        "Account" => "an account page",
+        _ => "this page",
+    };
+
+    private string Why => Rights.Refusal(who, Refused is { } page ? Rights.PageAct(page) ?? Act.See : Act.See);
+
+    // The routable page an address opens: its literal parts matched, its parameters taking anything.
+    private static Type? PageAt(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return null;
+        var parts = path.Split('?')[0].Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var type in typeof(NoAccess).Assembly.GetTypes())
+            foreach (var route in type.GetCustomAttributes(typeof(RouteAttribute), false).Cast<RouteAttribute>())
+            {
+                var template = route.Template.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+                if (template.Length == parts.Length && template.Zip(parts).All(p => p.First.StartsWith('{') || p.First.Equals(p.Second, StringComparison.OrdinalIgnoreCase)))
+                    return type;
+            }
+        return null;
+    }
+}

@@ -91,10 +91,15 @@ namespace Gitberth.Data.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<int?>("UserId")
+                        .HasColumnType("INTEGER");
+
                     b.HasKey("Id");
 
                     b.HasIndex("TokenHash")
                         .IsUnique();
+
+                    b.HasIndex("UserId");
 
                     b.ToTable("ApiTokens", (string)null);
                 });
@@ -105,14 +110,32 @@ namespace Gitberth.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("Analytics")
+                        .HasColumnType("INTEGER");
+
                     b.Property<bool>("AutoDeploy")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("BaseImagePolicy")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("Notify");
+
+                    b.Property<string>("BaseImages")
+                        .HasColumnType("TEXT");
 
                     b.Property<string>("Branch")
                         .IsRequired()
                         .HasColumnType("TEXT");
 
                     b.Property<string>("BuildSettings")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("BypassSecret")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ChecksGate")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("ComposeFile")
@@ -149,6 +172,9 @@ namespace Gitberth.Data.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("DetectedFunctions")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("DetectedKind")
                         .HasColumnType("TEXT");
 
@@ -168,7 +194,13 @@ namespace Gitberth.Data.Migrations
                     b.Property<string>("DownPageMessage")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("EdgeHeld")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("EngineId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Firewall")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("HealthCheckPath")
@@ -203,6 +235,21 @@ namespace Gitberth.Data.Migrations
                     b.Property<int?>("ParentAppId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int?>("PasswordDays")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("PasswordHash")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PasswordScope")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("Off");
+
+                    b.Property<int>("PasswordVersion")
+                        .HasColumnType("INTEGER");
+
                     b.Property<bool>("Pinned")
                         .HasColumnType("INTEGER");
 
@@ -219,6 +266,9 @@ namespace Gitberth.Data.Migrations
                         .HasColumnType("INTEGER");
 
                     b.Property<bool>("PreviewForks")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("PreviewHostAccess")
                         .HasColumnType("INTEGER");
 
                     b.Property<int>("PreviewLimit")
@@ -268,6 +318,9 @@ namespace Gitberth.Data.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("RollingRelease")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("RuntimeExtras")
                         .HasColumnType("TEXT");
 
@@ -295,6 +348,9 @@ namespace Gitberth.Data.Migrations
 
                     b.Property<string>("TemplateId")
                         .HasColumnType("TEXT");
+
+                    b.Property<bool>("ThroughEdge")
+                        .HasColumnType("INTEGER");
 
                     b.Property<string>("UpdatePolicy")
                         .IsRequired()
@@ -324,6 +380,9 @@ namespace Gitberth.Data.Migrations
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("UptimePath")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("VercelSwitches")
                         .HasColumnType("TEXT");
 
                     b.Property<bool>("VercelVariables")
@@ -656,6 +715,9 @@ namespace Gitberth.Data.Migrations
                     b.Property<int>("AppId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("BaseImages")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("CommitAuthor")
                         .HasColumnType("TEXT");
 
@@ -695,7 +757,16 @@ namespace Gitberth.Data.Migrations
                     b.Property<DateTime>("QueuedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("RebuiltFor")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("RequestedBy")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Rollout")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RolloutAsk")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("SkipReason")
@@ -710,6 +781,9 @@ namespace Gitberth.Data.Migrations
 
                     b.Property<string>("Trigger")
                         .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("WaitingFor")
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
@@ -806,6 +880,12 @@ namespace Gitberth.Data.Migrations
                     b.Property<bool>("BuildTime")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("Environment")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("");
+
                     b.Property<bool>("IsSecret")
                         .HasColumnType("INTEGER");
 
@@ -825,10 +905,69 @@ namespace Gitberth.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("AppId", "Key", "Scope")
+                    b.HasIndex("AppId", "Key", "Scope", "Environment")
                         .IsUnique();
 
                     b.ToTable("EnvVars");
+                });
+
+            modelBuilder.Entity("Gitberth.Data.GitberthUser", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedBy")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Email")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("LastSignInAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("NormalizedName")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PasswordHash")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Stamp")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("TwoStepLastStep")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("TwoStepSecret")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("TwoStepSince")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UserName")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("NormalizedName")
+                        .IsUnique();
+
+                    b.ToTable("Users", (string)null);
                 });
 
             modelBuilder.Entity("Gitberth.Data.GuestPass", b =>
@@ -1030,6 +1169,12 @@ namespace Gitberth.Data.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("Databases")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Environment")
+                        .HasColumnType("TEXT");
+
                     b.Property<bool>("FromFork")
                         .HasColumnType("INTEGER");
 
@@ -1048,6 +1193,9 @@ namespace Gitberth.Data.Migrations
 
                     b.Property<int>("ParentAppId")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("Pattern")
+                        .HasColumnType("TEXT");
 
                     b.Property<int?>("PullRequest")
                         .HasColumnType("INTEGER");
@@ -1156,6 +1304,55 @@ namespace Gitberth.Data.Migrations
                     b.ToTable("Settings");
                 });
 
+            modelBuilder.Entity("Gitberth.Data.ShareLink", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("AppId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedBy")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ExpiresAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Host")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("LastUsedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("RevokedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TokenProtected")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Uses")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AppId");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.ToTable("ShareLinks", (string)null);
+                });
+
             modelBuilder.Entity("Gitberth.Data.SharedVariable", b =>
                 {
                     b.Property<int>("Id")
@@ -1167,6 +1364,12 @@ namespace Gitberth.Data.Migrations
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
+
+                    b.Property<string>("Environment")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("");
 
                     b.Property<bool>("EveryApp")
                         .HasColumnType("INTEGER");
@@ -1191,7 +1394,7 @@ namespace Gitberth.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Key", "Scope")
+                    b.HasIndex("Key", "Scope", "Environment")
                         .IsUnique();
 
                     b.ToTable("SharedVariables", (string)null);
@@ -1233,6 +1436,12 @@ namespace Gitberth.Data.Migrations
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasColumnType("TEXT");
+
+                    b.Property<string>("PasswordHash")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("PasswordVersion")
+                        .HasColumnType("INTEGER");
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("TEXT");
@@ -1287,6 +1496,177 @@ namespace Gitberth.Data.Migrations
                     b.ToTable("SiteVersions", (string)null);
                 });
 
+            modelBuilder.Entity("Gitberth.Data.UserLink", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedBy")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("CreatedById")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Note")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("RevokedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("UsedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("UserId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("UserLinks", (string)null);
+                });
+
+            modelBuilder.Entity("Gitberth.Data.UserLogin", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("LastUsedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Subject")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("Provider", "Subject")
+                        .IsUnique();
+
+                    b.ToTable("UserLogins", (string)null);
+                });
+
+            modelBuilder.Entity("Gitberth.Data.UserPasskey", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<byte[]>("AttestationObject")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.Property<byte[]>("ClientDataJson")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CredentialId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsBackedUp")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("IsBackupEligible")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("IsUserVerified")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("LastUsedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<byte[]>("PublicKey")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.Property<long>("SignCount")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Transports")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CredentialId")
+                        .IsUnique();
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("UserPasskeys", (string)null);
+                });
+
+            modelBuilder.Entity("Gitberth.Data.UserRecoveryCode", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("CodeHash")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("UsedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("UserRecoveryCodes", (string)null);
+                });
+
             modelBuilder.Entity("Gitberth.Data.VolumeMount", b =>
                 {
                     b.Property<int>("Id")
@@ -1320,6 +1700,14 @@ namespace Gitberth.Data.Migrations
                         .WithMany()
                         .HasForeignKey("AppId")
                         .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("Gitberth.Data.ApiToken", b =>
+                {
+                    b.HasOne("Gitberth.Data.GitberthUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade);
                 });
 
             modelBuilder.Entity("Gitberth.Data.AppNetwork", b =>
@@ -1421,6 +1809,15 @@ namespace Gitberth.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Gitberth.Data.ShareLink", b =>
+                {
+                    b.HasOne("Gitberth.Data.AppDefinition", null)
+                        .WithMany()
+                        .HasForeignKey("AppId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Gitberth.Data.SharedVariableApp", b =>
                 {
                     b.HasOne("Gitberth.Data.AppDefinition", null)
@@ -1449,6 +1846,41 @@ namespace Gitberth.Data.Migrations
                     b.HasOne("Gitberth.Data.SiteDefinition", null)
                         .WithMany("Versions")
                         .HasForeignKey("SiteId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Gitberth.Data.UserLink", b =>
+                {
+                    b.HasOne("Gitberth.Data.GitberthUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade);
+                });
+
+            modelBuilder.Entity("Gitberth.Data.UserLogin", b =>
+                {
+                    b.HasOne("Gitberth.Data.GitberthUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Gitberth.Data.UserPasskey", b =>
+                {
+                    b.HasOne("Gitberth.Data.GitberthUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Gitberth.Data.UserRecoveryCode", b =>
+                {
+                    b.HasOne("Gitberth.Data.GitberthUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

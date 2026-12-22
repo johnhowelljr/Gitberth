@@ -1,0 +1,90 @@
+# Tips for analytics: the Analytics tab of an app and of a site (Components/Shared/AnalyticsView.razor). See Help/TipCatalog.cs.
+
+analytics.how:
+  title: Counted at Gitberth's edge
+  text: >-
+    Every request to the app's domains passes Gitberth's edge, which counts it: nothing to add to your pages, no
+    cookies, and no visitor's address stored. Visits on its LAN address aren't counted.
+  more: guides/analytics#how-it-works
+
+analytics.range.day:
+  title: 24 hours
+  text: >-
+    The last 24 hours, a point an hour. The lists cover today and yesterday (UTC). The period goes in the page's
+    address, so a link keeps it.
+  more: guides/analytics#the-analytics-tab
+
+analytics.range.longer:
+  title: Longer periods
+  text: >-
+    7 days has a point an hour, 30 and 90 days a point a day; the lists cover the whole days (UTC). Hours are kept 90
+    days, days 400.
+  more: guides/analytics#how-long-its-kept
+
+analytics.tile.visitors:
+  title: Visitors
+  text: >-
+    The people who viewed a page, each counted once a day (UTC) by a hash of their network (their address without its
+    end) and browser made with a key that's thrown away when the day ends. Bots aren't counted. The change is from the
+    period just before.
+  more: guides/analytics#whats-counted
+
+analytics.tile.page-views:
+  title: Page views
+  text: >-
+    Pages loaded (a GET answered with HTML), and the navigations a single-page app reports with Vercel's analytics. Not
+    images, scripts, API calls, redirects, prefetches or bots.
+  more: guides/analytics#whats-counted
+
+analytics.tile.requests:
+  title: Requests
+  text: >-
+    Every request the app answered through the edge, whatever it was for: pages, images, scripts, API calls, bots too.
+  more: guides/analytics#whats-counted
+
+analytics.tile.error-rate:
+  title: Error rate
+  text: >-
+    The share of answers that were server errors (5xx). 4xx answers, like a page that isn't there, aren't in it. The
+    change is in percentage points.
+  more: guides/analytics#the-analytics-tab
+
+analytics.tile.median:
+  title: Median response
+  text: >-
+    Half of the requests were answered faster than this, half slower: the time from the edge taking the request to its
+    last byte going out.
+  more: guides/analytics#whats-counted
+
+analytics.tile.p95:
+  title: 95th percentile
+  text: >-
+    95 of every 100 requests were answered faster than this: the slow end most visitors still meet.
+  more: guides/analytics#whats-counted
+
+analytics.chart.views:
+  title: Visitors and page views
+  text: >-
+    A point an hour (24 hours, 7 days) or a day (30, 90 days). The numbers beside the names are the period's totals.
+  more: guides/analytics#the-analytics-tab
+
+analytics.chart.status:
+  title: Requests by status
+  text: >-
+    The requests of each point by how they were answered: 2xx and 3xx (fine, or a redirect), 4xx (the visitor's
+    mistake, like a missing page) and 5xx (the app's errors; the dashed line).
+  more: guides/analytics#the-analytics-tab
+
+analytics.lists:
+  title: Where they went and came from
+  text: >-
+    The top pages and referrers by page views; countries, browsers, systems and devices by visitors. Each shows its
+    first 8 and adds the rest up as Other.
+  more: guides/analytics#the-analytics-tab
+
+analytics.slow:
+  title: Slow pages and errors
+  text: >-
+    The pages whose slowest 5% of views took longest (their 95th percentile, the average beside it), and the pages that
+    answered with server errors (5xx) most.
+  more: guides/analytics#the-analytics-tab

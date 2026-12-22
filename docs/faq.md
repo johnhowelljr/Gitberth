@@ -125,8 +125,8 @@ Gitberth's is in the `gitberth_gitberth-data` volume. Your apps' data is in thei
 **How are my tokens and passwords stored?**
 Encrypted, with keys kept in the same volume. See [How secrets are stored](concepts/security.md#how-secrets-are-stored).
 
-**I forgot the admin password.**
-See [Forgot the admin password](guides/troubleshooting.md#forgot-the-admin-password).
+**I forgot my password.**
+See [Forgot a password](guides/troubleshooting.md#forgot-a-password).
 
 **Something's wrong. Where do I look?**
 [Troubleshooting](guides/troubleshooting.md) lists Gitberth's messages with their causes and fixes. Gitberth's own log is `docker compose logs gitberth`.

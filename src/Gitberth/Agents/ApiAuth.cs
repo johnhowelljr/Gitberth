@@ -11,17 +11,38 @@ using Microsoft.Extensions.Options;
 
 namespace Gitberth.Agents;
 
-/// <summary>Who's calling /mcp or /api/v1: a token, by its id, name and access, from an address.</summary>
-public sealed record ApiCaller(int TokenId, string Name, ApiAccess Access, AuditVia Via, string? Ip)
+/// <summary>
+/// Who's calling /mcp or /api/v1: a token, by its id, name and access, from an address, and the user it belongs to, by their
+/// id, name and role as it is now: the token never does more than they may (<see cref="Security.Rights"/>).
+/// </summary>
+/// <param name="Role">The token's user's role; an Owner's (no bound beyond the token's access) when none was given, as in older tests.</param>
+public sealed record ApiCaller(int TokenId, string Name, ApiAccess Access, AuditVia Via, string? Ip, int? UserId = null, string? UserName = null,
+    UserRole Role = UserRole.Owner)
 {
     public const string AccessClaim = "gitberth.access";
     public const string ViaClaim = "gitberth.via";
     public const string IpClaim = "gitberth.ip";
+    public const string UserClaim = "gitberth.token-user";
+    public const string UserNameClaim = "gitberth.token-user-name";
+    public const string RoleClaim = "gitberth.token-role";
 
-    /// <summary>The audit log's actor for whatever the token changes: "the token &lt;name&gt;", over MCP or the API.</summary>
-    public AuditActor Actor => new(AuditActorKind.ApiToken, Name, Via, Ip);
+    /// <summary>
+    /// The audit log's actor for whatever the token changes: "the token &lt;name&gt; (&lt;user&gt;)", over MCP or the API. The
+    /// user is named with the token, so every entry says whose it was.
+    /// </summary>
+    public AuditActor Actor => new(AuditActorKind.ApiToken, UserName is { Length: > 0 } user ? $"{Name} ({user})" : Name, Via, Ip);
 
+    /// <summary>The person the token acts for, as Rights asks it.</summary>
+    public Security.Who Who => new(UserId, UserName ?? Name, Role);
+
+    /// <summary>Whether the token's access is at least <paramref name="needed"/> (its user's role aside).</summary>
     public bool May(ApiAccess needed) => Access >= needed;
+
+    /// <summary>Whether the token may call <paramref name="tool"/>: its access, and its user's role (<see cref="Security.Rights"/>).</summary>
+    public bool May(AgentTool tool) => May(tool.Access) && Security.Rights.Allows(Who, tool.Act);
+
+    /// <summary>Whether the token's access is at least <paramref name="needed"/> and its user may do <paramref name="act"/>.</summary>
+    public bool May(ApiAccess needed, Security.Act act) => May(needed) && Security.Rights.Allows(Who, act);
 
     /// <summary>The caller a request was let in as (<see cref="ApiTokenHandler"/>), or null when it wasn't one.</summary>
     public static ApiCaller? From(ClaimsPrincipal? user)
@@ -30,7 +51,9 @@ public sealed record ApiCaller(int TokenId, string Name, ApiAccess Access, Audit
         if (!int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), NumberStyles.None, CultureInfo.InvariantCulture, out var id)) return null;
         if (!Enum.TryParse<ApiAccess>(user.FindFirstValue(AccessClaim), out var access) || !Enum.IsDefined(access)) return null;
         var via = Enum.TryParse<AuditVia>(user.FindFirstValue(ViaClaim), out var v) ? v : AuditVia.Api;
-        return new ApiCaller(id, identity.Name ?? "", access, via, user.FindFirstValue(IpClaim));
+        int? userId = int.TryParse(user.FindFirstValue(UserClaim), NumberStyles.None, CultureInfo.InvariantCulture, out var uid) ? uid : null;
+        var role = Enum.TryParse<UserRole>(user.FindFirstValue(RoleClaim), out var r) && Enum.IsDefined(r) ? r : UserRole.Owner;
+        return new ApiCaller(id, identity.Name ?? "", access, via, user.FindFirstValue(IpClaim), userId, user.FindFirstValue(UserNameClaim), role);
     }
 
     public ClaimsPrincipal ToPrincipal() => new(new ClaimsIdentity(
@@ -39,7 +62,10 @@ public sealed record ApiCaller(int TokenId, string Name, ApiAccess Access, Audit
         new Claim(ClaimTypes.Name, Name),
         new Claim(AccessClaim, Access.ToString()),
         new Claim(ViaClaim, Via.ToString()),
+        new Claim(RoleClaim, Role.ToString()),
         .. Ip is null ? Array.Empty<Claim>() : [new Claim(IpClaim, Ip)],
+        .. UserId is null ? Array.Empty<Claim>() : [new Claim(UserClaim, UserId.Value.ToString(CultureInfo.InvariantCulture))],
+        .. UserName is null ? Array.Empty<Claim>() : [new Claim(UserNameClaim, UserName)],
     ], ApiTokenHandler.SchemeName, ClaimTypes.Name, ClaimTypes.Role));
 }
 
@@ -91,12 +117,13 @@ public static class AgentPaths
         }
     }
 
-    /// <summary>After authorization: whatever the request changes is the token's in the audit log.</summary>
+    /// <summary>After authorization: whatever the request changes is the token's in the audit log, and asked of its user's role.</summary>
     public static async Task ActorMiddleware(HttpContext context, RequestDelegate next)
     {
         if (Contains(context.Request.Path) && ApiCaller.From(context.User) is { } caller)
         {
             using (AuditScope.Begin(caller.Actor))
+            using (Security.Rights.Begin(caller.Who))
                 await next(context);
             return;
         }
@@ -198,7 +225,7 @@ public sealed class ApiTokenOptions : AuthenticationSchemeOptions;
 /// gets 401 with <c>WWW-Authenticate: Bearer</c> and a JSON body that says why; refusals are throttled and audited per address.
 /// </summary>
 public sealed class ApiTokenHandler(IOptionsMonitor<ApiTokenOptions> options, ILoggerFactory logger, UrlEncoder encoder,
-    ApiTokens tokens, ApiTokenThrottle throttle, AuditLog audit)
+    ApiTokens tokens, ApiTokenThrottle throttle, AuditLog audit, Security.UserAccounts? users = null)
     : AuthenticationHandler<ApiTokenOptions>(options, logger, encoder)
 {
     public const string SchemeName = "ApiToken";
@@ -251,8 +278,13 @@ public sealed class ApiTokenHandler(IOptionsMonitor<ApiTokenOptions> options, IL
                 Logger.LogDebug(ex, "Couldn't note the use of the token {Token}", row.Name);
             }
             var via = AgentPaths.IsMcp(Request.Path) ? AuditVia.Mcp : AuditVia.Api;
-            var caller = new ApiCaller(row.Id, row.Name, row.Access, via, ip);
-            return AuthenticateResult.Success(new AuthenticationTicket(caller.ToPrincipal(), SchemeName));
+            // Its user as they are now: a role made lower bounds the token at once. One from before users is the first Owner's.
+            var owner = users is null ? null : row.UserId is { } uid ? users.Find(uid) : users.FirstOwner;
+            var caller = users is null
+                ? new ApiCaller(row.Id, row.Name, row.Access, via, ip)
+                : owner is null ? null : new ApiCaller(row.Id, row.Name, row.Access, via, ip, owner.Id, owner.UserName, owner.Role);
+            if (caller is not null) return AuthenticateResult.Success(new AuthenticationTicket(caller.ToPrincipal(), SchemeName));
+            check = new TokenCheck(null, $"The token {row.Name} belonged to a user who was removed.", TokenRefusal.Revoked);
         }
         var refusal = check.Refusal ?? "The token isn't accepted.";
         Context.Items[RefusalKey] = refusal;

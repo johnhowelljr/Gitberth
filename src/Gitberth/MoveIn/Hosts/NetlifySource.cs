@@ -230,7 +230,7 @@ public sealed class NetlifySource(HttpClient http) : IMoveSource
     /// The site's databases, from its variables: each Postgres its readable URLs name (Netlify DB's NETLIFY_DATABASE_URL
     /// first, a pooled URL and its direct one one database), the direct URL the copy reads; the parts and the URLs Netlify
     /// won't show belong to the first; Netlify's database API gives its URL when the variables don't. A MySQL or MongoDB
-    /// URL is a database Gitberth keeps where it is. Only production's variables count.
+    /// URL is a database copied from that address. Only production's variables count.
     /// </summary>
     internal static List<MoveDatastore> Datastores(IReadOnlyList<NetlifyVariable> vars, string serviceKey, string? databaseUrl, List<MoveNote> notes)
     {

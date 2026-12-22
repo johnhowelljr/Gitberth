@@ -232,7 +232,7 @@
                 <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Add" OnClick="@(() => SetAsync(() => Form.Env.Add(new NewEnvRow())))">Add variable</Btn>
                 @if (Form.Env.Count(e => !e.Edited) is int fromImage && fromImage > 0)
                 {
-                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" EndIcon="@(showImageEnv ? Icons.Material.Outlined.ExpandLess : Icons.Material.Outlined.ExpandMore)" OnClick="() => showImageEnv = !showImageEnv" Tip="newapp.cfg.image-env">
+                    <Btn Needs="Act.See" Size="BtnSize.Sm" Kind="BtnKind.Ghost" EndIcon="@(showImageEnv ? Icons.Material.Outlined.ExpandLess : Icons.Material.Outlined.ExpandMore)" OnClick="() => showImageEnv = !showImageEnv" Tip="newapp.cfg.image-env">
                         From the image (@fromImage)
                     </Btn>
                 }

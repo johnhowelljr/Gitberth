@@ -79,7 +79,7 @@
         }
 
         <div class="gb-row gb-row--wrap" style="justify-content:flex-end">
-            <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Refresh" OnClick="CheckAsync" Busy="checking" Disabled="@s.Updating" Tip="settings.updates.gitberth.check">Check now</Btn>
+            <Btn Needs="Act.See" Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Refresh" OnClick="CheckAsync" Busy="checking" Disabled="@s.Updating" Tip="settings.updates.gitberth.check">Check now</Btn>
             @if (s.Newer && s.CantUpdate is null && latest is not null)
             {
                 <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.SystemUpdateAlt" OnClick="UpdateNowAsync" Busy="@(starting || s.Updating)" Disabled="@(s.Busy is not null || s.Updating)"

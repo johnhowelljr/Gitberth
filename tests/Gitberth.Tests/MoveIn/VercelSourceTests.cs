@@ -192,7 +192,8 @@ public sealed class VercelSourceTests
         ]}
         """;
 
-    private static FakeHost Shop() => new FakeHost()
+    // The shop project's answers, after start's own (the first route for a path answers).
+    private static FakeHost Shop(FakeHost? start = null) => (start ?? new FakeHost())
         .On("/v9/projects/prj_shop?teamId=team_acme", ShopProject)
         .On("/v10/projects/prj_shop/env?decrypt=true&teamId=team_acme", ShopEnv)
         .On("/v1/projects/prj_shop/env/env_4?teamId=team_acme",
@@ -236,6 +237,40 @@ public sealed class VercelSourceTests
             ],"pagination":{"count":4,"next":null,"prev":null}}
             """)
         .On("/v1/env/senv_3?teamId=team_acme", """{"id":"senv_3","key":"LOG_LEVEL","value":"info","type":"encrypted","decrypted":true,"target":["production","preview"]}""");
+
+    [Fact]
+    public async Task Custom_environments_come_over_as_environments_with_their_branch_and_own_values()
+    {
+        // Its variables and custom environments answered first, then the shop's other answers.
+        var host = Shop(new FakeHost().On("/v10/projects/prj_shop/env?decrypt=true&teamId=team_acme", """
+                {"envs":[
+                  {"id":"env_1","key":"API_BASE","value":"https://api.example.com","type":"plain","target":["production","preview"]},
+                  {"id":"env_2","key":"API_BASE","value":"https://staging-api.example.com","type":"plain","target":[],"customEnvironmentIds":["env_staging"]},
+                  {"id":"env_3","key":"FLAG","value":"preview-and-qa","type":"plain","target":["preview"],"customEnvironmentIds":["env_qa"]},
+                  {"id":"env_4","key":"ORPHAN","value":"x","type":"plain","target":[],"customEnvironmentIds":["env_gone"]}
+                ]}
+                """)
+            .On("/v9/projects/prj_shop/custom-environments?teamId=team_acme", """
+                {"environments":[
+                  {"id":"env_staging","slug":"staging","type":"preview","branchMatcher":{"type":"equals","pattern":"staging"}},
+                  {"id":"env_qa","slug":"QA","type":"preview","branchMatcher":{"type":"startsWith","pattern":"qa/"}},
+                  {"id":"env_bad","slug":"production","type":"preview","branchMatcher":{"type":"equals","pattern":"prod"}}
+                ]}
+                """));
+        var (source, _, _) = Make(host);
+
+        var app = Assert.Single((await source.ReadAsync(Acme, "prj_shop")).Services);
+
+        Assert.Equal([new MoveEnvironment("qa", "qa/*"), new MoveEnvironment("staging", "staging")], app.Environments.OrderBy(e => e.Name));
+        var vars = app.Variables.Select(v => (v.Key, v.Scope, v.Environment, v.Value)).OrderBy(v => v.Key).ThenBy(v => v.Scope).ToList();
+        Assert.Contains(("API_BASE", EnvScope.All, "", "https://api.example.com"), vars);
+        Assert.Contains(("API_BASE", EnvScope.Environment, "staging", "https://staging-api.example.com"), vars);
+        // For previews and a custom environment: a value for each.
+        Assert.Contains(("FLAG", EnvScope.Preview, "", "preview-and-qa"), vars);
+        Assert.Contains(("FLAG", EnvScope.Environment, "qa", "preview-and-qa"), vars);
+        Assert.DoesNotContain(vars, v => v.Key == "ORPHAN");
+        Assert.Contains(app.Notes, n => n.Text.Contains("The custom environment production isn't brought over", StringComparison.Ordinal));
+    }
 
     [Fact]
     public async Task A_project_comes_over_with_its_repo_branch_folder_and_build_settings()
@@ -319,7 +354,7 @@ public sealed class VercelSourceTests
 
         var project = await source.ReadAsync(Acme, "prj_shop");
 
-        var db = Assert.Single(project.Datastores);
+        var db = Assert.Single(project.Datastores, d => d.Kind == DatastoreKind.Postgres);
         Assert.Equal(("postgres", DatastoreKind.Postgres, "shopdb"), (db.Key, db.Kind, db.Name));
         Assert.Equal("postgres://app:not-a-real-password@ep-quiet-lake-123456.us-east-2.aws.neon.tech/shopdb?sslmode=require", db.Url);
         Assert.Null(db.Unreachable);
@@ -336,7 +371,8 @@ public sealed class VercelSourceTests
         Assert.All(app.Variables.Where(v => v.Key.StartsWith("DATABASE_URL") || v.Key.StartsWith("PG") || v.Key == "POSTGRES_PRISMA_URL"),
             v => Assert.Equal("postgres", v.PointsAt));
         Assert.True(Assert.Single(app.Variables, v => v.Key == "DATABASE_URL").Secret);
-        Assert.Null(Assert.Single(app.Variables, v => v.Key == "KV_REST_API_URL").PointsAt);
+        // Upstash's variable is its own Redis's (the kv store), never the Postgres's.
+        Assert.Equal("kv", Assert.Single(app.Variables, v => v.Key == "KV_REST_API_URL").PointsAt);
     }
 
     [Fact]
@@ -346,12 +382,32 @@ public sealed class VercelSourceTests
 
         var project = await source.ReadAsync(Acme, "prj_shop");
 
-        Assert.Contains(project.Notes, n => n.Kind == NoteKind.Info && n.Text.StartsWith("Upstash Redis (Vercel KV: KV_REST_API_URL) keeps working"));
+        Assert.Contains(project.Notes, n => n.Kind == NoteKind.Info && n.Text.StartsWith("Upstash Redis (Vercel KV: KV_REST_API_URL): leave it at Upstash"));
+        // Upstash is a Redis the review can leave there or start empty here, where the KV stand-in answers its REST API.
+        var kv = Assert.Single(project.Datastores, d => d.Key == "kv");
+        Assert.Equal((DatastoreKind.Redis, DataChoice.Keep, "Upstash Redis"), (kv.Kind, kv.Suggested, kv.Name));
+        Assert.Equal(["KV_REST_API_URL"], kv.UsedBy.Select(u => u.Variable));
         Assert.Contains(project.Notes, n => n.Kind == NoteKind.Step && n.Text.StartsWith("Vercel Blob connects through Vercel's OIDC token"));
+        // Vercel Blob is a file store the review can leave on Vercel or start empty here as file storage (its files don't come).
+        var blob = Assert.Single(project.Datastores, d => d.Key == "blob");
+        Assert.Equal((DatastoreKind.Storage, DataChoice.Keep, "Vercel Blob"), (blob.Kind, blob.Suggested, blob.Name));
+        Assert.Equal(["BLOB_STORE_ID"], blob.UsedBy.Select(u => u.Variable));
+        Assert.Equal("blob", Assert.Single(project.Services).Variables.Single(v => v.Key == "BLOB_STORE_ID").PointsAt);
         Assert.Contains(project.Notes, n => n.Kind == NoteKind.Info && n.Text.StartsWith("Edge Config (EDGE_CONFIG) keeps working"));
         var app = Assert.Single(project.Services);
         Assert.Contains(app.Variables, v => v.Key == "BLOB_STORE_ID" && v.Value == "store_blob1");
         Assert.True(Assert.Single(app.Variables, v => v.Key == "EDGE_CONFIG").Secret);
+    }
+
+    [Fact]
+    public void Vercel_kvs_redis_urls_come_first_and_its_rest_variables_are_never_the_one_gitberth_sets_from_the_new_redis()
+    {
+        VercelSource.VercelVariable V(string key, string? hint = null) => new(key, "v", EnvScope.All, true, false, null, hint, null, false);
+        var store = VercelSource.KvStore([V("KV_REST_API_TOKEN", "redis-rest-api-token"), V("KV_REST_API_URL"), V("KV_URL", "redis-url"), V("REDIS_URL", "redis-url"), V("OTHER")], "shop")!;
+        Assert.Equal(["REDIS_URL", "KV_URL", "KV_REST_API_TOKEN", "KV_REST_API_URL"], store.UsedBy.Select(u => u.Variable));
+        Assert.True(MoveInService.SetFromRedis(store, "KV_REST_API_TOKEN"));
+        Assert.False(MoveInService.SetFromRedis(store, "KV_URL"));
+        Assert.Null(VercelSource.KvStore([V("OTHER"), V("DATABASE_URL", "postgres-url")], "shop"));
     }
 
     [Fact]
@@ -500,7 +556,8 @@ public sealed class VercelSourceTests
     [InlineData("git diff --quiet HEAD^ HEAD ../../..", "apps/web", null, null, true, true)]
     [InlineData("git diff HEAD^ HEAD -- src", null, null, null, true, true)]
     [InlineData("bash scripts/ignore.sh", null, null, null, true, true)]
-    public void The_ignored_build_step_becomes_build_filters_when_its_a_plain_git_diff(string command, string? folder, string? watch, string? ignored, bool autoDeploy, bool cant)
+    public void The_ignored_build_step_becomes_build_filters_when_its_a_plain_git_diff_and_the_apps_own_step_otherwise(string command, string? folder, string? watch,
+        string? ignored, bool autoDeploy, bool brought)
     {
         var notes = new List<MoveNote>();
 
@@ -509,10 +566,42 @@ public sealed class VercelSourceTests
         Assert.Equal(watch, filters.WatchPaths);
         Assert.Equal(ignored, filters.IgnoredPaths);
         Assert.Equal(autoDeploy, filters.AutoDeploy);
-        Assert.Equal(cant, notes.Any(n => n.Kind == NoteKind.Cant && n.Text.Contains(command)));
+        // Any other command runs as it did on Vercel: the app's Ignored build step.
+        Assert.Equal(brought ? command : null, filters.Command);
+        Assert.Equal(brought, notes.Any(n => n.Kind == NoteKind.Info && n.Text.Contains(command) && n.Text.Contains("comes over as the app's Ignored build step")));
+        Assert.DoesNotContain(notes, n => n.Kind == NoteKind.Cant);
         // Every pattern is one the app's build filters take.
         foreach (var pattern in (watch + "\n" + ignored).Split('\n', StringSplitOptions.RemoveEmptyEntries))
             Assert.Null(Gitberth.Deploy.PathPattern.Problem(pattern));
+    }
+
+    [Fact]
+    public void An_ignored_build_step_on_several_lines_doesnt_come_over_and_says_why()
+    {
+        var notes = new List<MoveNote>();
+
+        var filters = VercelSource.IgnoreStep("echo checking\nexit 0", null, notes);
+
+        Assert.Null(filters.Command);
+        Assert.True(filters.AutoDeploy);
+        var note = Assert.Single(notes);
+        Assert.Equal(NoteKind.Cant, note.Kind);
+        Assert.Contains("must be one line", note.Text);
+    }
+
+    [Fact]
+    public async Task A_projects_own_ignored_build_step_lands_in_its_build_settings()
+    {
+        var (source, _, _) = Make(new FakeHost()
+            .On("/v9/projects/prj_t", """{"id":"prj_t","name":"turbo","framework":"nextjs","rootDirectory":"apps/web","commandForIgnoringBuildStep":"npx turbo-ignore","link":{"type":"github","org":"acme","repo":"turbo","productionBranch":"main"}}""")
+            .On("/v10/projects/prj_t/env", """{"envs":[]}""")
+            .On("/v9/projects/prj_t/domains", """{"domains":[],"pagination":{"count":0,"next":null,"prev":null}}"""));
+
+        var app = Assert.Single((await source.ReadAsync(Acme, "prj_t")).Services);
+
+        Assert.Equal("npx turbo-ignore", app.Build.IgnoreCommand);
+        Assert.Null(app.WatchPaths);
+        Assert.True(app.AutoDeploy);
     }
 
     // ---- databases from the variables ----
@@ -561,7 +650,7 @@ public sealed class VercelSourceTests
     }
 
     [Fact]
-    public async Task Mysql_and_mongodb_are_kept_where_they_are_with_a_note()
+    public async Task A_mysql_and_a_mongodb_are_copied_from_their_addresses()
     {
         var project = await ReadWithEnv("""
             {"envs":[
@@ -571,11 +660,13 @@ public sealed class VercelSourceTests
             """);
 
         Assert.Equal([DatastoreKind.MySql, DatastoreKind.Mongo], project.Datastores.Select(d => d.Kind));
-        Assert.All(project.Datastores, d => Assert.Equal(DataChoice.Keep, d.Suggested));
-        Assert.All(project.Datastores, d => Assert.StartsWith("Gitberth doesn't make", d.Unreachable));
+        var mysql = project.Datastores[0];
+        Assert.Equal((DataChoice.Copy, (string?)null, "mysql://app:not-a-real-password@aws.connect.psdb.cloud/shop?sslaccept=strict"), (mysql.Suggested, mysql.Unreachable, mysql.Url));
+        Assert.Equal((DataChoice.Copy, (string?)null, "mongodb+srv://app:not-a-real-password@cluster0.abcde.mongodb.net/shop"),
+            (project.Datastores[1].Suggested, project.Datastores[1].Unreachable, project.Datastores[1].Url));
         Assert.Equal("mysql", Assert.Single(project.Services[0].Variables, v => v.Key == "DATABASE_URL").PointsAt);
         Assert.Equal("mongo", Assert.Single(project.Services[0].Variables, v => v.Key == "MONGODB_URI").PointsAt);
-        Assert.Contains(project.Notes, n => n.Text == "The MongoDB database stays where it is: Gitberth doesn't make MongoDB databases yet.");
+        Assert.DoesNotContain(project.Notes, n => n.Text.Contains("MongoDB", StringComparison.Ordinal));
     }
 
     // ---- Vercel's refusals; the token is never in a message ----

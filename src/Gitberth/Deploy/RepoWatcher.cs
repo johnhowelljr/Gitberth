@@ -193,10 +193,14 @@ public sealed class RepoWatcher(
 
     /// <summary>
     /// The apps whose repos are watched: Git apps (no other has a repo) set to deploy by themselves and meant to run. A
-    /// preview is never one: its deploys are its parent's previews' (<see cref="Previews.PreviewService"/>).
+    /// preview is never one: its deploys are its parent's previews' (<see cref="Previews.PreviewService"/>). An environment
+    /// that lasts (staging) is: a push to its branch deploys it as one to production's deploys production.
     /// </summary>
-    internal static IQueryable<AppDefinition> Watched(IQueryable<AppDefinition> apps) =>
-        apps.Where(a => a.Source == AppSource.Git && a.AutoDeploy && a.DesiredState == DesiredState.Running && a.ParentAppId == null);
+    internal static IQueryable<AppDefinition> Watched(IQueryable<AppDefinition> apps, IQueryable<PreviewInfo>? previews = null) =>
+        previews is null
+            ? apps.Where(a => a.Source == AppSource.Git && a.AutoDeploy && a.DesiredState == DesiredState.Running && a.ParentAppId == null)
+            : apps.Where(a => a.Source == AppSource.Git && a.AutoDeploy && a.DesiredState == DesiredState.Running
+                && (a.ParentAppId == null || previews.Any(p => p.AppId == a.Id && p.Kind == PreviewKind.Environment)));
 
     /// <summary>
     /// Whether production stays on a promoted preview's commit: the branch's commit is still the one it was promoted over.
@@ -283,10 +287,18 @@ public sealed class RepoWatcher(
     {
         List<AppDefinition> apps;
         HashSet<int> busy;
+        Dictionary<int, (string Pattern, string ProductionBranch)> globs;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
         {
             // An app a restore is bringing back is deployed by the restore, at the commit it ran.
-            apps = (await Watched(db.Apps.AsNoTracking()).ToListAsync(ct)).Where(a => restoreGate?.Holds(a) != true).ToList();
+            apps = (await Watched(db.Apps.AsNoTracking(), db.Previews.AsNoTracking()).ToListAsync(ct)).Where(a => restoreGate?.Holds(a) != true).ToList();
+            // An environment that follows a glob (release/*): which branch it follows is worked out at each look.
+            var ids = apps.Where(a => a.ParentAppId != null).Select(a => a.Id).ToList();
+            globs = new();
+            if (ids.Count > 0)
+                foreach (var x in await db.Previews.AsNoTracking().Where(p => ids.Contains(p.AppId) && p.Pattern != null)
+                             .Join(db.Apps.AsNoTracking(), p => p.ParentAppId, a => a.Id, (p, a) => new { p.AppId, p.Pattern, a.Branch }).ToListAsync(ct))
+                    globs[x.AppId] = (x.Pattern!, x.Branch);
             busy = (await db.Deployments
                 .Where(d => d.Status == DeployStatus.Queued || d.Status == DeployStatus.Cloning || d.Status == DeployStatus.Building || d.Status == DeployStatus.Starting)
                 .Select(d => d.AppId)
@@ -297,7 +309,7 @@ public sealed class RepoWatcher(
         var everyRepo = state.TakeEveryRepo();
         try
         {
-            await CheckReposAsync(apps, busy, everyRepo, ct);
+            await CheckReposAsync(apps, busy, everyRepo, ct, globs);
         }
         catch
         {
@@ -313,7 +325,8 @@ public sealed class RepoWatcher(
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             string.Join('\n', remote.Branches.Select(b => $"{b.Name} {b.Sha}").Order(StringComparer.Ordinal)))));
 
-    private async Task CheckReposAsync(List<AppDefinition> apps, HashSet<int> busy, bool everyRepo, CancellationToken ct)
+    private async Task CheckReposAsync(List<AppDefinition> apps, HashSet<int> busy, bool everyRepo, CancellationToken ct,
+        IReadOnlyDictionary<int, (string Pattern, string ProductionBranch)>? globs = null)
     {
         foreach (var repo in apps.GroupBy(a => $"{a.Owner}/{a.Repo}", StringComparer.OrdinalIgnoreCase))
         {
@@ -351,6 +364,17 @@ public sealed class RepoWatcher(
 
             foreach (var app in repo)
             {
+                // An environment that follows a glob deploys the matching branch that got a new commit last.
+                if (globs is not null && previews is not null && globs.TryGetValue(app.Id, out var glob))
+                {
+                    var followed = await previews.FollowAsync(app.Id, glob.Pattern, app.Branch, glob.ProductionBranch, remote.Branches, ct);
+                    if (followed is null)
+                    {
+                        state.Record(app.Id, null, $"No branch matches {glob.Pattern} yet.");
+                        continue;
+                    }
+                    app.Branch = followed;
+                }
                 var sha = remote.Branches.FirstOrDefault(b => b.Name == app.Branch)?.Sha;
                 state.Record(app.Id, sha, sha is null ? $"Branch '{app.Branch}' doesn't exist anymore." : null);
                 if (sha is null || busy.Contains(app.Id)) continue;

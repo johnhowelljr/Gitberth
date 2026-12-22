@@ -1,0 +1,12 @@
+{
+  "name": "mysql-proof",
+  "private": true,
+  "type": "module",
+  "description": "Scenario 65's app: mysql2 reading and writing the MySQL or MariaDB database Gitberth gives it, from DATABASE_URL (or the variable ?db= names) as it's set. GET /check makes its table when it isn't there, adds ?add= as a row, and answers the rows, the server's version and which of MySQL's parts it was given.",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "mysql2": "3.11.0"
+  }
+}

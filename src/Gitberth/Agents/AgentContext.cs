@@ -102,6 +102,20 @@ public sealed class AgentContext(AppCatalog catalog, AppService apps, AddressBoo
     public async Task<Deployment?> DeploymentAsync(int id, CancellationToken ct = default) => await apps.GetDeploymentAsync(id, ct);
 
     /// <summary>
+    /// For list_apps (and the command line's <c>gitberth ls</c>): the commit or upload each app runs, and its newest deploy,
+    /// by the app's id. Two reads in all, however many apps there are.
+    /// </summary>
+    public async Task<(Dictionary<int, string> Commits, Dictionary<int, Deployment> Latest)> DeployFactsAsync(CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var commits = (await db.Apps.AsNoTracking().Where(a => a.CurrentCommit != null).Select(a => new { a.Id, a.CurrentCommit }).ToListAsync(ct))
+            .ToDictionary(a => a.Id, a => a.CurrentCommit!);
+        var newest = await db.Deployments.AsNoTracking().GroupBy(d => d.AppId).Select(g => g.Max(d => d.Id)).ToListAsync(ct);
+        var latest = (await db.Deployments.AsNoTracking().Where(d => newest.Contains(d.Id)).ToListAsync(ct)).ToDictionary(d => d.AppId);
+        return (commits, latest);
+    }
+
+    /// <summary>
     /// The deploy's outcome once it ends, polled every couple of seconds for at most <see cref="WaitLimit"/>, with the last
     /// lines of its log; still running when the limit came first.
     /// </summary>
@@ -119,6 +133,21 @@ public sealed class AgentContext(AppCatalog catalog, AppService apps, AddressBoo
         return DeployResult(dep, LogTail(dep.Id, 30), waited: true);
     }
 
+    /// <summary>A deploy's rolling release as the tools return it; null for a deploy without one.</summary>
+    public static object? RolloutResult(Deploy.RolloutState? s, Deploy.RolloutCounts? live = null) => s is null ? null : new
+    {
+        state = s.Running ? "rolling_out" : s.Ended switch { Deploy.RolloutEnd.Done => "done", Deploy.RolloutEnd.RolledBack => "rolled_back", _ => "cancelled" },
+        stage = s.Running && s.Stage < s.Stages.Count ? s.Stage + 1 : (int?)null,
+        new_version_percent = s.Running ? s.Percent : (int?)null,
+        stages = s.Stages.Select(x => new { percent = x.Percent, minutes = x.Minutes }).ToList(),
+        by_hand = s.Manual,
+        auto_rollback = s.AutoRollback,
+        stage_started_at = s.Running ? s.StageAt : (DateTime?)null,
+        ended_at = s.EndedAt,
+        why = s.Why,
+        counts = (live ?? s.Counts) is { } c ? new { new_requests = c.NewRequests, new_errors = c.NewErrors, old_requests = c.OldRequests, old_errors = c.OldErrors } : null,
+    };
+
     /// <summary>A deploy as the tools return it: its number, status, what it built, and how it ended, with its log's lines bounded (<see cref="LogLines"/>).</summary>
     public static object DeployResult(Deployment dep, IReadOnlyList<string>? log = null, bool waited = false)
     {
@@ -130,8 +159,12 @@ public sealed class AgentContext(AppCatalog catalog, AppService apps, AddressBoo
             deployment_id = dep.Id,
             app_id = dep.AppId,
             status = dep.Status.ToString(),
-            finished = !dep.IsActive,
+            finished = !dep.IsActive && dep.Status != DeployStatus.RollingOut,
             still_running = waited && dep.IsActive ? true : (bool?)null,
+            // Built, and waiting for its commit's checks (your CI) before it takes over: where they are now.
+            waiting_for = dep.WaitingForChecks ? dep.WaitingFor : null,
+            // Its rolling release: the stage under way (or how it ended, with both versions' counts); null for none.
+            rollout = RolloutResult(Deploy.RolloutState.FromJson(dep.Rollout)),
             trigger = dep.Trigger.ToString(),
             commit = dep.CommitSha is { Length: > 0 } ? dep.ShortSha : null,
             commit_message = dep.CommitMessage,
@@ -145,7 +178,10 @@ public sealed class AgentContext(AppCatalog catalog, AppService apps, AddressBoo
             finished_at = dep.FinishedAt,
             log_tail = lines,
             truncated = truncated ? true : (bool?)null,
-            hint = waited && dep.IsActive ? "It's still running: call get_deployment later, or deploy with wait again." : null,
+            hint = waited && dep.IsActive
+                ? dep.WaitingForChecks ? "It's built and waits for its commit's checks: call get_deployment later." : "It's still running: call get_deployment later, or deploy with wait again."
+                : dep.Status == DeployStatus.RollingOut ? "It's rolling out: its new version has a share of the visitors. get_deployment shows the stage; advance_rollout or roll_back_rollout end it sooner."
+                : null,
         };
     }
 

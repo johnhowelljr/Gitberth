@@ -332,7 +332,8 @@ movein.review.empty:
   title: Start empty here
   text: >-
     A Gitberth database of the same kind, empty: the app's migrations or its own setup fill it. Every variable that held
-    the old one's address gets the new one's.
+    the old one's address gets the new one's. A file store (Vercel Blob, Netlify Blobs) becomes file storage here, an
+    empty S3 bucket: its files don't come, and the app's code talks to S3.
   more: guides/move-in#databases
 
 movein.review.keep:

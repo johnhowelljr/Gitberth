@@ -1,6 +1,6 @@
 @page "/apps/new"
 @* Pages outside Components/Pages don't get its [Authorize]: without this, New app opened without signing in. *@
-@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = Gitberth.Security.Rights.Policies.ChangeApps)]
 @using Gitberth.Components.MoveIn
 @implements IDisposable
 @inject AppCreator Creator
@@ -562,7 +562,7 @@ else if (form is not null)
                 </div>
                 @if (failed.LastOutput is { } output)
                 {
-                    <div><Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Terminal" OnClick="() => showOutput = !showOutput"
+                    <div><Btn Needs="Act.See" Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Terminal" OnClick="() => showOutput = !showOutput"
                               aria-expanded="@(showOutput ? "true" : "false")">@(showOutput ? "Hide its last output" : "Its last output")</Btn></div>
                     @if (showOutput)
                     {

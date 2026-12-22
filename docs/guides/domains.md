@@ -18,6 +18,7 @@ Gitberth can give any app domains of its own, like `app.example.com`, served ove
   - **Zone › DNS › Edit**
   - **Zone › Zone › Read**
   - **Account › Access: Apps and Policies › Edit** and **Account › Access: Organizations, Identity Providers, and Groups › Read**, only to [protect domains](#protect-a-domain)
+  - **Zone › Zone WAF › Edit** and **Zone › Config Rules › Edit**, only for apps' [firewalls](firewall.md)
 
 cloudflared on the host's network (`--network host`, as above) reaches apps through their host ports. cloudflared on the `gitberth` network reaches them by name. If it's on neither, Gitberth joins it to `gitberth` when you save the token.
 
@@ -65,7 +66,7 @@ With cloudflared on the host's network, the tunnel reaches apps through a host p
 
 ## What Gitberth does in Cloudflare
 
-- **Tunnel route.** One route for the domain that covers every path: pages, `/_next` scripts, APIs and sign-in. It goes to the web port where the app's running container publishes it, so settings you haven't applied yet can't break a live domain. An app whose `vercel.json` rules apply on its domains has its route go to [Gitberth's edge](#gitberths-edge) instead, which passes every request on to the app. While the app can't be served (it's stopped, its container is down, or a deploy has to stop it), the route goes to Gitberth's [down page](#the-down-page) instead, and back to the app once it runs.
+- **Tunnel route.** One route for the domain that covers every path: pages, `/_next` scripts, APIs and sign-in. It goes to [Gitberth's edge](#gitberths-edge), which passes every request on to the web port of the app's running container (so settings you haven't applied yet can't break a live domain), applies its `vercel.json` rules, and [counts its visits](analytics.md). An app with **Through Gitberth's edge** turned off has its route go straight to its web port instead (see [Every domain goes through Gitberth's edge](networking.md#every-domain-goes-through-gitberths-edge)). While the app can't be served (it's stopped, its container is down, or a deploy has to stop it), the route goes to Gitberth's [down page](#the-down-page) instead, and back to the app once it runs.
 - **DNS.** A proxied DNS record that sends the domain to the tunnel. Gitberth marks the records it adds with the comment **Added by Gitberth**.
 - **Checking.** Gitberth checks the routes and records again after every deploy and every change to an app's settings or ports, and moves a route when the app's host port changes. **Check again** at the top of the card reads them again; **Fix** writes what's missing.
 
@@ -130,17 +131,20 @@ serves the app:
 
 Either way, a rewrite to another site goes only to the public addresses Gitberth looked that site up at, never to one
 on your network (see `rewrites` in [Routing rules from vercel.json](deploy-from-github.md#routing-rules-from-verceljson)).
+`images` in `vercel.json` works the same way: `/_vercel/image` answers wherever the rules apply (see
+[Image resizing at /_vercel/image](deploy-from-github.md#image-resizing-at-_vercelimage)).
 
 At the edge the app comes first, as Vercel's own files do: an address goes to the app as it is, and only when the app
 answers 404 there does the edge try what applies once nothing is at an address (`cleanUrls`' `page.html`, a rewrite, an
 older route's error page). With nothing to try, the app's own answer comes through untouched.
 
-The rules come with the image they were built with, so a rollback goes back to that version's rules too.
+The rules (and `images`) come with the image they were built with, so a rollback goes back to that version's rules too.
 
 ### Gitberth's edge
 
-The edge is one small container, `gitberth-edge` (nginx), that Gitberth makes when a domain first needs it, or the
-[sites](sites.md) have a domain, and removes when nothing does. It's on the `gitberth` network, where it reaches each app
+The edge is one small container, `gitberth-edge` (nginx), that every app's domains go through (see
+[Every domain goes through Gitberth's edge](networking.md#every-domain-goes-through-gitberths-edge)). Gitberth makes it
+when a domain first needs it, or the [sites](sites.md) have a domain, and removes it when nothing does. It's on the `gitberth` network, where it reaches each app
 by name, and it's published on `127.0.0.1` only, for cloudflared. Gitberth writes its configuration, checks it, and
 reloads it without dropping a request. It only ever answers the domains Gitberth sends it and the sites' names: any other
 name gets a 404, and it never serves Gitberth's own pages.
@@ -159,6 +163,8 @@ compile. Then Gitberth checks each app's rules on their own and leaves out only 
 Fix the rule in `vercel.json` and deploy again: the rules apply as soon as nginx takes them.
 
 ## Protect a domain
+
+Gitberth can also ask for a password itself, with nothing to set up in Cloudflare: see [Password protection](protection.md). The rest of this section is about Cloudflare Access.
 
 A protected domain asks visitors to sign in before they reach the app, through Cloudflare Access: Cloudflare emails them a one-time code, and only the email addresses you list get in. Use it for a staging copy, an admin tool, or anything that shouldn't be open to the whole internet. [Previews](previews.md)' domains are protected unless their app says otherwise.
 
@@ -287,6 +293,7 @@ for as long as the app is there.
 
 ## Related
 
+- [Firewall](firewall.md): block countries and addresses, rate limits and under attack for an app's domains
 - [Sites](sites.md)
 - [Networking](networking.md)
 - [Uptime checks, the status page and the down page](uptime-and-status-page.md)

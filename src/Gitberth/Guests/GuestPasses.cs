@@ -155,6 +155,7 @@ public sealed class GuestPasses(IDbContextFactory<GitberthDb> dbFactory, DomainS
     /// </summary>
     public async Task<(NewGuestPass? Made, string? Error)> CreateAsync(bool oneTime, GuestOpenFor openFor, string? by, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.Settings);
         if (await domains.SitesDomainAsync(ct) is not { } domain)
             return (null, "Guest passes need the sites' domain: a pass's address is a name under it. Choose one in Settings › Sites first.");
         var now = Now();
@@ -285,6 +286,7 @@ public sealed class GuestPasses(IDbContextFactory<GitberthDb> dbFactory, DomainS
     /// <summary>A pass ends now: its key signs no one in, a guest signed in with it is signed out, and its address goes. Returns why it can't, or null.</summary>
     public async Task<string?> RevokeAsync(int id, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.Settings);
         string label;
         await _gate.WaitAsync(ct);
         try

@@ -61,16 +61,20 @@ public sealed partial class RepoVariables(GitHubApi github, SettingsService sett
     /// host can't be read: an outage or an expired token never starts an app without its environment.
     /// </summary>
     /// <param name="preview">For a preview's deploy: a GitLab project's variables for previews rather than production's.</param>
-    public async Task<RepoVariablesResult> ForDeployAsync(string owner, string repo, CancellationToken ct = default, bool preview = false)
+    /// <param name="environment">
+    /// For an environment's deploy (staging): a GitLab project's variables whose environment scope is its name, over the * ones
+    /// (with <paramref name="preview"/> set too: a protected one isn't given, as to a preview).
+    /// </param>
+    public async Task<RepoVariablesResult> ForDeployAsync(string owner, string repo, CancellationToken ct = default, bool preview = false, string? environment = null)
     {
         var fresh = await ReadAsync(owner, repo, ct);
         if (fresh.Error is null)
         {
             await KeepAsync(owner, repo, fresh.Variables, onlyIfKept: false, ct);
-            return ForEnvironment(owner, fresh, preview);
+            return ForEnvironment(owner, fresh, preview, environment);
         }
         return ParseSaved(await settings.GetSecretAsync(SavedKey(owner, repo), ct)) is { Count: > 0 } copy
-            ? ForEnvironment(owner, fresh with { Variables = copy, Saved = true }, preview)
+            ? ForEnvironment(owner, fresh with { Variables = copy, Saved = true }, preview, environment)
             : fresh;
     }
 
@@ -100,11 +104,11 @@ public sealed partial class RepoVariables(GitHubApi github, SettingsService sett
 
     // A GitHub, Forgejo, Gitea or Bitbucket repo's variables are every deploy's. A GitLab project's are this deploy's
     // environment's. What no one can read is said, never passed.
-    private static RepoVariablesResult ForEnvironment(string owner, RepoVariablesResult read, bool preview)
+    private static RepoVariablesResult ForEnvironment(string owner, RepoVariablesResult read, bool preview, string? environment = null)
     {
         if (RepoRef.IsGitLab(owner))
         {
-            var (used, notes) = Scoped(read.Variables, preview);
+            var (used, notes) = Scoped(read.Variables, preview, environment);
             return read with { Variables = used, Notes = notes, All = read.Variables };
         }
         return read with { Notes = [.. read.Notes, .. Unreadable(owner, read)] };
@@ -130,9 +134,10 @@ public sealed partial class RepoVariables(GitHubApi github, SettingsService sett
     /// the scope's own winning over *'s of the same name. Left out, and said: a file variable (only plain ones are
     /// passed), and for a preview a protected one (GitLab gives those to protected branches only, so only production).
     /// </summary>
-    internal static (List<RepoVariable> Used, List<string> Notes) Scoped(IReadOnlyList<RepoVariable> all, bool preview)
+    /// <param name="environment">An environment's deploy: the scope that is its name (staging) takes preview/*'s place.</param>
+    internal static (List<RepoVariable> Used, List<string> Notes) Scoped(IReadOnlyList<RepoVariable> all, bool preview, string? environment = null)
     {
-        var own = preview ? PreviewScope : ProductionScope;
+        var own = environment is { Length: > 0 } name ? name : preview ? PreviewScope : ProductionScope;
         var chosen = new Dictionary<string, RepoVariable>(StringComparer.Ordinal);
         var files = new SortedSet<string>(StringComparer.Ordinal);
         var guarded = new SortedSet<string>(StringComparer.Ordinal);
@@ -155,7 +160,9 @@ public sealed partial class RepoVariables(GitHubApi github, SettingsService sett
         if (files.Count > 0)
             notes.Add($"Not used from GitLab: {string.Join(", ", files)}, {(files.Count == 1 ? "a file variable" : "file variables")}. Gitberth passes plain ones (Variable type) only.");
         if (guarded.Count > 0)
-            notes.Add($"Not given to previews: {string.Join(", ", guarded)}, protected in GitLab, which only production gets.");
+            notes.Add(environment is { Length: > 0 } envName
+                ? $"Not given to the {envName} environment: {string.Join(", ", guarded)}, protected in GitLab, which only production gets."
+                : $"Not given to previews: {string.Join(", ", guarded)}, protected in GitLab, which only production gets.");
         return (chosen.Values.OrderBy(v => v.Name, StringComparer.Ordinal).ToList(), notes);
     }
 

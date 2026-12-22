@@ -66,12 +66,12 @@ internal static class SettingsAudit
             var variable = (now ?? was)!;
             var secret = IsSecret(was, secretKeys) || IsSecret(now, secretKeys);
             var noun = secret ? "secret variable" : "variable";
-            var scope = scoped ? $" ({Scope(variable.Scope)})" : "";
+            var scope = scoped ? $" ({Scope(variable.Scope, variable.Environment)})" : "";
             var failed = error is null ? "" : $": {Reason(error)}";
             if (was is null && now is not null)
             {
                 var changes = new List<AuditChange> { new("Value", null, secret ? null : Value(now.Value)), new("Secret", null, AuditText.OnOff(secret)) };
-                if (scoped) changes.Add(new("Scope", null, Scope(now.Scope)));
+                if (scoped) changes.Add(new("Scope", null, Scope(now.Scope, now.Environment)));
                 if (now.BuildTime) changes.Add(new("Build time", null, "on"));
                 yield return Entry(app, appId, "app.env.added", error is null ? $"Added the {noun} {now.Key} to {title}{scope}." : $"Couldn't add the {noun} {now.Key} to {title}{failed}.",
                     changes, outcome, now.Key);
@@ -118,7 +118,7 @@ internal static class SettingsAudit
     private static Dictionary<string, EnvSetting> Index(IReadOnlyList<EnvSetting> env)
     {
         var map = new Dictionary<string, EnvSetting>(StringComparer.Ordinal);
-        foreach (var e in env.Where(e => e.Key.Trim().Length > 0)) map[EnvScopes.Named(e.Key.Trim(), e.Scope)] = e with { Key = e.Key.Trim() };
+        foreach (var e in env.Where(e => e.Key.Trim().Length > 0)) map[EnvScopes.Named(e.Key.Trim(), e.Scope, e.Environment)] = e with { Key = e.Key.Trim() };
         return map;
     }
 
@@ -128,10 +128,11 @@ internal static class SettingsAudit
 
     private static string Value(string value) => value.Length <= ValueMost ? value : value[..(ValueMost - 1)] + "…";
 
-    private static string Scope(EnvScope scope) => scope switch
+    private static string Scope(EnvScope scope, string? environment = null) => scope switch
     {
         EnvScope.Production => "production only",
         EnvScope.Preview => "previews only",
+        EnvScope.Environment => $"the {environment} environment only",
         _ => "all deploys",
     };
 

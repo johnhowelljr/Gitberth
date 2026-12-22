@@ -29,6 +29,65 @@ public static partial class DatabaseUrls
     public static string Postgres(string user, string password, string host, int port, string database) =>
         $"postgres://{Esc(user)}:{Esc(password)}@{UrlHost(host)}:{port.ToString(CultureInfo.InvariantCulture)}/{Esc(database)}";
 
+    /// <summary>mysql://user:password@host:3306/database, each part escaped: what Prisma, Rails 7.2 and later, dj-database-url and the Node drivers read.</summary>
+    public static string MySql(string user, string password, string host, int port, string database) =>
+        $"mysql://{Esc(user)}:{Esc(password)}@{UrlHost(host)}:{port.ToString(CultureInfo.InvariantCulture)}/{Esc(database)}";
+
+    /// <summary>A mysql://, mysql2:// or mariadb:// URL's parts; null for anything else.</summary>
+    public static PostgresUrl? ParseMySql(string? value)
+    {
+        if (value is null || MySqlPattern().Match(value.Trim()) is not { Success: true } m) return null;
+        var host = m.Groups["host"].Value;
+        if (host.Length == 0) return null;
+        int? port = m.Groups["port"].Success && int.TryParse(m.Groups["port"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var p) ? p : null;
+        string? Part(string name) => m.Groups[name].Success ? Unesc(m.Groups[name].Value) : null;
+        var database = Part("db");
+        return new PostgresUrl(m.Groups["scheme"].Value, Part("user") is { Length: > 0 } user ? user : null, Part("pass"), host.Trim('[', ']'), port,
+            database is { Length: > 0 } ? database : null, m.Groups["rest"].Value);
+    }
+
+    /// <summary>What Import data says when the connection string isn't a MySQL one.</summary>
+    public const string NotMySql = "That isn't a MySQL connection string: it starts with mysql:// (or mariadb://).";
+
+    /// <summary>
+    /// The MySQL or MariaDB a connection string names, for Import data, or why it can't be used, said so its owner can fix it:
+    /// a mysql://, mysql2:// or mariadb:// URL with a host, a user and a database; an @, : or / in its user or password is
+    /// written %40, %3A, %2F; its port is 3306 unless it names one. TLS is on unless its options turn it off (ssl-mode=DISABLED,
+    /// sslmode=disable, ssl=false or 0). The text is never part of what it says.
+    /// </summary>
+    public static (MySqlSource? Source, string? Refusal) ReadMySqlSource(string? text)
+    {
+        var value = text?.Trim() ?? "";
+        if (value.Length == 0) return (null, "Paste the connection string of the database to copy from: mysql://user:password@host:3306/database.");
+        if (ParseMySql(value) is not { } url)
+            return value.Contains("://", StringComparison.Ordinal) && !value.StartsWith("mysql", StringComparison.OrdinalIgnoreCase) && !value.StartsWith("mariadb", StringComparison.OrdinalIgnoreCase)
+                ? (null, NotMySql)
+                : (null, "That connection string can't be read. It's mysql://user:password@host:3306/database, with an @, : or / in the user or password written as %40, %3A or %2F.");
+        if (url.Host.Contains('@')) return (null, "It has more than one @: write an @ in the user or password as %40.");
+        if (url.User is not { } user) return (null, "It names no user: mysql://user:password@host:3306/database.");
+        if (url.Database is not { } database) return (null, "It names no database: mysql://user:password@host:3306/database.");
+        if (url.Port is 0 or > 65535) return (null, $"{url.Port} isn't a port: it's from 1 to 65535.");
+        var tls = true;
+        foreach (var (key, given) in Query(url.Rest))
+        {
+            var k = key.ToLowerInvariant().Replace("_", "-", StringComparison.Ordinal);
+            var v = given.Trim().ToLowerInvariant();
+            if (k is "ssl-mode" or "sslmode" && v is "disabled" or "disable") tls = false;
+            if (k is "ssl" or "tls" or "usessl" && v is "false" or "0") tls = false;
+        }
+        return (new MySqlSource(url.Host, url.Port ?? MySqlSql.Port, user, url.Password ?? "", database, tls), null);
+    }
+
+    /// <summary>
+    /// A MySQL URL's options that ask for TLS (ssl-mode, sslmode, sslaccept, ssl, tls, ssl-ca and the like): a server on
+    /// Gitberth's own network has a certificate no client can check, so a move drops them.
+    /// </summary>
+    public static bool IsMySqlTlsOption(string key)
+    {
+        var k = key.ToLowerInvariant().Replace("_", "-", StringComparison.Ordinal);
+        return k.StartsWith("ssl", StringComparison.Ordinal) || k is "tls" or "usessl" or "requiressl" or "verifyservercertificate" or "verify-server-cert" or "trustservercertificate";
+    }
+
     /// <summary>redis://:password@host:6379 (Redis has no user of its own here: the default one, with the password).</summary>
     public static string Redis(string password, string host, int port) =>
         $"redis://:{Esc(password)}@{UrlHost(host)}:{port.ToString(CultureInfo.InvariantCulture)}";
@@ -112,10 +171,12 @@ public static partial class DatabaseUrls
 
     /// <summary>
     /// The names a database variable's parts go by in a Compose app's .env: V_HOST, V_PORT, V_NAME, V_USER and V_PASSWORD for
-    /// Postgres; V_HOST, V_PORT and V_PASSWORD for Redis, which has no database name or user of its own.
+    /// Postgres; V_HOST, V_PORT and V_PASSWORD for Redis, which has no database name or user of its own; none for file storage,
+    /// whose variables are S3's already.
     /// </summary>
     public static IReadOnlyList<string> PartNames(string variable, Data.DatabaseKind kind) =>
-        PartSuffixes.Where(s => kind == Data.DatabaseKind.Postgres || s is "_HOST" or "_PORT" or "_PASSWORD").Select(s => variable + s).ToList();
+        kind == Data.DatabaseKind.Storage ? []
+        : PartSuffixes.Where(s => kind == Data.DatabaseKind.Postgres || s is "_HOST" or "_PORT" or "_PASSWORD").Select(s => variable + s).ToList();
 
     /// <summary>
     /// A database variable's connection string in parts, for an app that wants them one by one (DB_HOST, DB_PORT…) rather
@@ -155,6 +216,9 @@ public static partial class DatabaseUrls
 
     [GeneratedRegex(@"^(?<scheme>postgres(?:ql)?)://(?:(?<user>[^:@/?#]*)(?::(?<pass>[^@/?#]*))?@)?(?<host>\[[^\]]+\]|[^:/?#,]*)(?::(?<port>\d{1,5}))?(?:/(?<db>[^?#]*))?(?<rest>[?#].*)?$", RegexOptions.IgnoreCase)]
     private static partial Regex PostgresPattern();
+
+    [GeneratedRegex(@"^(?<scheme>mysql2?|mariadb)://(?:(?<user>[^:@/?#]*)(?::(?<pass>[^@/?#]*))?@)?(?<host>\[[^\]]+\]|[^:/?#,]*)(?::(?<port>\d{1,5}))?(?:/(?<db>[^?#]*))?(?<rest>[?#].*)?$", RegexOptions.IgnoreCase)]
+    private static partial Regex MySqlPattern();
 
     [GeneratedRegex(@"^([a-z][a-z0-9+.-]*://[^:@/?#]*):[^@/?#]*@", RegexOptions.IgnoreCase)]
     private static partial Regex PasswordPart();

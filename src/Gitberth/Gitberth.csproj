@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <BlazorDisableThrowNavigationException>true</BlazorDisableThrowNavigationException>
     <!-- The release number. A release tag (v1.2.3) overrides it in the image build; see the Dockerfile. -->
-    <Version>1.18.0</Version>
+    <Version>1.19.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
@@ -20,7 +20,9 @@
     <!-- The MCP server for AI agents (Settings › AI agents and API): /mcp, stateless Streamable HTTP. -->
     <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
     <PackageReference Include="MudBlazor" Version="9.12.0" />
-    <PackageReference Include="YamlDotNet" Version="16.3.0" />
+    <!-- Two-step sign-in's QR code, drawn by Gitberth itself (no outside service): a port of Nayuki's QR Code generator, MIT. -->
+    <PackageReference Include="Net.Codecrete.QrCodeGenerator" Version="3.2.1" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
   <ItemGroup>
@@ -37,6 +39,8 @@
     <EmbeddedResource Include="..\..\docs\**\*.md" LogicalName="Gitberth.Docs/$([System.String]::Copy('%(RecursiveDir)').Replace('\', '/'))%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\..\docs\images\**\*" LogicalName="Gitberth.Docs/images/$([System.String]::Copy('%(RecursiveDir)').Replace('\', '/'))%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\..\docs\help.yaml" LogicalName="Gitberth.Docs/help.yaml" />
+    <!-- What Gitberth writes into a site's image to run its api/ functions (FunctionsRuntime): the functions server and the like. -->
+    <EmbeddedResource Include="Detection\Functions\*" LogicalName="Gitberth.Functions.%(Filename)%(Extension)" />
     <!-- The tips' catalog (TipCatalog): one YAML file per area of the UI. -->
     <EmbeddedResource Include="Help\Tips\*.yaml" LogicalName="Gitberth.Help.Tips.%(Filename)%(Extension)" />
   </ItemGroup>

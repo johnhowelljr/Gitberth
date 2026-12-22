@@ -239,7 +239,7 @@ public sealed class AdminSessionTests : IDisposable
         }
 
         var (location, cookie) = await OpenAsync(change.Renewal);
-        Assert.Equal("/settings?password=changed#password", location);
+        Assert.Equal("/account?password=changed", location);
         Assert.Equal("no-store", cacheControl);
         // A sign-in that lasts past closing the browser, under the new password, tied to the browser's address.
         Assert.StartsWith("gitberth.auth=", cookie, StringComparison.Ordinal);

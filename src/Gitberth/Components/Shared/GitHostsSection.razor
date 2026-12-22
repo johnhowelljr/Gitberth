@@ -61,7 +61,7 @@
                         <span class="gb-row" style="gap:6px;flex-wrap:nowrap">
                             @* A Git server is tested with one of its repositories: its Test opens its panel, and tests at once when one is known. *@
                             <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.VerifiedUser" OnClick="() => RowTestAsync(h)" Busy="@(testing == h.Id)" Disabled="busy" Tip="settings.githosts.test">Test</Btn>
-                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@(open == h.Id ? Icons.Material.Outlined.ExpandLess : Icons.Material.Outlined.Tune)" OnClick="() => Toggle(h)" Disabled="busy" Tip="settings.githosts.change"
+                            <Btn Needs="Act.See" Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@(open == h.Id ? Icons.Material.Outlined.ExpandLess : Icons.Material.Outlined.Tune)" OnClick="() => Toggle(h)" Disabled="busy" Tip="settings.githosts.change"
                                  aria-expanded="@(open == h.Id ? "true" : "false")">@(open == h.Id ? "Close" : "Change")</Btn>
                             <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Delete" OnClick="() => RemoveAsync(h)" Disabled="busy" Tip="settings.githosts.remove" Label="@($"Remove {h.Title}")">Remove</Btn>
                         </span>
@@ -92,7 +92,7 @@
                 </div>
                 @Fields(kind, null)
                 <div class="gb-row gb-row--wrap" style="justify-content:flex-end">
-                    <Btn Kind="BtnKind.Ghost" OnClick="CancelAdd" Disabled="busy">Cancel</Btn>
+                    <Btn Needs="Act.See" Kind="BtnKind.Ghost" OnClick="CancelAdd" Disabled="busy">Cancel</Btn>
                     <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.VerifiedUser" OnClick="() => SaveAsync(null)" Busy="busy" Disabled="@(!CanSave(kind, null))" Tip="settings.githosts.save">@(kind == GitHostKind.Plain ? "Save" : "Check and save")</Btn>
                 </div>
             </div>

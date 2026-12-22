@@ -253,4 +253,39 @@ public class AppSectionsComponentTests
         lost.WaitForAssertion(() => Assert.NotEmpty(lost.FindAll("[role=radiogroup][aria-label='Previews']")), Wait);
         await PageSteps.FindAsync(page, "Apps");
     }
+
+    [Fact]
+    public async Task The_extra_permissions_switch_shows_while_the_app_has_some_and_only_an_owner_or_admin_can_press_it()
+    {
+        const string Switch = "button[role=switch][aria-label='Previews and environments get extra permissions']";
+        await using var page = new PageRig();
+        var orb = page.Rig.OrbId;
+        var app = (await page.Rig.RowAsync(a => a.Id == orb))!;
+        // Nothing beyond Docker's own: no switch.
+        var plain = page.Show<PreviewSettingsSection>(p => p.Add(x => x.App, app));
+        plain.WaitForAssertion(() => Assert.NotEmpty(plain.FindAll("[role=radiogroup][aria-label='Previews']")), Wait);
+        Assert.Empty(plain.FindAll(Switch));
+
+        // A capability beyond Docker's own: the switch says so, off, and a Developer sees it greyed out, saying why.
+        app.RuntimeExtras = GitExtras.Write(new GitExtras { CapAdd = ["NET_ADMIN", "NET_BIND_SERVICE"] });
+        await using (var db = page.Rig.Db.CreateDbContext())
+            await db.Apps.Where(a => a.Id == orb).ExecuteUpdateAsync(s => s.SetProperty(a => a.RuntimeExtras, app.RuntimeExtras));
+        var developer = page.Show<PreviewSettingsSection>(p => p.Add(x => x.App, app).AddCascadingValue(new Gitberth.Security.Who(6, "dev", UserRole.Developer)));
+        developer.WaitForAssertion(() => Assert.NotEmpty(developer.FindAll(Switch)), Wait);
+        var greyed = developer.Find(Switch);
+        Assert.True(greyed.HasAttribute("disabled"));
+        Assert.Equal("false", greyed.GetAttribute("aria-checked"));
+        Assert.Equal("Developers can't give an app access to the host, or change one that has it. An Owner or Admin can do it, or give you the Admin role.",
+            greyed.GetAttribute("data-tip-text"));
+        Assert.Contains($"{app.Name} has added capabilities (NET_ADMIN). Off: its previews and environments run without them.", Text(developer));
+
+        // An Admin turns it on: warned, then saved.
+        var admin = page.Show<PreviewSettingsSection>(p => p.Add(x => x.App, app).AddCascadingValue(new Gitberth.Security.Who(2, "ada", UserRole.Admin)));
+        admin.WaitForAssertion(() => Assert.NotEmpty(admin.FindAll(Switch)), Wait);
+        await admin.Find(Switch).PressAsync();
+        Assert.Contains("The code on any branch, run with these permissions", Text(admin));
+        await PageRig.Button(admin, "Save previews").PressAsync();
+        Assert.True((await page.Rig.RowAsync(a => a.Id == orb))!.PreviewHostAccess);
+        Assert.Equal(Severity.Success, page.Said[^1].Severity);
+    }
 }

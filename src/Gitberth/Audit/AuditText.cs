@@ -27,6 +27,7 @@ public static class AuditText
             DeployTrigger.Recover => $"Queued a deploy of {app} to bring it back: its container was gone.",
             // [builder B, B6]
             DeployTrigger.Upload => $"Queued a deploy of {app}: a new upload{at}.",
+            DeployTrigger.BaseImage => $"Queued a rebuild of {app}{at}: {Lower(Images.BaseImageWords.NewBuild(dep.RebuiltFor))}.",
             _ => $"Queued a deploy of {app}{noCache}.",
         };
     }
@@ -50,6 +51,7 @@ public static class AuditText
         return dep.Status switch
         {
             DeployStatus.Succeeded => ("app.deploy.succeeded", sha.Length > 0 ? $"Deploy {id} of {app} succeeded: {sha} is live." : $"Deploy {id} of {app} succeeded.", AuditOutcome.Succeeded),
+            DeployStatus.RolledBack when Deploy.Rollouts.RolledBack(dep.Error) => ("app.deploy.rolledback", $"Deploy {id} of {app} was rolled back during its rolling release, so everyone is on the previous version again{why}.", AuditOutcome.Failed),
             DeployStatus.RolledBack => ("app.deploy.rolledback", $"Deploy {id} of {app} didn't pass its checks, so the previous version runs again{why}.", AuditOutcome.Failed),
             DeployStatus.Cancelled => ("app.deploy.cancelled", $"Deploy {id} of {app} was cancelled{why}.", AuditOutcome.Failed),
             DeployStatus.Skipped => ("app.deploy.skipped", $"Deploy {id} of {app} was skipped: {Lower(dep.SkipReason ?? "nothing to build")}.", AuditOutcome.Succeeded),
@@ -90,6 +92,7 @@ public static class AuditText
         DeployTrigger.Recover => "brought back",
         // [builder B, B6]
         DeployTrigger.Upload => "new upload",
+        DeployTrigger.BaseImage => "base image update",
         _ => trigger.ToString(),
     };
 

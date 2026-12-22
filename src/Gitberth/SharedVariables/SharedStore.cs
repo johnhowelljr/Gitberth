@@ -38,13 +38,17 @@ public sealed class SharedStore(IDbContextFactory<GitberthDb> dbFactory, SecretP
     /// What a deploy gets: for production (the app's own id) or for its previews (the parent's id, with
     /// <paramref name="preview"/>), less the names the deploy's own values set (<paramref name="own"/>), which win.
     /// </summary>
-    public async Task<SharedForDeploy> ForDeployAsync(int appId, bool preview, IReadOnlySet<string> own, CancellationToken ct = default)
+    public Task<SharedForDeploy> ForDeployAsync(int appId, bool preview, IReadOnlySet<string> own, CancellationToken ct = default) =>
+        ForDeployAsync(appId, Apps.EnvTarget.Of(preview), own, ct);
+
+    /// <summary>What a deploy of <paramref name="target"/> gets: production's, a preview's or an environment's (by the parent's id).</summary>
+    public async Task<SharedForDeploy> ForDeployAsync(int appId, Apps.EnvTarget target, IReadOnlySet<string> own, CancellationToken ct = default)
     {
         var rows = await ListAsync(ct);
         if (rows.Count == 0) return SharedForDeploy.None;
-        var inScope = SharedEnv.InScope(rows, appId, preview);
+        var inScope = SharedEnv.InScope(rows, appId, target);
         var leftToOwn = inScope.Where(v => own.Contains(v.Key)).Select(v => v.Key).Distinct(StringComparer.Ordinal).ToList();
-        return new SharedForDeploy(SharedEnv.Wanted(rows, appId, preview, own, protector), leftToOwn);
+        return new SharedForDeploy(SharedEnv.Wanted(rows, appId, target, own, protector), leftToOwn);
     }
 
     /// <summary>
@@ -91,5 +95,5 @@ public sealed class SharedStore(IDbContextFactory<GitberthDb> dbFactory, SecretP
     /// marked as the shared variable is.
     /// </summary>
     internal static EnvVar AsEnvVar(SharedValue value) =>
-        new() { Id = int.MaxValue - value.Id, Key = value.Key, IsSecret = value.IsSecret, BuildTime = value.BuildTime, Scope = value.Scope };
+        new() { Id = int.MaxValue - value.Id, Key = value.Key, IsSecret = value.IsSecret, BuildTime = value.BuildTime, Scope = value.Scope, Environment = value.Environment };
 }

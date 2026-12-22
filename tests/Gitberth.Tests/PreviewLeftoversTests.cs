@@ -150,7 +150,7 @@ public sealed class PreviewLeftoversTests : IDisposable
         var saved = await _previews.SaveSettingsAsync(_orb, new PreviewSettings(PreviewMode.PullRequests, 3, 1, Forks: true, Protect: orb.ProtectPreviews, ForkSecrets: true));
 
         Assert.Equal(((string?)null, (string?)null), (saved.Problem, saved.Warning));
-        Assert.True(_log.Has($"Warning: Couldn't give preview {fork} its variables again | Docker broke off."), string.Join("\n", _log.All));
+        Assert.True(_log.Has($"Warning: Couldn't give preview {fork} its settings and variables again | Docker broke off."), string.Join("\n", _log.All));
         var change = Assert.Single(_audit.Entries, e => e.Action == "app.previews.changed");
         Assert.Contains(change.Changes, c => c.Field == "Removed after" && c.To == "1 day");
 

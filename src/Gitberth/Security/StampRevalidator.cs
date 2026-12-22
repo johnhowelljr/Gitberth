@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Components.Server;
 namespace Gitberth.Security;
 
 /// <summary>
-/// An open page's sign-in, checked against the admin password's stamp every minute (the cookie is only checked on a
+/// An open page's sign-in, checked against its user's password stamp every 15 seconds (and their still being here) (the cookie is only checked on a
 /// request, and an open page makes none). Once the password changed in another browser, the page goes to the sign-in
 /// page. It reads the kept stamp (<see cref="AdminAuthService.StampAsync"/>), never the database.
 /// </summary>

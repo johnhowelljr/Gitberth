@@ -48,7 +48,7 @@ public static class AgentEndpoints
                 {
                     var result = await next(context, ct);
                     var caller = ApiCaller.From(context.User);
-                    result.Tools = result.Tools.Where(t => caller is not null && ToolCatalog.Find(t.Name) is { } tool && caller.May(tool.Access)).ToList();
+                    result.Tools = result.Tools.Where(t => caller is not null && ToolCatalog.Find(t.Name) is { } tool && caller.May(tool)).ToList();
                     return result;
                 });
                 // Each call: the access it needs, then the tool as the token's (the audit log's actor) for whatever it changes.
@@ -60,6 +60,7 @@ public static class AgentEndpoints
                     if (tool is not null && Refusal(caller, tool, context.Services?.GetService<AuditLog>(), context.Services?.GetService<ToolDenials>()) is { } refused)
                         return Failed(refused);
                     using (AuditScope.Begin(caller.Actor))
+                    using (Security.Rights.Begin(caller.Who))
                         return await next(context, ct);
                 });
             });
@@ -86,11 +87,16 @@ public static class AgentEndpoints
     /// </summary>
     internal static string? Refusal(ApiCaller caller, AgentTool tool, AuditLog? audit, ToolDenials? denials = null)
     {
-        if (caller.May(tool.Access)) return null;
-        var message = $"The token {caller.Name} has {caller.Access} access, and {tool.Name} needs {tool.Access}. " +
-            $"A person can make a token with {tool.Access} access in Gitberth's Settings › AI agents and API.";
+        if (caller.May(tool)) return null;
+        // Its access first; then its user's role, which bounds every token of theirs (Security.Rights decides it).
+        var (message, why) = caller.May(tool.Access)
+            ? ($"The token {caller.Name} is {caller.UserName ?? "its user"}'s, {Article(caller.Role)} {caller.Role}: {Security.Rights.Refusal(caller.Who, tool.Act)}",
+                $"its user {caller.UserName} is {Article(caller.Role)} {caller.Role}, and {tool.Name} needs what {Security.Rights.RolePlural(caller.Role)} can't do")
+            : ($"The token {caller.Name} has {caller.Access} access, and {tool.Name} needs {tool.Access}. " +
+                $"A person can make a token with {tool.Access} access in Gitberth's Settings › AI agents and API.",
+                $"it has {caller.Access} access, and {tool.Name} needs {tool.Access}");
         if (audit is not null && (denials is null ? 0 : denials.ShouldRecord(caller.TokenId, tool.Name)) is int unrecorded)
-            audit.Record(new AuditEntry("auth.token.denied", $"Refused {tool.Name} to the token {caller.Name}: it has {caller.Access} access, and {tool.Name} needs {tool.Access}."
+            audit.Record(new AuditEntry("auth.token.denied", $"Refused {tool.Name} to the token {caller.Name}: {why}."
                 + (unrecorded > 0 ? $" It was refused {unrecorded} more time{(unrecorded == 1 ? "" : "s")} since the last entry about it, not recorded one by one." : ""))
             {
                 Actor = caller.Actor, Outcome = AuditOutcome.Denied, Target = tool.Name,
@@ -98,6 +104,8 @@ public static class AgentEndpoints
             });
         return message;
     }
+
+    private static string Article(UserRole role) => role is UserRole.Owner or UserRole.Admin ? "an" : "a";
 
     private static CallToolResult Failed(string message) => new() { IsError = true, Content = [new TextContentBlock { Text = message }] };
 
@@ -110,7 +118,7 @@ public static class AgentEndpoints
             title = t.Title,
             description = t.Description,
             access = t.Access.ToString(),
-            allowed = caller?.May(t.Access) ?? false,
+            allowed = caller?.May(t) ?? false,
             read_only = t.ReadOnly,
             destructive = t.Destructive,
             idempotent = t.Idempotent,
@@ -160,6 +168,7 @@ public static class AgentEndpoints
         CancellationToken ct)
     {
         using (AuditScope.Begin(caller.Actor))
+        using (Security.Rights.Begin(caller.Who))
         {
             try
             {

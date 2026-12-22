@@ -4,7 +4,7 @@
   says what goes (its container, images and volumes, and its domain, which leaves the tunnel) and that a new commit
   makes it again; Cancel keeps it. Confirmed, it takes the preview's container, image, volumes (gb-<preview-slug>-…) and
   domain (its tunnel route and DNS record) and its rows, and the parent's Activity says so. Production is untouched: the
-  same container, image and volumes (same ids, its data still there), deploys, and domain.
+  same container, image and volumes (same ids, its data still there), deploys, and domain (its route to Gitberth's edge).
 - A preview removed by hand doesn't come back on the watcher's later passes with the same commit; a new commit on its
   branch or pull request brings it back, under the same name, with fresh volumes and its domain again.
 - Deleting a branch removes its preview, and only its; the parent's Activity says the branch was deleted.
@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
+from e2e.edge import wait_through_edge
 from e2e.engine import docker
 from e2e.net import call, get
 from e2e.wait import until
@@ -255,6 +256,9 @@ def by_hand(gitberth, github, engine, cloudflare, standins, domains):
               seen=lambda: answer_via(cloudflare, main_host))
         previews, pull_n = with_two_previews(page, gitberth, repo, app, cloudflare, engine)
         keep_production_data(gitberth, app)
+        # Production's domain has moved onto Gitberth's edge (once the edge answered for it as the app does): from here on
+        # its route stays there, whatever happens to the previews.
+        wait_through_edge(cloudflare, main_host)
         before = production_state(gitberth, engine, cloudflare, app, main_host)
         feature, pull = previews["feature"], previews[f"PR #{pull_n}"]
 
@@ -458,6 +462,9 @@ def turned_off(gitberth, github, engine, cloudflare, standins, domains):
         add_domain(page, gitberth, cloudflare, app, main_host)
         previews, pull_n = with_two_previews(page, gitberth, repo, app, cloudflare, engine)
         keep_production_data(gitberth, app)
+        # Production's domain has moved onto Gitberth's edge (once the edge answered for it as the app does): from here on
+        # its route stays there, whatever happens to the previews.
+        wait_through_edge(cloudflare, main_host)
         before = production_state(gitberth, engine, cloudflare, app, main_host)
 
         gitberth.open(page, f"/apps/{app.key}/settings")

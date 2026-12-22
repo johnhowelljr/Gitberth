@@ -952,6 +952,7 @@ public sealed class AppCatalog(IDbContextFactory<GitberthDb> dbFactory, NetworkS
             return (AppState.Deploying, deploy.Status switch
             {
                 DeployStatus.Cloning => "Cloning…",
+                DeployStatus.Building when deploy.WaitingFor is not null => "Waiting for checks…",
                 DeployStatus.Building => "Building…",
                 DeployStatus.Starting => "Starting…",
                 _ => "Queued…",

@@ -54,8 +54,14 @@ public sealed record ComposeMember(string Service, string? Container, string Sta
 /// </summary>
 public sealed class ComposeApps(IDbContextFactory<GitberthDb> dbFactory, AppService apps, AppActions actions, SecretProtector protector, Engines.HomeEngine home,
     HealthSettings health, ContainerStatsCollector stats, GitberthOptions options, ILogger<ComposeApps> logger,
-    Notifications.NotificationSettings? notify = null, Audit.AuditLog? audit = null, ComposeRunner? composer = null)
+    Notifications.NotificationSettings? notify = null, Audit.AuditLog? audit = null, ComposeRunner? composer = null, Security.HostGuard? hostGuard = null)
 {
+    // A Compose app whose services reach the host: its file (which file, its services, their images and commands) is what
+    // runs with that access, an Owner's or an Admin's to change. A file that asks for more is held by the deploy's guard.
+    private async Task<string?> HostRefusalAsync(AppDefinition app, CancellationToken ct) =>
+        hostGuard is null || Security.Rights.Permits(Security.Act.Host) ? null
+            : Security.HostGuard.Said(app.Name, await hostGuard.OfServicesAsync(app.Slug, ct), "change its Compose file");
+
     private readonly ComposeRunner _composer = composer ?? new ComposeRunner(home, options, Microsoft.Extensions.Logging.Abstractions.NullLogger<ComposeRunner>.Instance);
 
     /// <summary>Whether the app puts every service on Gitberth's shared network (<see cref="InlineComposeApp.EveryServiceOnSharedNetwork"/>).</summary>
@@ -210,6 +216,7 @@ public sealed class ComposeApps(IDbContextFactory<GitberthDb> dbFactory, AppServ
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var app = await db.Apps.FirstOrDefaultAsync(a => a.Id == appId, ct);
         if (app is not { Source: AppSource.Compose }) return ("That isn't an inline Compose app.", null);
+        if (await HostRefusalAsync(app, ct) is { } refused) return (refused, null);
         var before = app.ComposeYamlProtected is { } stored ? protector.TryUnprotect(stored) : "";
         var changes = new List<Audit.AuditChange>();
         if (before != yaml)
@@ -268,6 +275,7 @@ public sealed class ComposeApps(IDbContextFactory<GitberthDb> dbFactory, AppServ
         var app = await db.Apps.FirstOrDefaultAsync(a => a.Id == appId, ct);
         // [builder B, B6] An uploaded folder's Compose file is in its upload, as a repo's is in its repo.
         if (app is not { Source: AppSource.Git or AppSource.Upload, ComposeFile: not null }) return ("That isn't a Git app deployed with Compose.", null);
+        if (await HostRefusalAsync(app, ct) is { } refused) return (refused, null);
         var changes = new List<Audit.AuditChange>();
         if (app.ComposeFile != file)
         {

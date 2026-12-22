@@ -52,23 +52,27 @@ public sealed class AppCreator
     private readonly GitberthOptions _options;
     private readonly ILogger<AppCreator> _logger;
     private readonly Audit.AuditLog? _audit;
+    private readonly Security.HostGuard? _guard;
     private readonly ConcurrentDictionary<string, CreateJob> _jobs = new(StringComparer.Ordinal);
 
     public AppCreator(AppService apps, AppCatalog catalog, ImageService images, PortChanger changer, NetworkService network,
         HostPortMap hostPorts, HostScanner scanner, ActivityLog activity, SettingsService settings, GitberthOptions options, ILogger<AppCreator> logger,
-        Audit.AuditLog? audit = null)
-        : this(new LiveSteps(apps, catalog, changer, network, hostPorts, activity, settings), images, options, logger, audit)
+        Audit.AuditLog? audit = null, Security.HostGuard? hostGuard = null)
+        : this(new LiveSteps(apps, catalog, changer, network, hostPorts, activity, settings), images, options, logger, audit, hostGuard)
     {
     }
 
     /// <param name="audit">Where each create is recorded, made or not; none in older tests.</param>
-    internal AppCreator(ICreateSteps steps, ImageService images, GitberthOptions options, ILogger<AppCreator> logger, Audit.AuditLog? audit = null)
+    /// <param name="hostGuard">Which volumes a container with access to the host uses (Docker's answer); without it, only the settings are read.</param>
+    internal AppCreator(ICreateSteps steps, ImageService images, GitberthOptions options, ILogger<AppCreator> logger, Audit.AuditLog? audit = null,
+        Security.HostGuard? hostGuard = null)
     {
         _steps = steps;
         _images = images;
         _options = options;
         _logger = logger;
         _audit = audit;
+        _guard = hostGuard;
     }
 
     /// <summary>The real-engine test's hook: the container a slug gets, in place of gb-&lt;slug&gt;, so it can make gbtest-* ones.</summary>
@@ -337,6 +341,14 @@ public sealed class AppCreator
             problems.Add(new SettingProblem(SettingField.Ports, settings.NetworkMode == "host"
                 ? "On the host's network it has no published ports: it listens on the host's own ports. Take the ports out, or put it on a network."
                 : $"With the network mode {settings.NetworkMode} it has no ports of its own: take the ports out."));
+        // The host is an Owner's and an Admin's to give (Act.Host): a volume a container with it uses counts too.
+        if (!Security.Rights.Permits(Security.Act.Host))
+        {
+            var volumes = settings.Mounts.Where(m => m.Kind == MountKind.Volume).Select(m => m.Source).ToList();
+            var guarded = _guard is null || volumes.Count == 0 ? null : await _guard.GuardedVolumesAsync(volumes, container, ct);
+            if (HostRefusal(draft.Name, settings, guarded) is { } refused)
+                problems.Add(new SettingProblem(null, refused));
+        }
 
         var lanHost = await LanHostAsync(ct);
         return new CreatePlan(draft, slug, container, nameTaken, ContainerSettingsJson.DockerRun(container, settings, networks, secretKeys), needsPull, disk,
@@ -405,11 +417,27 @@ public sealed class AppCreator
     }
 
     /// <summary>
+    /// Why the person acting may not create an app with these settings: they reach the host (<see cref="Security.HostReach"/>),
+    /// an Owner's and an Admin's to give; null when they may, or the settings reach nothing of it.
+    /// </summary>
+    /// <param name="guarded">Its volumes a container with access to the host uses too (Gitberth's own data among them).</param>
+    internal static string? HostRefusal(string name, ContainerSettings settings, IReadOnlyDictionary<string, string>? guarded = null)
+    {
+        if (Security.Rights.Permits(Security.Act.Host)) return null;
+        var reach = Security.HostReach.Of(settings, new Security.HostReachContext(GuardedVolumes: guarded));
+        return reach.Count == 0 ? null
+            : $"{Security.Rights.Refusal(Security.Rights.Acting, Security.Act.Host)} This gives {name.Trim()} {Security.HostReach.Say(reach)}.";
+    }
+
+    /// <summary>
     /// Creates the app in the background (closing the page doesn't stop it): the pull when needed, the row, then the
     /// engine's create, start and checks. A create running for the slug already is returned as it is.
     /// </summary>
+    /// <exception cref="Security.RightsException">The person acting may not change apps, or not give this one what it reaches of the host.</exception>
     public CreateJob Start(CreatePlan plan)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
+        if (HostRefusal(plan.Draft.Name, plan.Settings) is { } refused) throw new Security.RightsException(refused);
         if (_jobs.TryGetValue(plan.Slug, out var running) && !running.Completion.IsCompleted) return running;
         var job = new CreateJob(plan.Slug);
         // As whoever asked: the job carries their audit actor with it.

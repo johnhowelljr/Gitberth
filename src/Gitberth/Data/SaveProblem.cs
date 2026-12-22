@@ -116,16 +116,23 @@ public static partial class SaveProblem
             "Apps.Container" => $"{The("container name", Value("Container"))} is taken: another app has it.",
             "Domains.Hostname" => $"{The("domain", Value("Hostname"))} is in use already.",
             "Registries.Host" => $"There's a sign-in for {Value("Host") ?? "that registry"} already.",
-            "EnvVars.AppId, EnvVars.Key, EnvVars.Scope" => $"It has {Called("a variable", Value("Key"))}{Scope(Value("Scope"))} already.",
-            "SharedVariables.Key, SharedVariables.Scope" => $"There's {Called("a shared variable", Value("Key"))}{Scope(Value("Scope"))} already.",
+            "EnvVars.AppId, EnvVars.Key, EnvVars.Scope" or "EnvVars.AppId, EnvVars.Key, EnvVars.Scope, EnvVars.Environment" =>
+                $"It has {Called("a variable", Value("Key"))}{Scope(Value("Scope"), Value("Environment"))} already.",
+            "SharedVariables.Key, SharedVariables.Scope" or "SharedVariables.Key, SharedVariables.Scope, SharedVariables.Environment" =>
+                $"There's {Called("a shared variable", Value("Key"))}{Scope(Value("Scope"), Value("Environment"))} already.",
             "ConfigFiles.AppId, ConfigFiles.Path" => $"It has a config file at {Value("Path") ?? "that path"} already.",
             "AppNetworks.AppId, AppNetworks.Network" => $"It's on {Named("network", Value("Network"))} already.",
             "KeptNetworks.ContainerName, KeptNetworks.Network" => $"{Value("ContainerName") ?? "It"} is on {Named("network", Value("Network"))} already.",
             "ContainerPortNotes.ContainerName, ContainerPortNotes.Port, ContainerPortNotes.Protocol" => "That port has a note already.",
             "SharedVariableApps.SharedVariableId, SharedVariableApps.AppId" => "That app has it already.",
             "ApiTokens.TokenHash" or "DeployHooks.TokenHash" => "Its new token happened to match another one, so it wasn't saved. Try again.",
+            "ShareLinks.TokenHash" => "The new share link's token happened to match another one's, so it wasn't made. Try again.",
             "Sites.Name" => $"There's a site called {Value("Name") ?? "that"} already.",
             "GuestPasses.Label" => "The new guest pass's random address happened to match another one's, so it wasn't made. Try again.",
+            "Users.NormalizedName" => $"Someone is called {Value("NormalizedName") ?? "that"} already. Pick another user name.",
+            "UserLinks.TokenHash" => "The new link's token happened to match another one's, so it wasn't made. Try again.",
+            "UserLogins.Provider, UserLogins.Subject" => "That account is linked to someone here already: one account signs in one person.",
+            "UserPasskeys.CredentialId" => "That passkey was added already.",
             "Sites.AppId" => "That app has a site name already.",
             // Two servers added at once both took the next ID (Settings › Engines).
             "Settings.Key" or "ImageChecks.Reference" or "Previews.AppId" or "DomainRemovals.Hostname" or "Engines.Id" => Raced,
@@ -140,11 +147,12 @@ public static partial class SaveProblem
 
     private static string Called(string what, string? name) => name is null ? $"{what} with that name" : $"{what} called {name}";
 
-    // A variable's scope, as the Environment tab says it: every deploy (nothing to add), production's, or the previews'.
-    private static string Scope(string? scope) => scope switch
+    // A variable's scope, as the Environment tab says it: every deploy (nothing to add), production's, the previews', or an environment's.
+    private static string Scope(string? scope, string? environment = null) => scope switch
     {
         nameof(EnvScope.Production) => " for production",
         nameof(EnvScope.Preview) => " for previews",
+        nameof(EnvScope.Environment) => environment is { Length: > 0 } name ? $" for the {name} environment" : " for that environment",
         _ => "",
     };
 

@@ -233,6 +233,8 @@ up() {
   up_gitberth
   up_cloudflared
   build --pull gbe2e-runner:latest "$E2E/scenarios"
+  # The `gitberth` command line, as a release publishes it, for scenario 71 (tests/e2e/rig/cli).
+  build gbe2e-cli:latest "$SRC" "$E2E/rig/cli/Dockerfile"
   say "up: Gitberth http://$GITBERTH_IP:8080 (inside), stand-ins $STANDIN ($STANDIN_IP)"
 }
 

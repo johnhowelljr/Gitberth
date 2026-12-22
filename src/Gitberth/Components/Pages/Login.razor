@@ -7,8 +7,16 @@
 @using Microsoft.AspNetCore.Authentication.Cookies
 @using Gitberth.Security
 @inject AdminAuthService Auth
+@inject SignInSteps Steps
+@inject OAuthSignIn OAuth
 @inject NavigationManager Nav
 
+@*
+    Signing in: a user name and password, then (for a user with two-step sign-in) a code from their app or a recovery code,
+    or (when an Owner requires it of everyone and they have none) two-step sign-in set up first. Or a passkey (js/passkeys.js,
+    shown where the browser offers one: https or localhost), or a linked Google or GitHub account (SignInEndpoints), which come
+    back here for their second step. A sign-in waiting for its second step is held by SignInSteps, under its own cookie.
+*@
 <PageTitle>Sign in · Gitberth</PageTitle>
 
 <div class="gb-auth-wrap">
@@ -16,30 +24,112 @@
         <div class="gb-auth-brand"><Logo Size="36" /><span>Gitberth</span></div>
         @if (handOff is { } h)
         {
-            @* Signed in: the sign-in's key goes to this address's storage (key.js), then on to where it was going. *@
-            <h1>Signing in…</h1>
-            <div id="gb-signed-in" data-key="@h.Key" data-id="@h.Id" data-next="@h.Next" hidden></div>
+            @if (recoveryCodes is { } codes)
+            {
+                @* Two-step sign-in was just set up: its recovery codes, this once; the key is kept at once, and the page goes on
+                   when they say they've saved them. *@
+                <h1>Save your recovery codes</h1>
+                <p class="gb-auth-sub">Two-step sign-in is on. If you lose your phone, each of these signs you in once instead of a code. Keep them somewhere safe: they aren't shown again.</p>
+                <ol class="gb-codes" id="recovery-codes">
+                    @foreach (var c in codes)
+                    {
+                        <li>@c</li>
+                    }
+                </ol>
+                <div id="gb-signed-in" data-key="@h.Key" data-id="@h.Id" data-next="@h.Next" data-hold="1" hidden></div>
+                <button type="button" class="gb-btn-primary" id="gb-continue">I've saved them: continue</button>
+            }
+            else
+            {
+                @* Signed in: the sign-in's key goes to this address's storage (key.js), then on to where it was going. *@
+                <h1>Signing in…</h1>
+                <div id="gb-signed-in" data-key="@h.Key" data-id="@h.Id" data-next="@h.Next" hidden></div>
+            }
             <noscript><div class="gb-auth-error" role="alert">Gitberth's pages need JavaScript.</div></noscript>
+        }
+        else if (pending is { Step: NextStep.Code } p)
+        {
+            <h1>Two-step sign-in</h1>
+            <p class="gb-auth-sub">Type the code your authenticator app shows for Gitberth (<strong>@p.UserName</strong>), or one of your recovery codes.</p>
+            @if (error is not null)
+            {
+                <div class="gb-auth-error" role="alert">@error</div>
+            }
+            <EditForm Model="Code" method="post" OnValidSubmit="CodeAsync" FormName="code" class="gb-auth-form">
+                <div class="gb-field">
+                    <label for="code">Code</label>
+                    <InputText id="code" class="gb-input gb-input--code" @bind-Value="Code.Value" autocomplete="one-time-code" spellcheck="false" autofocus maxlength="24" />
+                </div>
+                <button type="submit" class="gb-btn-primary" id="code-go">Verify</button>
+            </EditForm>
+            <EditForm Model="Restart" method="post" OnSubmit="RestartAsync" FormName="restart" class="gb-auth-alt">
+                <button type="submit" class="gb-btn-text" id="code-restart">Sign in as someone else</button>
+            </EditForm>
+        }
+        else if (pending is { Step: NextStep.Setup, Setup: { } setup } s)
+        {
+            <h1>Set up two-step sign-in</h1>
+            <p class="gb-auth-sub">This Gitberth asks everyone to sign in in two steps. Scan this with an authenticator app on your phone (such as Google Authenticator, Microsoft Authenticator or 1Password), then type the code it shows.</p>
+            <div class="gb-qr" id="setup-qr">@((MarkupString)setup.Svg)</div>
+            <p class="gb-auth-hint">Can't scan it? Type this key into the app: <code id="setup-key">@Totp.Grouped(setup.Key)</code></p>
+            @if (error is not null)
+            {
+                <div class="gb-auth-error" role="alert">@error</div>
+            }
+            <EditForm Model="Code" method="post" OnValidSubmit="SetupAsync" FormName="setup" class="gb-auth-form">
+                <div class="gb-field">
+                    <label for="setup-code">Code from the app</label>
+                    <InputText id="setup-code" class="gb-input gb-input--code" @bind-Value="Code.Value" autocomplete="one-time-code" inputmode="numeric" spellcheck="false" autofocus maxlength="12" />
+                </div>
+                <button type="submit" class="gb-btn-primary" id="setup-go">Turn on and sign in</button>
+            </EditForm>
+            <EditForm Model="Restart" method="post" OnSubmit="RestartAsync" FormName="restart" class="gb-auth-alt">
+                <button type="submit" class="gb-btn-text">Sign in as someone else</button>
+            </EditForm>
         }
         else
         {
-        <h1>Sign in</h1>
-        <p class="gb-auth-sub">Deployments on <strong>@HttpContext.Request.Host.Host</strong></p>
-        @if (error is not null)
-        {
-            <div class="gb-auth-error" role="alert">@error</div>
-        }
-        <EditForm Model="Input" method="post" OnValidSubmit="SignInAsync" FormName="login" class="gb-auth-form">
-            <div class="gb-field">
-                <label for="username">Username</label>
-                <InputText id="username" class="gb-input" @bind-Value="Input.Username" autocomplete="username" />
+            <h1>Sign in</h1>
+            <p class="gb-auth-sub">Deployments on <strong>@HttpContext.Request.Host.Host</strong></p>
+            @if (error is not null)
+            {
+                <div class="gb-auth-error" role="alert" id="login-error">@error</div>
+            }
+            <EditForm Model="Input" method="post" OnValidSubmit="SignInAsync" FormName="login" class="gb-auth-form">
+                <div class="gb-field">
+                    <label for="username">Username</label>
+                    <InputText id="username" class="gb-input" @bind-Value="Input.Username" autocomplete="username webauthn" autofocus />
+                </div>
+                <div class="gb-field">
+                    <label for="password">Password</label>
+                    <InputText id="password" type="password" class="gb-input" @bind-Value="Input.Password" autocomplete="current-password" />
+                </div>
+                <button type="submit" class="gb-btn-primary">Sign in</button>
+            </EditForm>
+            <div class="gb-auth-ways" id="signin-ways">
+                @* A passkey: shown by js/passkeys.js where this browser offers one (https or localhost); the note where it doesn't. *@
+                <button type="button" class="gb-btn-secondary" id="passkey-signin" data-next="@Next" hidden>
+                    <SvgIcon Icon="@Icons.Material.Outlined.Key" /><span>Sign in with a passkey</span>
+                </button>
+                @foreach (var provider in providers)
+                {
+                    @* Loaded whole (never an enhanced navigation's fetch): the provider's own pages come next. *@
+                    <a class="gb-btn-secondary" id="@($"signin-{provider.Key}")" href="@($"signin/{provider.Key}?ReturnUrl={Uri.EscapeDataString(Next)}")" target="_top" data-enhance-nav="false">
+                        <SvgIcon Icon="@(provider.Key == "github" ? Icons.Custom.Brands.GitHub : Icons.Custom.Brands.Google)" /><span>Sign in with @provider.Name</span>
+                    </a>
+                }
+                <p class="gb-auth-hint" id="passkey-http" hidden>Passkeys work when Gitberth is opened over https, or on localhost. This address is plain http, so this browser doesn't offer them here.</p>
+                <div class="gb-auth-error" role="alert" id="passkey-error" hidden></div>
             </div>
-            <div class="gb-field">
-                <label for="password">Password</label>
-                <InputText id="password" type="password" class="gb-input" @bind-Value="Input.Password" autocomplete="current-password" autofocus />
-            </div>
-            <button type="submit" class="gb-btn-primary">Sign in</button>
-        </EditForm>
+            @* A second step's form sent after its sign-in ended (ten minutes, or started over elsewhere): its handler says so. *@
+            @if (posted is "code" or "setup")
+            {
+                <EditForm Model="Code" method="post" OnValidSubmit="@(posted == "code" ? CodeAsync : SetupAsync)" FormName="@posted" hidden></EditForm>
+            }
+            else if (posted is "restart")
+            {
+                <EditForm Model="Restart" method="post" OnSubmit="RestartAsync" FormName="restart" hidden></EditForm>
+            }
         }
         <div id="gb-storage-blocked" class="gb-auth-note" role="alert" hidden>@AdminAuthService.StorageBlocked(HttpContext.Request.Host.Host)</div>
     </div>
@@ -48,32 +138,156 @@
 
 @code {
     [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
-    [SupplyParameterFromForm] private LoginInput Input { get; set; } = default!;
+    [SupplyParameterFromForm(FormName = "login")] private LoginInput Input { get; set; } = default!;
+    // Both second steps' forms post one field, Code.Value: each binds its own.
+    [SupplyParameterFromForm(Name = "Code", FormName = "code")] private CodeInput? CodeForm { get; set; }
+    [SupplyParameterFromForm(Name = "Code", FormName = "setup")] private CodeInput? SetupForm { get; set; }
+    [SupplyParameterFromForm(FormName = "restart")] private RestartInput Restart { get; set; } = default!;
     [SupplyParameterFromQuery(Name = "ReturnUrl")] private string? ReturnUrl { get; set; }
+    // Why Google or GitHub didn't sign someone in (SignInEndpoints), and which.
+    [SupplyParameterFromQuery(Name = "signin")] private string? SignInCode { get; set; }
+    [SupplyParameterFromQuery(Name = "provider")] private string? Provider { get; set; }
 
     private string? error;
+    // The form this request posted (_handler), if any.
+    private string? posted;
+    private PendingSignIn? pending;
+    private string? pendingToken;
+    private IReadOnlyList<SignInProviderView> providers = [];
+    private IReadOnlyList<string>? recoveryCodes;
 
     // The key of the sign-in just made, its name, and where it goes on to: the hand-off.
     private (string Key, string Id, string Next)? handOff;
 
-    protected override void OnInitialized() => Input ??= new LoginInput();
+    private CodeInput Code => (CodeForm ?? SetupForm) ?? (CodeForm = new CodeInput());
+
+    private string Next => IsLocalUrl(ReturnUrl) ? ReturnUrl! : "/";
+
+    private string Client => HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
+    protected override async Task OnInitializedAsync()
+    {
+        Input ??= new LoginInput();
+        Restart ??= new RestartInput();
+        HttpContext.Response.Headers.CacheControl = "no-store";
+        pendingToken = SignInSteps.TokenOf(HttpContext);
+        pending = Steps.Find(pendingToken);
+        // A sign-in waiting for its second step whose user changed their password meanwhile, or was removed, is over.
+        if (pending is not null && (Auth.Users.Find(pending.UserId) is not { } user || user.Stamp != pending.Stamp))
+        {
+            Steps.End(pendingToken);
+            pending = null;
+        }
+        if (HttpMethods.IsPost(HttpContext.Request.Method) && HttpContext.Request.HasFormContentType)
+            posted = (await HttpContext.Request.ReadFormAsync()).TryGetValue("_handler", out var handler) ? handler.ToString() : null;
+        // A password sent from a sign-in page opened before this browser's pending sign-in: it starts over.
+        if (posted == "login" && pending is not null)
+        {
+            Steps.End(pendingToken);
+            pending = null;
+        }
+        if (pending is null && pendingToken is not null && !HttpMethods.IsPost(HttpContext.Request.Method)) SignInSteps.Forget(HttpContext);
+        if (SignInCode is { Length: > 0 } code && Provider is "github" or "google")
+            error = code == "locked" ? "Too many failed attempts. Try again in a few minutes." : OAuthSignIn.Words(code, Provider);
+        var root = new Uri($"{HttpContext.Request.Scheme}://{HttpContext.Request.Host}/");
+        providers = (await OAuth.OnAsync()).Where(p => OAuthSignIn.Takes(p.Key, root)).ToList();
+    }
 
     private async Task SignInAsync()
     {
-        var client = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-        var (ok, message) = await Auth.ValidateAsync(Input.Username, Input.Password, client);
-        if (!ok)
+        var (signedIn, message, next) = await Auth.PasswordStepAsync(Input.Username, Input.Password, Client);
+        if (signedIn is null)
         {
             error = message;
             return;
         }
-        // Stamped with the password as it is now: changing it signs this browser out too, unless it's the one that changed it.
-        // Tied to this browser's address: the cookie counts from there only (an app on another port of this host gets it too).
-        // Keyed: its key goes to this address's storage in the browser, which no app on another port gets (LiveKey).
-        var (user, key, id) = AdminAuthService.Keyed(AdminAuthService.Tie(await Auth.PrincipalAsync(), HttpContext));
-        await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, user, new AuthenticationProperties { IsPersistent = true });
-        HttpContext.Response.Headers.CacheControl = "no-store";
-        handOff = (key, id, IsLocalUrl(ReturnUrl) ? ReturnUrl! : "/");
+        if (next != NextStep.None)
+        {
+            // The password was right: the second step comes next, on this page, under a cookie of its own.
+            Steps.End(pendingToken);
+            pendingToken = Steps.Start(signedIn, SignInWay.Password, Next, next, next == NextStep.Setup ? TwoStep.NewSetup(signedIn.UserName) : null);
+            SignInSteps.Give(HttpContext, pendingToken);
+            pending = Steps.Find(pendingToken);
+            return;
+        }
+        await HandOffAsync(signedIn, Next);
+    }
+
+    private async Task CodeAsync()
+    {
+        if (pending is not { Step: NextStep.Code } p || Auth.TwoStep is null)
+        {
+            error = "That sign-in took too long: sign in again.";
+            return;
+        }
+        var step = await Auth.CodeStepAsync(p, Code.Value, Client);
+        if (step.Check is not { } check)
+        {
+            if (step.Ended) End(step.Error ?? "That sign-in took too long: sign in again.");
+            else error = step.Error;
+            Code.Value = "";
+            return;
+        }
+        Steps.End(pendingToken);
+        SignInSteps.Forget(HttpContext);
+        var user = Auth.Users.Find(p.UserId)!;
+        await Auth.CompleteAsync(user, p.Way, Client, check.Recovery ? $"a recovery code ({check.RecoveryLeft} left)" : "a code from their app");
+        await HandOffAsync(user, check.Recovery ? "/account?recovery=" + check.RecoveryLeft.ToString(System.Globalization.CultureInfo.InvariantCulture) : p.Next);
+    }
+
+    private async Task SetupAsync()
+    {
+        if (pending is not { Step: NextStep.Setup, Setup: { } setup } p || Auth.TwoStep is not { } twoStep)
+        {
+            error = "That sign-in took too long: sign in again.";
+            return;
+        }
+        // Each try is taken before it's checked, so codes sent at the same moment get no more than five.
+        if (!p.TakeTry())
+        {
+            End("Too many wrong codes. Sign in again.");
+            return;
+        }
+        var (codes, problem) = await twoStep.TurnOnAsync(p.UserId, setup.Key, Code.Value, Client);
+        if (codes is null)
+        {
+            if (p.Failures >= SignInSteps.MaxFailures) End("Too many wrong codes. Sign in again.");
+            else error = problem;
+            Code.Value = "";
+            return;
+        }
+        Steps.End(pendingToken);
+        SignInSteps.Forget(HttpContext);
+        var user = Auth.Users.Find(p.UserId)!;
+        await Auth.CompleteAsync(user, p.Way, Client, "set up two-step sign-in");
+        recoveryCodes = codes;
+        await HandOffAsync(user, p.Next);
+    }
+
+    private Task RestartAsync()
+    {
+        Steps.End(pendingToken);
+        SignInSteps.Forget(HttpContext);
+        pending = null;
+        return Task.CompletedTask;
+    }
+
+    // The pending sign-in ends, saying why: back to the first step.
+    private void End(string why)
+    {
+        Steps.End(pendingToken);
+        SignInSteps.Forget(HttpContext);
+        pending = null;
+        error = why;
+    }
+
+    private async Task HandOffAsync(UserView user, string next)
+    {
+        // The user's, stamped with their password as it is now: changing it signs this browser out too, unless it's the one that
+        // changed it. Tied to this browser's address: the cookie counts from there only (an app on another port of this host gets
+        // it too). Keyed: its key goes to this address's storage in the browser, which no app on another port gets (LiveKey).
+        var (key, id) = await AdminAuthService.SignInAsync(HttpContext, user);
+        handOff = (key, id, next);
     }
 
     private static bool IsLocalUrl(string? url) =>
@@ -81,7 +295,17 @@
 
     public sealed class LoginInput
     {
-        public string Username { get; set; } = AdminAuthService.UserName;
+        public string Username { get; set; } = "";
         public string Password { get; set; } = "";
+    }
+
+    public sealed class CodeInput
+    {
+        public string Value { get; set; } = "";
+    }
+
+    public sealed class RestartInput
+    {
+        public string? Go { get; set; }
     }
 }

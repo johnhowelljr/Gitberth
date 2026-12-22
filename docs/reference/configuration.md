@@ -93,6 +93,7 @@ Gitberth's own container isn't recreated from its page: its **Network** tab show
 | `stats.db` | The Health page's readings and Docker's events for the last few hours, so the charts carry on after a restart. Nothing in it is needed to run. |
 | `uptime.db` | The [uptime checks'](../guides/uptime-and-status-page.md) history: every check for 7 days, an hourly summary and the incidents for 400 days, and what each domain's certificate said. The status page and the Uptime cards read it. |
 | `audit.db` | The [audit log](../guides/audit-log.md): every change, who made it and how it ended, each entry hashed with the one before it. While Gitberth runs, `audit.db-wal` and `audit.db-shm` sit next to it. |
+| `analytics.db` | The [analytics](../guides/analytics.md)' counts: the apps' and sites' requests, page views and visitors, each day's top lists, and how each deploy's first minutes went. No visitor's address is kept. |
 | `logs.db` | The apps' kept [logs](../guides/logs.md): every container's output, 14 days and 2 GB at most by default. |
 | `compose/<app>/` | A [Compose app](../guides/compose-apps.md)'s releases (the file each deploy ran, and its `.env`), the last three and the one that runs, and the folders its services write to. Only Gitberth can open them: they hold the app's variables. |
 | `sites/<id>/<sha>.tar` | The [sites](../guides/sites.md)' files: the newest five versions of each site, and the one it serves. The edge's own copy is made again from them. |
@@ -115,6 +116,7 @@ Gitberth upgrades its database when a new version starts. See [Back up and resto
 | Container | Labelled `gitberth.helper` | Short-lived helpers that read the host's network and test LAN addresses. They run Gitberth's own image, read-only, with no capabilities and 32 MiB of memory. Railpack plans a build in one too, `gitberth-helper-railpack-<id>`. |
 | Container | `gitberth-helper-stats-<id>` | The stats helper, which reads every container's counters from the host's cgroup files for [Health](../guides/health-and-monitoring.md#where-the-readings-come-from). It stays up, and Gitberth starts a new one every hour. |
 | Container | `gitberth-edge` | Gitberth's edge (nginx), for vercel.json's rules on domains, www redirects and the [sites](../guides/sites.md): published on `127.0.0.1` only, for cloudflared. Made when something needs it, removed when nothing does. |
+| Container | `gitberth-images`, `gitberth-imgproxy` | [Image resizing at /_vercel/image](../guides/deploy-from-github.md#image-resizing-at-_vercelimage): Gitberth's image front (its own image) and imgproxy, on `gitberth`, nothing published. Made with the deploy of an app whose `vercel.json` has `images`, removed when no app needs them. |
 | Volume | `gitberth-sites` | The edge's copy of the sites' files, the version each one serves, and `.visits`, a file a site where the edge notes its visits (for the [time to live](../guides/sites.md#time-to-live)). Gitberth makes it again from `/data/sites` when it's missing. |
 | Container | `gitberth-buildkit` | The BuildKit container [Railpack builds](railpack.md#which-builder-runs-it) run in: privileged, on `gitberth`, started when a build needs it and stopped when idle. |
 | Image | `gitberth/<app>:<commit>` | A Git app's image, tagged with the first 7 characters of its commit. The last 3 good ones are kept for rollbacks. |
@@ -137,7 +139,7 @@ Gitberth labels the containers and images it makes. Don't remove these labels: G
 | `gitberth.database` | Containers | An app's own database, such as its Redis. |
 | `gitberth.helper` | Containers, networks | A helper, or a network a test made for a moment. |
 | `gitberth.commit` | Images | The commit a Git app's image was built from. |
-| `gitberth.port`, `gitberth.crons` and other `gitberth.*` labels | Images | What a build found out: the web port, the scheduled jobs from `vercel.json`, what Vercel's variables need, and the other sites a static site's rewrites proxy to (`gitberth.proxies`). A rollback to that image uses them. |
+| `gitberth.port`, `gitberth.crons` and other `gitberth.*` labels | Images | What a build found out: the web port, the scheduled jobs from `vercel.json`, what Vercel's variables need, the other sites a static site's rewrites proxy to (`gitberth.proxies`), and whether its `vercel.json` has `images` (`gitberth.images`, which keeps the image resizing helpers up while a container of it is here). A rollback to that image uses them. |
 | `gitberth.builder`, `gitberth.railpack`, `gitberth.railpack.packages` | Images | An image [Railpack](railpack.md) built: `railpack`, the Railpack version, and the tools' versions it was built with, which the next deploy keeps. |
 
 ## What Gitberth makes on a Proxmox server

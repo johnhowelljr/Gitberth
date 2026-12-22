@@ -318,7 +318,8 @@ public sealed class AuditActorTests
         Assert.True((await auth.ValidateAsync("admin", "the-right-password", "10.1.1.5")).Ok);
         Assert.False((await auth.ValidateAsync("admin", "wrong", "10.1.1.9")).Ok);
         Assert.False((await auth.ValidateAsync("my-secret-typed-here", "wrong", "10.1.1.9")).Ok);
-        for (var i = 0; i < 3; i++) await auth.ValidateAsync("admin", "wrong", "10.1.1.9");
+        // Five wrong ones for admin from there lock admin out from there (the unknown name's counts for that name).
+        for (var i = 0; i < 4; i++) await auth.ValidateAsync("admin", "wrong", "10.1.1.9");
         Assert.False((await auth.ValidateAsync("admin", "the-right-password", "10.1.1.9")).Ok);
         var change = await auth.ChangePasswordAsync("not-it", "a-new-password-123");
         Assert.NotNull(change.Error);

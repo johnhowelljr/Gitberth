@@ -103,7 +103,11 @@
             {
                 <a class="gb-iconbtn" href="@open" target="_blank" rel="noopener" data-tip-text="Open" aria-label="@($"Open {App.Title}")"><SvgIcon Icon="@Icons.Material.Outlined.OpenInNew" /></a>
             }
-            @if (App.Running)
+            @if (Person is not null && !Rights.Allows(Person, Act.Operate))
+            {
+                @* A Viewer's row: no restart, stop or start. *@
+            }
+            else if (App.Running)
             {
                 <button type="button" class="gb-iconbtn" data-tip="apps.action.restart" aria-label="@($"Restart {App.Title}")" @onclick="() => OnAction.InvokeAsync(ContainerAction.Restart)"><SvgIcon Icon="@Icons.Material.Outlined.RestartAlt" /></button>
                 @if (App.Role != ContainerRole.Self)
@@ -129,6 +133,8 @@
 
 @code {
     [Parameter, EditorRequired] public AppSummary App { get; set; } = default!;
+    /// <summary>The signed-in person (the layout's): a Viewer's menu has no restart, stop or start. None in a component's own test.</summary>
+    [CascadingParameter] public Who? Person { get; set; }
     /// <summary>A Git app's detected framework, for its logo.</summary>
     [Parameter] public string? Kind { get; set; }
     /// <summary>Its CPU readings, oldest first, for the sparkline.</summary>
@@ -170,7 +176,11 @@
         {
             <MudMenuItem Icon="@Icons.Material.Outlined.OpenInNew" Href="@open" Target="_blank">Open @AppFacts.Shown(open)</MudMenuItem>
         }
-        @if (App.Running)
+        @if (Person is not null && !Rights.Allows(Person, Act.Operate))
+        {
+            @* A Viewer starts, stops and restarts nothing. *@
+        }
+        else if (App.Running)
         {
             <MudMenuItem Icon="@Icons.Material.Outlined.RestartAlt" OnClick="() => OnAction.InvokeAsync(ContainerAction.Restart)" data-tip="apps.action.restart">Restart</MudMenuItem>
             @if (App.Role != ContainerRole.Self)

@@ -37,7 +37,49 @@ public class ForkBuildsTests
         })
             Assert.Null(ForkBuilds.Fetch(dockerfile));
 
-        Assert.Equal("ADD --checksum=sha256:abc      https://example.com/a.tgz /a", ForkBuilds.Fetch("FROM alpine\nADD --checksum=sha256:abc \\\n    https://example.com/a.tgz /a\n"));
+        // Lines joined as BuildKit joins them: the next line's text right after the one before, without the escape.
+        Assert.Equal("ADD --checksum=sha256:abc     https://example.com/a.tgz /a", ForkBuilds.Fetch("FROM alpine\nADD --checksum=sha256:abc \\\n    https://example.com/a.tgz /a\n"));
+    }
+
+    [Fact]
+    public void An_add_whose_source_buildkit_makes_into_an_address_is_found_too()
+    {
+        // The security review of 2026-12-21: BuildKit expands ARG and ENV values (a Compose service's build.args among
+        // them) in ADD's sources before it decides a source is a URL, and its shell words drop quotes and escapes first; it
+        // joins a line's continuation without a space, passes over comment and empty lines inside one, and reads the escape
+        // directive only among the first lines. Each of these got past a check of the text as written.
+        foreach (var dockerfile in new[]
+        {
+            "FROM nginx:alpine\nARG U=http://127.0.0.1:2375/containers/json?all=1\nADD $U /usr/share/nginx/html/leak.json\n",
+            "FROM alpine\nENV U=http://127.0.0.1:2375/info\nADD ${U} /i\n",
+            "FROM alpine\nARG U\nADD --chmod=644 $U /i\n",
+            "FROM alpine\nARG U\nADD [\"$U\", \"/i\"]\n",
+            "FROM alpine\nARG U\nADD [\"\\u0024U\", \"/i\"]\n",
+            "FROM alpine\nADD [\"http:\\/\\/127.0.0.1:2375/info\", \"/i\"]\n",
+            "FROM alpine\nADD http:\\/\\/127.0.0.1:2375/info /i\n",
+            "FROM alpine\nADD http:'//'127.0.0.1:2375/info /i\n",
+            "FROM alpine\nADD deploy@git.example.com:acme/secret.git /src\n",
+            "FROM alpine\nADD http:/\\\n/127.0.0.1:2375/info /i\n",
+            "FROM alpine\nADD \\\n\n    http://127.0.0.1:2375/info /i\n",
+            "FROM alpine\nARG U\nADD \\\n  # the file\n    $U /i\n",
+            "# see https://example.com/?a=b\n# escape=`\nFROM alpine\nADD \\\n    http://127.0.0.1:2375/info /i\n",
+            "FROM alpine\nRUN echo \\\f\nADD http://127.0.0.1:2375/info /i\n",
+            "FROM alpine AS base\nONBUILD ADD http://127.0.0.1:2375/info /i\nFROM base\n",
+            "FROM alpine\nADD [\"\\ud800\", \"http:\\/\\/127.0.0.1:2375/info\", \"/i\"]\n",
+        })
+            Assert.True(ForkBuilds.Fetch(dockerfile) is not null, dockerfile);
+
+        // Its own files, wherever they go, stay fine: a variable in the destination or a flag, a name with an @ in it.
+        foreach (var dockerfile in new[]
+        {
+            "FROM alpine\nADD ./app $APP_HOME/\n",
+            "FROM alpine\nADD --chown=${UID}:${GID} ./app /app\n",
+            "FROM alpine\nADD [\"./a b\", \"/x\"]\n",
+            "FROM alpine\nADD icons/logo@2x.png /app/\n",
+            "FROM alpine\nCOPY $SRC /x\n",
+            "FROM alpine\nADD --chown=app:app \\\n    ./src /app/src\n",
+        })
+            Assert.True(ForkBuilds.Fetch(dockerfile) is null, dockerfile);
     }
 
     private static ComposeTarget Target(bool fork) => new()

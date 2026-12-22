@@ -62,20 +62,30 @@ detected. The app's image is built from the repository, so it has no **Image** f
 | **Branch** | The branch Gitberth builds and watches. | The branch you picked when you added the app | Build |
 | **Subfolder** | The app's folder in the repository. Leave it empty for the repository's root. | Empty | Build |
 | **Deploy on push** | A new commit on the branch deploys by itself. Turn it off to deploy only with **Deploy**. | On | At once |
+| **Base image updates** | What a new build of an image its Dockerfile starts from (`FROM node:22-alpine`) does: **Rebuild** builds the commit it runs again with it, in the hours set in **Settings** › **Updates**; **Tell me** shows **Base image update: …** on its page and the dashboard, with a **Rebuild** button, and sends a notification; **Off** checks nothing until you press **Check now**. An uploaded app has it too; a preview follows its app's. See [Base image updates](../guides/updates.md#base-image-updates). | **Base image updates of new apps** in **Settings** › **Updates** (**Tell me** unless changed); **Tell me** for apps from before | At once |
 | **Vercel's variables** | Sets `VERCEL_URL`, `VERCEL_GIT_COMMIT_SHA` and the rest. See [Variables Gitberth sets](../guides/environment-variables.md#variables-gitberth-sets-like-vercel). | On | Build |
 | **Build** | **Detect automatically** generates the Dockerfile on every deploy (or uses the repository's own); when it finds nothing it knows, Railpack builds the app. **Railpack** always builds with [Railpack](railpack.md), from the repository's `railpack.json` and the app's `RAILPACK_` variables; the repository's Dockerfile isn't used. **Custom Dockerfile** uses the one you write here. | **Detect automatically** | Build |
 | **Dockerfile** | With **Custom Dockerfile**: your Dockerfile. Keep the `# gitberth:build-args` and `# gitberth:volumes` lines; Gitberth fills them in. | The generated one | Build |
 | **Project to run** | .NET only: which project of the solution runs, such as `src/MyApp/MyApp.csproj`. | The one Gitberth picked | Build |
 | **Watch paths** | Build filters, one pattern per line, like a `.gitignore`: a new commit deploys by itself only when it changes a file one of these matches. An app in a subfolder offers **Watch website/** to fill in its folder. | Empty: any file | At once |
 | **Ignored paths** | A new commit whose changed files all match these doesn't deploy by itself, such as `*.md` and `docs/`. | Empty | At once |
+| **Ignored build step** | One command, as Vercel's Ignored Build Step: run before a new commit deploys by itself, in the app's folder; exit 0 skips the commit, any other exit builds it. A `vercel.json` `ignoreCommand` is used in its place, and a line under it says so. | Empty: none | At once |
+| **Wait for checks before going live** | **Off**, **All checks** or **These checks** (their names, one per line): a new commit that deploys by itself is built, then waits for its checks on its Git host (your CI) before it goes live; one that fails, or isn't done in time, ends the deploy **Failed** and the running version stays. Not for an app on a plain Git server. See [Wait for checks before going live](../guides/deploys-and-rollbacks.md#wait-for-checks-before-going-live). | **Off** | At once |
+| **Previews wait too** | With **Wait for checks**: a preview's new commit waits for its checks as well. | Off | At once |
+| **Give up after** | With **Wait for checks**: the minutes a deploy waits for its checks before it ends **Failed**, 1 to 720. | 60 | At once |
+| **Rolling releases** | **Off**, **Automatic** or **By hand**: a new version that passed its checks gets a share of the domains' visitors for each stage, then everyone, or it's rolled back. Production only, for an app without a volume whose domain goes through Gitberth's edge. See [Rolling releases](../guides/rolling-releases.md). | **Off** | Next deploy |
+| **Stages** | With **Rolling releases**: each stage as `percent:minutes`, up to 4, shares rising from 1% to 99% (`10:5, 50:10`); after the last, everyone. | `10:5` | Next deploy |
+| **Roll back by itself** | With **Rolling releases**: rolled back when the new version's share of server errors is at least 5% and 3 times the running one's, after 20 requests and 5 errors. | On | Next deploy |
 
 When Railpack builds the app (its **Build** is **Railpack**, or it's **Detect automatically** and Railpack built it last
 time), the section says **Railpack 0.46.1 builds it, from the repository's railpack.json and the app's RAILPACK_
 variables.**, with a link to [How Gitberth runs Railpack](railpack.md#how-gitberth-runs-it), and has no **Dockerfile** or
 **Project to run**.
 
-A commit the build filters leave out, or whose message says `[skip ci]`, ends **Skipped** and the app keeps running
-its version; **Deploy** still builds it. Patterns starting with `!` aren't supported, and each field takes at most 50
+A commit the build filters leave out, that the ignored build step skips, or whose message says `[skip ci]`, ends
+**Skipped** and the app keeps running its version; **Deploy** still builds it. When the last production build's
+`vercel.json` turns off automatic deploys (`git.deploymentEnabled`), a read-only line says which branches, like
+**vercel.json: main doesn't deploy by itself**. A pattern starting with `!` gives back what an earlier one took, and each field takes at most 50
 patterns of at most 200 characters. See [Skip commits that don't need a deploy](../guides/deploys-and-rollbacks.md#skip-commits-that-dont-need-a-deploy).
 
 ### Build and start
@@ -97,7 +107,9 @@ Saved with the page's other changes: the next deploy builds with them.
 | **Node version** | Under **More**. The Node.js major version, such as `22`, when the repository pins none (`engines.node`, `.nvmrc` or `.node-version`). | Gitberth's default | Build |
 
 **More** shows the last four, and they show by themselves when one has a value. Each field is one line of at most
-1,000 characters, and the output folder and the Dockerfile are inside the app's folder.
+1,000 characters, with no control character (a tab, say), and the output folder and the Dockerfile are inside the app's
+folder. The same goes for the commands and folders the repository's files give (below): a deploy stops, and says which
+one, when one has a line break or another control character in it, since it goes on a line of the Dockerfile.
 
 The repository's own files win:
 
@@ -147,10 +159,11 @@ nothing here restarts the app. See [Preview deployments](../guides/previews.md).
 | **Previews** | **Off**, **Pull requests**, or **Pull requests and branches** (a branch once it gets a new commit). Turning them off removes the previews, after asking. | **Off** | At once |
 | **At most running** | How many previews run at once (1 to 20). More wait, and start when one goes. | 3 | At once |
 | **Remove after (days without a new commit)** | A preview with no new commit for this long is removed (1 to 365). | 7 | At once |
-| **Also pull requests from forks** | Previews pull requests from other people's copies of the repo. Their code is built and run on this server, without added capabilities, security options or GPUs (no preview gets the host's devices or privileged mode). Turning it off removes their previews, and turns off **Forks' previews get secrets**. | Off | At once |
+| **Also pull requests from forks** | Previews pull requests from other people's copies of the repo. Their code is built and run on this server, without added capabilities, security options, sysctls or GPUs (no preview gets the host's devices or privileged mode). Turning it off removes their previews, and turns off **Forks' previews get secrets**. | Off | At once |
 | **Forks' previews get secrets** | Shown while forks are on. A fork's preview gets the app's secret variables too: its own, the secret shared ones that reach it, and the repo's; and a copy of production's database when **Each preview's database** says so. Off, it gets the plain ones only and an empty database, and its deploy log names the secrets it wasn't given. See [Forks and secrets](../guides/previews.md#forks-and-secrets). | Off (on for an app that previewed forks before this switch came) | At once: forks' previews that run get their variables again without a build, and an empty database in place of a copy |
 | **Protect previews' domains** | Visitors sign in through Cloudflare Access before they reach a preview's domain. | On | At once |
 | **Each preview's database** | **None of its own**, **An empty one** or **A copy of production's**: a database and a role of the preview's own on the same Postgres server, made before its first build and dropped with it, for the app's own database and for a variable whose production value is a `postgres://` URL to a server on this host Gitberth can use; and a Redis of its own for an app with one. A copy holds production's personal data too. See [Databases](../guides/databases.md#previews). | **An empty one** | Each preview's next deploy |
+| **Previews and environments get extra permissions** | Shown while the app has capabilities beyond Docker's own, security options other than `no-new-privileges`, sysctls or GPUs (or while it's on): its previews and environments get them too, but never a pull request from a fork. Off, they run without them, and the deploy log says so. Only an Owner or Admin changes it. See [Extra permissions](../guides/previews.md#extra-permissions). | Off | At once: the previews and environments that run get their settings again without a build |
 
 **Undo** drops the section's edits. Turning previews off asks first (**Turn previews off?**, **Turn off and remove**),
 since it removes them.
@@ -213,21 +226,22 @@ Each file says whether its container has it: **Mounted**, **At the next deploy**
 
 ### Databases
 
-Every app but Gitberth itself, its tunnel and previews (whose follow their parent's): a Postgres database or a Redis of
+Every app but Gitberth itself, its tunnel and previews (whose follow their parent's): a Postgres database, a Redis or file storage of
 the app's own, with its connection string in a variable Gitberth sets. Saved on its own; the app takes a change as any
 settings change: a Git or Compose app with a deploy without a build, any other app recreated by the change engine. See
 [Databases](../guides/databases.md).
 
 | Field or button | What it does | Default | Applies |
 |---|---|---|---|
-| **Add** | **Postgres**: a database and a role of the app's own on a Postgres server, named after the app, that only it may connect to. **Redis**: a container of the app's own with a password and its data on a volume of its own. | **Postgres** | |
+| **Add** | **Postgres**: a database and a role of the app's own on a Postgres server, named after the app, that only it may connect to. **Redis**: a container of the app's own with a password and its data on a volume of its own. **File storage**: an S3 bucket of the app's own (`<app>-files`) on Gitberth's file storage server, with a key that reaches only it; its variables are S3's and the AWS SDK's (see [File storage](../guides/databases.md#file-storage)), and one app has one. Not for an app on a Proxmox server. | **Postgres** | |
 | **Server** | Postgres: the server it goes on, among those Gitberth can use (**· default** marks the default). With none, a **No Postgres server for it yet** box links to **Settings › Databases**. | The default in **Settings › Databases** | |
 | **Container** | Redis: its container's name, the app's container with `_redis` added (`gb-website_redis`). Read-only. | | |
 | **Variable** | The variable its connection string goes in. Says when it takes the place of the app's own value or a GitHub variable: Gitberth's value wins. | `DATABASE_URL`, `REDIS_URL` | |
 | **Add database** | Makes it and sets the variable. | | At once, then the app takes it |
-| **Copy connection string** | Copies the URL with its password; the page never shows it. | | |
+| **Copy connection string** | Copies the URL with its password; the page never shows it. File storage has **Copy variables** instead: its variables as a `.env` file has them, secret key included. | | |
+| **Anyone can read its files** | File storage: anyone on the LAN reads a file without a key at the bucket's address and the file's name (never lists or writes); off, only the app's key and its presigned URLs do. | Off | At once; the app isn't deployed |
 | **Import data** | A Postgres database on this host: copies another Postgres database into it, from its connection string or an uploaded dump. One that holds something is emptied first only with **Replace what's there**, a copy of it kept. See [Import data](../guides/databases.md#import-data). | | At once |
-| **Remove** (bin) | **Keep the data**: the variable goes, and the database stays where it is (a Postgres database on its server, a Redis's data in its volume); click **Remove it**. **Delete the data**: it's dropped too, once its name is typed in; click **Delete it**. A database Gitberth didn't make is only ever kept. | | At once, then the app takes it |
+| **Remove** (bin) | **Keep the data**: the variable goes, and the database stays where it is (a Postgres database on its server, a Redis's data in its volume); click **Remove it**. **Delete the data**: it's dropped too, once its name is typed in; click **Delete it**. A database Gitberth didn't make is only ever kept. File storage goes with its files, once its bucket's name is typed in. | | At once, then the app takes it |
 
 Each database shows its kind, name, server and size, its **Variable**, where it's **Reached at** (and as which role), and
 when it was **Made** (**By Gitberth**, or **Taken over**: Gitberth never deletes a taken-over one's data).
@@ -357,7 +371,7 @@ The app's environment variables. See [Environment variables](../guides/environme
 | **Name** / **Value** | Each variable the container gets. Change a value in place; a new row takes a name too. | Recreate |
 | **Secret** (lock) | Masks the value wherever it's shown. Always on for names and values that look secret. Off, and can't be turned on, for a Git app's `RAILPACK_` variable, which Railpack writes into its plan and the image: one that holds a password isn't saved, and the secret goes in a variable of its own, written as `$NAME` in the setting (see [Railpack's settings](railpack.md#settings)). | At once |
 | **Build time** (wrench) | Git apps: passes the variable to the image build too. Always on, and can't be turned off, for a `RAILPACK_` variable: it configures [Railpack's build](railpack.md#settings). | Build |
-| **All deploys** / **Production** / **Previews** | Git apps: which deploys get the variable. One name can have a value for each; a **Production** or **Previews** one wins over **All deploys**. See [Environments](../guides/previews.md#environments). | Recreate (production) or the previews' next deploy |
+| **All deploys** / **Production** / **Previews** / an environment's name | Git apps: which deploys get the variable: every one, production, previews, or one of the app's [environments that last](../guides/environments.md#variables) (staging). One name can have a value for each; a **Production**, **Previews** or environment's one wins over **All deploys**. See [Environments](../guides/previews.md#environments). | Recreate (production), or the previews' or environment's next deploy |
 | **N from the image** | The image's own variables, folded. Edit one to make it the app's own. | Recreate |
 | **Add variable**, **Paste .env** | Add one variable, or several from `.env` lines. | Recreate |
 | **Shared variables** | The [shared variables](../guides/environment-variables.md#shared-variables) that reach the app: every app's, and the ones it picks here (**Pick a shared variable…**, **Use it**; the cross lets one go). Each says how it does: used, **Its own wins** (the app's own variable of the same name, tagged **Wins over shared**), **Its database's wins**, **Previews only**, or **For previews** (a **Production** value of the same name wins in production). **Not live yet** says what changed, with **Apply** (**Apply now** or **Build and deploy** for a Git, upload or Compose app). Any other app's row of one Gitberth put in its container says **Shared**. | Apply |
@@ -415,6 +429,40 @@ At the foot of the **Domains** card, once the app has a domain.
 |---|---|---|---|
 | **Down page** | While the app can't be served (stopped, its container down, a deploy replacing it, or its protection not applied yet), its domains show a clean "temporarily unavailable" page instead of Cloudflare's error. See [The down page](../guides/uptime-and-status-page.md#the-down-page). | On | At once, saved on its own |
 | **Message** | A sentence of yours on the down page, up to 280 characters, like "Back by 9:00 UTC." A protected domain's down page leaves it out. **Save message** saves it. | None | At once, saved on its own |
+
+#### Gitberth's edge
+
+Under the down page, once the app has a domain.
+
+| Field | What it does | Default | Applies |
+|---|---|---|---|
+| **Through Gitberth's edge** | The tunnel sends the app's domains to Gitberth's edge, which passes every request on to it and counts its visits. Off, they go straight to the app (for one that needs gRPC or HTTP/2 to it), and nothing is counted. When Gitberth keeps the app off the edge, the card says why. See [Every domain goes through Gitberth's edge](../guides/networking.md#every-domain-goes-through-gitberths-edge). | On | At once, saved on its own |
+| **Count visits** | The edge counts the app's requests, page views and visitors. Off, it records nothing of its requests. See [Analytics](../guides/analytics.md). | On | At once, saved on its own |
+
+### Protection
+
+Who may open the app's domains. A preview's card says it follows its app's. See [Password protection](../guides/protection.md).
+
+| Field | What it does | Default | Applies |
+|---|---|---|---|
+| **Protection** | **Off**, **Password** (Gitberth's edge asks visitors for it, on a page at the app's own address) or **Cloudflare Access** (an emailed code, as the Domains card's **Protected** switch). Choosing one turns the other off. | Off | On **Save protection** |
+| **Applies to** | **Production and previews**, **Previews only** or **Production only**. An app that isn't deployed from a repo has only its own domains. | Production and previews | On **Save protection** |
+| **Password** / **New password** | At least 8 characters; Gitberth keeps only its hash. A new one signs every visitor out; empty keeps the one it has. | None | On **Save protection** |
+| **Signed in for (days)** | How long a visitor stays signed in on one browser, 1 to 365. | 30 | On **Save protection** |
+| **Share links** | **Make a share link** for one of its protected addresses, for 1, 7 or 30 days or until revoked; the list says who made each and when it was last used, copies it again, and **Revoke** stops it. | None | At once |
+| **Bypass for automation** | **Make a secret** for scripts and test runs (the `x-vercel-protection-bypass` header); **Show** shows it, **Make it again** replaces it. | None | At once |
+
+### Firewall
+
+Rules Cloudflare applies to the app's domains (and the other names of their www redirects), as Gitberth's own rules in your zones there. Not for a preview. It needs Gitberth's Cloudflare token to have **Zone › Zone WAF › Edit** and **Zone › Config Rules › Edit**. Above the fields, each zone of the app's domains says **In place**, **Not yet** or **Can't change**; **Check again** reads Cloudflare again. See [Firewall](../guides/firewall.md).
+
+| Field | What it does | Default | Applies |
+|---|---|---|---|
+| **Blocked countries** | Countries whose visitors get Cloudflare's block page: type a name or a code. Tor (T1) and Unknown (XX) too. | None | On **Save firewall** |
+| **Rate limit** | **Off** or **On**: so many **requests** per visitor's address **per** 10 seconds to an hour, **then blocked for** 10 seconds to a day. Cloudflare's Free plan can't limit one domain. | Off (100 per 10 seconds, then 1 minute, once on) | On **Save firewall** |
+| **Blocked addresses** | Addresses and ranges (`203.0.113.7`, `198.51.100.0/24`, `2001:db8::/32`), one per line, up to 200, that get the block page. | None | On **Save firewall** |
+| **Allowed addresses** | Addresses and ranges that always get through: the blocks, the rate limit and under attack skip them. | None | On **Save firewall** |
+| **Under attack** | Cloudflare's "I'm Under Attack" check on the app's domains: a few seconds' browser check for every visitor. | Off | On **Save firewall** |
 
 ### Networks
 

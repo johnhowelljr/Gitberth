@@ -4,8 +4,11 @@ using Gitberth.Data;
 
 namespace Gitberth.Deploy;
 
-/// <summary>Why a new commit wasn't deployed: its message asked not to be, or nothing the app builds from changed.</summary>
-public enum SkipKind { Asked, Filtered }
+/// <summary>
+/// Why a new commit wasn't deployed: its message asked not to be, nothing the app builds from changed, the ignored build
+/// step said so (exit 0), or its vercel.json turns off automatic deploys of its branch (git.deploymentEnabled).
+/// </summary>
+public enum SkipKind { Asked, Filtered, Ignored, TurnedOff }
 
 /// <summary>A new commit that isn't deployed, and the one line that says why (<see cref="Deployment.SkipReason"/>).</summary>
 public sealed record SkipVerdict(SkipKind Kind, string Reason);
@@ -13,8 +16,10 @@ public sealed record SkipVerdict(SkipKind Kind, string Reason);
 /// <summary>
 /// Build filters, like Vercel's Ignored Build Step and Railway's watch paths: a new commit deploys by itself only when it
 /// changes a file the app's Watch paths match (any file when there are none), leaving out the files its Ignored paths
-/// match. A commit whose message carries a marker such as [skip ci] isn't deployed by itself either. Only automatic
-/// deploys of a new commit are ever skipped (<see cref="CanSkip"/>): anything a person or Gitberth itself starts builds.
+/// match. In each field, as in a .gitignore, the last pattern that matches a file decides, and one written !pattern gives
+/// back what an earlier one took (unlike git, even under a folder an earlier pattern took). A commit whose message carries
+/// a marker such as [skip ci] isn't deployed by itself either. Only automatic deploys of a new commit are ever skipped
+/// (<see cref="CanSkip"/>): anything a person or Gitberth itself starts builds.
 /// </summary>
 public static class BuildFilters
 {
@@ -84,10 +89,13 @@ public static class BuildFilters
         foreach (var (number, line) in lines)
         {
             if (line.Length > MaxLength) return $"{label}: line {number} is longer than {MaxLength} characters.";
-            if (line[0] == '!')
-                return $"{label}: line {number} starts with !, and patterns that bring files back aren't supported. Leave those files out of the other patterns instead.";
-            if (PathPattern.Problem(line) is { } problem) return $"{label}: line {number} ({line}) {problem}";
+            if (PathPattern.Problem(line[0] == '!' ? line[1..] : line) is { } problem) return $"{label}: line {number} ({line}) {problem}";
         }
+        // Only ! lines take nothing, so they give nothing back: a field of them would do nothing, or (Watch paths) skip
+        // every commit.
+        if (lines.Count > 0 && lines.All(l => l.Text[0] == '!'))
+            return $"{label}: every pattern starts with !, which only gives back files an earlier pattern took. Put the files those come out of first"
+                + (label == "Watch paths" ? " (like src/**), or list the files to leave out under Ignored paths." : ".");
         return null;
     }
 
@@ -102,9 +110,21 @@ public static class BuildFilters
     /// <summary>The first changed file the app builds from, as the filters see it; null when there's none.</summary>
     public static string? Relevant(IReadOnlyList<string> changed, string? watch, string? ignored)
     {
-        var watching = Patterns(watch).Select(PathPattern.Parse).ToList();
-        var leftOut = Patterns(ignored).Select(PathPattern.Parse).ToList();
-        return changed.FirstOrDefault(path => !leftOut.Any(p => p.Matches(path)) && (watching.Count == 0 || watching.Any(p => p.Matches(path))));
+        var watching = Parsed(watch);
+        var leftOut = Parsed(ignored);
+        return changed.FirstOrDefault(path => !Takes(leftOut, path) && (watching.Count == 0 || Takes(watching, path)));
+    }
+
+    // A field's patterns in order, each with whether it's written !pattern.
+    private static List<(PathPattern Pattern, bool Back)> Parsed(string? text) =>
+        Patterns(text).Select(p => p[0] == '!' ? (PathPattern.Parse(p[1..]), true) : (PathPattern.Parse(p), false)).ToList();
+
+    // Whether a field takes the path: the last of its patterns that matches it decides, a !pattern giving it back.
+    private static bool Takes(List<(PathPattern Pattern, bool Back)> patterns, string path)
+    {
+        for (var i = patterns.Count - 1; i >= 0; i--)
+            if (patterns[i].Pattern.Matches(path)) return !patterns[i].Back;
+        return false;
     }
 
     /// <summary>A filtered commit's reason: the files it changed, the first few by name.</summary>

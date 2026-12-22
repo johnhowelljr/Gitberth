@@ -5,6 +5,7 @@
 #   a release v1.2.3  →  :1.2.3, :1.2 and :latest (a pre-release gets only its own version, like :1.3.0-rc.1)
 #   a push to main    →  :edge
 #   every published build  →  :sha-<commit>
+# A release also gets the `gitberth` command line's files, one per system (gitberth-cli-*), built here.
 # A release is made either way:
 #   - on GitHub (Releases › Draft a new release, with a new tag like v1.2.3): publishing it builds the image;
 #   - by pushing a tag like v1.2.3 with git: this workflow makes its GitHub release, with generated notes, and builds.
@@ -51,7 +52,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: ShellCheck
-        run: shellcheck -s sh install.sh tests/e2e/run.sh tests/e2e/rig/inner.sh
+        run: shellcheck -s sh install.sh install-cli.sh tests/e2e/run.sh tests/e2e/rig/inner.sh
 
   release:
     name: Release
@@ -146,6 +147,60 @@ jobs:
             GITBERTH_REQUIRE_AGENT=1
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  cli:
+    name: Command line on the release (${{ matrix.runner }})
+    # The `gitberth` command line (src/Gitberth.Cli), built for Windows, macOS and Linux and attached to each release, each
+    # file with its SHA-256 sum (<file>.sha256): install-cli.sh and the docs' PowerShell line download them from the newest
+    # release. The macOS files are built on macOS, which signs them as Apple silicon needs. Built only (the tests run on a
+    # Docker host of one's own). Like the image: a release made on GitHub builds in its own run, a pushed tag in the run
+    # that made its release.
+    needs: [secrets, release]
+    if: >-
+      always() && needs.secrets.result == 'success' && github.ref_type == 'tag'
+      && (github.event_name == 'release' || (github.event_name == 'push' && needs.release.outputs.made == 'true'))
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            targets: linux-x64:linux-x64 linux-arm64:linux-arm64 win-x64:windows-x64
+            check: gitberth-cli-linux-x64
+          - runner: macos-latest
+            targets: osx-x64:macos-x64 osx-arm64:macos-arm64
+            check: gitberth-cli-macos-arm64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Build the files
+        env:
+          TARGETS: ${{ matrix.targets }}
+          CHECK: ${{ matrix.check }}
+        run: |
+          set -eu
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          # Each runtime's file is one self-contained, trimmed program (Gitberth.Cli.csproj), named for its system.
+          for pair in $TARGETS; do
+            rid="${pair%%:*}"; name="gitberth-cli-${pair#*:}"
+            dotnet publish src/Gitberth.Cli/Gitberth.Cli.csproj -c Release -r "$rid" -o "out/$rid" -p:Version="$version" --nologo
+            case "$rid" in
+              win-*) name="$name.exe"; cp "out/$rid/gitberth.exe" "dist/$name" ;;
+              *) cp "out/$rid/gitberth" "dist/$name" ;;
+            esac
+            (cd dist && shasum -a 256 "$name" > "$name.sha256")
+          done
+          # The file for this runner says its version, as a check that the build runs (and, on macOS, that it's signed).
+          test "$("./dist/$CHECK" version | head -n 1)" = "gitberth $version"
+          ls -la dist
+      - name: Attach them to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
 
   release-image:
     name: Image on the release

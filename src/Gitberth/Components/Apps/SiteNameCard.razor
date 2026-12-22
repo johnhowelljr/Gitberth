@@ -18,8 +18,8 @@
                     <a class="gb-sites-headaddr" style="margin-top:0" href="@address" target="_blank" rel="noopener">@address<SvgIcon Icon="@Icons.Material.Outlined.OpenInNew" Size="sm" /></a>
                 }
                 <div class="gb-row" style="gap:6px">
-                    <Btn Size="BtnSize.Sm" OnClick="StartEditing" Disabled="busy">Change</Btn>
-                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Danger" OnClick="RemoveAsync" Busy="busy">Remove</Btn>
+                    <Btn Size="BtnSize.Sm" OnClick="StartEditing" Disabled="busy" Needs="Act.ChangeApps">Change</Btn>
+                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Danger" OnClick="RemoveAsync" Busy="busy" Needs="Act.ChangeApps">Remove</Btn>
                 </div>
             </div>
             @if (!HasWebPort)
@@ -46,7 +46,7 @@
                     </Field>
                 }
                 <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
-                    <Btn Kind="BtnKind.Primary" OnClick="SaveAsync" Busy="busy" Disabled="@string.IsNullOrWhiteSpace(input)">@(site is null ? "Give it this name" : "Save")</Btn>
+                    <Btn Kind="BtnKind.Primary" OnClick="SaveAsync" Busy="busy" Disabled="@string.IsNullOrWhiteSpace(input)" Needs="Act.ChangeApps">@(site is null ? "Give it this name" : "Save")</Btn>
                     @if (site is not null)
                     {
                         <Btn Kind="BtnKind.Ghost" OnClick="() => { editing = false; error = null; }" Disabled="busy">Cancel</Btn>

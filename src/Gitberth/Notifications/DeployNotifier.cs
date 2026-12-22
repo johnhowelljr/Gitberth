@@ -62,6 +62,9 @@ public sealed class DeployNotifier(IDbContextFactory<GitberthDb> dbFactory, Noti
         {
             (NotifyEvent.DeploySucceeded, _) => (NoticeLevel.Good, $"{app} is live",
                 $"Deploy #{report.DeploymentId} ({what}) succeeded.{(mainDomain is null ? "" : $" It answers at https://{mainDomain}/.")}"),
+            // A rolling release rolled back (by hand or by itself): its error says why, with both versions' counts.
+            (_, DeployStatus.RolledBack) when Rollouts.RolledBack(report.Error) => (NoticeLevel.Critical, $"{app}: its rolling release was rolled back",
+                $"Deploy #{report.DeploymentId} ({what}) was rolled back, so everyone is on the previous version again. {Error(report.Error)}"),
             (_, DeployStatus.RolledBack) => (NoticeLevel.Critical, $"{app}: the new version didn't pass its checks",
                 $"Deploy #{report.DeploymentId} ({what}) was rolled back, so the previous version still runs. {Error(report.Error)}"),
             _ => (NoticeLevel.Critical, $"Deploy of {app} failed",

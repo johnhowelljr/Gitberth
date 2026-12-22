@@ -11,8 +11,8 @@ the server's lists; it's never printed, and the pages showing it have its ID blu
   builds it here, ships it there and starts it.
 - It answers at its own address on the LAN, its Logs show its output, its Terminal runs a command, and its Files tab
   writes a file into its volume, which the app then reads.
-- A domain routes to it through the Cloudflare stand-in and the fake cloudflared, at its own address: nothing of it is
-  published on this host.
+- A domain routes to it through the Cloudflare stand-in, the fake cloudflared and Gitberth's edge, whose server for it
+  proxies to its own address there: nothing of it is published on this host.
 - What it runs besides its app (M6a1): a release command and a config file set on its Settings tab, and a scheduled
   command on its Overview, before its redeploy. The redeploy runs the release command in the new container before its
   app starts (it writes into the app's volume, and its output is in the deploy's log), the config file is in the new
@@ -45,6 +45,7 @@ from urllib.parse import quote, urlsplit
 import pytest
 
 from e2e import given
+from e2e.edge import edge_config, sent_to_edge, wait_through_edge
 from e2e.net import call, get
 from e2e.wait import until
 from test_12_commit_statuses import add_domain
@@ -397,12 +398,13 @@ def test_an_app_on_a_proxmox_server_from_new_app_to_its_deletion(page, new_page,
         host = f"app.{zone}"
         cloudflare.zone(zone)
         with domains_on(gitberth, new_page, cloudflare, cloudflare.settings_token()):
-            # ---- A domain routes to it through the tunnel, at its own address.
+            # ---- A domain routes to it through the tunnel and Gitberth's edge, at its own address.
             add_domain(gitberth, page, app, host)
-            seen = visit_until(cloudflare, f"https://{host}/", lambda r: r.get("status") == 200 and "gbe2e-testapp" in (r.get("body") or ""),
-                               "the domain to reach the app on the server")
-            # cloudflared's rule goes to its own address there, and nothing of it is published on this host for it.
-            assert f"http://{ip}:{port}" in json.dumps(seen.get("route")), seen.get("route")
+            wait_through_edge(cloudflare, host)
+            visit_until(cloudflare, f"https://{host}/", lambda r: r.get("status") == 200 and "gbe2e-testapp" in (r.get("body") or "") and sent_to_edge(r),
+                        "the domain to reach the app on the server through Gitberth's edge")
+            # The edge's server for it proxies to its own address there, and nothing of it is published on this host for it.
+            assert f"server {ip}:{port};" in edge_config(), edge_config()
             assert [p["HostPort"] for p in gitberth.db.ports(app.id)] == [None], gitberth.db.ports(app.id)
             assert "published as Host only" not in page.locator("section[aria-labelledby='gb-domains-title']").inner_text()
 

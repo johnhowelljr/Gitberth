@@ -202,7 +202,8 @@ public static class GitAppSettings
             WorkingDir = x.WorkingDir,
             User = x.User,
             Env = app.EnvVars.OrderBy(v => v.Id)
-                .Select(v => new EnvSetting(v.Key, protector.TryUnprotect(v.ProtectedValue), Secret: v.IsSecret, BuildTime: v.BuildTime, Scope: v.Scope)).ToList(),
+                .Select(v => new EnvSetting(v.Key, protector.TryUnprotect(v.ProtectedValue), Secret: v.IsSecret, BuildTime: v.BuildTime, Scope: v.Scope,
+                    Environment: v.Scope == EnvScope.Environment ? v.Environment : "")).ToList(),
             Ports = app.Ports.OrderBy(p => p.Id).Select(RuleOf).ToList(),
             Mounts = mounts,
             NetworkMode = "",
@@ -238,7 +239,8 @@ public static class GitAppSettings
 
     public static GitOptions ToGit(AppDefinition app) =>
         new(app.Branch, app.Subdirectory, app.DockerfileMode, app.CustomDockerfile, app.ProjectHint, app.AutoDeploy, app.VercelVariables,
-            Deploy.BuildFilters.Normalize(app.WatchPaths), Deploy.BuildFilters.Normalize(app.IgnoredPaths), BuildSettings.FromJson(app.BuildSettings));
+            Deploy.BuildFilters.Normalize(app.WatchPaths), Deploy.BuildFilters.Normalize(app.IgnoredPaths), BuildSettings.FromJson(app.BuildSettings),
+            app.BaseImagePolicy, Deploy.ChecksGate.FromJson(app.ChecksGate), Deploy.RollingRelease.FromJson(app.RollingRelease) ?? Deploy.RollingRelease.Off);
 
     public static AppOptions ToOptions(AppDefinition app, HealthSettings health, RestartSchedules restarts) => new()
     {
@@ -353,6 +355,12 @@ public static class GitAppSettings
         app.IgnoredPaths = Deploy.BuildFilters.Normalize(git.IgnoredPaths);
         // Its build settings: the next deploy builds with them (the build fingerprint holds them).
         if (git.Build is not null) app.BuildSettings = BuildSettings.ToJson(git.Build);
+        // What a new build of a base image does: nothing that runs or builds changes with it.
+        app.BaseImagePolicy = git.BaseImages;
+        // Wait for checks: only whether the next new commits wait for their CI before they go live.
+        if (git.Checks is not null) app.ChecksGate = Deploy.ChecksGate.ToJson(git.Checks);
+        // Rolling releases: only how the next deploys go live.
+        if (git.Rolling is not null) app.RollingRelease = Deploy.RollingRelease.ToJson(git.Rolling);
     }
 
     /// <summary>
@@ -372,7 +380,7 @@ public static class GitAppSettings
         SettingField.Command => J(s.Command),
         SettingField.WorkingDir => s.WorkingDir ?? "",
         SettingField.User => s.User ?? "",
-        SettingField.Env => J(s.Env.Where(e => !e.FromImage).Select(e => new[] { e.Key, e.Value, e.Secret ? "s" : "", e.BuildTime ? "b" : "", e.Scope == EnvScope.All ? "" : e.Scope.ToString() })),
+        SettingField.Env => J(s.Env.Where(e => !e.FromImage).Select(e => new[] { e.Key, e.Value, e.Secret ? "s" : "", e.BuildTime ? "b" : "", e.Scope == EnvScope.All ? "" : e.Scope == EnvScope.Environment ? "Environment:" + e.Environment : e.Scope.ToString() })),
         SettingField.Ports => J(s.Ports.Select(p => new object?[] { p.ContainerPort, p.Protocol, p.Access.ToString(), p.Access == PortAccess.Internal ? null : p.HostPort,
             p.Access == PortAccess.Custom ? p.HostIp : null })),
         SettingField.Mounts => J(s.Mounts),
@@ -407,17 +415,20 @@ public static class GitAppSettings
 
     private static PortRule RuleOf(PortMapping p) => new(p.ContainerPort, p.Protocol, p.Access, p.HostPort, p.HostIp);
 
-    // Variables are updated in place (the (AppId, Key, Scope) index is unique); a value is encrypted again only when it changed.
+    // Variables are updated in place (the (AppId, Key, Scope, Environment) index is unique); a value is encrypted again only
+    // when it changed. An environment's name is kept only with the Environment scope.
     private static void ApplyEnv(AppDefinition app, IReadOnlyList<EnvSetting> env, SecretProtector protector)
     {
         var rows = env.Where(e => !e.FromImage && !string.IsNullOrWhiteSpace(e.Key)).ToList();
-        var keep = rows.Select(e => (e.Key.Trim(), e.Scope)).ToHashSet();
-        app.EnvVars.RemoveAll(v => !keep.Contains((v.Key, v.Scope)));
+        static string EnvOf(EnvScope scope, string? environment) => scope == EnvScope.Environment ? (environment ?? "").Trim() : "";
+        var keep = rows.Select(e => (e.Key.Trim(), e.Scope, EnvOf(e.Scope, e.Environment))).ToHashSet();
+        app.EnvVars.RemoveAll(v => !keep.Contains((v.Key, v.Scope, EnvOf(v.Scope, v.Environment))));
         foreach (var e in rows)
         {
             var key = e.Key.Trim();
-            var existing = app.EnvVars.FirstOrDefault(v => v.Key == key && v.Scope == e.Scope);
-            if (existing is null) app.EnvVars.Add(existing = new EnvVar { Key = key, Scope = e.Scope });
+            var environment = EnvOf(e.Scope, e.Environment);
+            var existing = app.EnvVars.FirstOrDefault(v => v.Key == key && v.Scope == e.Scope && EnvOf(v.Scope, v.Environment) == environment);
+            if (existing is null) app.EnvVars.Add(existing = new EnvVar { Key = key, Scope = e.Scope, Environment = environment });
             if (existing.ProtectedValue.Length == 0 || protector.TryUnprotect(existing.ProtectedValue) != e.Value) existing.ProtectedValue = protector.Protect(e.Value);
             // Marked secret, or it looks it (a secret-sounding name, a URL with a password): the deploy keeps it off argv and out of its log.
             // A RAILPACK_ one never is (the saves refuse one that would be): its $NAME references hold nothing.

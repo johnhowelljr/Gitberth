@@ -124,21 +124,25 @@ else
                                 {
                                     <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Article" Href="@($"apps/{p.AppId}/deployments/{deployment}")">Log<span class="gb-sr"> of @p.Label</span></Btn>
                                 }
-                                <MudMenu AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" AriaLabel="@($"More for {p.Label}")">
-                                    <ActivatorContent>
-                                        <button type="button" class="gb-btn gb-btn--icon gb-btn--ghost" aria-label="@($"More for {p.Label}")" data-tip-text="More" @onclick="context.ToggleAsync">
-                                            <SvgIcon Icon="@Icons.Material.Outlined.MoreHoriz" />
-                                        </button>
-                                    </ActivatorContent>
-                                    <ChildContent>
-                                        <MudMenuItem Icon="@Icons.Material.Outlined.RocketLaunch" OnClick="() => RedeployAsync(p)" Disabled="@(busy || p.State == PreviewState.Building)" data-tip="app.previews.redeploy">Redeploy</MudMenuItem>
-                                        <MudMenuItem Icon="@Icons.Material.Outlined.LayersClear" OnClick="() => RedeployAsync(p, noCache: true)" Disabled="@(busy || p.State == PreviewState.Building)" data-tip="app.menu.deploy-no-cache">Redeploy without the build cache</MudMenuItem>
-                                        <MudMenuItem Icon="@Icons.Material.Outlined.Upgrade" OnClick="() => PromoteAsync(p)" Disabled="@(busy || !p.CanPromote)" data-tip="app.previews.promote"
-                                                     data-tip-detail="@(p.HeadRepo is { } fork ? $"Its commit is in {fork}, and production builds from its own repo only: merge the pull request instead." : null)">Promote to production…</MudMenuItem>
-                                        <MudDivider />
-                                        <MudMenuItem Icon="@Icons.Material.Outlined.Delete" IconColor="Color.Error" OnClick="() => RemoveAsync(p)" Disabled="busy" data-tip="app.previews.remove">Remove…</MudMenuItem>
-                                    </ChildContent>
-                                </MudMenu>
+                                @* Redeploy, promote and remove are an operator's: a Viewer has no menu here. *@
+                                @if (Person is null || Rights.Allows(Person, Act.Operate))
+                                {
+                                    <MudMenu AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" AriaLabel="@($"More for {p.Label}")">
+                                        <ActivatorContent>
+                                            <button type="button" class="gb-btn gb-btn--icon gb-btn--ghost" aria-label="@($"More for {p.Label}")" data-tip-text="More" @onclick="context.ToggleAsync">
+                                                <SvgIcon Icon="@Icons.Material.Outlined.MoreHoriz" />
+                                            </button>
+                                        </ActivatorContent>
+                                        <ChildContent>
+                                            <MudMenuItem Icon="@Icons.Material.Outlined.RocketLaunch" OnClick="() => RedeployAsync(p)" Disabled="@(busy || p.State == PreviewState.Building)" data-tip="app.previews.redeploy">Redeploy</MudMenuItem>
+                                            <MudMenuItem Icon="@Icons.Material.Outlined.LayersClear" OnClick="() => RedeployAsync(p, noCache: true)" Disabled="@(busy || p.State == PreviewState.Building)" data-tip="app.menu.deploy-no-cache">Redeploy without the build cache</MudMenuItem>
+                                            <MudMenuItem Icon="@Icons.Material.Outlined.Upgrade" OnClick="() => PromoteAsync(p)" Disabled="@(busy || !p.CanPromote)" data-tip="app.previews.promote"
+                                                         data-tip-detail="@(p.HeadRepo is { } fork ? $"Its commit is in {fork}, and production builds from its own repo only: merge the pull request instead." : null)">Promote to production…</MudMenuItem>
+                                            <MudDivider />
+                                            <MudMenuItem Icon="@Icons.Material.Outlined.Delete" IconColor="Color.Error" OnClick="() => RemoveAsync(p)" Disabled="busy" data-tip="app.previews.remove">Remove…</MudMenuItem>
+                                        </ChildContent>
+                                    </MudMenu>
+                                }
                             </div>
                         </div>
                     }
@@ -150,14 +154,17 @@ else
                 Each preview is an app of its own, built with @View.Summary.Title's settings and its variables for previews (see Environment)@(View.Summary.Engine is { } engine && View.Row?.OnServer == true
                     ? $", and runs on {engine.Name} in a container of its own, at its own address there, with volumes of its own" : ""). Host folders aren't mounted,
                 and host devices and privileged mode aren't passed in, so a preview never writes into production's files or takes its devices.
-                @(parent.PreviewForks ? parent.PreviewForkSecrets ? "A pull request from a fork also runs without added capabilities, security options or GPUs. "
-                    : "A pull request from a fork also runs without added capabilities, security options or GPUs, and without the app's secrets. " : "")@(parent.ProtectPreviews ? "Their domains are behind Cloudflare Access when it's set up in Settings › Domains." : "")
+                @(parent.PreviewHostAccess ? $"Added capabilities, security options, sysctls and GPUs are passed in, as an Owner or Admin chose in Settings › Previews{(parent.PreviewForks ? ", but never to a pull request from a fork" : "")}. "
+                    : "Nor are added capabilities, security options, sysctls or GPUs, unless an Owner or Admin gives them to previews and environments in Settings › Previews. ")@(parent.PreviewForks && !parent.PreviewForkSecrets ? "A pull request from a fork also runs without the app's secrets. " : "")@(parent.ProtectPreviews ? "Their domains are behind Cloudflare Access when it's set up in Settings › Domains." : "")
             </p>
         </Foot>
     </SectionCard>
 }
 
 @code {
+    /// <summary>The signed-in person (the layout's); none in a component's own test.</summary>
+    [CascadingParameter] public Who? Person { get; set; }
+
     [Parameter, EditorRequired] public AppView View { get; set; } = default!;
     /// <summary>This host's LAN address, for the previews' LAN links.</summary>
     [Parameter] public string LanHost { get; set; } = "";

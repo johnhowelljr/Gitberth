@@ -41,8 +41,12 @@ public sealed record ConfigOutcome(bool Ok, string Message, int? Id = null, stri
 /// agent's own folder there (<see cref="ServerPathProblem"/>). Backups carry them with Gitberth's data (its database).
 /// </summary>
 public sealed partial class ConfigFiles(IDbContextFactory<GitberthDb> dbFactory, SecretProtector protector, SelfContainer self, GitberthOptions options,
-    ILogger<ConfigFiles> logger, Lazy<AppCatalog>? catalog = null, Audit.AuditLog? audit = null)
+    ILogger<ConfigFiles> logger, Lazy<AppCatalog>? catalog = null, Audit.AuditLog? audit = null, Security.HostGuard? hostGuard = null)
 {
+    // An app that reaches the host: a file mounted into it changes what runs there, an Owner's or an Admin's to do.
+    private async Task<string?> HostRefusalAsync(string key, CancellationToken ct) =>
+        hostGuard is null || catalog is null ? null : await hostGuard.RefusalAsync(catalog.Value, key, "change its config files", ct);
+
     public const int MaxContent = 256 * 1024;
     public const int MaxPerApp = 50;
 
@@ -129,6 +133,8 @@ public sealed partial class ConfigFiles(IDbContextFactory<GitberthDb> dbFactory,
     /// </summary>
     public async Task<ConfigOutcome> SaveAsync(string appKey, int? id, ConfigFileInput input, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
+        if (await HostRefusalAsync(appKey, ct) is { } refused) return new ConfigOutcome(false, refused);
         if (PathProblem(input.Path) is { } pathProblem) return new ConfigOutcome(false, pathProblem);
         if (ParseMode(input.Mode) is not int mode) return new ConfigOutcome(false, "The mode is three octal digits, like 644 (or 0644).");
         if (input.Content is { } c && Encoding.UTF8.GetByteCount(c) > MaxContent) return new ConfigOutcome(false, "Keep a config file to 256 KiB.");
@@ -226,10 +232,12 @@ public sealed partial class ConfigFiles(IDbContextFactory<GitberthDb> dbFactory,
     /// </summary>
     public async Task<ConfigOutcome> RemoveAsync(int id, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var row = await db.ConfigFiles.FirstOrDefaultAsync(f => f.Id == id, ct);
         if (row is null) return new ConfigOutcome(true, "It's gone already.");
         var app = await db.Apps.AsNoTracking().FirstAsync(a => a.Id == row.AppId, ct);
+        if (await HostRefusalAsync(app.ContainerName, ct) is { } refused) return new ConfigOutcome(false, refused);
         var host = await HostPathAsync(app.Id, row.Id, ct);
         db.ConfigFiles.Remove(row);
         await db.SaveChangesAsync(ct);

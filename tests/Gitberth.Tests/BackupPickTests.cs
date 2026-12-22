@@ -28,7 +28,7 @@ public sealed class BackupPickTests
 
     // The host the backup is made on: a Postgres server (db), and the Git app site with its container, a volume of files,
     // a secret, a host port, a domain, a deploy hook, a database on db and two deploys. Returns the file and site's item.
-    private static async Task<(byte[] File, string Item)> SaveAsync(BackupHost old)
+    private static async Task<(byte[] File, string Item)> SaveAsync(BackupHost old, Action<AppDefinition>? shape = null)
     {
         var engine = old.Engine;
         Server(engine);
@@ -47,6 +47,7 @@ public sealed class BackupPickTests
                 Volumes = [new VolumeMount { Source = "data", Target = "/app/data" }],
                 Domains = [new CustomDomain { Hostname = "site.example.com" }],
             };
+            shape?.Invoke(site);
             db.Apps.Add(site);
             await db.SaveChangesAsync();
             id = site.Id;
@@ -195,6 +196,27 @@ public sealed class BackupPickTests
         Assert.DoesNotContain(host.Engine.Scripts, s => s.Contains("CREATE DATABASE", StringComparison.Ordinal) || s.Contains("GRANT", StringComparison.Ordinal));
         Assert.Empty(host.Engine.Restored);
         NoHelperLeft(host);
+    }
+
+    [Fact]
+    public async Task A_restored_app_keeps_its_values_for_its_environments()
+    {
+        using var old = new BackupHost(migrated: true);
+        var (file, item) = await SaveAsync(old, site => site.EnvVars.Add(new EnvVar
+        {
+            Key = "API_URL", ProtectedValue = old.Protector.Protect("https://staging.example.com"), Scope = EnvScope.Environment, Environment = "staging",
+        }));
+        using var host = await HereAsync();
+        var restore = host.Restore();
+        await restore.ReceiveAsync(new MemoryStream(file), default);
+        Assert.Equal(UploadProblem.None, (await restore.CheckAsync(BackupHost.Passphrase)).Problem);
+
+        await RunAsync(restore, 0, new RestorePick(item, RestoreAction.Restore));
+
+        await using var db = host.Db.CreateDbContext();
+        var site = await db.Apps.Include(a => a.EnvVars).SingleAsync(a => a.Slug == "site");
+        var own = Assert.Single(site.EnvVars, v => v.Scope == EnvScope.Environment);
+        Assert.Equal(("API_URL", "staging", "https://staging.example.com"), (own.Key, own.Environment, host.Protector.TryUnprotect(own.ProtectedValue)));
     }
 
     [Fact]

@@ -46,7 +46,7 @@
                         <div class="gb-dropzone-t">Uploading @sendingName…</div>
                         <div class="gb-progress"><i style="width:@(Math.Clamp(Percent, 3, 100))%"></i></div>
                         <div class="gb-dropzone-s">@UploadArchives.Size(sent) of @UploadArchives.Size(total)</div>
-                        <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="CancelAsync">Cancel</Btn>
+                        <Btn Needs="Act.See" Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="CancelAsync">Cancel</Btn>
                     }
                     else
                     {
@@ -289,7 +289,7 @@
             <div class="gb-card-foot" style="justify-content:flex-end;gap:10px">
                 <span class="gb-help" style="margin-right:auto">@(useCompose ? $"Creates the Compose project gb-{Slug}, then builds and starts its services."
                     : OnServer ? $"Creates gb-{Slug} on {Server}: it's built here, shipped there and started." : $"Creates gb-{Slug}, then builds and starts it.") The deploy's log shows every step.</span>
-                <Btn Kind="BtnKind.Ghost" Href="apps">Cancel</Btn>
+                <Btn Needs="Act.See" Kind="BtnKind.Ghost" Href="apps">Cancel</Btn>
                 <Btn Kind="BtnKind.Primary" Size="BtnSize.Lg" Icon="@Icons.Material.Outlined.RocketLaunch" OnClick="CreateAsync" Busy="creating" Disabled="Busy" Tip="upload.deploy">Deploy</Btn>
             </div>
         </section>

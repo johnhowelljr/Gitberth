@@ -20,11 +20,15 @@ namespace Gitberth.Previews;
 /// <param name="Protect">Put previews' domains behind Cloudflare Access.</param>
 /// <param name="Databases">What each preview gets for its database: none of its own, an empty one, or a copy of production's.</param>
 /// <param name="ForkSecrets">Previews of pull requests from forks get the app's secret variables too (only with <paramref name="Forks"/>).</param>
+/// <param name="HostAccess">
+/// Previews and environments of the repo's own branches get the app's extra permissions (<see cref="AppDefinition.PreviewHostAccess"/>):
+/// only an Owner or Admin changes it.
+/// </param>
 public sealed record PreviewSettings(PreviewMode Mode, int Limit, int ExpiryDays, bool Forks, bool Protect, PreviewDatabaseMode Databases = PreviewDatabaseMode.Empty,
-    bool ForkSecrets = false)
+    bool ForkSecrets = false, bool HostAccess = false)
 {
     public static PreviewSettings Of(AppDefinition app) =>
-        new(app.PreviewMode, app.PreviewLimit, app.PreviewExpiryDays, app.PreviewForks, app.ProtectPreviews, app.PreviewDatabases, app.PreviewForkSecrets);
+        new(app.PreviewMode, app.PreviewLimit, app.PreviewExpiryDays, app.PreviewForks, app.ProtectPreviews, app.PreviewDatabases, app.PreviewForkSecrets, app.PreviewHostAccess);
 
     /// <summary>Why they can't be saved, or null.</summary>
     public string? Problem =>
@@ -87,7 +91,7 @@ public sealed record PreviewOf(PreviewInfo Info, int ParentId, string ParentName
 /// <param name="gitLab">GitLab's API, for a GitLab project's merge requests; without it (in older tests) a GitLab app's previews have none.</param>
 /// <param name="home">This host's engine, where the previews of its apps run; an app on a server's run on the same server, each a container of its own there.</param>
 /// <param name="serverApps">Where a preview on a server runs and is reached (its container there, its address); without it (in older tests) none is read.</param>
-public sealed class PreviewService(
+public sealed partial class PreviewService(
     IDbContextFactory<GitberthDb> dbFactory,
     AppActions actions,
     AppService apps,
@@ -216,13 +220,17 @@ public sealed class PreviewService(
             var previews = await db.Apps.AsNoTracking().Where(a => a.ParentAppId != null).Select(a => new { a.Id, a.ParentAppId }).ToListAsync(ct);
             if (previews.Count == 0) return;
             var on = (await db.Apps.AsNoTracking().Where(a => a.ParentAppId == null && a.PreviewMode != PreviewMode.Off).Select(a => a.Id).ToListAsync(ct)).ToHashSet();
-            orphans = previews.Where(p => !on.Contains(p.ParentAppId!.Value)).Select(p => (p.Id, p.ParentAppId)).ToList();
+            // An environment lasts whatever the previews: it goes only with its parent.
+            var parents = (await db.Apps.AsNoTracking().Where(a => a.ParentAppId == null).Select(a => a.Id).ToListAsync(ct)).ToHashSet();
+            var lasting = (await db.Previews.AsNoTracking().Where(p => p.Kind == PreviewKind.Environment).Select(p => p.AppId).ToListAsync(ct)).ToHashSet();
+            orphans = previews.Where(p => lasting.Contains(p.Id) ? !parents.Contains(p.ParentAppId!.Value) : !on.Contains(p.ParentAppId!.Value))
+                .Select(p => (p.Id, p.ParentAppId)).ToList();
         }
         if (orphans.Count == 0) return;
         await _gate.WaitAsync(ct);
         try
         {
-            foreach (var (id, _) in orphans) await RemoveCoreAsync(id, "previews were turned off", ct);
+            foreach (var (id, _) in orphans) await RemoveCoreAsync(id, "previews were turned off", ct, unlessEnvironment: false);
         }
         finally
         {
@@ -351,10 +359,14 @@ public sealed class PreviewService(
             infos = await db.Previews.AsNoTracking().Where(p => p.ParentAppId == parentId).ToListAsync(ct);
         }
         if (parent is null) return;
+        // The branches its environments follow get no preview of their own: they're the environments'.
+        var lasting = infos.Where(i => i.IsEnvironment).Select(i => i.Pattern ?? i.Branch).Where(b => b.Length > 0).ToList();
+        infos = infos.Where(i => !i.IsEnvironment).ToList();
         var skips = await LoadSkipsAsync(parentId, ct);
         var host = RepoRef.HostOf(parent.Owner);
         var existing = infos.Select(i => new ExistingPreview(i.AppId, i.Kind, i.Branch, i.PullRequest, i.Title, i.HeadSha, i.FromFork, i.LastActivityAt, host)).ToList();
-        var plan = PreviewPlanner.Plan(new PreviewSettingsFacts(parent.PreviewMode, parent.Branch, parent.PreviewForks, parent.PreviewExpiryDays),
+        var plan = PreviewPlanner.Plan(new PreviewSettingsFacts(parent.PreviewMode, parent.Branch, parent.PreviewForks, parent.PreviewExpiryDays,
+                Detection.VercelGit.FromJson(parent.VercelSwitches), lasting),
             remote.Branches, open, remote.PullHeads, existing, skips, Now());
 
         foreach (var removal in plan.Remove)
@@ -407,7 +419,7 @@ public sealed class PreviewService(
                 Changes = [new("From a fork", "no", "yes")],
             });
         }
-        await ApplyToForksAsync(forked.Where(f => plan.Update.First(u => u.AppId == f.AppId) is { NewCommit: false }).Select(f => f.AppId).ToList(), ct);
+        await ApplyAgainAsync(forked.Where(f => plan.Update.First(u => u.AppId == f.AppId) is { NewCommit: false }).Select(f => f.AppId).ToList(), ct);
         foreach (var target in plan.Create)
         {
             try
@@ -445,7 +457,8 @@ public sealed class PreviewService(
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
         {
             limit = await db.Apps.AsNoTracking().Where(a => a.Id == parentId).Select(a => a.PreviewLimit).FirstOrDefaultAsync(ct);
-            var infos = await db.Previews.AsNoTracking().Where(p => p.ParentAppId == parentId).ToListAsync(ct);
+            // An environment is deployed by the watcher, as production is: it takes no preview's place.
+            var infos = await db.Previews.AsNoTracking().Where(p => p.ParentAppId == parentId && p.Kind != PreviewKind.Environment).ToListAsync(ct);
             var ids = infos.Select(i => i.AppId).ToList();
             var rows = await db.Apps.AsNoTracking().Where(a => ids.Contains(a.Id)).ToListAsync(ct);
             mine = infos.Join(rows, i => i.AppId, r => r.Id, (i, r) => (r, i)).ToList();
@@ -479,7 +492,9 @@ public sealed class PreviewService(
     {
         // A GitLab merge request's preview is "MR !12", and fetches refs/merge-requests/12/head.
         var host = RepoRef.HostOf(parent.Owner);
-        var label = PreviewNames.Label(target.Kind, target.Branch, target.PullRequest, host);
+        // An environment is named by its name (staging), wherever it's called: its slug, its app's name, its label.
+        var named = target.Environment ?? target.Branch;
+        var label = target.Environment is { } environment ? $"environment {environment}" : PreviewNames.Label(target.Kind, target.Branch, target.PullRequest, host);
         // Its named volumes are named after its slug (gb-<slug>-<name>): a slug that gives one of them the name of another
         // app's volume, or of one Docker has already, would have the preview use, and its removal delete, someone else's data.
         var volumes = PreviewCopy.Volumes(parent.Volumes).Select(v => v.Source).ToList();
@@ -488,7 +503,7 @@ public sealed class PreviewService(
         // The usual name first; when it's taken (another app, a container, a route, a volume), another hash of what it previews.
         for (var salt = 0; salt < 5 && slug is null; salt++)
         {
-            var candidate = PreviewNames.Slug(parent.Slug, target.Kind, target.Branch, target.PullRequest, salt);
+            var candidate = PreviewNames.Slug(parent.Slug, target.Kind, named, target.PullRequest, salt);
             if (takenVolumes is not null && volumes.Any(v => takenVolumes.Contains(VolumeNames.Resolve(candidate, v)))) continue;
             if (await apps.ChooseSlugAsync(candidate, ct) is { Taken: null } chosen && chosen.Slug == candidate) slug = candidate;
         }
@@ -499,16 +514,19 @@ public sealed class PreviewService(
         {
             ParentAppId = parent.Id, Kind = target.Kind, Branch = target.Branch, PullRequest = target.PullRequest, Title = target.Title,
             Ref = PreviewNames.Ref(target.Kind, target.Branch, target.PullRequest, host),
-            HeadSha = target.HeadSha, FromFork = target.FromFork, HeadRepo = target.HeadRepo, LastActivityAt = now, CreatedAt = now,
+            HeadSha = target.HeadSha.Length > 0 ? target.HeadSha : null, FromFork = target.FromFork, HeadRepo = target.HeadRepo, LastActivityAt = now, CreatedAt = now,
+            Environment = target.Environment, Pattern = target.Pattern, Databases = target.Environment is null ? null : target.Databases ?? PreviewDatabaseMode.Empty,
         };
         var row = new AppDefinition
         {
-            Name = PreviewNames.Name(parent.Name, target.Kind, target.Branch, target.PullRequest, host),
+            Name = PreviewNames.Name(parent.Name, target.Kind, named, target.PullRequest, host),
             Slug = slug,
             ParentAppId = parent.Id,
             DesiredState = DesiredState.Running,
             DetectedKind = parent.DetectedKind,
             DetectedSummary = parent.DetectedSummary,
+            DetectedFunctions = parent.DetectedFunctions,
+            VercelSwitches = parent.VercelSwitches,
             DetectedPort = parent.DetectedPort,
             // A preview of an app on a server runs on the same server, in a container of its own at its own address there
             // (its own card and agent key, made by its first deploy), and stays there: it isn't moved with its parent.
@@ -518,7 +536,7 @@ public sealed class PreviewService(
         // On a server its web port is reached at its own address: nothing is published on this host.
         if (!row.OnServer && PortRules.WebOf(row.Ports) is { } web) web.HostPort = await HostPortAsync(web.ContainerPort, ct);
         var hostname = await domains.EnabledAsync(ct) && await domains.MainHostnameAsync(parent.Id, ct) is { } main
-            ? PreviewNames.Hostname(main, parent.Slug, target.Kind, target.Branch, target.PullRequest)
+            ? target.Environment is { } envName ? EnvironmentNames.Hostname(main, parent.Slug, envName) : PreviewNames.Hostname(main, parent.Slug, target.Kind, target.Branch, target.PullRequest)
             : null;
 
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
@@ -550,6 +568,23 @@ public sealed class PreviewService(
             await tx.CommitAsync(ct);
         }
         hostPorts?.ForgetSaved();
+        if (target.Environment is { } added)
+        {
+            var follows = target.Pattern ?? target.Branch;
+            await activity.AddAsync(parent.ContainerName, parent.Id, ActivityKind.Event, $"Environment {added} added: it follows {follows}.", ActivityTone.Neutral, ct);
+            audit?.Record(new Audit.AuditEntry("environment.created", $"Added the environment {added} to {parent.Name}: it follows {follows} and deploys on every push to it.")
+            {
+                AppId = parent.Id, AppName = parent.Name, Container = parent.ContainerName, Target = row.Name,
+                Changes =
+                [
+                    new("Environment", null, row.ContainerName),
+                    new("Follows", null, follows),
+                    new("Database", null, DatabaseWords(info.Databases ?? PreviewDatabaseMode.Empty).Replace("their own", "its own", StringComparison.Ordinal).Replace("one each", "one", StringComparison.Ordinal)),
+                    .. row.Domains.Select(d => new Audit.AuditChange("Domain", null, d.Hostname)),
+                ],
+            });
+            return row.Id;
+        }
         await activity.AddAsync(parent.ContainerName, parent.Id, ActivityKind.Event,
             $"Preview {label} added{(target.Title is { Length: > 0 } title ? $": {title}" : "")}.", ActivityTone.Neutral, ct);
         audit?.Record(new Audit.AuditEntry("preview.created", $"Made a preview of {parent.Name} for {label}{(target.Title is { Length: > 0 } t ? $": {t}" : "")}.")
@@ -594,6 +629,7 @@ public sealed class PreviewService(
     /// </summary>
     public async Task RemoveAsync(int previewId, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
         await _gate.WaitAsync(ct);
         try
         {
@@ -618,7 +654,8 @@ public sealed class PreviewService(
     }
 
     // Removes the preview and notes it on its parent's Activity ("Preview PR #12 removed: the pull request was closed or merged").
-    private async Task RemoveCoreAsync(int previewId, string? reason, CancellationToken ct)
+    // An environment is never removed by what removes previews (unlessEnvironment): only by hand, or with its parent.
+    private async Task RemoveCoreAsync(int previewId, string? reason, CancellationToken ct, bool unlessEnvironment = true)
     {
         PreviewInfo? info;
         AppDefinition? parent;
@@ -627,6 +664,12 @@ public sealed class PreviewService(
             info = await db.Previews.AsNoTracking().FirstOrDefaultAsync(p => p.AppId == previewId, ct);
             var parentId = info?.ParentAppId ?? await db.Apps.AsNoTracking().Where(a => a.Id == previewId).Select(a => a.ParentAppId).FirstOrDefaultAsync(ct);
             parent = parentId is int id ? await db.Apps.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id, ct) : null;
+        }
+        if (unlessEnvironment && info is { IsEnvironment: true } && reason is not null) return;
+        if (info is { IsEnvironment: true, Environment: { } environment })
+        {
+            await RemoveEnvironmentCoreAsync(previewId, environment, parent, reason, ct);
+            return;
         }
         var report = await actions.DeleteAsync(previewId, removeImages: true, removeVolumes: true);
         foreach (var problem in report.Notes.Where(n => n.Problem)) logger.LogWarning("Removing the domain of preview {Preview}: {Problem}", previewId, problem.Text);
@@ -654,6 +697,7 @@ public sealed class PreviewService(
     /// <exception cref="InvalidOperationException">The preview hasn't run yet, or the production branch can't be read.</exception>
     public async Task<int> PromoteAsync(int previewId, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.Operate);
         PreviewInfo info;
         AppDefinition preview, parent;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
@@ -663,7 +707,9 @@ public sealed class PreviewService(
             parent = await db.Apps.AsNoTracking().FirstOrDefaultAsync(a => a.Id == info.ParentAppId, ct)
                 ?? throw new InvalidOperationException("The app this previews doesn't exist any more.");
         }
-        if (preview.CurrentCommit is not { } commit) throw new InvalidOperationException("The preview hasn't been deployed yet, so there's nothing to promote.");
+        if (preview.CurrentCommit is not { } commit)
+            throw new InvalidOperationException(info.IsEnvironment ? $"The {info.Environment} environment hasn't been deployed yet, so there's nothing to promote."
+                : "The preview hasn't been deployed yet, so there's nothing to promote.");
         // Production builds from its own repo, and Bitbucket keeps a fork's commits in the fork only.
         if (info.HeadRepo is { } fork)
             throw new InvalidOperationException($"This preview's commit is in {fork}, the fork the pull request comes from, and production builds from {parent.RepoFullName} only. Merge the pull request, and production deploys it.");
@@ -673,11 +719,16 @@ public sealed class PreviewService(
         // The branch's commit production stays off is saved with the promote's deploy, never without it.
         var deployment = await actions.DeployAsync(parent.Id, DeployTrigger.Promote, ct, expectedSha: commit, gitRef: info.Ref, commit: commit, promotedOver: head);
         var label = PreviewNames.Label(info.Kind, info.Branch, info.PullRequest, RepoRef.HostOf(parent.Owner));
+        var shortSha = commit[..Math.Min(7, commit.Length)];
         await activity.AddAsync(parent.ContainerName, parent.Id, ActivityKind.Event,
-            $"Preview {label} promoted: production builds {commit[..Math.Min(7, commit.Length)]} and stays on it until the next commit on {parent.Branch}.",
+            info.Environment is { } promotedEnv
+                ? $"Environment {promotedEnv} promoted: production builds {shortSha} and stays on it until the next commit on {parent.Branch}."
+                : $"Preview {label} promoted: production builds {shortSha} and stays on it until the next commit on {parent.Branch}.",
             ActivityTone.Neutral, ct);
-        audit?.Record(new Audit.AuditEntry("preview.promoted",
-            $"Promoted the preview of {parent.Name} for {label}: production builds {commit[..Math.Min(7, commit.Length)]} and stays on it until the next commit on {parent.Branch}.")
+        audit?.Record(new Audit.AuditEntry(info.IsEnvironment ? "environment.promoted" : "preview.promoted",
+            info.Environment is { } env
+                ? $"Promoted the {env} environment of {parent.Name}: production builds {shortSha} and stays on it until the next commit on {parent.Branch}."
+                : $"Promoted the preview of {parent.Name} for {label}: production builds {shortSha} and stays on it until the next commit on {parent.Branch}.")
         {
             AppId = parent.Id, AppName = parent.Name, Container = parent.ContainerName, Target = preview.Name,
             Correlation = Audit.AuditCorrelation.ForDeployment(deployment),
@@ -712,11 +763,15 @@ public sealed class PreviewService(
     /// </summary>
     public async Task<PreviewSave> SaveSettingsAsync(int parentId, PreviewSettings wanted, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
         if (wanted.Problem is { } problem) return new(problem);
         // Forks off takes their secrets with them: turned on again later, forks' previews start without them.
         if (!wanted.Forks) wanted = wanted with { ForkSecrets = false };
         string? warning = null;
         List<int> resecret = [];
+        // The repo's own previews and environments that run with the app's extra permissions, or now without them.
+        List<int> rehost = [];
+        var extras = false;
         await _gate.WaitAsync(ct);
         try
         {
@@ -729,18 +784,27 @@ public sealed class PreviewService(
                 if (app is null) return new("That app doesn't exist any more.");
                 if (!app.FromRepo || app.IsPreview) return new($"{app.Name} isn't deployed from a repo, so it has no previews.");
                 before = PreviewSettings.Of(app);
-                (app.PreviewMode, app.PreviewLimit, app.PreviewExpiryDays, app.PreviewForks, app.ProtectPreviews, app.PreviewDatabases, app.PreviewForkSecrets) =
-                    (wanted.Mode, wanted.Limit, wanted.ExpiryDays, wanted.Forks, wanted.Protect, wanted.Databases, wanted.ForkSecrets);
+                // Giving its previews and environments the app's extra permissions, or taking them away, is an Owner's or Admin's:
+                // the code on any branch that gets one would run with them.
+                if (wanted.HostAccess != before.HostAccess) Security.Rights.Demand(Security.Act.Host);
+                extras = PreviewCopy.ExtraPermissions(GitExtras.Parse(app.RuntimeExtras)).Count > 0;
+                (app.PreviewMode, app.PreviewLimit, app.PreviewExpiryDays, app.PreviewForks, app.ProtectPreviews, app.PreviewDatabases, app.PreviewForkSecrets, app.PreviewHostAccess) =
+                    (wanted.Mode, wanted.Limit, wanted.ExpiryDays, wanted.Forks, wanted.Protect, wanted.Databases, wanted.ForkSecrets, wanted.HostAccess);
                 app.UpdatedAt = DateTime.UtcNow;
                 await db.SaveChangesAsync(ct);
                 AuditSettings(app, before, wanted);
-                previewIds = await db.Apps.AsNoTracking().Where(a => a.ParentAppId == parentId).Select(a => a.Id).ToListAsync(ct);
+                // Its environments' domains follow the protection too (they're protected as previews are), but they stay whatever the previews.
+                var childIds = await db.Apps.AsNoTracking().Where(a => a.ParentAppId == parentId).Select(a => a.Id).ToListAsync(ct);
+                var environmentIds = await db.Previews.AsNoTracking().Where(p => p.ParentAppId == parentId && p.Kind == PreviewKind.Environment).Select(p => p.AppId).ToListAsync(ct);
+                previewIds = childIds.Except(environmentIds).ToList();
                 forkIds = await db.Previews.AsNoTracking().Where(p => p.ParentAppId == parentId && p.FromFork).Select(p => p.AppId).ToListAsync(ct);
-                if (wanted.Protect != before.Protect && previewIds.Count > 0)
+                if (wanted.HostAccess != before.HostAccess && extras)
+                    rehost = childIds.Except(forkIds).Where(id => wanted.Mode != PreviewMode.Off || environmentIds.Contains(id)).Order().ToList();
+                if (wanted.Protect != before.Protect && childIds.Count > 0)
                 {
-                    await db.Domains.Where(d => previewIds.Contains(d.AppId)).ExecuteUpdateAsync(s => s.SetProperty(d => d.Protected, wanted.Protect), ct).InPlainWords();
+                    await db.Domains.Where(d => childIds.Contains(d.AppId)).ExecuteUpdateAsync(s => s.SetProperty(d => d.Protected, wanted.Protect), ct).InPlainWords();
                     // The domains of the previews that stay: a fork's that goes below is no one's to warn about.
-                    var staying = wanted.Forks ? previewIds : previewIds.Except(forkIds).ToList();
+                    var staying = wanted.Forks ? childIds : childIds.Except(forkIds).ToList();
                     hostnames = await db.Domains.AsNoTracking().Where(d => staying.Contains(d.AppId)).Select(d => d.Hostname).ToListAsync(ct);
                 }
             }
@@ -775,14 +839,15 @@ public sealed class PreviewService(
         {
             _gate.Release();
         }
-        await ApplyToForksAsync(resecret, ct);
+        await ApplyAgainAsync(resecret.Concat(rehost).Distinct().ToList(), ct);
         watch.CheckNow();
         return new(null, warning);
     }
 
-    // A fork's preview whose variables changed (its app's secrets given or taken away, or it's known to be a fork's now)
-    // gets them at once: a deploy without a build when it runs; one that doesn't takes them with its next deploy.
-    private async Task ApplyToForksAsync(IReadOnlyList<int> previewIds, CancellationToken ct)
+    // A fork's preview whose variables changed (its app's secrets given or taken away, or it's known to be a fork's now), or
+    // a preview or environment whose settings did (the app's extra permissions given or taken away), gets them at once: a
+    // deploy without a build when it runs; one that doesn't takes them with its next deploy.
+    private async Task ApplyAgainAsync(IReadOnlyList<int> previewIds, CancellationToken ct)
     {
         foreach (var id in previewIds)
         {
@@ -792,7 +857,7 @@ public sealed class PreviewService(
             }
             catch (Exception ex) when (ex is InvalidOperationException or DbUpdateException)
             {
-                logger.LogWarning(ex, "Couldn't give preview {Preview} its variables again", id);
+                logger.LogWarning(ex, "Couldn't give preview {Preview} its settings and variables again", id);
             }
         }
     }
@@ -807,6 +872,8 @@ public sealed class PreviewService(
         if (before.ExpiryDays != after.ExpiryDays) changes.Add(new("Removed after", Days(before.ExpiryDays), Days(after.ExpiryDays)));
         if (before.Forks != after.Forks) changes.Add(new("Pull requests from forks", Audit.AuditText.OnOff(before.Forks), Audit.AuditText.OnOff(after.Forks)));
         if (before.ForkSecrets != after.ForkSecrets) changes.Add(new("Forks' previews get secrets", Audit.AuditText.OnOff(before.ForkSecrets), Audit.AuditText.OnOff(after.ForkSecrets)));
+        if (before.HostAccess != after.HostAccess)
+            changes.Add(new("Previews and environments get extra permissions", Audit.AuditText.OnOff(before.HostAccess), Audit.AuditText.OnOff(after.HostAccess)));
         if (before.Protect != after.Protect) changes.Add(new("Protect their domains", Audit.AuditText.OnOff(before.Protect), Audit.AuditText.OnOff(after.Protect)));
         if (before.Databases != after.Databases) changes.Add(new("Their databases", DatabaseWords(before.Databases), DatabaseWords(after.Databases)));
         if (changes.Count == 0) return;
@@ -853,7 +920,7 @@ public sealed class PreviewService(
         {
             parent = await db.Apps.AsNoTracking().FirstOrDefaultAsync(a => a.Id == parentId, ct);
             if (parent is null) return [];
-            var infos = await db.Previews.AsNoTracking().Where(p => p.ParentAppId == parentId).ToListAsync(ct);
+            var infos = await db.Previews.AsNoTracking().Where(p => p.ParentAppId == parentId && p.Kind != PreviewKind.Environment).ToListAsync(ct);
             var ids = infos.Select(i => i.AppId).ToList();
             var rows = await db.Apps.AsNoTracking().Include(a => a.Ports).Include(a => a.Domains).AsSplitQuery().Where(a => ids.Contains(a.Id)).ToListAsync(ct);
             mine = infos.Join(rows, i => i.AppId, r => r.Id, (i, r) => (r, i)).ToList();
@@ -920,11 +987,12 @@ public sealed class PreviewService(
     public static string UrlOf(AppDefinition parent, PreviewInfo info, string gitLabInstance) =>
         GitHostWords.PullOrBranchUrl(parent.Owner, parent.Repo, gitLabInstance, info.Kind == PreviewKind.PullRequest, info.PullRequest, info.Branch) ?? "";
 
-    /// <summary>How many previews the app has.</summary>
+    /// <summary>How many previews the app has (its environments aren't counted: <see cref="CountEnvironmentsAsync"/>).</summary>
     public async Task<int> CountAsync(int parentId, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        return await db.Apps.AsNoTracking().CountAsync(a => a.ParentAppId == parentId, ct);
+        var environments = await db.Previews.AsNoTracking().CountAsync(p => p.ParentAppId == parentId && p.Kind == PreviewKind.Environment, ct);
+        return await db.Apps.AsNoTracking().CountAsync(a => a.ParentAppId == parentId, ct) - environments;
     }
 
     // The variables that would give the app's previews production's database (PreviewDatabases) are DatabasesAsync's

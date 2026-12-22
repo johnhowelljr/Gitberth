@@ -1,0 +1,413 @@
+@using Gitberth.Security
+@inject TwoStep TwoStep
+@inject Passkeys Passkeys
+@inject OAuthSignIn OAuth
+@inject UserAccounts Users
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject IDialogService Dialogs
+@inject NavigationManager Nav
+@inject Gitberth.Workbench.WorkbenchTickets Tickets
+
+@*
+    The account page's ways to sign in besides the password: two-step sign-in (a QR code and a first code to turn it on, ten
+    recovery codes shown once; a code to turn it off or make new codes), passkeys (added with js/passkeys.js, where the browser
+    offers them: https or localhost), and linked Google and GitHub accounts (SignInEndpoints' flows). Each change is in the
+    audit log.
+*@
+<section class="gb-card gb-sec" id="two-step" aria-labelledby="two-step-t">
+    <div class="gb-sec-head">
+        <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.PhonelinkLock" /></span>
+        <div style="min-width:0">
+            <div class="gb-h3"><span id="two-step-t">Two-step sign-in</span><Tip Key="account.two-step" />
+                <span class="gb-tag @(Me.TwoStepSince is not null ? "gb-tag--good" : null)" id="two-step-state">@(Me.TwoStepSince is not null ? "On" : "Off")</span></div>
+            <p>After your password, Gitberth asks for a code from an authenticator app on your phone, so a password alone doesn't sign anyone in as you.</p>
+        </div>
+    </div>
+    <div class="gb-sec-body">
+        @if (newCodes is { } codes)
+        {
+            <div id="recovery-made" role="status" class="gb-stack" style="gap:10px">
+                <Banner Tone="good" Title="Your recovery codes: save them now" OnDismiss="() => newCodes = null">
+                    If you lose your phone, each signs you in once instead of a code. They aren't shown again.
+                </Banner>
+                <ol class="gb-codes gb-codes--page" id="recovery-codes">
+                    @foreach (var c in codes)
+                    {
+                        <li>@c</li>
+                    }
+                </ol>
+                <div class="gb-row"><CopyText Text="@($"{codes.Count} recovery codes")" Value="@string.Join("\n", codes)" Label="the recovery codes" /></div>
+            </div>
+        }
+        @if (Me.TwoStepSince is { } since)
+        {
+            <p class="gb-help" id="two-step-on">On since @Format.Local(since). @(left == 1 ? "1 recovery code" : $"{left} recovery codes") left.@(required ? " This Gitberth requires it of everyone." : "")</p>
+            @if (RecoveryLeft is { } used && newCodes is null)
+            {
+                <Banner Tone="@(used <= 2 ? "warn" : "info")" Title="@($"You signed in with a recovery code: {used} left")" OnDismiss="() => RecoveryLeft = null">
+                    Make new ones below with a code from your app, or turn two-step sign-in off and set it up again on a new phone.
+                </Banner>
+            }
+            <div class="gb-fgrid gb-fgrid--2">
+                <Field Label="Code from your app" For="two-step-code" Tip="account.two-step.code" Help="Or one of your recovery codes. Needed to make new codes or to turn it off.">
+                    <input id="two-step-code" class="gb-input gb-input--mono" autocomplete="one-time-code" maxlength="24" value="@typed" @oninput="e => typed = e.Value?.ToString() ?? string.Empty" />
+                </Field>
+            </div>
+            <div class="gb-row gb-row--wrap" style="justify-content:flex-end">
+                <Btn Icon="@Icons.Material.Outlined.Refresh" OnClick="NewCodesAsync" Disabled="busy" Needs="Act.OwnAccount" Tip="account.two-step.new-codes">New recovery codes</Btn>
+                <Btn Kind="BtnKind.Danger" Icon="@Icons.Material.Outlined.LockOpen" OnClick="TurnOffAsync" Disabled="busy" Needs="Act.OwnAccount" Tip="account.two-step.off">Turn off</Btn>
+            </div>
+        }
+        else if (setup is { } s)
+        {
+            <div class="gb-twostep-setup" id="two-step-setup">
+                <div class="gb-qr gb-qr--page">@((MarkupString)s.Svg)</div>
+                <div class="gb-stack" style="gap:10px;min-width:0">
+                    <p class="gb-help" style="margin:0">1. Scan the code with an authenticator app on your phone (Google Authenticator, Microsoft Authenticator, 1Password and others).</p>
+                    <p class="gb-help" style="margin:0">Can't scan it? Type this key into the app:</p>
+                    <CopyText Text="@Totp.Grouped(s.Key)" Value="@s.Key" Label="the key" />
+                    <Field Label="2. The code the app shows" For="two-step-confirm" Tip="account.two-step.code">
+                        <input id="two-step-confirm" class="gb-input gb-input--mono" autocomplete="one-time-code" inputmode="numeric" maxlength="12" value="@typed" @oninput="e => typed = e.Value?.ToString() ?? string.Empty" />
+                    </Field>
+                    <div class="gb-row gb-row--wrap" style="justify-content:flex-end">
+                        <Btn Kind="BtnKind.Ghost" OnClick="() => { setup = null; typed = string.Empty; }" Needs="Act.See">Cancel</Btn>
+                        <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Check" OnClick="TurnOnAsync" Busy="busy" Needs="Act.OwnAccount" Tip="account.two-step.on">Turn on</Btn>
+                    </div>
+                </div>
+            </div>
+        }
+        else
+        {
+            @if (required)
+            {
+                <p class="gb-help" id="two-step-required">This Gitberth requires two-step sign-in of everyone: you'll be asked to set it up at your next sign-in, or set it up now.</p>
+            }
+            <div class="gb-row gb-row--wrap" style="justify-content:flex-end">
+                <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.QrCode2" OnClick="StartSetup" Needs="Act.OwnAccount" Tip="account.two-step.set-up">Set up two-step sign-in</Btn>
+            </div>
+        }
+    </div>
+</section>
+
+<section class="gb-card gb-sec" id="passkeys" aria-labelledby="passkeys-t">
+    <div class="gb-sec-head">
+        <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.Key" /></span>
+        <div style="min-width:0">
+            <div class="gb-h3"><span id="passkeys-t">Passkeys</span><Tip Key="account.passkeys" /></div>
+            <p>Sign in with your device's fingerprint, face or PIN instead of your password and a code. The passkey stays on your device or in your password manager.</p>
+        </div>
+    </div>
+    <div class="gb-sec-body">
+        @if (passkeys.Count > 0)
+        {
+            <div class="gb-users-list" role="table" aria-label="Passkeys" id="passkey-list">
+                @foreach (var k in passkeys)
+                {
+                    <div class="gb-users-row gb-users-row--simple" role="row" @key="k.Id" data-passkey="@k.Name">
+                        <span role="cell" class="gb-users-who"><SvgIcon Icon="@Icons.Material.Outlined.Key" /><strong>@k.Name</strong>@if (k.Synced)
+                            {
+                                <span class="gb-tag gb-tag--outline" data-tip-text="Your password manager or device account keeps it, so your other devices have it too.">Synced</span>
+                            }</span>
+                        <span role="cell" class="gb-t3">Added <span data-tip-text="@Format.Local(k.CreatedAt)">@Format.Ago(k.CreatedAt)</span></span>
+                        <span role="cell" class="gb-t3">@(k.LastUsedAt is { } used ? $"Used {Format.Ago(used)}" : "Not used yet")</span>
+                        <span role="cell" class="gb-users-act">
+                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Delete" OnClick="() => RemovePasskeyAsync(k)" Disabled="busy" Needs="Act.OwnAccount"
+                                 Label="@($"Remove the passkey {k.Name}")" Tip="account.passkeys.remove">Remove</Btn>
+                        </span>
+                    </div>
+                }
+            </div>
+        }
+        @if (passkeysMissing == "http")
+        {
+            <p class="gb-help" id="passkeys-http">Passkeys work when Gitberth is opened over https, or on localhost. This address is plain http, so your browser doesn't offer them here. A passkey added at another address of Gitberth's works only there.</p>
+        }
+        else if (passkeysMissing == "old")
+        {
+            <p class="gb-help" id="passkeys-old">This browser doesn't offer passkeys.</p>
+        }
+        else if (passkeysMissing == "")
+        {
+            <div class="gb-fgrid gb-fgrid--2">
+                <Field Label="Name" For="passkey-name" Tip="account.passkeys.name" Help="So the list says which device or password manager it's in.">
+                    <input id="passkey-name" class="gb-input" maxlength="@Passkeys.MaxName" placeholder="Laptop" value="@passkeyName" @oninput="e => passkeyName = e.Value?.ToString() ?? string.Empty" />
+                </Field>
+            </div>
+            <div class="gb-row gb-row--wrap" style="justify-content:flex-end">
+                <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Add" OnClick="AddPasskeyAsync" Busy="busy" Needs="Act.OwnAccount" Tip="account.passkeys.add">Add a passkey</Btn>
+            </div>
+        }
+    </div>
+</section>
+
+<section class="gb-card gb-sec" id="linked" aria-labelledby="linked-t">
+    <div class="gb-sec-head">
+        <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.Link" /></span>
+        <div style="min-width:0">
+            <div class="gb-h3"><span id="linked-t">Google and GitHub</span><Tip Key="account.linked" /></div>
+            <p>Link your Google or GitHub account to sign in with it. Gitberth knows the account by its own ID there, never by an email address.</p>
+        </div>
+    </div>
+    <div class="gb-sec-body">
+        @if (LinkCode is { } said && LinkProvider is "github" or "google")
+        {
+            <Banner Tone="@(said == "linked" ? "good" : "warn")" Title="@OAuthSignIn.Words(said, LinkProvider)" OnDismiss="() => LinkCode = null" />
+        }
+        @if (providers.Count == 0)
+        {
+            <p class="gb-help" id="linked-none">No sign-in with Google or GitHub is set up here yet: an Owner sets them up in Settings › Sign-in.</p>
+        }
+        else
+        {
+            <div class="gb-users-list" role="table" aria-label="Linked accounts" id="linked-list">
+                @foreach (var p in providers)
+                {
+                    var account = linked.FirstOrDefault(l => l.Provider == p.Key);
+                    var takes = OAuthSignIn.Takes(p.Key, new Uri(Nav.BaseUri));
+                    <div class="gb-users-row gb-users-row--simple" role="row" @key="p.Key" data-provider="@p.Key">
+                        <span role="cell" class="gb-users-who"><SvgIcon Icon="@(p.Key == "github" ? Icons.Custom.Brands.GitHub : Icons.Custom.Brands.Google)" /><strong>@p.Name</strong></span>
+                        <span role="cell" class="gb-t3">@(account is not null ? $"Linked: {account.Name}" : takes ? "Not linked" : $"{p.Name} needs https (or localhost)")</span>
+                        <span role="cell" class="gb-t3">@(account?.LastUsedAt is { } used ? $"Signed in {Format.Ago(used)}" : "")</span>
+                        <span role="cell" class="gb-users-act">
+                            @if (account is not null)
+                            {
+                                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.LinkOff" OnClick="() => UnlinkAsync(account)" Disabled="busy" Needs="Act.OwnAccount"
+                                     Label="@($"Unlink {p.Name}")" Tip="account.linked.unlink">Unlink</Btn>
+                            }
+                            else
+                            {
+                                @* A one-time ticket from this page's live connection (which needs the sign-in's key), then the provider's flow
+                                   through its own pages (SignInEndpoints, then GitHub's or Google's), each loaded whole. *@
+                                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Link" OnClick="() => LinkAsync(p)" Disabled="@(busy || !takes)" Needs="Act.OwnAccount"
+                                     Label="@($"Link {p.Name}")" Tip="account.linked.link">Link</Btn>
+                            }
+                        </span>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+</section>
+
+@code {
+    /// <summary>The signed-in person.</summary>
+    [Parameter, EditorRequired] public UserView Me { get; set; } = default!;
+
+    /// <summary>Said after Me changed (two-step turned on or off): the page reads the user again.</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+
+    /// <summary>Back from Google or GitHub: what happened (OAuthSignIn.Words), and which.</summary>
+    [Parameter] public string? LinkCode { get; set; }
+    [Parameter] public string? LinkProvider { get; set; }
+
+    /// <summary>Signed in with a recovery code just now: how many are left.</summary>
+    [Parameter] public int? RecoveryLeft { get; set; }
+
+    [CascadingParameter] public Who? Person { get; set; }
+
+    private TwoStepSetup? setup;
+    private IReadOnlyList<string>? newCodes;
+    private string typed = "", passkeyName = "";
+    private int left;
+    private bool busy;
+    private bool required;
+    private IReadOnlyList<PasskeyView> passkeys = [];
+    // "" where the browser offers passkeys, "http" on plain http away from localhost, "old" for a browser without them; null until known.
+    private string? passkeysMissing;
+    private IReadOnlyList<SignInProviderView> providers = [];
+    private IReadOnlyList<LinkedAccount> linked = [];
+
+    private Who By => Person ?? new Who(Me.Id, Me.UserName, Me.Role);
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        required = await TwoStep.RequiredAsync();
+        left = await TwoStep.RecoveryLeftAsync(Me.Id);
+        passkeys = await Passkeys.ListAsync(Me.Id);
+        providers = await OAuth.OnAsync();
+        linked = await OAuth.LinkedAsync(Me.Id);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            passkeysMissing = await JS.InvokeAsync<string>("gitberth.passkeysMissing");
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException or TaskCanceledException)
+        {
+            passkeysMissing = "old";
+        }
+        StateHasChanged();
+    }
+
+    // The audit log takes who acts, and from where, from the page's own connection (AuditCircuitHandler).
+    private const string? From = null;
+
+    private void StartSetup()
+    {
+        setup = TwoStep.NewSetup(Me.UserName);
+        typed = "";
+    }
+
+    private async Task TurnOnAsync()
+    {
+        if (setup is null) return;
+        busy = true;
+        try
+        {
+            var (codes, problem) = await TwoStep.TurnOnAsync(Me.Id, setup.Key, typed, From);
+            if (codes is null)
+            {
+                Snackbar.Add(problem ?? "That didn't work.", Severity.Error);
+                return;
+            }
+            setup = null;
+            typed = "";
+            newCodes = codes;
+            await Changed.InvokeAsync();
+            await LoadAsync();
+            Snackbar.Add("Two-step sign-in is on.", Severity.Success);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task TurnOffAsync()
+    {
+        if (await Dialogs.ShowMessageBoxAsync("Turn two-step sign-in off?",
+                required ? "This Gitberth requires it: you'll be asked to set it up again at your next sign-in. Your recovery codes stop working."
+                         : "Your password alone will sign you in again, and your recovery codes stop working.",
+                yesText: "Turn off", cancelText: "Cancel") != true) return;
+        busy = true;
+        try
+        {
+            if (await TwoStep.TurnOffAsync(Me.Id, typed, From) is { } problem)
+            {
+                Snackbar.Add(problem, Severity.Error);
+                return;
+            }
+            typed = "";
+            newCodes = null;
+            await Changed.InvokeAsync();
+            await LoadAsync();
+            Snackbar.Add("Two-step sign-in is off.", Severity.Success);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task NewCodesAsync()
+    {
+        busy = true;
+        try
+        {
+            var (codes, problem) = await TwoStep.NewCodesAsync(Me.Id, typed, From);
+            if (codes is null)
+            {
+                Snackbar.Add(problem ?? "That didn't work.", Severity.Error);
+                return;
+            }
+            typed = "";
+            newCodes = codes;
+            RecoveryLeft = null;
+            await LoadAsync();
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task AddPasskeyAsync()
+    {
+        busy = true;
+        try
+        {
+            var result = await JS.InvokeAsync<PasskeyAdded>("gitberth.addPasskey", string.IsNullOrWhiteSpace(passkeyName) ? "Passkey" : passkeyName.Trim());
+            if (result.Error is { } problem)
+            {
+                Snackbar.Add(problem, Severity.Error);
+                return;
+            }
+            passkeyName = "";
+            passkeys = await Passkeys.ListAsync(Me.Id);
+            Snackbar.Add("Passkey added: you can sign in with it now.", Severity.Success);
+        }
+        catch (JSException ex)
+        {
+            Snackbar.Add($"No passkey was added: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task RemovePasskeyAsync(PasskeyView passkey)
+    {
+        if (await Dialogs.ShowMessageBoxAsync($"Remove the passkey {passkey.Name}?",
+                "It signs no one in from now on. Remove it from the device or password manager as well, where it's kept.",
+                yesText: "Remove", cancelText: "Cancel") != true) return;
+        busy = true;
+        try
+        {
+            if (await Passkeys.RemoveAsync(Me.Id, passkey.Id, By) is { } problem) Snackbar.Add(problem, Severity.Error);
+            passkeys = await Passkeys.ListAsync(Me.Id);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    // Link: a one-time ticket for this sign-in (its key, as its cookie holds it) and this provider, then the provider's flow,
+    // loaded whole. Only this page's live connection gives one, and it needs the sign-in's key: a copied cookie links nothing.
+    private async Task LinkAsync(SignInProviderView provider)
+    {
+        var signedIn = AuthState is null ? null : (await AuthState).User;
+        if (signedIn?.FindFirst(AdminAuthService.KeyClaim)?.Value is not { } key || signedIn.Identity?.Name is not { Length: > 0 } name)
+        {
+            Snackbar.Add("This sign-in can't link an account: sign in again, then press Link.", Severity.Warning);
+            return;
+        }
+        var ticket = Tickets.Issue(Gitberth.Workbench.TicketKind.Link, name, "", "", new LinkTicket(Me.Id, key, provider.Key));
+        // Loaded whole by the browser itself, as a link is (never fetched into this page): the provider's pages come next.
+        try
+        {
+            await JS.InvokeVoidAsync("location.assign", Nav.ToAbsoluteUri($"signin/{provider.Key}?link={Uri.EscapeDataString(ticket)}").AbsoluteUri);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+            Snackbar.Add("The page couldn't go on to the provider: reload it, then press Link again.", Severity.Warning);
+        }
+    }
+
+    private async Task UnlinkAsync(LinkedAccount account)
+    {
+        if (await Dialogs.ShowMessageBoxAsync($"Unlink {account.ProviderName}?", $"{account.Name} won't sign you in to Gitberth any more. You can link it again later.",
+                yesText: "Unlink", cancelText: "Cancel") != true) return;
+        busy = true;
+        try
+        {
+            if (await OAuth.UnlinkAsync(Me.Id, account.Id, By) is { } problem) Snackbar.Add(problem, Severity.Error);
+            linked = await OAuth.LinkedAsync(Me.Id);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private sealed record PasskeyAdded(bool Ok, string? Error);
+}

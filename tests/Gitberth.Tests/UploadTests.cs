@@ -244,6 +244,36 @@ public sealed class UploadTests : IDisposable
     }
 
     [Fact]
+    public async Task An_entry_whose_data_doesnt_match_its_checksum_is_refused()
+    {
+        var zip = Zip("crc.zip", ("a.txt", "hello world, and then some"));
+        // The central directory's CRC-32 (16 bytes into its header) says other data than the entry holds.
+        var bytes = File.ReadAllBytes(zip);
+        for (var i = bytes.Length - 22; i >= 0; i--)
+        {
+            if (bytes[i] != 0x50 || bytes[i + 1] != 0x4b || bytes[i + 2] != 0x01 || bytes[i + 3] != 0x02) continue;
+            bytes[i + 16] ^= 0xFF;
+            break;
+        }
+        File.WriteAllBytes(zip, bytes);
+
+        await RefusedAsync(zip, UploadKind.Zip);
+    }
+
+    [Theory]
+    [InlineData("", 0x00000000u)]
+    [InlineData("a", 0xE8B7BE43u)]
+    [InlineData("123456789", 0xCBF43926u)]
+    public void Crc32_is_zips(string text, uint expected)
+    {
+        var bytes = System.Text.Encoding.ASCII.GetBytes(text);
+        Assert.Equal(expected, Sources.UploadArchives.Crc32(0, bytes));
+        // Carried on piece by piece, the same.
+        var half = bytes.Length / 2;
+        Assert.Equal(expected, Sources.UploadArchives.Crc32(Sources.UploadArchives.Crc32(0, bytes.AsSpan(0, half)), bytes.AsSpan(half)));
+    }
+
+    [Fact]
     public async Task The_limits_hold_entries_and_a_bombs_ratio()
     {
         var many = Zip("many.zip", ("a.txt", "a"), ("b.txt", "b"), ("c.txt", "c"));

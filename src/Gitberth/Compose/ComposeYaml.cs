@@ -49,7 +49,9 @@ internal static class ComposeYaml
             // A node done: in a mapping, a key's value comes next, and after a value the next key.
             if (open.TryPop(out var parent)) open.Push(!parent);
         }
-        var stream = new YamlStream();
+        // YamlDotNet's own limit counts every node, a scalar too, so the deepest one this file may have (inside MaxDepth
+        // mappings and lists) is one deeper: Gitberth's check above has refused anything past that already, saying why.
+        var stream = new YamlStream { MaxDepth = MaxDepth + 1 };
         stream.Load(new StringReader(yaml));
         if (stream.Documents.Count > 0) Check(stream.Documents[0].RootNode);
         return stream;

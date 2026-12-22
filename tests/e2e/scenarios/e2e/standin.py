@@ -131,6 +131,14 @@ class GitHub:
         body = {"login": login, "permissions": permissions, "repos": repos, "expires": expires, "kind": kind}
         return self.s.api("POST", "/github/tokens", {k: v for k, v in body.items() if v is not None})["token"]
 
+    def oauth_app(self, client_id, client_secret, callback):
+        """Registers an OAuth app at the GitHub stand-in (Sign in with GitHub), with its callback address."""
+        return self.s.api("POST", "/github/oauth/apps", {"client_id": client_id, "client_secret": client_secret, "callback": callback})
+
+    def oauth_browser(self, login):
+        """Who the rig's browser is signed in to github.com as (None: nobody): /login/oauth/authorize sends them straight back."""
+        return self.s.api("PUT", "/github/oauth/browser", {"login": login})
+
     def change_token(self, token, **changes):
         """permissions={...}, repos=[...], revoked=True, expires="2026-12-01 00:00:00 UTC"."""
         return self.s.api("PATCH", f"/github/tokens/{token}", changes)
@@ -244,6 +252,20 @@ class Repo:
 
     def statuses(self, sha=None, context=None):
         return self.s.api("GET", "/github/statuses", query={"repo": self.full_name, "sha": sha, "context": context})["statuses"]
+
+    def set_check_run(self, sha, name, status, conclusion=None, app="github-actions"):
+        """A CI's job on the commit, as its check run says it (queued, in_progress, or completed with a conclusion: success,
+        failure, cancelled, skipped...). A new one of the same name on the commit replaces it, as a re-run's does."""
+        return self.s.api("PUT", self._p("/check-runs"), {"sha": sha, "name": name, "status": status, "conclusion": conclusion, "app": app})
+
+    def set_foreign_status(self, sha, context, state, description=None):
+        """A commit status another service sets on the commit (a CI that reports with statuses)."""
+        return self.s.api("POST", self._p("/statuses"), {"sha": sha, "context": context, "state": state, "description": description})
+
+    def check_run_reads(self, since=0, sha=None):
+        """Gitberth's reads of a commit's check runs (GET …/commits/<sha>/check-runs), since a marker."""
+        calls = self.s.calls(since=since, host="api.github.com", method="GET", repo=self.full_name)
+        return [c for c in calls if "/check-runs" in c.get("path", "") and (sha is None or f"/commits/{sha}/" in c.get("path", ""))]
 
     def comments(self, pr=None):
         return self.s.api("GET", "/github/comments", query={"repo": self.full_name, "pr": pr})["comments"]
@@ -428,7 +450,9 @@ class Cloudflare:
     #   zone         Zone › Zone › Read
     #   access_apps  Account › Access: Apps and Policies › Edit (Access applications)
     #   access_org   Account › Access: Organizations, Identity Providers, and Groups › Read (the Zero Trust team domain)
-    ALL = ("tunnel", "dns", "zone", "access_apps", "access_org")
+    #   waf          Zone › Zone WAF › Edit (custom rules and rate limiting rules: apps' firewalls)
+    #   config_rules Zone › Config Rules › Edit (configuration rules: under attack)
+    ALL = ("tunnel", "dns", "zone", "access_apps", "access_org", "waf", "config_rules")
     # Exactly what Gitberth's Settings tells people to grant (CloudflareApi.Permissions plus AccessPermission, which names
     # both Access groups): the token a user makes. Scenarios about protection use it, so they see what such a token gets.
     AS_SETTINGS_ASKS = ("tunnel", "dns", "zone", "access_apps", "access_org")
@@ -498,10 +522,22 @@ class Cloudflare:
         kind="account": the token as someone changed it in Cloudflare's dashboard."""
         return self.s.api("PATCH", f"/cloudflare/tokens/{token}", changes)
 
-    def zone(self, name, status="active", total_tls=False):
+    def zone(self, name, status="active", total_tls=False, plan=None):
         """A zone of the tunnel's account. Over https its names get through one level below it (app.example.com), as with
-        Cloudflare's free certificate; total_tls covers deeper ones too."""
-        return self.s.api("POST", "/cloudflare/zones", {"name": name, "status": status, "total_tls": total_tls})
+        Cloudflare's free certificate; total_tls covers deeper ones too. plan: free (the default), pro, business or
+        enterprise, which sets what its rulesets allow."""
+        body = {"name": name, "status": status, "total_tls": total_tls}
+        if plan:
+            body["plan"] = plan
+        return self.s.api("POST", "/cloudflare/zones", body)
+
+    def rules(self, zone, phase):
+        """A zone's rules in a phase (http_request_firewall_custom, http_ratelimit, http_config_settings), in order."""
+        return ((self.state().get("rulesets") or {}).get(zone, {}).get(phase) or {}).get("rules", [])
+
+    def add_rule(self, zone, phase, rule):
+        """A rule someone made in Cloudflare's dashboard ({"description", "expression", "action", ...}), after the others."""
+        return self.s.api("POST", "/cloudflare/rulesets", {"zone": zone, "phase": phase, "rule": rule})
 
     def set_team(self, name):
         """Zero Trust set up with this team name (name.cloudflareaccess.com); None: not set up."""

@@ -107,7 +107,7 @@ public sealed class ServerAgentScreensTests
         var cut = AppPage(page, "gb-shop");
         Assert.Equal("Shop", cut.Find("h1").TextContent);
         cut.WaitForAssertion(() => Assert.Contains("Runs on Rack", PageRig.Text(cut.Find(".gb-hero-meta"))), Wait);
-        cut.WaitForAssertion(() => Assert.Equal(["Overview", "Environment", "Network", "Previews", "Settings", "Logs", "Terminal", "Files", "Activity"],
+        cut.WaitForAssertion(() => Assert.Equal(["Overview", "Environment", "Network", "Environments", "Previews", "Settings", "Logs", "Analytics", "Terminal", "Files", "Activity"],
             Tabs(cut).Select(t => t.Split(' ')[0])), Wait);
         Assert.Empty(cut.FindAll(".gb-engine-note"));
         Assert.Empty(cut.FindAll("dl.gb-engine-facts"));

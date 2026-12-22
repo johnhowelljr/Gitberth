@@ -403,8 +403,11 @@ public sealed partial class AppService(
             Pinned = true,
             DetectedKind = detection?.Kind.ToString(),
             DetectedSummary = detection?.Title,
+            DetectedFunctions = detection is { Functions.Any: true } ? detection.Functions.Label : null,
             DetectedPort = detection?.ContainerPort,
             EngineId = engineId,
+            // What a new build of a base image does, as Settings › Updates says for new apps.
+            BaseImagePolicy = await Images.UpdateWatcher.DefaultBasePolicyAsync(settings, ct),
         };
         Apply(app, m);
         // Deployed with Compose: its Compose file's services as one app, its container its web service's.
@@ -683,6 +686,14 @@ public sealed partial class AppService(
     /// </summary>
     /// <param name="shared">The shared network every app is on.</param>
     /// <param name="networks">The app's own networks, when they're read apart from the app (a deploy reads them under the app's lock).</param>
+    // The build settings as the build fingerprint has them: as saved, without the ignored build step.
+    private static string? BuildKey(string? json)
+    {
+        if (json is null) return null;
+        var settings = Gitberth.Apps.BuildSettings.FromJson(json);
+        return settings.IgnoreCommand is null ? json : Gitberth.Apps.BuildSettings.ToJson(settings with { IgnoreCommand = null });
+    }
+
     internal static (string Runtime, string Build) Fingerprint(AppDefinition a, SecretProtector protector, string shared, IEnumerable<AppNetwork>? networks = null)
     {
         // Production's variables only: a value for previews never leaves the app's own container pending.
@@ -696,8 +707,9 @@ public sealed partial class AppService(
         var build = $"{a.Branch}#{a.Subdirectory}#{a.DockerfileMode}#{(a.DockerfileMode == DockerfileMode.Custom ? a.CustomDockerfile : "")}#{a.ProjectHint}#{a.VercelVariables}"
             + "#" + string.Join('|', env.Where(e => e.BuildTime).Select(e => $"{e.Key}={e.Value}"))
             + "#" + string.Join('|', a.Volumes.Select(v => v.Target).Order())
-            // Its build settings only count once there are some: an app without any keeps the key it had.
-            + (a.BuildSettings is { } settings ? "#build:" + settings : "");
+            // Its build settings only count once there are some: an app without any keeps the key it had. The ignored build
+            // step isn't the build's: it only decides whether a new commit builds, so a change to it leaves nothing pending.
+            + (BuildKey(a.BuildSettings) is { } settings ? "#build:" + settings : "");
         return (runtime, build);
     }
 
@@ -758,7 +770,10 @@ public sealed partial class AppService(
             foreach (var e in edit.Wanted.Env.Where(e => !e.FromImage))
             {
                 if (!EnvRules.IsValidKey(e.Key.Trim())) problems.Add(new(SettingField.Env, $"'{e.Key}' isn't a valid variable name (letters, digits and _; it can't start with a digit)."));
-                else if (!keys.Add(EnvScopes.Named(e.Key.Trim(), e.Scope))) problems.Add(new(SettingField.Env, $"The variable {EnvScopes.Named(e.Key.Trim(), e.Scope)} is listed twice."));
+                else if (!keys.Add(EnvScopes.Named(e.Key.Trim(), e.Scope, e.Environment))) problems.Add(new(SettingField.Env, $"The variable {EnvScopes.Named(e.Key.Trim(), e.Scope, e.Environment)} is listed twice."));
+                // An environment's value names one of the app's environments.
+                else if (e.Scope == EnvScope.Environment && Previews.EnvironmentNames.Problem(e.Environment) is { } badEnvironment)
+                    problems.Add(new(SettingField.Env, $"The variable {e.Key.Trim()} is for an environment: {badEnvironment}"));
                 // A RAILPACK_ value goes into Railpack's plan and the image: never saved secret (SettingsRules says so first).
                 if (Railpack.RailpackSettings.IsSecret(e.Key, e.Value, e.Secret)) problems.Add(new(SettingField.Env, Railpack.RailpackText.SecretSetting(e.Key.Trim())));
             }

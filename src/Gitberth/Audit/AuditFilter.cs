@@ -138,7 +138,7 @@ public static class AuditEndpoints
             context.Response.Headers.ContentDisposition = $"attachment; filename=\"{AuditExport.FileName(format, DateTime.Now)}\"";
             context.Response.Headers.CacheControl = "no-store";
             await audit.ExportAsync(query, format, context.Response.Body, context.RequestAborted);
-        }).RequireAuthorization();
+        }).RequireAuthorization(Security.Rights.Policy(Security.Act.See));
 
     /// <summary>A browser signed out (POST /logout).</summary>
     public static void SignedOut(AuditLog audit, string user, HttpContext context)

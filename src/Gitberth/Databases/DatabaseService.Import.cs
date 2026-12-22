@@ -23,7 +23,7 @@ public sealed partial class DatabaseService
     /// each stays until the owner deletes it.
     /// </summary>
     public string KeptDumpPath(ManagedDatabase row, DateTime at) =>
-        Path.Combine(KeptDumpsFolder(row), $"{FileName(row.Name)}-{at.ToUniversalTime().ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture)}.dump");
+        Path.Combine(KeptDumpsFolder(row), $"{FileName(row.Name)}-{at.ToUniversalTime().ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture)}{(MySqlSql.IsMySql(row.Kind) ? ".sql" : row.Kind == DatabaseKind.MongoDb ? ".archive.gz" : ".dump")}");
 
     /// <summary>The folder a database's kept dumps are in: Gitberth's data folder, dumps/&lt;server&gt;.</summary>
     public string KeptDumpsFolder(ManagedDatabase row) => Path.Combine(options.DataDir, "dumps", FileName(row.Server));
@@ -48,8 +48,10 @@ public sealed partial class DatabaseService
     /// </summary>
     public async Task<bool?> IsEmptyAsync(int appId, int databaseId, CancellationToken ct = default)
     {
-        var row = (await RowsAsync(appId, ct)).FirstOrDefault(r => r.Id == databaseId && r.Kind == DatabaseKind.Postgres);
+        var row = (await RowsAsync(appId, ct)).FirstOrDefault(r => r.Id == databaseId && (r.Kind is DatabaseKind.Postgres or DatabaseKind.MongoDb || MySqlSql.IsMySql(r.Kind)));
         if (row is null || await ServerAppAsync(appId, ct) is not null) return null;
+        if (MySqlSql.IsMySql(row.Kind)) return await IsMySqlEmptyAsync(row, ct);
+        if (row.Kind == DatabaseKind.MongoDb) return await IsMongoEmptyAsync(row, ct);
         var (_, login) = await servers.LoginAsync(row.Server, ct);
         if (login is null) return null;
         var (count, _) = await RelationsAsync(login, row, ct);
@@ -71,6 +73,11 @@ public sealed partial class DatabaseService
     /// </summary>
     public async Task<ImportResult> ImportAsync(int appId, int databaseId, string sourceUrl, bool replace, CancellationToken ct = default)
     {
+        // A MySQL or MariaDB database takes a mysql:// connection string.
+        var mine = (await RowsAsync(appId, ct)).FirstOrDefault(r => r.Id == databaseId);
+        if (mine is not null && MySqlSql.IsMySql(mine.Kind)) return await ImportMySqlAsync(appId, databaseId, sourceUrl, replace, ct);
+        // A MongoDB database takes a mongodb:// or mongodb+srv:// connection string.
+        if (mine is { Kind: DatabaseKind.MongoDb }) return await ImportMongoAsync(appId, databaseId, sourceUrl, replace, ct);
         var (source, refusal) = DatabaseUrls.ReadImportSource(sourceUrl);
         if (source is null) return Refused(refusal ?? DatabaseUrls.NotPostgres);
         var gate = _appGates.GetOrAdd(appId, _ => new SemaphoreSlim(1, 1));
@@ -85,7 +92,7 @@ public sealed partial class DatabaseService
                 row = await db.ManagedDatabases.AsNoTracking().FirstOrDefaultAsync(d => d.Id == databaseId && d.AppId == appId, ct);
             }
             if (app is null || row is null) return Refused("That database isn't the app's any more.");
-            if (row.Kind != DatabaseKind.Postgres) return Refused($"Data is imported into a Postgres database, and {row.Name} is a Redis.");
+            if (row.Kind != DatabaseKind.Postgres) return Refused($"Data is imported into a Postgres database, and {row.Name} is {(row.Kind == DatabaseKind.Storage ? "file storage" : "a Redis")}.");
             if (app.OnServer) return Refused($"{row.Name} runs on {ServerNameOf(app)}: data is imported into a database on this host's Postgres servers.");
             if (replace && !row.Created) return Refused($"Gitberth didn't make {row.Name}, so it never empties it: data goes into it only while it's empty.");
             using (appLocks is null ? null : await appLocks.AcquireAsync(app.Id, ct))

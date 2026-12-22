@@ -66,9 +66,16 @@ nav.pinned:
 nav.settings:
   title: Settings
   text: >-
-    Gitberth's own settings: GitHub, GitLab and registry access, notifications, domains, the network, updates, deploys,
-    databases, API tokens and your password.
+    Gitberth's own settings: the people who sign in, GitHub, GitLab and registry access, notifications, domains, the
+    network, updates, deploys, databases and API tokens. Owners and Admins only.
   more: reference/gitberth-settings
+
+nav.account:
+  title: Your account
+  text: >-
+    Your display name, email and password, and your own API tokens. Gitberth's own settings are an Owner's or
+    Admin's.
+  more: guides/users#your-account
 
 nav.help:
   title: Help

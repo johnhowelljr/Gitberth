@@ -38,22 +38,28 @@ public sealed class AgentToolTests : IDisposable
     /// <summary>Every tool and the least access it needs. A new tool goes here too, deliberately.</summary>
     private static readonly Dictionary<string, ApiAccess> Levels = new()
     {
-        ["list_apps"] = ApiAccess.Read, ["get_app"] = ApiAccess.Read, ["get_app_logs"] = ApiAccess.Read, ["get_app_stats"] = ApiAccess.Read,
+        ["list_apps"] = ApiAccess.Read, ["get_app"] = ApiAccess.Read, ["get_app_logs"] = ApiAccess.Read, ["get_app_stats"] = ApiAccess.Read, ["get_app_analytics"] = ApiAccess.Read,
+        ["get_app_protection"] = ApiAccess.Read, ["set_app_protection"] = ApiAccess.Admin, ["make_share_link"] = ApiAccess.Admin, ["revoke_share_link"] = ApiAccess.Admin,
+        ["get_bypass_secret"] = ApiAccess.Admin, ["make_bypass_secret"] = ApiAccess.Admin,
         ["list_deployments"] = ApiAccess.Read, ["get_deployment"] = ApiAccess.Read, ["list_previews"] = ApiAccess.Read,
+        // Environments that last (staging).
+        ["list_environments"] = ApiAccess.Read, ["promote_environment"] = ApiAccess.Operate, ["add_environment"] = ApiAccess.Admin, ["remove_environment"] = ApiAccess.Admin,
         ["get_health"] = ApiAccess.Read, ["list_domains"] = ApiAccess.Read, ["get_uptime"] = ApiAccess.Read, ["query_audit_log"] = ApiAccess.Read,
         ["list_databases"] = ApiAccess.Read, ["list_updates"] = ApiAccess.Read, ["list_images"] = ApiAccess.Read, ["get_settings"] = ApiAccess.Read,
         // Docker Hub's search and an image's tags, as New app shows them.
         ["search_images"] = ApiAccess.Read, ["list_image_tags"] = ApiAccess.Read,
         ["deploy_app"] = ApiAccess.Operate, ["restart_app"] = ApiAccess.Operate, ["start_app"] = ApiAccess.Operate, ["stop_app"] = ApiAccess.Operate,
-        ["rollback_app"] = ApiAccess.Operate, ["cancel_deploy"] = ApiAccess.Operate, ["promote_preview"] = ApiAccess.Operate,
+        ["rollback_app"] = ApiAccess.Operate, ["cancel_deploy"] = ApiAccess.Operate, ["advance_rollout"] = ApiAccess.Operate, ["roll_back_rollout"] = ApiAccess.Operate, ["promote_preview"] = ApiAccess.Operate,
         ["check_updates"] = ApiAccess.Operate, ["apply_update"] = ApiAccess.Operate, ["run_cron_now"] = ApiAccess.Operate, ["set_previews"] = ApiAccess.Operate,
         ["create_app"] = ApiAccess.Admin, ["delete_app"] = ApiAccess.Admin, ["set_env_vars"] = ApiAccess.Admin, ["update_app_settings"] = ApiAccess.Admin,
         ["add_database"] = ApiAccess.Admin, ["remove_database"] = ApiAccess.Admin, ["create_deploy_hook"] = ApiAccess.Admin, ["delete_deploy_hook"] = ApiAccess.Admin,
+        // File storage's "Anyone can read its files".
+        ["set_file_storage_public"] = ApiAccess.Admin,
         ["add_domain"] = ApiAccess.Admin, ["remove_domain"] = ApiAccess.Admin, ["set_main_domain"] = ApiAccess.Admin, ["protect_domain"] = ApiAccess.Admin,
         ["set_notifications"] = ApiAccess.Admin, ["set_update_settings"] = ApiAccess.Admin, ["set_uptime_settings"] = ApiAccess.Admin, ["set_status_page"] = ApiAccess.Admin,
         ["set_preview_settings"] = ApiAccess.Admin,
         // App templates (TemplateCatalog), and the Postgres server the ones with a database need.
-        ["list_templates"] = ApiAccess.Read, ["create_postgres_server"] = ApiAccess.Admin,
+        ["list_templates"] = ApiAccess.Read, ["create_postgres_server"] = ApiAccess.Admin, ["create_mysql_server"] = ApiAccess.Admin, ["create_mongodb_server"] = ApiAccess.Admin,
         // Settings › Git hosts (builder A).
         ["list_git_hosts"] = ApiAccess.Read,
         // [B6] Settings › Shared variables: Admin, for listing too.
@@ -62,6 +68,8 @@ public sealed class AgentToolTests : IDisposable
         ["set_domain_redirect"] = ApiAccess.Admin,
         // Engines (M6e1): an app moved from this host onto a server, its data included.
         ["move_app"] = ApiAccess.Admin,
+        // An app's firewall at Cloudflare (its Network tab's Firewall card): reading it needs Read, changing it Admin.
+        ["get_app_firewall"] = ApiAccess.Read, ["set_app_firewall"] = ApiAccess.Admin,
     };
 
     private const string Secret = "s3cr3t-route-7f4e9a";
@@ -109,7 +117,7 @@ public sealed class AgentToolTests : IDisposable
     public void Destructive_tools_take_confirm_and_say_so()
     {
         var destructive = ToolCatalog.All.Where(t => t.Destructive).Select(t => t.Name).Order().ToList();
-        Assert.Equal(["delete_app", "delete_deploy_hook", "move_app", "remove_database", "remove_domain", "rollback_app", "set_previews", "stop_app"], destructive);
+        Assert.Equal(["delete_app", "delete_deploy_hook", "move_app", "remove_database", "remove_domain", "remove_environment", "rollback_app", "set_previews", "stop_app"], destructive);
         foreach (var name in destructive.Where(n => n != "delete_deploy_hook"))
         {
             var tool = ToolCatalog.Find(name)!;
@@ -603,6 +611,8 @@ internal sealed class AgentsRig : IDisposable
         s.AddSingleton(rig.Home);
         s.AddSingleton<Gitberth.Engines.IEngines>(rig.Engines);
         s.AddSingleton(rig.Domains);
+        s.AddSingleton(new Gitberth.Protection.ProtectionService(rig.Db, new Gitberth.Protection.ProtectionKeys(rig.Settings), rig.Protector,
+            new Gitberth.Protection.ProtectionThrottle(), rig.Domains, NullLogger<Gitberth.Protection.ProtectionService>.Instance, Audit));
         s.AddSingleton(rig.Apps);
         s.AddSingleton(rig.Book);
         s.AddSingleton(rig.Stats);

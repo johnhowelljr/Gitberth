@@ -75,6 +75,16 @@ public sealed class UpdateWatcher(UpdateService updates, SettingsService setting
     /// </summary>
     public const string DefaultPolicyKey = "updates.defaultPolicy";
 
+    /// <summary>
+    /// The Base image updates a new Git or uploaded app gets (AppCreator): Off, Notify (Tell me) or Auto (Rebuild); Notify when
+    /// unset. Apps from before it came have Tell me.
+    /// </summary>
+    public const string DefaultBasePolicyKey = "updates.defaultBasePolicy";
+
+    /// <summary>The Base image updates a new built app gets, as saved: Tell me when it's unset or can't be read.</summary>
+    public static async Task<UpdatePolicy> DefaultBasePolicyAsync(SettingsService settings, CancellationToken ct = default) =>
+        Enum.TryParse<UpdatePolicy>(await settings.GetAsync(DefaultBasePolicyKey, ct), out var policy) && Enum.IsDefined(policy) ? policy : UpdatePolicy.Notify;
+
     /// <summary>The policy a new app gets, as saved: Tell me when it's unset or can't be read.</summary>
     public static async Task<UpdatePolicy> DefaultPolicyAsync(SettingsService settings, CancellationToken ct = default) =>
         Enum.TryParse<UpdatePolicy>(await settings.GetAsync(DefaultPolicyKey, ct), out var policy) && Enum.IsDefined(policy) ? policy : UpdatePolicy.Notify;
@@ -128,9 +138,16 @@ public sealed class UpdateWatcher(UpdateService updates, SettingsService setting
         var hours = Math.Clamp(await settings.GetIntAsync(CheckHoursKey, DefaultCheckHours, ct), 1, 168);
         var checkedNow = await updates.CheckDueAsync(TimeSpan.FromHours(hours), ct);
         if (checkedNow.Count > 0) logger.LogInformation("Checked {Count} image references for updates", checkedNow.Count);
+        // Built apps' base images, on the same schedule (a tag an image app follows too shares its check).
+        var basesNow = await updates.CheckBasesDueAsync(TimeSpan.FromHours(hours), ct);
+        if (basesNow.Count > 0) logger.LogInformation("Checked {Count} base images for a new build", basesNow.Count);
 
         var window = AutoWindow.Parse(await settings.GetAsync(AutoWindowKey, ct)) ?? AutoWindow.Default;
-        if (!window.Contains(TimeOnly.FromDateTime(_time.GetLocalNow().DateTime))) return;
+        var open = window.Contains(TimeOnly.FromDateTime(_time.GetLocalNow().DateTime));
+        // A new build of a base image: told by each app's Base image updates, and rebuilt (Rebuild) only while the window is open.
+        var rebuilt = await updates.ActOnBasesAsync(open, actions is null ? null : (appId, names, token) => actions.RebuildForBaseImagesAsync(appId, names, automatic: true, token), ct);
+        if (rebuilt.Count > 0) logger.LogInformation("Rebuilding {Apps} for a new build of a base image", string.Join(", ", rebuilt));
+        if (!open) return;
         var updated = await updates.AutoUpdateAsync(options.OwnContainer, ct);
         if (updated.Count > 0) logger.LogInformation("Updated {Containers} automatically", string.Join(", ", updated));
         // An image app on a server is updated by a deploy there, which pulls its tag again and ships it.

@@ -254,7 +254,7 @@
                         </div>
                         <Seg T="DataChoice?" Value="choice" ValueChanged="c => PickAsync(d, c)" Label="@($"What happens to {d.Name}")" Options="ChoicesFor(d)" />
                     </div>
-                    @if (d.Kind is not (DatastoreKind.Postgres or DatastoreKind.Redis))
+                    @if (d.Kind is not (DatastoreKind.Postgres or DatastoreKind.Redis or DatastoreKind.Storage or DatastoreKind.MySql or DatastoreKind.Mongo))
                     {
                         <div class="gb-mv-db-note">@hint.Why</div>
                     }
@@ -274,7 +274,7 @@
                     {
                         @* Where it goes: a Postgres server Gitberth can use, or a new one the move sets up first; picked by the owner. *@
                         <Field Label="Where" For="@($"{did}-where")" Tip="movein.review.where" Class="gb-mv-where"
-                               Help="@(d.Server == MoveDatastore.NewServer ? "Set up by the move first, as Settings › Databases' Create a Postgres server does: Postgres 18, on Gitberth's network." : null)">
+                               Help="@(d.Server != MoveDatastore.NewServer ? null : d.Kind == DatastoreKind.MySql ? "Set up by the move first, as Settings › Databases' Create a MySQL server does: MySQL 8.4, on Gitberth's network." : d.Kind == DatastoreKind.Mongo ? "Set up by the move first, as Settings › Databases' Create a MongoDB server does: MongoDB 8.0, on Gitberth's network." : "Set up by the move first, as Settings › Databases' Create a Postgres server does: Postgres 18, on Gitberth's network.")">
                             <select id="@($"{did}-where")" class="gb-input" value="@(d.Server ?? "")" @onchange="e => Set(() => d.Server = Text(e))">
                                 @if (d.Server is null)
                                 {
@@ -284,7 +284,7 @@
                                 {
                                     <option value="@server.Container">@server.Label</option>
                                 }
-                                <option value="@MoveDatastore.NewServer">A new Postgres server</option>
+                                <option value="@MoveDatastore.NewServer">@(d.Kind == DatastoreKind.MySql ? "A new MySQL server" : d.Kind == DatastoreKind.Mongo ? "A new MongoDB server" : "A new Postgres server")</option>
                             </select>
                         </Field>
                         @if (ComesUp.VersionWarning(d, Servers) is { } older)
@@ -332,6 +332,12 @@
     [Parameter] public IReadOnlyList<RepoAccess> Repos { get; set; } = [];
     /// <summary>The Postgres servers a database can move to (each one Gitberth can use): Where lists them, then A new Postgres server.</summary>
     [Parameter] public IReadOnlyList<MoveServer> Servers { get; set; } = [];
+
+    /// <summary>The MySQL servers a MySQL database can move to (each one Gitberth can use): Where lists them, then A new MySQL server.</summary>
+    [Parameter] public IReadOnlyList<MoveServer> MySqlServers { get; set; } = [];
+
+    /// <summary>The MongoDB servers a MongoDB database can move to (each one Gitberth can use): Where lists them, then A new MongoDB server.</summary>
+    [Parameter] public IReadOnlyList<MoveServer> MongoServers { get; set; } = [];
 
     // The secret values shown for now (Show), by the variable.
     private readonly HashSet<MoveVariable> shown = [];
@@ -476,7 +482,7 @@
                 <button type="button" class="gb-mv-pick" role="checkbox" aria-checked="@(v.Include ? "true" : "false")" aria-label="@($"Bring {v.Key} over")"
                         @onclick="() => Set(() => v.Include = !v.Include)"><span class="gb-check @(v.Include ? "on" : null)" aria-hidden="true"></span></button>
                 <span class="gb-mono gb-mv-var-k" role="cell">@v.Key</span>
-                <span class="gb-mv-scope" role="cell">@ScopeWord(v.Scope)</span>
+                <span class="gb-mv-scope" role="cell">@ScopeWord(v.Scope, v.Environment)</span>
                 <span class="gb-mv-var-v" role="cell">
                     @if (v.Unreadable)
                     {
@@ -553,20 +559,21 @@
         fromEnv.Remove(v);
     }
 
-    private static string ScopeWord(EnvScope scope) => scope switch
+    private static string ScopeWord(EnvScope scope, string? environment = null) => scope switch
     {
         EnvScope.Production => "Production",
         EnvScope.Preview => "Previews",
+        EnvScope.Environment => environment is { Length: > 0 } name ? name : "Environment",
         _ => "All",
     };
 
-    // Copy it here only for a Postgres with an address to copy from (a Redis here always starts empty); Start empty here
+    // Copy it here only for a Postgres or MySQL with an address to copy from (a Redis or file storage here always starts empty); Start empty here
     // where Gitberth makes the kind; Leave it where it is always (the only one for a kind Gitberth doesn't make).
     private static IReadOnlyList<SegOption<DataChoice?>> ChoicesFor(MoveDatastore d)
     {
-        var makes = d.Kind is DatastoreKind.Postgres or DatastoreKind.Redis;
+        var makes = d.Kind is DatastoreKind.Postgres or DatastoreKind.Redis or DatastoreKind.Storage or DatastoreKind.MySql or DatastoreKind.Mongo;
         var options = new List<SegOption<DataChoice?>>();
-        if (d.Kind != DatastoreKind.Redis)
+        if (d.Kind is not (DatastoreKind.Redis or DatastoreKind.Storage))
             options.Add(new(DataChoice.Copy, ComesUp.ChoiceWords(DataChoice.Copy), Disabled: !makes || d.Url is null, Tip: "movein.review.copy"));
         options.Add(new(DataChoice.Empty, ComesUp.ChoiceWords(DataChoice.Empty), Disabled: !makes, Tip: "movein.review.empty"));
         options.Add(new(DataChoice.Keep, ComesUp.ChoiceWords(DataChoice.Keep), Tip: "movein.review.keep"));
@@ -588,7 +595,7 @@
 
     // The servers a database can move to: every one Gitberth can use, but the one it's on now (a Postgres on Gitberth's own
     // network holding the old database), where a copy can't go.
-    private List<MoveServer> ServersFor(MoveDatastore d) => Servers.Where(s => !s.Holds(d)).ToList();
+    private List<MoveServer> ServersFor(MoveDatastore d) => (d.Kind switch { DatastoreKind.MySql => MySqlServers, DatastoreKind.Mongo => MongoServers, _ => Servers }).Where(s => !s.Holds(d)).ToList();
 
     protected override void OnParametersSet()
     {

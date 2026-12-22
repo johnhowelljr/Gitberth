@@ -329,7 +329,7 @@ def test_a_saved_host_comes_back_on_a_wiped_gitberth(new_page, gitberth, github,
         banner.get_by_role("link", name="Restore a backup").click()
         page.locator("#backup #gb-restore-file").wait_for(state="attached", timeout=30_000)
         summary = upload_and_open(page, path)
-        assert app.name in summary and "admin password of the machine the backup was saved on" in summary, summary
+        assert app.name in summary and "sign in with your user name and password from the machine the backup was saved on" in summary, summary
         started = engine.inspect(config.GITBERTH_CONTAINER)["State"]["StartedAt"]
         page.locator("#bk-summary").get_by_role("button", name="Restore everything…").click()
         dialog = page.locator(".mud-dialog")

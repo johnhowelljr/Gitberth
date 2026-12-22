@@ -329,7 +329,7 @@
                     <span class="gb-help" style="margin-right:auto">@(useCompose ? $"Creates the Compose project gb-{Slug}, then builds and starts its services. The deploy's log shows every step."
                         : Server is { } builtFor ? $"Creates gb-{Slug} on {builtFor}: it's built here, shipped there and started. The deploy's log shows every step."
                         : $"Creates gb-{Slug}, then builds and deploys it. The deploy's log shows every step.")</span>
-                    <Btn Kind="BtnKind.Ghost" Href="apps">Cancel</Btn>
+                    <Btn Needs="Act.See" Kind="BtnKind.Ghost" Href="apps">Cancel</Btn>
                     <Btn Kind="BtnKind.Primary" Size="BtnSize.Lg" Icon="@Icons.Material.Outlined.RocketLaunch" OnClick="CreateAsync" Busy="creating" Disabled="Busy" Tip="newapp.git.create">Create and deploy</Btn>
                 </div>
             </section>

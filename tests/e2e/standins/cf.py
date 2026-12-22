@@ -28,7 +28,9 @@ from common import ApiError, Response, iso, log, token_of
 #   zone         Zone › Zone › Read
 #   access_apps  Account › Access: Apps and Policies › Edit       (accounts/{id}/access/apps)
 #   access_org   Account › Access: Organizations, Identity Providers, and Groups › Read   (accounts/{id}/access/organizations)
-ALL_PERMISSIONS = ("tunnel", "dns", "zone", "access_apps", "access_org")
+#   waf          Zone › Zone WAF › Edit         (a zone's custom rules and rate limiting rules: the rulesets API)
+#   config_rules Zone › Config Rules › Edit     (a zone's configuration rules)
+ALL_PERMISSIONS = ("tunnel", "dns", "zone", "access_apps", "access_org", "waf", "config_rules")
 # The name the stand-in used before Access was split in two: both groups.
 LEGACY = {"access": ("access_apps", "access_org")}
 
@@ -37,6 +39,18 @@ EDGE_PORTS = {"https": {443, 2053, 2083, 2087, 2096, 8443}, "http": {80, 8080, 8
 TUNNEL_SUFFIX = ".cfargotunnel.com"
 # A connector that hasn't polled for this long is gone (it polls every second).
 CONNECTOR_STALE_SECONDS = 5
+
+# The rulesets' phases Gitberth's firewall writes to, the permission group each needs, and what each plan allows there
+# (Cloudflare's docs, December 2026): rules per phase, and for rate limiting rules the longest period and block, and
+# whether a rule may name a host (the Free plan's rate limiting rules take only the path and verified bots).
+PHASES = {"http_request_firewall_custom": "waf", "http_ratelimit": "waf", "http_config_settings": "config_rules"}
+PLAN_RULES = {"free": {"http_request_firewall_custom": 5, "http_ratelimit": 1, "http_config_settings": 10},
+              "pro": {"http_request_firewall_custom": 20, "http_ratelimit": 2, "http_config_settings": 25},
+              "business": {"http_request_firewall_custom": 100, "http_ratelimit": 5, "http_config_settings": 50},
+              "enterprise": {"http_request_firewall_custom": 1000, "http_ratelimit": 100, "http_config_settings": 300}}
+PLAN_RATE = {"free": (10, 10, False), "pro": (60, 3600, True), "business": (600, 86400, True), "enterprise": (3600, 86400, True)}
+PLAN_NAMES = {"free": "Free Website", "pro": "Pro Website", "business": "Business Website", "enterprise": "Enterprise Website"}
+MAX_EXPRESSION = 4096
 
 
 def hex32():
@@ -82,6 +96,8 @@ class Cloudflare:
             self.zones = {}
             self.dns = {}
             self.apps = {}
+            # Each zone's entry point rulesets, by zone ID and phase: {"id", "version", "rules", "last_updated"}.
+            self.rulesets = {}
             self.team = None
             self.list_includes_policies = True
             self.version += 1
@@ -185,6 +201,11 @@ class Cloudflare:
         ("GET", r"^accounts/(?P<a>[^/]+)/access/apps/(?P<id>[^/]+)$", "get_app"),
         ("PUT", r"^accounts/(?P<a>[^/]+)/access/apps/(?P<id>[^/]+)$", "put_app"),
         ("DELETE", r"^accounts/(?P<a>[^/]+)/access/apps/(?P<id>[^/]+)$", "delete_app"),
+        ("GET", r"^zones/(?P<z>[0-9a-f]{32})/rulesets/phases/(?P<phase>[a-z_]+)/entrypoint$", "get_entrypoint"),
+        ("PUT", r"^zones/(?P<z>[0-9a-f]{32})/rulesets/phases/(?P<phase>[a-z_]+)/entrypoint$", "put_entrypoint"),
+        ("POST", r"^zones/(?P<z>[0-9a-f]{32})/rulesets/(?P<rs>[0-9a-f]{32})/rules$", "add_rule"),
+        ("PATCH", r"^zones/(?P<z>[0-9a-f]{32})/rulesets/(?P<rs>[0-9a-f]{32})/rules/(?P<rule>[0-9a-f]{32})$", "patch_rule"),
+        ("DELETE", r"^zones/(?P<z>[0-9a-f]{32})/rulesets/(?P<rs>[0-9a-f]{32})/rules/(?P<rule>[0-9a-f]{32})$", "delete_rule"),
     ]
     _compiled = [(m, re.compile(p), fn) for m, p, fn in ROUTES]
 
@@ -276,10 +297,13 @@ class Cloudflare:
 
     # zones
     def zone_json(self, z):
+        plan = z.get("plan") or "free"
         return {"id": z["id"], "name": z["name"], "status": z["status"], "paused": False, "type": "full", "development_mode": 0,
                 "name_servers": ["ada.ns.cloudflare.com", "bob.ns.cloudflare.com"],
                 "account": {"id": self.account_id, "name": "Gitberth e2e"}, "created_on": z["created_on"], "modified_on": z["created_on"],
-                "permissions": ["#zone:read", "#dns_records:edit"]}
+                "permissions": ["#zone:read", "#dns_records:edit"],
+                "plan": {"id": hex32(), "name": PLAN_NAMES.get(plan, plan), "price": 0, "currency": "USD", "frequency": "", "is_subscribed": True,
+                         "can_subscribe": False, "legacy_id": plan, "legacy_discount": False, "externally_managed": False}}
 
     def list_zones(self, req):
         self._token(req, "zone")
@@ -471,6 +495,131 @@ class Cloudflare:
         app = self._app(id)
         del self.apps[app["id"]]
         return self.ok({"id": app["id"]}, status=202)
+
+    # Rulesets: a zone's entry point in a phase, and its rules (custom rules, rate limiting rules, configuration rules), as
+    # the rulesets API keeps them. Cloudflare's checks that matter to Gitberth: the permission group, a rule's action and
+    # expression (4,096 characters at most), the plan's number of rules in the phase, and what a plan's rate limiting rule
+    # may do (name a host, count over and block for how long).
+    def _phase(self, req, z, phase):
+        if phase not in PHASES:
+            raise ApiError(400, f"phase {phase} is not supported by the stand-in", code=10004)
+        self._token(req, PHASES[phase])
+        return self._zone(z)
+
+    def ruleset_json(self, zone, phase):
+        rs = self.rulesets.get(zone["id"], {}).get(phase)
+        return {"id": rs["id"], "name": "default", "description": "", "kind": "zone", "version": str(rs["version"]), "phase": phase,
+                "last_updated": rs["last_updated"], "rules": [dict(r) for r in rs["rules"]]}
+
+    def _ruleset(self, zone, rs_id):
+        for phase, rs in self.rulesets.get(zone["id"], {}).items():
+            if rs["id"] == rs_id:
+                return phase, rs
+        raise ApiError(404, "could not find ruleset", code=10003)
+
+    def _check_rule(self, zone, phase, rule):
+        if not isinstance(rule, dict) or not rule.get("action") or not isinstance(rule.get("expression"), str) or not rule["expression"].strip():
+            raise ApiError(400, "a rule needs an action and an expression", code=20021)
+        if len(rule["expression"]) > MAX_EXPRESSION:
+            raise ApiError(400, f"filter parsing error: the expression is longer than {MAX_EXPRESSION} characters", code=20200)
+        plan = zone.get("plan") or "free"
+        if phase == "http_ratelimit":
+            longest, block, by_host = PLAN_RATE.get(plan, PLAN_RATE["enterprise"])
+            rl = rule.get("ratelimit") or {}
+            if not by_host and "http.host" in rule["expression"]:
+                raise ApiError(400, "not entitled: the use of field http.host is not allowed in rate limiting rules on this plan", code=20120)
+            if int(rl.get("period") or 0) > longest or int(rl.get("mitigation_timeout") or 0) > block:
+                raise ApiError(400, "not entitled: the period or mitigation timeout is not allowed on this plan", code=20120)
+        if phase == "http_config_settings" and rule.get("action") != "set_config":
+            raise ApiError(400, "only set_config is allowed in this phase", code=20021)
+
+    def _make_rule(self, rule):
+        out = {k: v for k, v in rule.items() if k not in ("id", "version", "last_updated", "ref")}
+        rid = hex32()
+        out.update(id=rid, ref=rid, version="1", last_updated=iso())
+        out.setdefault("enabled", True)
+        return out
+
+    def _limit(self, zone, phase, count):
+        allowed = PLAN_RULES.get(zone.get("plan") or "free", {}).get(phase)
+        if allowed is not None and count > allowed:
+            raise ApiError(400, f"exceeded maximum number of rules in the phase {phase}: {allowed} out of {allowed}", code=20217)
+
+    def _touch(self, rs):
+        rs["version"] += 1
+        rs["last_updated"] = iso()
+
+    def get_entrypoint(self, req, z, phase):
+        zone = self._phase(req, z, phase)
+        if phase not in self.rulesets.get(zone["id"], {}):
+            raise ApiError(404, f"could not find entrypoint ruleset in the {phase} phase", code=10003)
+        return self.ok(self.ruleset_json(zone, phase))
+
+    def put_entrypoint(self, req, z, phase):
+        zone = self._phase(req, z, phase)
+        rules = (req.json({}) or {}).get("rules") or []
+        for rule in rules:
+            self._check_rule(zone, phase, rule)
+        self._limit(zone, phase, len(rules))
+        self.set_rules(zone, phase, [self._make_rule(r) for r in rules])
+        return self.ok(self.ruleset_json(zone, phase))
+
+    def set_rules(self, zone, phase, rules):
+        phases = self.rulesets.setdefault(zone["id"], {})
+        rs = phases.get(phase)
+        if rs is None:
+            phases[phase] = {"id": hex32(), "version": 1, "rules": rules, "last_updated": iso()}
+        else:
+            rs["rules"] = rules
+            self._touch(rs)
+
+    def add_rule(self, req, z, rs):
+        zone = self._zone(z)
+        phase, ruleset = self._ruleset(zone, rs)
+        self._phase(req, z, phase)
+        rule = req.json({}) or {}
+        self._check_rule(zone, phase, rule)
+        self._limit(zone, phase, len(ruleset["rules"]) + 1)
+        ruleset["rules"].append(self._make_rule(rule))
+        self._touch(ruleset)
+        return self.ok(self.ruleset_json(zone, phase))
+
+    def _rule(self, ruleset, rule):
+        for i, r in enumerate(ruleset["rules"]):
+            if r["id"] == rule:
+                return i
+        raise ApiError(404, "could not find rule", code=10003)
+
+    def patch_rule(self, req, z, rs, rule):
+        zone = self._zone(z)
+        phase, ruleset = self._ruleset(zone, rs)
+        self._phase(req, z, phase)
+        i = self._rule(ruleset, rule)
+        changed = dict(ruleset["rules"][i]) | {k: v for k, v in (req.json({}) or {}).items() if k not in ("id", "ref", "version", "last_updated")}
+        self._check_rule(zone, phase, changed)
+        changed.update(version=str(int(changed.get("version") or 1) + 1), last_updated=iso())
+        ruleset["rules"][i] = changed
+        self._touch(ruleset)
+        return self.ok(self.ruleset_json(zone, phase))
+
+    def delete_rule(self, req, z, rs, rule):
+        zone = self._zone(z)
+        phase, ruleset = self._ruleset(zone, rs)
+        self._phase(req, z, phase)
+        del ruleset["rules"][self._rule(ruleset, rule)]
+        self._touch(ruleset)
+        return self.ok(self.ruleset_json(zone, phase))
+
+    def seed_rule(self, zone_name, phase, rule):
+        """A rule someone made in Cloudflare's dashboard, at the end of the phase's rules."""
+        with self.lock:
+            zone = next((z for z in self.zones.values() if z["name"] == zone_name), None)
+            if zone is None:
+                raise ApiError(404, f"No zone {zone_name}")
+            made = self._make_rule(rule)
+            rs = self.rulesets.setdefault(zone["id"], {}).get(phase)
+            self.set_rules(zone, phase, (rs["rules"] if rs else []) + [made])
+            return made
 
     # ---- the connector (the fake cloudflared) ----
 
@@ -708,19 +857,25 @@ class Cloudflare:
                 "zones": [self.zone_json(z) for z in self.zones.values()],
                 "dns_records": [dict(r) for r in self.dns.values()],
                 "access_apps": [self.app_json(x) | {"made_by": x.get("made_by")} for x in self.apps.values()],
+                "rulesets": {self.zones[zid]["name"]: {phase: {"id": rs["id"], "version": rs["version"], "rules": [dict(r) for r in rs["rules"]]}
+                                                       for phase, rs in phases.items()}
+                             for zid, phases in self.rulesets.items() if zid in self.zones},
                 "team": self.team,
                 "tokens": [{k: v for k, v in t.items() if k != "token"} | {"tag": t["token"][:6]} for t in self.tokens.values()],
                 "list_includes_policies": self.list_includes_policies,
             } | self.connector_state()
 
-    def add_zone(self, name, status="active", total_tls=False):
-        """A zone of the account. total_tls: Cloudflare's certificates cover every name in it, not just one level down."""
+    def add_zone(self, name, status="active", total_tls=False, plan=None):
+        """A zone of the account. total_tls: Cloudflare's certificates cover every name in it, not just one level down.
+        plan: free (the default), pro, business or enterprise: what its rulesets allow."""
         with self.lock:
             name = name.lower().rstrip(".")
             for z in self.zones.values():
                 if z["name"] == name:
+                    if plan:
+                        z["plan"] = plan
                     return z
-            z = {"id": hex32(), "name": name, "status": status, "created_on": iso(), "total_tls": bool(total_tls)}
+            z = {"id": hex32(), "name": name, "status": status, "created_on": iso(), "total_tls": bool(total_tls), "plan": plan or "free"}
             self.zones[z["id"]] = z
             return z
 

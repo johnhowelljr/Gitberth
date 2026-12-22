@@ -110,9 +110,9 @@ public sealed class WordsAndLabelsTests : IDisposable
     [Fact]
     public void The_settings_index_names_each_section_by_its_title()
     {
-        Assert.Equal(["Admin password", "AI agents and API", "Appearance", "Audit log", "Automatic backups", "Databases", "Deploys", "Disk", "Domains", "Engines", "Features",
+        Assert.Equal(["AI agents and API", "Appearance", "Audit log", "Automatic backups", "Databases", "Deploys", "Disk", "Domains", "Engines", "Features",
                 "Git hosts", "GitHub access", "GitHub integration", "GitLab", "Guest passes", "Health alerts", "Keep apps running", "Logs", "Network", "Notifications",
-                "Own LAN addresses", "Registries", "Save and restore", "Shared variables", "Sites", "System", "Updates", "Uptime and status page"],
+                "Own LAN addresses", "Registries", "Save and restore", "Shared variables", "Sign-in", "Sites", "System", "Updates", "Uptime and status page", "Users"],
             SettingsPage.Toc.Select(t => t.Text));
         // In alphabetical order, so a new section goes where its name says.
         Assert.Equal(SettingsPage.Toc.Select(t => t.Text).OrderBy(t => t, StringComparer.OrdinalIgnoreCase), SettingsPage.Toc.Select(t => t.Text));

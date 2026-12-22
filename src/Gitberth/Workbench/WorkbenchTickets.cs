@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 namespace Gitberth.Workbench;
 
 /// <summary>What a one-time ticket is for.</summary>
-public enum TicketKind { Terminal, Download, Upload, Export }
+public enum TicketKind { Terminal, Download, Upload, Export, Link }
 
 /// <summary>
 /// A one-time ticket (B3): who it was given to (the signed-in person, as the audit log names them), for what, and what it
@@ -27,6 +27,10 @@ public sealed class WorkbenchTickets(TimeProvider? clock = null)
 
     public string Issue(TicketKind kind, string user, string appKey, string container, object details)
     {
+        // The terminal and an app's files are a Developer's and up; an export (the audit log's, an app's history) is anyone's; linking
+        // a Google or GitHub account to oneself is anyone's with an account of their own.
+        if (kind == TicketKind.Link) Security.Rights.Demand(Security.Act.OwnAccount);
+        else if (kind != TicketKind.Export) Security.Rights.Demand(Security.Act.Terminal);
         var now = _clock.GetUtcNow().UtcDateTime;
         foreach (var (token, old) in _tickets)
             if (old.ExpiresAt <= now) _tickets.TryRemove(token, out _);

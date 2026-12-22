@@ -20,7 +20,7 @@ public sealed record ReleaseSaved(bool Ok, string Message);
 /// stopped and its volumes moved, before its app starts (DeployPipeline.Server): its two containers can't run at once.
 /// </summary>
 public sealed class ReleaseCommands(IDbContextFactory<GitberthDb> dbFactory, OneOffRunner runner, ILogger<ReleaseCommands> logger,
-    Lazy<AppCatalog>? catalog = null, Audit.AuditLog? audit = null)
+    Lazy<AppCatalog>? catalog = null, Audit.AuditLog? audit = null, Security.HostGuard? hostGuard = null)
 {
     public const int DefaultMinutes = 10;
     public const int MaxLength = 2000;
@@ -47,6 +47,10 @@ public sealed class ReleaseCommands(IDbContextFactory<GitberthDb> dbFactory, One
     /// </summary>
     public async Task<ReleaseSaved> SaveAsync(string key, string? command, int? minutes, string? service, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
+        // An app that reaches the host: its release command runs with that access, in a container of its new version.
+        if (hostGuard is not null && catalog is not null && await hostGuard.RefusalAsync(catalog.Value, key, "change its release command", ct) is { } refused)
+            return new ReleaseSaved(false, refused);
         var text = string.IsNullOrWhiteSpace(command) ? null : command.Trim();
         if (Problem(text, minutes) is { } problem) return new ReleaseSaved(false, problem);
         if (service is { Length: > 0 } s && !Compose.ComposeNames.IsServiceName(s)) return new ReleaseSaved(false, $"{s} isn't a service's name.");

@@ -156,9 +156,10 @@ def test_turning_forks_on_shows_its_warning_and_previews_the_forks_pull_request(
     pill = row.locator(".gb-pill2")
     until(lambda: text_of(pill) == "Ready", 60, "the fork's preview to say Ready", seen=lambda: text_of(pill))
     foot = text_of(previews_card(page).locator(".gb-card-foot"))
-    # Forks' previews get none of the app's secrets unless the app gives them, and this one doesn't.
-    assert ("A pull request from a fork also runs without added capabilities, security options or GPUs, and without the app's "
-            "secrets.") in foot, foot
+    # No preview gets the app's extra permissions unless an Owner or Admin gives them, and forks' previews get none of the
+    # app's secrets unless the app gives them: this one gives neither.
+    assert ("Nor are added capabilities, security options, sysctls or GPUs, unless an Owner or Admin gives them to previews and "
+            "environments in Settings › Previews. A pull request from a fork also runs without the app's secrets.") in foot, foot
     assert not gitberth.errors(page), f"the browser reported errors: {gitberth.errors(page)}"
 
 
@@ -245,12 +246,13 @@ def no_new_privileges(option):
 
 
 @pytest.fixture(scope="class")
-def reach(gitberth, github, standins):
+def reach(gitberth, github, engine, standins):
     """An app whose settings reach past its container, saved on its Settings tab for its next deploy (production keeps
     running as it is): added capabilities and security options, then GPUs too. With forks on, a pull request from the
-    repo's own branch is previewed while the parent has the capabilities and security options, and one from a fork once
-    it has GPUs as well. (The rig has no GPU: a container given one wouldn't start, so the repo's own preview comes
-    first.)"""
+    repo's own branch is previewed while the parent has the capabilities and security options: without them at first
+    (previews and environments get none until an Owner or Admin gives them), then with them once the admin turns on
+    Previews and environments get extra permissions. One from a fork is previewed once the parent has GPUs as well. (The
+    rig has no GPU: a container given one wouldn't start, so the repo's own preview comes first.)"""
     with own_apps(gitberth, standins, "fork-reach") as (page, made):
         repo, app, _ = new_app(page, gitberth, github, made.track, unique("fkx"))
         said = save_for_next_deploy(page, gitberth, app, "Capabilities added", "NET_ADMIN, SYS_PTRACE")
@@ -264,6 +266,11 @@ def reach(gitberth, github, standins):
         own_n, own_sha = open_pull(repo, "own-work", "From the repo", marker="own work")
         own = gitberth.wait_preview(app.id, pr=own_n, timeout=90)
         own_deploy = wait_deployed(gitberth, own["Id"], own_sha)
+        own_before = engine.inspect(f"gb-{own['Slug']}")
+        # Given to previews and environments: the running preview gets them at once, with a deploy without a build.
+        said = gitberth.set_previews(page, app, host_access=True)
+        assert said.startswith("Saved"), said
+        own_given = gitberth.wait_deploy(own["Id"], after=own_deploy["Id"])
 
         said = save_for_next_deploy(page, gitberth, app, "GPUs", "all")
         assert "next deploy" in said, said
@@ -275,7 +282,7 @@ def reach(gitberth, github, standins):
         forked = gitberth.wait_preview(app.id, pr=fork_n, timeout=90)
         fork_deploy = wait_deployed(gitberth, forked["Id"], fork_sha)
         yield SimpleNamespace(repo=repo, app=app, parent_extras=parent_extras, own_n=own_n, own=own, own_deploy=own_deploy,
-                              fork_n=fork_n, forked=forked, fork_deploy=fork_deploy)
+                              own_before=own_before, own_given=own_given, fork_n=fork_n, forked=forked, fork_deploy=fork_deploy)
 
 
 class TestWhatAForksPreviewRunsWith:
@@ -314,13 +321,27 @@ class TestWhatAForksPreviewRunsWith:
         assert f"A preview of {w.app.name} (PR #{w.fork_n}): its settings are {w.app.name}'s, and so are its variables for previews" in log_lines(page)
         assert not gitberth.errors(page), f"the browser reported errors: {gitberth.errors(page)}"
 
-    def test_a_pull_request_from_the_repo_keeps_the_capabilities(self, reach, gitberth, engine):
+    def test_a_pull_request_from_the_repo_gets_them_only_once_an_owner_or_admin_gives_them(self, reach, gitberth, engine):
         w = reach
+        # At first none of them, and its deploy log says why.
+        before = w.own_before
+        assert before and before["State"]["Running"], (before or {}).get("State")
+        assert capabilities(before) == [], before["HostConfig"].get("CapAdd")
+        options = before["HostConfig"].get("SecurityOpt") or []
+        assert all(no_new_privileges(o) for o in options), f"the repo's own preview ran with the security options {options} before they were given"
+        log = gitberth.deploy_log(w.own_deploy["Id"])
+        assert f"==> A preview of {w.app.name} (PR #{w.own_n})" in log, log[:3000]
+        said = [x.split(" ", 1)[1] for x in log.splitlines() if "Runs without" in x]
+        assert said == ["Runs without added capabilities (NET_ADMIN, SYS_PTRACE) or security options (seccomp=unconfined), because previews "
+                        "and environments get them only when an Owner or Admin turns on Previews and environments get extra permissions "
+                        "in the app's Previews settings."], said
+
+        # Given: a deploy without a build gave the running preview them, and its log leaves nothing out.
+        assert w.own_given["Trigger"] == "ConfigChange", w.own_given
         inspect = engine.inspect(f"gb-{w.own['Slug']}")
         assert inspect and inspect["State"]["Running"], (inspect or {}).get("State")
         assert capabilities(inspect) == ["NET_ADMIN", "SYS_PTRACE"], inspect["HostConfig"].get("CapAdd")
         options = inspect["HostConfig"].get("SecurityOpt") or []
         assert any(no_new_privileges(o) for o in options) and "seccomp=unconfined" in options, options
-        log = gitberth.deploy_log(w.own_deploy["Id"])
-        assert f"==> A preview of {w.app.name} (PR #{w.own_n})" in log, log[:3000]
-        assert not [x for x in log.splitlines() if "Runs without" in x], "the repo's own pull request's preview was left without something"
+        given = gitberth.deploy_log(w.own_given["Id"])
+        assert not [x for x in given.splitlines() if "Runs without" in x], f"given them, the repo's own preview still runs without something:\n{given[:3000]}"

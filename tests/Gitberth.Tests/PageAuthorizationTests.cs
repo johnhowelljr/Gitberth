@@ -9,8 +9,8 @@ namespace Gitberth.Tests;
 /// </summary>
 public class PageAuthorizationTests
 {
-    // The pages a visitor may open without signing in, on purpose.
-    private static readonly HashSet<string> Anonymous = ["Login", "Error", "NotFound"];
+    // The pages a visitor may open without signing in, on purpose: an invitation's page is for someone with no account yet.
+    private static readonly HashSet<string> Anonymous = ["Login", "Error", "NotFound", "Invite"];
 
     [Fact]
     public void Every_page_needs_signing_in_except_the_ones_meant_for_everyone()

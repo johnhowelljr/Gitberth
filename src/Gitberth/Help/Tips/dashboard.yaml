@@ -60,6 +60,19 @@ dashboard.attention:
     **In Apps** lists every one.
   more: guides/manage-apps#start-stop-and-restart
 
+dashboard.base-images:
+  title: Base image updates
+  text: >-
+    Apps Gitberth builds whose base image (a FROM line's tag) has a new build, up to 8, each with **Rebuild**: the commit
+    it runs is built again with it.
+  more: guides/updates#base-image-updates
+
+dashboard.base-images.rebuild:
+  title: Rebuild
+  text: >-
+    Deploys the commit the app runs again, with its base images pulled. A build that fails keeps the running version.
+  more: guides/updates#base-image-updates
+
 dashboard.pinned:
   title: Pinned
   text: >-

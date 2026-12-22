@@ -23,7 +23,8 @@ public sealed class CloudflareApiException(string message, bool transient = fals
     public bool TokenRefused { get; } = tokenRefused;
 }
 
-public sealed record CloudflareZone(string Id, string Name);
+/// <param name="Plan">The zone's plan as Cloudflare names it (free, pro, business, enterprise); null when it didn't say.</param>
+public sealed record CloudflareZone(string Id, string Name, string? Plan = null);
 
 /// <summary>What Cloudflare's verify said of a token: taken, its status and expiry, or why not.</summary>
 /// <param name="Refused">Cloudflare refused it: it answered as for a token it doesn't take, or said it isn't active.</param>
@@ -135,7 +136,7 @@ public sealed class CloudflareApi(IHttpClientFactory httpFactory, Audit.AuditLog
             var result = await SendAsync(token, HttpMethod.Get,
                 $"zones?name={Uri.EscapeDataString(name)}&account.id={Uri.EscapeDataString(accountId)}&status=active", null, $"look up {name} in Cloudflare", ct);
             if (result is JsonArray zones && zones.FirstOrDefault() is JsonObject zone && Text(zone, "id") is { } id)
-                return new CloudflareZone(id, Text(zone, "name") ?? name);
+                return new CloudflareZone(id, Text(zone, "name") ?? name, zone["plan"] is JsonObject plan ? Text(plan, "legacy_id") : null);
         }
         return null;
     }
@@ -314,6 +315,73 @@ public sealed class CloudflareApi(IHttpClientFactory httpFactory, Audit.AuditLog
         }
         return new AccessApp(id, Text(o, "name") ?? "", (Text(o, "domain") ?? "").Trim().TrimEnd('/').ToLowerInvariant(), Text(o, "aud") ?? "", emails);
     }
+
+    // ---- Firewall: a zone's custom, rate limiting and configuration rules (the rulesets API) ----
+
+    /// <summary>Custom rules and rate limiting rules, as Cloudflare's token page names it.</summary>
+    public const string FirewallWafPermission = "Zone › Zone WAF › Edit";
+
+    /// <summary>Configuration rules (the under attack switch), as Cloudflare's token page names it.</summary>
+    public const string FirewallConfigPermission = "Zone › Config Rules › Edit";
+
+    /// <summary>What apps' firewalls need on top of <see cref="Permissions"/>.</summary>
+    public const string FirewallPermission = FirewallWafPermission + " and " + FirewallConfigPermission;
+
+    /// <summary>The permission a phase's rules need.</summary>
+    public static string FirewallPermissionFor(string phase) => phase == FirewallPhases.Config ? FirewallConfigPermission : FirewallWafPermission;
+
+    private static string WithFirewall(string phase) => $"{Permissions}, plus {FirewallPermissionFor(phase)} for apps' firewalls";
+
+    /// <summary>A zone's rules in a phase: its entry point and the rules there; no entry point (and no rules) when it has none yet.</summary>
+    public async Task<ZoneRules> GetPhaseRulesAsync(string token, CloudflareZone zone, string phase, CancellationToken ct = default)
+    {
+        var result = await SendAsync(token, HttpMethod.Get, $"zones/{zone.Id}/rulesets/phases/{phase}/entrypoint", null,
+            $"read {zone.Name}'s {FirewallPhases.Name(phase)}", ct, WithFirewall(phase), notFoundOk: true);
+        return ParseRuleset(phase, result as JsonObject);
+    }
+
+    /// <summary>The rules of an entry point as Cloudflare returns it; none when it isn't there.</summary>
+    internal static ZoneRules ParseRuleset(string phase, JsonObject? ruleset) => new(phase, ruleset is null ? null : Text(ruleset, "id"),
+        (ruleset?["rules"] as JsonArray ?? []).OfType<JsonObject>()
+            .Select(r => new ZoneRule(Text(r, "id") ?? "", Text(r, "description"), (JsonObject)r.DeepClone()))
+            .Where(r => r.Id.Length > 0)
+            .ToList());
+
+    /// <summary>
+    /// Adds a rule of Gitberth's at the end of the phase's rules. A zone with no entry point there yet gets one with this rule
+    /// alone, so no rule of anyone else's is ever replaced. Returns the entry point's rules after it.
+    /// </summary>
+    public async Task<ZoneRules> AddRuleAsync(string token, CloudflareZone zone, ZoneRules rules, JsonObject rule, CancellationToken ct = default)
+    {
+        var description = Text(rule, "description") ?? "";
+        var result = rules.RulesetId is null
+            ? await AuditedAsync(() => SendAsync(token, HttpMethod.Put, $"zones/{zone.Id}/rulesets/phases/{rules.Phase}/entrypoint",
+                    new JsonObject { ["rules"] = new JsonArray(rule.DeepClone()) }, $"add a rule to {zone.Name}'s {FirewallPhases.Name(rules.Phase)}", ct, WithFirewall(rules.Phase)),
+                "cloudflare.firewall.added", zone.Name, $"Added \"{description}\" to {zone.Name}'s {FirewallPhases.Name(rules.Phase)}.",
+                $"Couldn't add \"{description}\" to {zone.Name}'s {FirewallPhases.Name(rules.Phase)}", [new("Rule", null, Text(rule, "expression"))])
+            : await AuditedAsync(() => SendAsync(token, HttpMethod.Post, $"zones/{zone.Id}/rulesets/{rules.RulesetId}/rules", rule.DeepClone(),
+                    $"add a rule to {zone.Name}'s {FirewallPhases.Name(rules.Phase)}", ct, WithFirewall(rules.Phase)),
+                "cloudflare.firewall.added", zone.Name, $"Added \"{description}\" to {zone.Name}'s {FirewallPhases.Name(rules.Phase)}.",
+                $"Couldn't add \"{description}\" to {zone.Name}'s {FirewallPhases.Name(rules.Phase)}", [new("Rule", null, Text(rule, "expression"))]);
+        return ParseRuleset(rules.Phase, result as JsonObject);
+    }
+
+    /// <summary>Changes one of Gitberth's rules in place.</summary>
+    public Task UpdateRuleAsync(string token, CloudflareZone zone, ZoneRules rules, string ruleId, JsonObject rule, string? before = null, CancellationToken ct = default)
+    {
+        var description = Text(rule, "description") ?? "";
+        return AuditedAsync(() => SendAsync(token, HttpMethod.Patch, $"zones/{zone.Id}/rulesets/{rules.RulesetId}/rules/{Uri.EscapeDataString(ruleId)}", rule.DeepClone(),
+                $"change a rule in {zone.Name}'s {FirewallPhases.Name(rules.Phase)}", ct, WithFirewall(rules.Phase)),
+            "cloudflare.firewall.changed", zone.Name, $"Changed \"{description}\" in {zone.Name}'s {FirewallPhases.Name(rules.Phase)}.",
+            $"Couldn't change \"{description}\" in {zone.Name}'s {FirewallPhases.Name(rules.Phase)}", [new("Rule", before, Text(rule, "expression"))]);
+    }
+
+    /// <summary>Removes one of Gitberth's rules; one that's gone already counts as removed.</summary>
+    public Task DeleteRuleAsync(string token, CloudflareZone zone, ZoneRules rules, string ruleId, string description, CancellationToken ct = default) =>
+        AuditedAsync(() => SendAsync(token, HttpMethod.Delete, $"zones/{zone.Id}/rulesets/{rules.RulesetId}/rules/{Uri.EscapeDataString(ruleId)}", null,
+                $"remove a rule from {zone.Name}'s {FirewallPhases.Name(rules.Phase)}", ct, WithFirewall(rules.Phase), notFoundOk: true),
+            "cloudflare.firewall.removed", zone.Name, $"Removed \"{description}\" from {zone.Name}'s {FirewallPhases.Name(rules.Phase)}.",
+            $"Couldn't remove \"{description}\" from {zone.Name}'s {FirewallPhases.Name(rules.Phase)}", []);
 
     private async Task<JsonNode?> SendAsync(string token, HttpMethod method, string path, JsonNode? body, string doing, CancellationToken ct,
         string permissions = Permissions, bool notFoundOk = false) =>

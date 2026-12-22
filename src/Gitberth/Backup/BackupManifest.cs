@@ -123,7 +123,7 @@ public sealed class SavedVolume
 }
 
 /// <summary>A database server's dump.</summary>
-/// <param name="Engine">postgres or mysql.</param>
+/// <param name="Engine">postgres, mysql or mongo.</param>
 /// <param name="Command">How it was dumped (no secret in it).</param>
 /// <param name="Part">Its dump: pg_dumpall's or mysqldump's of the whole server; a Postgres's roles alone when <see cref="Apart"/> holds its databases.</param>
 public sealed record SavedDatabase(string Container, string Engine, string User, string Command, string Part, IReadOnlyList<string> DataVolumes)
@@ -134,6 +134,37 @@ public sealed record SavedDatabase(string Container, string Engine, string User,
     /// pg_dumpall of the whole server (older backups, and a Postgres older than 10), and for MySQL.
     /// </summary>
     public IReadOnlyList<SavedPostgresDatabase>? Apart { get; init; }
+
+    /// <summary>
+    /// A MySQL or MariaDB server saved a database at a time (since 2026-12-20; the manifest's format is then
+    /// <see cref="BackupFormat.DatabasesApart"/>): <see cref="Part"/> holds its accounts (each made when it isn't there, its
+    /// password as the server kept it, and its grants), and each database a part of its own, dumped signed in as the app's
+    /// own user when Gitberth keeps it for an app, else as root. Null for a dump of the whole server (older backups).
+    /// </summary>
+    public IReadOnlyList<SavedMySqlDatabase>? MySqlApart { get; init; }
+
+    /// <summary>
+    /// A MongoDB server saved a database at a time (since 2026-12-20; the manifest's format is then
+    /// <see cref="BackupFormat.MongoApart"/>): <see cref="Part"/> holds its apps' users (each one's database, name and
+    /// password, made again before its database comes back), and each database a part of its own, a gzipped mongodump
+    /// archive dumped signed in as the app's own user when Gitberth keeps it for an app, else as the server's admin.
+    /// </summary>
+    public IReadOnlyList<SavedMongoDatabase>? MongoApart { get; init; }
+}
+
+/// <summary>One database of a MongoDB server saved apart: its name, its archive's part, and who dumped it (an app's user, or the admin).</summary>
+public sealed record SavedMongoDatabase(string Name, string Part, string? DumpedAs)
+{
+    /// <summary>Whether the admin dumped it (a database Gitberth keeps for no app): the admin restores it too.</summary>
+    public bool ByAdmin => DumpedAs is null;
+}
+
+/// <summary>One database of a MySQL or MariaDB server saved apart: its name, its dump's part, and who dumped it (an app's user, or root).</summary>
+/// <param name="Host">The account's host the user signs in from ('%' for an app's).</param>
+public sealed record SavedMySqlDatabase(string Name, string Part, string DumpedAs, string Host = "%")
+{
+    /// <summary>Whether root dumped it (a database Gitberth keeps for no app): root loads it back too.</summary>
+    public bool ByRoot => DumpedAs == "root";
 }
 
 /// <summary>An image the saved containers run: saved whole (only this host had it), or pulled again.</summary>

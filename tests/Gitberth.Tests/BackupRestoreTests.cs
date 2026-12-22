@@ -270,6 +270,40 @@ public sealed class BackupRestoreTests
     }
 
     [Fact]
+    public async Task Only_an_owner_restores_everything_and_picked_items_need_the_host()
+    {
+        // Restoring everything put the file's people and tokens in place of these, with a passphrase the Admin chose: an Admin
+        // made themselves an Owner from their own save of this Gitberth, edited (the security review of 2026-12-21, RG
+        // finding 1). It's an Owner's now. Picked items can bring back an app's access to the host and a host folder's
+        // files: an Owner's and an Admin's, never a guest pass's.
+        using var old = new BackupHost();
+        var file = await SaveAsync(old);
+        using var host = Fresh();
+        var restore = host.Restore();
+        await restore.ReceiveAsync(new MemoryStream(file), default);
+        const string ownersOnly = "Only an Owner can restore everything: it brings back the file's people and their tokens in place of this Gitberth's. "
+            + "Pick the apps to bring back instead.";
+
+        using (Security.Rights.Begin(new Security.Who(2, "ada", UserRole.Admin)))
+        {
+            Assert.Equal(ownersOnly, restore.CantRestoreEverything());
+            Assert.Equal(ownersOnly, (await Assert.ThrowsAsync<Security.RightsException>(() => restore.StartAsync(BackupHost.Passphrase))).Message);
+            Assert.False((await restore.CheckAsync(BackupHost.Passphrase)).Everything);
+        }
+        using (Security.Rights.Begin(Security.Who.ForGuest("guest 3fa94c21")))
+            await Assert.ThrowsAsync<Security.RightsException>(() => restore.StartAsync(BackupHost.Passphrase, [new RestorePick("container:tool", RestoreAction.Restore)]));
+        Assert.Null(restore.Status());
+
+        using (Security.Rights.Begin(new Security.Who(1, "admin", UserRole.Owner)))
+        {
+            Assert.Null(restore.CantRestoreEverything());
+            await restore.StartAsync(BackupHost.Passphrase);
+        }
+        await restore.PhaseOne;
+        Assert.Equal(0, restore.Status()!.Failed);
+    }
+
+    [Fact]
     public async Task A_Gitberth_with_apps_takes_picked_items_but_never_the_whole_backup()
     {
         using var host = Fresh();

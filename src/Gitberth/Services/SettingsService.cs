@@ -24,6 +24,10 @@ public static class SettingKeys
     public const string RestartSchedules = "restart.schedules";
     /// <summary>"true" when Gitberth manages apps' domains through Cloudflare. Optional: off until it's turned on in Settings.</summary>
     public const string DomainsEnabled = "domains.enabled";
+    /// <summary>Analytics for the whole Gitberth (Settings › Domains): "off" turns the edge's access log off for every app and site; on otherwise.</summary>
+    public const string Analytics = "analytics.enabled";
+    /// <summary>"1" once every app's MySQL and MariaDB grant names its database alone (MySqlGrantsOnce): it's done once, after the update.</summary>
+    public const string MySqlGrantsEscaped = "databases.mysqlGrantsEscaped";
     public const string CloudflareToken = "cloudflare.token";
     /// <summary>The tunnel the token was saved for, so another cloudflared started later is never edited by mistake.</summary>
     public const string CloudflareTunnelId = "cloudflare.tunnelId";
@@ -67,6 +71,11 @@ public static class SettingKeys
     /// <summary>Who may sign in to protected domains through Cloudflare Access: email addresses, one per line.</summary>
     public const string ProtectionEmails = "protection.emails";
     /// <summary>
+    /// Gitberth's own key for password protection (Protection.ProtectionKeys), 32 random bytes in base64, kept as a secret:
+    /// the visitors' cookies are signed with a key taken from it, and the edge's checks carry another.
+    /// </summary>
+    public const string ProtectionKey = "protection.key";
+    /// <summary>
     /// The audience tags of the Cloudflare Access checks Gitberth put on tunnel rules, by host name, as JSON. Only these are
     /// ever taken off a rule, even once the Access application behind one is gone.
     /// </summary>
@@ -79,6 +88,16 @@ public static class SettingKeys
     /// fails for a moment, or once after Check again in Settings › Domains › Protection finds Access working.
     /// </summary>
     public const string ProtectionLeftovers = "protection.leftovers";
+    /// <summary>
+    /// The zones where Gitberth's firewall rules are (or may still be), zone name by ID, as JSON: every firewall sync looks
+    /// at them besides the zones of apps' domains, so the rules of a domain that's gone (or an app deleted) come out too.
+    /// </summary>
+    public const string FirewallZones = "firewall.zones";
+    /// <summary>
+    /// The zones (their IDs, as JSON) where plain "Gitberth: " rules may still be this Gitberth's, from before it put its ID in
+    /// its rules' descriptions: the zones it remembered then. Each goes once a sync there replaced them; "[]" when none is left.
+    /// </summary>
+    public const string FirewallPlain = "firewall.plain";
     /// <summary>
     /// The address Gitberth's own pages were last opened at from another machine (http://192.168.50.10:8080/), for the
     /// links GitHub shows to a deploy's log. Saved by the Settings page.
@@ -199,6 +218,12 @@ public static class SettingKeys
     /// Gitberth can use, when there's exactly one.
     /// </summary>
     public const string DatabasesDefaultServer = "databases.defaultServer";
+    /// <summary>The MySQL server new MySQL databases go on (its container's name). Unset: the one Gitberth can use, when there's exactly one.</summary>
+    public const string DatabasesDefaultMySql = "databases.defaultMySql";
+    /// <summary>The MariaDB server new MariaDB databases go on (its container's name). Unset: the one Gitberth can use, when there's exactly one.</summary>
+    public const string DatabasesDefaultMariaDb = "databases.defaultMariaDb";
+    /// <summary>The MongoDB server new MongoDB databases go on (its container's name). Unset: the one Gitberth can use, when there's exactly one.</summary>
+    public const string DatabasesDefaultMongo = "databases.defaultMongo";
 
     // ---- GitLab (Settings › GitLab) ----
     /// <summary>
@@ -225,11 +250,26 @@ public static class SettingKeys
     public const string GitLabWebhookSecret = "gitlab.webhookSecret";
     /// <summary>The project hook Gitberth added (or took over) on each project: its ID and URL, by path, lower case, as JSON.</summary>
     public const string GitLabWebhookIds = "gitlab.webhookIds";
+
+    // ---- Sign-in (Settings › Sign-in, an Owner's) ----
+    /// <summary>"true" when everyone signs in in two steps: someone without two-step sign-in sets it up at their next sign-in.</summary>
+    public const string TwoStepRequired = "signin.twoStepRequired";
+    /// <summary>Sign in with GitHub: the OAuth app's client ID.</summary>
+    public const string GitHubSignInClientId = "signin.github.clientId";
+    /// <summary>Sign in with GitHub: the OAuth app's client secret, encrypted.</summary>
+    public const string GitHubSignInClientSecret = "signin.github.clientSecret";
+    /// <summary>Sign in with Google: the OAuth client's ID.</summary>
+    public const string GoogleSignInClientId = "signin.google.clientId";
+    /// <summary>Sign in with Google: the OAuth client's secret, encrypted.</summary>
+    public const string GoogleSignInClientSecret = "signin.google.clientSecret";
 }
 
 /// <summary>Key/value settings stored in SQLite; secrets are encrypted.</summary>
 public sealed class SettingsService(IDbContextFactory<GitberthDb> dbFactory, SecretProtector protector)
 {
+    /// <summary>The database the settings are kept in, for what's made on it without its own (the people, in older tests).</summary>
+    internal IDbContextFactory<GitberthDb> DbFactory => dbFactory;
+
     public async Task<string?> GetAsync(string key, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);

@@ -197,7 +197,7 @@
                             @if (!every)
                             {
                                 <div class="gb-np-mmore" role="row">
-                                    <Btn Kind="BtnKind.Ghost" Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.ExpandMore" OnClick="() => everyFold.Add(key)">Show all @row.Uses.Count</Btn>
+                                    <Btn Needs="Act.See" Kind="BtnKind.Ghost" Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.ExpandMore" OnClick="() => everyFold.Add(key)">Show all @row.Uses.Count</Btn>
                                 </div>
                             }
                         </div>
@@ -707,7 +707,7 @@
             @if (!all)
             {
                 <div class="gb-np-mmore">
-                    <Btn Kind="BtnKind.Ghost" Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.ExpandMore" OnClick="() => everyMember.Add(n.Network.Name)">Show all @list.Count</Btn>
+                    <Btn Needs="Act.See" Kind="BtnKind.Ghost" Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.ExpandMore" OnClick="() => everyMember.Add(n.Network.Name)">Show all @list.Count</Btn>
                 </div>
             }
         </div>;

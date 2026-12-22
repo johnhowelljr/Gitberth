@@ -28,7 +28,8 @@ namespace Gitberth.Agents.Tools;
 public sealed class SystemReadTools(AgentContext ctx, AppCatalog catalog, Engines.HomeEngine home, ContainerStatsCollector stats, ImageService images,
     DomainService domains, UptimeMonitor uptime, UptimeStore uptimeStore, UptimeSettings uptimeSettings, StatusPage statusPage, AuditLog audit,
     AuditSettings auditSettings, DatabaseService databases, DatabaseServers servers, NotificationSettings notifications, SettingsService settings,
-    IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, TemplateCatalog templates, AttentionBoard attention, Git.GitHostStore? gitHosts = null)
+    IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, TemplateCatalog templates, AttentionBoard attention, Git.GitHostStore? gitHosts = null,
+    StorageServer? storage = null, MySqlServers? mysqlServers = null, MongoServers? mongoServers = null)
 {
     [McpServerTool(Name = "get_health", Title = "Get the host's health", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [ToolAccess(ApiAccess.Read)]
@@ -241,8 +242,9 @@ public sealed class SystemReadTools(AgentContext ctx, AppCatalog catalog, Engine
 
     [McpServerTool(Name = "list_databases", Title = "List databases", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [ToolAccess(ApiAccess.Read)]
-    [Description("Apps' databases (Postgres databases and Redis that Gitberth made or took over): kind, server, name, the variable their connection string is set in, and size. " +
-        "Never a connection string or a password. Without an app: the Postgres servers on this host and every app's databases.")]
+    [Description("Apps' databases (Postgres, MySQL, MariaDB and MongoDB databases, Redis and file storage that Gitberth made or took over): kind, server, name (file storage: its bucket), " +
+        "the variable their connection string is set in, and size (file storage: its files and how many, and whether anyone can read them, at public_url). " +
+        "Never a connection string, a password or a key. Without an app: the Postgres, MySQL, MariaDB and MongoDB servers on this host, the file storage server and every app's databases.")]
     public async Task<object> ListDatabases(
         [Description("Only this app's databases: its key, name or number.")] string? app = null,
         CancellationToken ct = default)
@@ -260,6 +262,10 @@ public sealed class SystemReadTools(AgentContext ctx, AppCatalog catalog, Engine
                     id = d.Id, kind = d.Kind.ToString(), server = d.Server, name = d.Name, variable = d.Variable,
                     size_mb = d.SizeBytes is long b ? Math.Round(b / 1024.0 / 1024, 1) : (double?)null,
                     made_by_gitberth = d.Created, problem = d.Problem,
+                    files = d.Kind == DatabaseKind.Storage ? d.Files : null,
+                    variables = d.Kind == DatabaseKind.Storage ? Databases.StorageServer.VariableNames : null,
+                    @public = d.Kind == DatabaseKind.Storage ? d.Public : (bool?)null,
+                    public_url = d.Kind == DatabaseKind.Storage && d.Public ? d.PublicUrl : null,
                 }).ToList(),
             };
         }
@@ -269,6 +275,11 @@ public sealed class SystemReadTools(AgentContext ctx, AppCatalog catalog, Engine
         var all = await db.ManagedDatabases.AsNoTracking().OrderBy(d => d.AppId).ThenBy(d => d.Id).ToListAsync(ct);
         var ids = all.Select(d => d.AppId).ToHashSet();
         var names = await db.Apps.AsNoTracking().Where(a => ids.Contains(a.Id)).ToDictionaryAsync(a => a.Id, a => a.Name, ct);
+        var files = storage is null ? null : await storage.ViewAsync(ct);
+        var mysqlList = mysqlServers is null ? [] : await mysqlServers.ListAsync(null, ct);
+        var mysqlChosen = mysqlServers is null ? [] : new[] { (await mysqlServers.DefaultAsync(DatabaseKind.MySql, mysqlList, ct))?.Container, (await mysqlServers.DefaultAsync(DatabaseKind.MariaDb, mysqlList, ct))?.Container };
+        var mongoList = mongoServers is null ? [] : await mongoServers.ListAsync(ct);
+        var mongoChosen = mongoServers is null ? null : (await mongoServers.DefaultAsync(mongoList, ct))?.Container;
         return new
         {
             servers = list.Select(s => new
@@ -276,6 +287,24 @@ public sealed class SystemReadTools(AgentContext ctx, AppCatalog catalog, Engine
                 container = s.Container, image = s.Image, alias = s.Alias, running = s.Running, version = s.Version, usable = s.Usable,
                 @default = s.Container == chosen ? true : (bool?)null, problem = s.Problem,
             }).ToList(),
+            mysql_servers = mysqlList.Select(s => new
+            {
+                container = s.Container, kind = s.KindText, image = s.Image, alias = s.Alias, running = s.Running, version = s.Version, usable = s.Usable,
+                @default = mysqlChosen.Contains(s.Container) ? true : (bool?)null, problem = s.Problem,
+            }).ToList(),
+            mongodb_servers = mongoList.Select(s => new
+            {
+                container = s.Container, image = s.Image, alias = s.Alias, running = s.Running, version = s.Version, usable = s.Usable,
+                @default = s.Container == mongoChosen ? true : (bool?)null, problem = s.Problem,
+            }).ToList(),
+            // The file storage server, once it was ever made: where apps reach it, what it holds, and buckets no app has any more.
+            file_storage = files is not { Made: true } && files?.Endpoint is null ? null : new
+            {
+                container = StorageServer.Container, image = StorageServer.ImageText, running = files!.Running, endpoint = files.Endpoint, buckets = files.Buckets,
+                size_mb = files.Usage is { } u ? Math.Round(u.Bytes / 1024.0 / 1024, 1) : (double?)null, files = files.Usage?.Files,
+                kept = files.Kept.Select(k => new { bucket = k.Name, size_mb = Math.Round(k.Bytes / 1024.0 / 1024, 1), files = k.Files }).ToList(),
+                problem = files.Problem,
+            },
             databases = all.Select(d => new
             {
                 id = d.Id, app = names.GetValueOrDefault(d.AppId), app_id = d.AppId, kind = d.Kind.ToString(), server = d.Server, name = d.Name, variable = d.Variable,
@@ -548,6 +577,8 @@ public sealed class SystemReadTools(AgentContext ctx, AppCatalog catalog, Engine
                 automatic_window = window,
                 time_zone = UpdateWatcher.ZoneName(),
                 default_policy = await settings.GetAsync(UpdateWatcher.DefaultPolicyKey, ct) ?? UpdatePolicy.Notify.ToString(),
+                // What a new build of a base image does for new Git and uploaded apps: Rebuild, Tell me or Off.
+                default_base_images = BaseImageWords.Policy(await UpdateWatcher.DefaultBasePolicyAsync(settings, ct)),
             },
             domains = new
             {

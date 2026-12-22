@@ -21,13 +21,17 @@
                     {
                         <span class="gb-tag gb-tag--warn" data-tip="app.settings.databases.redis">@d.KindText</span>
                     }
+                    else if (d.Kind == DatabaseKind.Storage)
+                    {
+                        <span class="gb-tag gb-tag--good" data-tip="app.settings.databases.storage">@d.KindText</span>
+                    }
                     else
                     {
-                        <span class="gb-tag gb-tag--accent" data-tip="app.settings.databases.postgres">@d.KindText</span>
+                        <span class="gb-tag gb-tag--accent" data-tip="@(d.Kind switch { DatabaseKind.MySql => "app.settings.databases.mysql", DatabaseKind.MariaDb => "app.settings.databases.mariadb", DatabaseKind.MongoDb => "app.settings.databases.mongodb", _ => "app.settings.databases.postgres" })">@d.KindText</span>
                     }
                     <span class="gb-mono" style="font-weight:600;font-size:13px;overflow-wrap:anywhere">@d.Name</span>
-                    <span class="gb-t3" style="font-size:12.5px">@(d.Kind == DatabaseKind.Redis ? "its own" : $"on {d.Server}")@(d.SizeBytes is long size ? $" · {AppFacts.Bytes(size)}" : "")</span>
-                    <span class="gb-t3 gb-mono" style="margin-left:auto;font-size:12px">@d.Variable</span>
+                    <span class="gb-t3" style="font-size:12.5px">@(d.Kind == DatabaseKind.Redis ? "its own" : $"on {d.Server}")@(d.SizeBytes is long size ? $" · {AppFacts.Bytes(size)}" : "")@(d.Files is long files ? $" · {files.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)} file{(files == 1 ? "" : "s")}" : "")</span>
+                    <span class="gb-t3 gb-mono" style="margin-left:auto;font-size:12px">@(d.Kind == DatabaseKind.Storage ? "S3_ENDPOINT, S3_BUCKET…" : d.Variable)</span>
                     @if (d.Problem is { } problem)
                     {
                         <span class="gb-db-problem" style="width:100%"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" /><span>@problem</span></span>

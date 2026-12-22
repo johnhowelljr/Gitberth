@@ -51,7 +51,7 @@
             @if (routes.Values.Any(r => r is { Working: false }))
             {
                 <div class="gb-row" style="margin:-6px 0 12px">
-                    <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Refresh" OnClick="CheckAgainAsync" Busy="checking" Tip="sites.check-again">Check again</Btn>
+                    <Btn Needs="Act.See" Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Refresh" OnClick="CheckAgainAsync" Busy="checking" Tip="sites.check-again">Check again</Btn>
                     <a class="gb-t3" href="sites">Open the Sites page</a>
                 </div>
             }

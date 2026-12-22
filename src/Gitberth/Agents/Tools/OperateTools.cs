@@ -27,6 +27,7 @@ public sealed class OperateTools(AgentContext ctx, AppActions actions, AppServic
         "production always builds the app's own branch, its newest commit, or with commit one earlier commit of that branch (or one production ran before), " +
         "to go back or forward to it. A preview's code reaches production only through promote_preview. " +
         "Returns at once with the deployment_id; with wait it follows the deploy (up to 10 minutes) and returns how it ended with the log's last lines. " +
+        "It goes live once built, without waiting for the commit's checks, unless wait_for_checks asks it to. " +
         "An app that runs a registry's image isn't deployed: use apply_update.")]
     public async Task<object> DeployApp(
         [Description("The app: its key, name or number.")] string app,
@@ -34,10 +35,16 @@ public sealed class OperateTools(AgentContext ctx, AppActions actions, AppServic
         [Description("A Git app: build exactly this commit of the app's own branch (its SHA, 7 to 40 hex characters) instead of its newest. " +
             "Only a commit on the branch, or one production ran before, is built: any other fails when it's fetched.")] string? commit = null,
         [Description("Wait for the deploy to end (up to 10 minutes) and return its outcome.")] bool wait = false,
+        [Description("A Git app whose settings wait for checks before going live (update_app_settings' wait_for_checks): this deploy waits for its commit's " +
+            "checks too, as a new commit's would, though it was started by hand.")] bool wait_for_checks = false,
         CancellationToken ct = default)
     {
         var view = await ctx.AppAsync(app, ct);
         var row = AgentContext.DeployedRow(view, "be deployed");
+        if (wait_for_checks && (!row.FromRepo || ChecksGate.FromJson(row.ChecksGate).Mode == ChecksMode.Off))
+            throw new ToolError(row.FromRepo
+                ? $"{view.Summary.Title} doesn't wait for checks: set wait_for_checks with update_app_settings first."
+                : $"{view.Summary.Title} isn't deployed from a repo, so it has no commit checks to wait for.");
         string? sha = null;
         if (!string.IsNullOrWhiteSpace(commit))
         {
@@ -49,7 +56,8 @@ public sealed class OperateTools(AgentContext ctx, AppActions actions, AppServic
             if (row.IsPreview) throw new ToolError($"{view.Summary.Title} is a preview: it builds its branch's newest commit. promote_preview puts its commit into production.");
         }
         // A commit goes with the app's own branch: the deploy fetches it from there, after checking it's on it.
-        var id = await actions.DeployAsync(row.Id, DeployTrigger.Manual, ct, gitRef: sha is null ? null : DeployPipeline.OwnBranchRef(row), commit: sha, noCache: no_cache);
+        var id = await actions.DeployAsync(row.Id, DeployTrigger.Manual, ct, gitRef: sha is null ? null : DeployPipeline.OwnBranchRef(row), commit: sha, noCache: no_cache,
+            waitForChecks: wait_for_checks);
         return await DeployedAsync(id, wait, ct);
     }
 
@@ -142,6 +150,49 @@ public sealed class OperateTools(AgentContext ctx, AppActions actions, AppServic
         };
     }
 
+    [McpServerTool(Name = "advance_rollout", Title = "Advance a rolling release", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
+    [ToolAccess(ApiAccess.Operate)]
+    [Description("The app's rolling release under way goes to its next stage now, like Advance on the deploy's page: after the last stage, everyone goes " +
+        "to the new version and the old one is removed. A release set to by_hand waits for this at each stage. get_deployment shows where it is.")]
+    public async Task<object> AdvanceRollout(
+        [Description("The app: its key, name or number.")] string app,
+        CancellationToken ct = default)
+    {
+        var view = await ctx.AppAsync(app, ct);
+        var row = AgentContext.DeployedRow(view, "roll out");
+        var before = await actions.RolloutAsync(row.Id, ct);
+        if (await actions.AskRolloutAsync(row.Id, RolloutAsk.Advance, ct) is { } why) throw new ToolError(why);
+        var s = before!.State;
+        return new
+        {
+            app = view.Summary.Title,
+            deployment_id = before.DeploymentId,
+            message = s.Stage + 1 >= s.Stages.Count
+                ? $"Asked {view.Summary.Title}'s rolling release to send everyone to the new version: the old one goes once they're on it."
+                : $"Asked {view.Summary.Title}'s rolling release for its next stage: {s.Stages[s.Stage + 1].Percent}% of visitors to the new version.",
+        };
+    }
+
+    [McpServerTool(Name = "roll_back_rollout", Title = "Roll back a rolling release", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [ToolAccess(ApiAccess.Operate)]
+    [Description("The app's rolling release under way is rolled back, like Roll back on the deploy's page: everyone goes back to the running version, the new " +
+        "version is removed, and the deploy ends RolledBack. Deploy again to try it once more.")]
+    public async Task<object> RollBackRollout(
+        [Description("The app: its key, name or number.")] string app,
+        CancellationToken ct = default)
+    {
+        var view = await ctx.AppAsync(app, ct);
+        var row = AgentContext.DeployedRow(view, "roll out");
+        var before = await actions.RolloutAsync(row.Id, ct);
+        if (await actions.AskRolloutAsync(row.Id, RolloutAsk.RollBack, ct) is { } why) throw new ToolError(why);
+        return new
+        {
+            app = view.Summary.Title,
+            deployment_id = before!.DeploymentId,
+            message = $"Asked {view.Summary.Title}'s rolling release to roll back: everyone goes back to the running version within a few seconds, and the new one is removed.",
+        };
+    }
+
     [McpServerTool(Name = "promote_preview", Title = "Promote a preview", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
     [ToolAccess(ApiAccess.Operate)]
     [Description("Deploys a preview's commit to production, like Promote on the Previews tab: production runs that commit until its branch gets a newer one. " +
@@ -153,6 +204,22 @@ public sealed class OperateTools(AgentContext ctx, AppActions actions, AppServic
     {
         var view = await ctx.AppAsync(preview, ct);
         if (view.Row is not { IsPreview: true } row) throw new ToolError($"{view.Summary.Title} isn't a preview: list_previews lists an app's.");
+        var id = await previews.PromoteAsync(row.Id, ct);
+        return await DeployedAsync(id, wait, ct);
+    }
+
+    [McpServerTool(Name = "promote_environment", Title = "Promote an environment", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
+    [ToolAccess(ApiAccess.Operate)]
+    [Description("Deploys the commit an environment (staging) runs to production, like Promote on its Environments tab: production builds that commit with its own " +
+        "variables and runs it until its branch gets a newer one. Name the environment by its key from list_environments.")]
+    public async Task<object> PromoteEnvironment(
+        [Description("The environment: its key (from list_environments) or number.")] string environment,
+        [Description("Wait for production's deploy to end (up to 10 minutes) and return the outcome.")] bool wait = false,
+        CancellationToken ct = default)
+    {
+        var view = await ctx.AppAsync(environment, ct);
+        if (view.Row is not { IsPreview: true } row || await previews.OfAsync(row.Id, ct) is not { Info.IsEnvironment: true })
+            throw new ToolError($"{view.Summary.Title} isn't an environment: list_environments lists an app's.");
         var id = await previews.PromoteAsync(row.Id, ct);
         return await DeployedAsync(id, wait, ct);
     }

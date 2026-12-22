@@ -1,0 +1,13 @@
+{
+  "name": "kv-proof",
+  "private": true,
+  "type": "module",
+  "description": "Scenario 62's app: Vercel KV and Upstash code as it's written for Vercel (@vercel/kv, @upstash/redis), which reaches its Redis on Gitberth through the KV stand-in with nothing but the variables Gitberth sets. GET /check runs the calls and answers what each gave.",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@upstash/redis": "1.41.1",
+    "@vercel/kv": "3.0.0"
+  }
+}

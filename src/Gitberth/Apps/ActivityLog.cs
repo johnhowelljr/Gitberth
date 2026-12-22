@@ -114,6 +114,7 @@ public sealed class ActivityLog(IDbContextFactory<GitberthDb> dbFactory, StatsSt
         DeployStatus.RolledBack => $"deploy #{d.Id} failed, and the running version stayed",
         DeployStatus.Cancelled => $"deploy #{d.Id} cancelled",
         DeployStatus.Skipped => $"deploy #{d.Id} skipped" + (d.SkipReason is { Length: > 0 } why ? $": {LowerFirst(why)}" : ""),
+        DeployStatus.RollingOut => $"deploy #{d.Id} is rolling out",
         _ => $"deploy #{d.Id} is running",
     };
 

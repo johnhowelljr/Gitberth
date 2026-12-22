@@ -15,7 +15,7 @@
     <Actions>
         @if (domain is not null)
         {
-            <Btn Icon="@Icons.Material.Outlined.Refresh" OnClick="CheckAgainAsync" Busy="checking" Tip="sites.check-again">Check again</Btn>
+            <Btn Needs="Act.See" Icon="@Icons.Material.Outlined.Refresh" OnClick="CheckAgainAsync" Busy="checking" Tip="sites.check-again">Check again</Btn>
         }
     </Actions>
 </PageHead>
@@ -44,7 +44,7 @@ else if (domain is null)
                        @oninput="e => { domainInput = e.Value?.ToString(); domainError = null; }" @onkeydown="OnDomainKey" />
             </Field>
             <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
-                <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveDomainAsync" Busy="saving" Disabled="@string.IsNullOrWhiteSpace(domainInput)" Tip="sites.domain-save">Save</Btn>
+                <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveDomainAsync" Busy="saving" Disabled="@string.IsNullOrWhiteSpace(domainInput)" Needs="Act.Settings" Tip="sites.domain-save">Save</Btn>
             </div>
         </div>
         <p class="gb-help">It needs Gitberth's domains on, with a Cloudflare token (<a href="settings#domains">Settings › Domains (Cloudflare)</a>).</p>
@@ -86,22 +86,22 @@ else
         </div>
         <div class="gb-sites-names" id="gb-sites-names">
             <span class="gb-sites-domain-label"><Tip Key="sites.names">New sites' names</Tip></span>
-            <Seg T="bool" Options="NameOptions" Value="randomNames" ValueChanged="SetNamesAsync" Label="New sites' names" Disabled="savingNames" />
+            <Seg T="bool" Options="NameOptions" Value="randomNames" ValueChanged="SetNamesAsync" Label="New sites' names" Disabled="@(savingNames || !May(Act.Settings))" />
             <span class="gb-t3">@NamesLine</span>
         </div>
         <div class="gb-sites-ttl" id="gb-sites-ttl">
             <span class="gb-sites-domain-label"><Tip Key="sites.ttl">Time to live</Tip></span>
             <label class="gb-input gb-input--sm gb-sites-ttl-input" data-tip="sites.ttl-max">
-                <input id="gb-sites-ttl-max" type="number" min="0" max="@SiteLifetime.MostHours" step="1" value="@maxText" aria-label="Hours at most"
+                <input id="gb-sites-ttl-max" type="number" min="0" max="@SiteLifetime.MostHours" step="1" value="@maxText" aria-label="Hours at most" disabled="@(!May(Act.Settings))"
                        @oninput="e => { maxText = e.Value?.ToString() ?? string.Empty; lifetimeError = null; }" />
                 <span class="gb-input-suffix">hours at most</span>
             </label>
             <label class="gb-input gb-input--sm gb-sites-ttl-input gb-sites-ttl-input--idle" data-tip="sites.ttl-idle">
-                <input id="gb-sites-ttl-idle" type="number" min="0" max="@SiteLifetime.MostHours" step="1" value="@idleText" aria-label="Hours without a visit"
+                <input id="gb-sites-ttl-idle" type="number" min="0" max="@SiteLifetime.MostHours" step="1" value="@idleText" aria-label="Hours without a visit" disabled="@(!May(Act.Settings))"
                        @oninput="e => { idleText = e.Value?.ToString() ?? string.Empty; lifetimeError = null; }" />
                 <span class="gb-input-suffix">hours without a visit</span>
             </label>
-            <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Save" OnClick="SaveLifetimeAsync" Busy="savingLifetime" Disabled="@(!LifetimeChanged)" Tip="sites.ttl-save">Save</Btn>
+            <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Save" OnClick="SaveLifetimeAsync" Busy="savingLifetime" Disabled="@(!LifetimeChanged)" Needs="Act.Settings" Tip="sites.ttl-save">Save</Btn>
             @if (lifetimeError is not null)
             {
                 <span class="gb-sites-ttl-error" role="alert">@lifetimeError</span>
@@ -125,7 +125,7 @@ else
         {
             <div class="gb-dropzone-t">Uploading @sendingName…</div>
             <div class="gb-progress"><i style="width:@(Math.Clamp(Percent, 3, 100))%"></i></div>
-            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="CancelAsync">Cancel</Btn>
+            <Btn Needs="Act.See" Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="CancelAsync">Cancel</Btn>
         }
         else
         {
@@ -145,8 +145,8 @@ else
             }
             <div class="gb-dropzone-s">@DropLine</div>
             <div class="gb-dropzone-btns">
-                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.FolderOpen" OnClick="@(() => PickAsync("gb-sites-folder"))" Disabled="sending" Tip="upload.choose-folder">Choose a folder</Btn>
-                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.FolderZip" OnClick="@(() => PickAsync("gb-sites-file"))" Disabled="sending" Tip="upload.choose-file">Choose a file</Btn>
+                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.FolderOpen" OnClick="@(() => PickAsync("gb-sites-folder"))" Disabled="sending" Needs="Act.ChangeApps" Tip="upload.choose-folder">Choose a folder</Btn>
+                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.FolderZip" OnClick="@(() => PickAsync("gb-sites-file"))" Disabled="sending" Needs="Act.ChangeApps" Tip="upload.choose-file">Choose a file</Btn>
             </div>
         }
         <input type="file" id="gb-sites-file" accept=".zip,.tar,.tgz,.gz,application/zip,application/x-tar,application/gzip" hidden />
@@ -246,10 +246,14 @@ else
                     }
                     <span class="gb-sites-when gb-t3" role="cell" data-tip-text="@s.UpdatedAt.ToString("yyyy-MM-dd HH:mm 'UTC'")">@Format.Ago(s.UpdatedAt)</span>
                     <span class="gb-sites-del" role="cell">
-                        <button type="button" class="gb-iconbtn gb-iconbtn--danger" aria-label="@(s.IsApp ? $"Take the site name {s.Name} off its app" : $"Delete {s.Name}")"
-                                data-tip-text="@(s.IsApp ? "Take the name off the app" : $"Delete {s.Name}")" disabled="@deleting.Contains(s.Name)" @onclick="() => DeleteAsync(s)">
-                            <SvgIcon Icon="@Icons.Material.Outlined.Delete" />
-                        </button>
+                        @* A Viewer's row has no trash: deleting a site (or an app's site name) is changing apps. *@
+                        @if (May(Act.ChangeApps))
+                        {
+                            <button type="button" class="gb-iconbtn gb-iconbtn--danger" aria-label="@(s.IsApp ? $"Take the site name {s.Name} off its app" : $"Delete {s.Name}")"
+                                    data-tip-text="@(s.IsApp ? "Take the name off the app" : $"Delete {s.Name}")" disabled="@deleting.Contains(s.Name)" @onclick="() => DeleteAsync(s)">
+                                <SvgIcon Icon="@Icons.Material.Outlined.Delete" />
+                            </button>
+                        }
                     </span>
                 </div>
             }
@@ -276,6 +280,13 @@ else
 }
 
 @code {
+    /// <summary>The signed-in person (the layout's cascading value); none in a component's own test, where nothing is refused.</summary>
+    [CascadingParameter] public Who? Person { get; set; }
+
+    // Whether the signed-in person may: change the sites (ChangeApps), or the sites' domains, names and time to live, which are
+    // Gitberth's own settings (Settings), as Settings › Sites keeps them.
+    private bool May(Act act) => Person is null || Rights.Allows(Person, act);
+
     private IReadOnlyList<string> domains = [];
     private string? domain, domainInput, domainError, uploadError, sendingName, lifetimeError, uploadDomain;
     private bool loaded, saving, checking, sending, bound, disposed, randomNames, savingNames, savingLifetime;

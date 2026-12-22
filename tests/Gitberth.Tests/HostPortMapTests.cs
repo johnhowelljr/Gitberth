@@ -436,6 +436,49 @@ public class HostPortMapTests
     }
 
     [Fact]
+    public async Task A_container_removed_since_the_map_was_read_holds_its_port_no_more()
+    {
+        // A port change's old copy, stopped, still has the port it was made with: it holds it until it's removed. Docker's
+        // events say so when it is (destroy), but that's no start or stop the event watcher keeps, so the change to that
+        // port right after was refused for up to 15 s ("taken by sample-…_old_… (stopped)": the flaky UI test).
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        connection.Open();
+        var db = new Db(new DbContextOptionsBuilder<GitberthDb>().UseSqlite(connection).Options);
+        await using (var context = db.CreateDbContext()) await context.Database.EnsureCreatedAsync();
+        var options = new GitberthOptions { DataDir = Path.GetTempPath() };
+        using var engine = new Engine();
+        using var api = new DockerApi("unix:///var/run/docker.sock", engine);
+        var cli = new DockerCli(options)
+        {
+            Runner = (args, _, _) => Task.FromResult(args[0] switch
+            {
+                "container" => new ProcessResult(0, "sha256:0c1a38670237\n", ""),
+                "run" => new ProcessResult(0, string.Concat(DockerFixtures.ProcFiles().Select(f => $"==> {f.Key} <==\n{f.Value}\n")), ""),
+                _ => new ProcessResult(0, "", ""),
+            }),
+        };
+        var settings = new SettingsService(db, new SecretProtector(new EphemeralDataProtectionProvider()));
+        var events = new ContainerEventWatcher(TestEngines.Home(api: api), new StatsStore(options), NullLogger<ContainerEventWatcher>.Instance);
+        var map = new HostPortMap(new NetworkService(TestEngines.Home(api: api), db, options), db,
+            new DomainService(db, settings, new CloudflareApi(new NoCloudflare()), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance),
+            new HostScanner(TestEngines.Home(cli: cli), options, NullLogger<HostScanner>.Instance) { InContainer = true }, settings, events, NullLogger<HostPortMap>.Instance);
+        // Docker's events are followed, as the event watcher follows them.
+        api.Containers.StartedFollowing();
+
+        var before = await map.GetViewAsync();
+        Assert.False(Check(before.Uses, 9101).Free);
+        Assert.Contains("sample-bun-elysia (stopped)", Check(before.Uses, 9101).Sentence);
+
+        // Removed: gone from Docker's list, and its event heard.
+        var elysia = engine.List.Single(c => (string)c!["Names"]![0]! == "/sample-bun-elysia")!;
+        engine.List.Remove(elysia);
+        api.Containers.Changed((string)elysia["Id"]!, "destroy");
+
+        var after = await map.GetViewAsync();
+        Assert.True(Check(after.Uses, 9101).Free, Check(after.Uses, 9101).Sentence);
+    }
+
+    [Fact]
     public async Task A_host_that_couldnt_be_read_gets_the_lans_ports_on_ipv4_only()
     {
         using var connection = new SqliteConnection("Data Source=:memory:");

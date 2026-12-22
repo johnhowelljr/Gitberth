@@ -12,26 +12,33 @@ public enum DesiredState { Running, Stopped }
 // Promote: a preview's commit made the production version. Hook: a deploy hook's URL was called. Recover: the keep-running
 // check made an app's container again (or built it again) because it was gone. Upload: a new version of an uploaded app
 // (its folder or archive) came in.
-public enum DeployTrigger { Created, Manual, Start, ConfigChange, Rollback, Poll, Retry, Restart, Webhook, Promote, Hook, Recover, Upload }
+// BaseImage: a base image the running version was built from got a new build upstream, so the commit it runs is built
+// again with the base images pulled (the app's Base image updates).
+public enum DeployTrigger { Created, Manual, Start, ConfigChange, Rollback, Poll, Retry, Restart, Webhook, Promote, Hook, Recover, Upload, BaseImage }
 
 // Skipped: a new commit that changed only files the app's build filters leave out, or that asked not to be deployed;
-// the running version stays, and nothing was built.
-public enum DeployStatus { Queued, Cloning, Building, Starting, Succeeded, Failed, RolledBack, Cancelled, Skipped }
+// the running version stays, and nothing was built. RollingOut: the new version passed its checks and has a share of the
+// visitors (a rolling release, Deploy.RolloutState); it ends Succeeded once everyone goes to it, or RolledBack.
+public enum DeployStatus { Queued, Cloning, Building, Starting, Succeeded, Failed, RolledBack, Cancelled, Skipped, RollingOut }
 
 /// <summary>Which branches and pull requests of a Git app get a preview of their own.</summary>
 public enum PreviewMode { Off, PullRequests, PullRequestsAndBranches }
 
-/// <summary>What a preview is a preview of.</summary>
-public enum PreviewKind { Branch, PullRequest }
+/// <summary>
+/// What a preview is a preview of: a branch or a pull request; or an environment that lasts (staging, qa), which follows a
+/// branch, deploys on every push to it and never expires (<see cref="PreviewInfo.Environment"/>).
+/// </summary>
+public enum PreviewKind { Branch, PullRequest, Environment }
 
 /// <summary>
 /// Where an environment variable applies, as Vercel's environments: every deploy, only the production one (the app's own
-/// container), or only previews. A Production or Preview value wins over an All one with the same name.
+/// container), only previews, or one environment of the app (staging: <see cref="EnvVar.Environment"/> names it). A
+/// Production, Preview or environment's value wins over an All one with the same name.
 /// </summary>
-public enum EnvScope { All, Production, Preview }
+public enum EnvScope { All, Production, Preview, Environment }
 
-/// <summary>What kind of database Gitberth made (or took over) for an app.</summary>
-public enum DatabaseKind { Postgres, Redis }
+/// <summary>What kind of database Gitberth made (or took over) for an app: file storage (an S3 bucket of its own) is one too.</summary>
+public enum DatabaseKind { Postgres, Redis, Storage, MySql, MariaDb, MongoDb }
 
 /// <summary>What each preview of a Git app gets for its database: none of its own, an empty one, or a copy of production's.</summary>
 public enum PreviewDatabaseMode { Off, Empty, CopyOfProduction }
@@ -63,6 +70,14 @@ public partial class AppDefinition
     public string? ProjectHint { get; set; }
     public string? DetectedKind { get; set; }
     public string? DetectedSummary { get; set; }
+    /// <summary>The api/ functions detection found last time, as the Build and start card says them ("3 from api/ (Node, Python)"); null for none.</summary>
+    public string? DetectedFunctions { get; set; }
+    /// <summary>
+    /// What the vercel.json of its last production build said about when a commit deploys by itself (its ignoreCommand and
+    /// git.deploymentEnabled: <see cref="Detection.VercelGit"/>, in vercel.json's own shape); null when it said nothing. The
+    /// Settings tab shows it, and previews of a branch it turns off aren't made.
+    /// </summary>
+    public string? VercelSwitches { get; set; }
     /// <summary>The container port detection gave last time. A port mapping still on it moves when the app's port changes.</summary>
     public int? DetectedPort { get; set; }
 
@@ -131,6 +146,13 @@ public partial class AppDefinition
     /// previewed forks when this came (1.12) has it on, so its previews keep what they had (migration GitHostLeftovers).
     /// </summary>
     public bool PreviewForkSecrets { get; set; }
+    /// <summary>
+    /// Previews and environments of the repo's own branches get the app's added permissions too: capabilities beyond
+    /// Docker's own, security options but no-new-privileges, kernel settings and GPUs (<see cref="Previews.PreviewCopy.Extras"/>).
+    /// Off unless an Owner or Admin turns it on (<see cref="Security.Act.Host"/>), since the code on any branch that gets a
+    /// preview or an environment then runs with them. A pull request from a fork never gets them.
+    /// </summary>
+    public bool PreviewHostAccess { get; set; }
     /// <summary>Put previews' domains behind Cloudflare Access, when it's set up. On unless turned off.</summary>
     public bool ProtectPreviews { get; set; } = true;
     /// <summary>
@@ -140,6 +162,21 @@ public partial class AppDefinition
     public string? WatchPaths { get; set; }
     /// <summary>Build filters: a new commit whose changed files all match one of these patterns doesn't deploy by itself.</summary>
     public string? IgnoredPaths { get; set; }
+    /// <summary>
+    /// Wait for checks before going live (<see cref="Deploy.ChecksGate"/> as JSON): an automatic deploy of a new commit is
+    /// built, then waits for the commit's checks on its Git host (your CI) before it takes over. Null: it doesn't wait.
+    /// </summary>
+    public string? ChecksGate { get; set; }
+    /// <summary>
+    /// Rolling releases (<see cref="Deploy.RollingRelease"/> as JSON): a new version gets a share of the app's visitors for a
+    /// few minutes (each stage), then everyone, or it's rolled back. Null: every deploy goes live for everyone at once.
+    /// </summary>
+    public string? RollingRelease { get; set; }
+    /// <summary>
+    /// Its firewall (<see cref="Domains.FirewallRules"/> as JSON), applied to its domains at Cloudflare through the zones'
+    /// rules: countries and addresses blocked, addresses let through, a rate limit, under attack. Null: none.
+    /// </summary>
+    public string? Firewall { get; set; }
     /// <summary>
     /// The production branch's commit when a preview was promoted over it: production stays on the promoted commit, and the
     /// watcher doesn't deploy this one. The next new commit on the branch, or a manual deploy, clears it; so does a promote
@@ -163,6 +200,23 @@ public partial class AppDefinition
     public bool DownPage { get; set; } = true;
     /// <summary>An optional sentence of the owner's for the down page.</summary>
     public string? DownPageMessage { get; set; }
+
+    /// <summary>
+    /// Its domains go through Gitberth's edge (Network tab, "Through Gitberth's edge"), which proxies them to it and counts
+    /// their traffic. Off: the tunnel sends them straight to the app, as for an app that needs what the edge can't carry
+    /// (gRPC or HTTP/2 to the app), and nothing is counted. On unless turned off.
+    /// </summary>
+    public bool ThroughEdge { get; set; } = true;
+
+    /// <summary>The edge counts its visits (Network tab, "Count visits"); off, nothing is recorded for it. On unless turned off.</summary>
+    public bool Analytics { get; set; } = true;
+
+    /// <summary>
+    /// Why Gitberth keeps its domains straight to it although <see cref="ThroughEdge"/> is on: a domain answered differently
+    /// through the edge than straight to the app when it moved there. Cleared by its next deploy, or by turning the switch
+    /// off and on again. Null while nothing holds it back.
+    /// </summary>
+    public string? EdgeHeld { get; set; }
 
     /// <summary>
     /// A Git app deployed with Compose: its Compose file's path, relative to the app's folder in the repo. Null: the repo
@@ -285,6 +339,23 @@ public partial class AppDefinition
     /// <summary>Where the app was moved in from (<see cref="MoveIn.MovedFrom"/> as JSON), for its page's line; null when it wasn't.</summary>
     public string? MovedFrom { get; set; }
     // ---- Move in end ----
+
+    // ---- Base image updates ----
+    /// <summary>
+    /// What happens when a base image the running version was built from (a registry tag in its Dockerfile's FROM lines,
+    /// Railpack's images) gets a new build: Auto rebuilds the commit it runs with the base images pulled (in the automatic
+    /// updates' hours), Notify tells (its page, the dashboard, a notification once per new build), Off does nothing. A
+    /// preview follows its parent's. Tell me for every app from before it came, and for new ones unless Settings › Updates
+    /// says otherwise.
+    /// </summary>
+    public UpdatePolicy BaseImagePolicy { get; set; } = UpdatePolicy.Notify;
+
+    /// <summary>
+    /// The base images of the image it runs, with the digest its build used (<see cref="Images.BaseImage"/> as JSON), and
+    /// what was told or tried for a newer one; null until a build of it records them.
+    /// </summary>
+    public string? BaseImages { get; set; }
+    // ---- Base image updates end ----
 }
 
 /// <summary>A port of an app: the container port, who reaches it (its Access), and the host port that leads to it when it's published.</summary>
@@ -416,8 +487,10 @@ public class EnvVar
     public bool IsSecret { get; set; }
     /// <summary>Also passed to the image build as a build arg (needed for VITE_*, NEXT_PUBLIC_*, ...).</summary>
     public bool BuildTime { get; set; }
-    /// <summary>Which deploys get it: all, the production one, or previews. One name can have a value per scope.</summary>
+    /// <summary>Which deploys get it: all, the production one, previews, or one environment. One name can have a value per scope.</summary>
     public EnvScope Scope { get; set; } = EnvScope.All;
+    /// <summary>The environment it's for (staging) when <see cref="Scope"/> is Environment; empty for every other scope.</summary>
+    public string Environment { get; set; } = "";
 }
 
 // ---- [B6] shared variables ----
@@ -436,6 +509,8 @@ public class SharedVariable
     /// <summary>Also passed to builds (a Git, upload or Compose app's), as an app's build-time variable is.</summary>
     public bool BuildTime { get; set; }
     public EnvScope Scope { get; set; } = EnvScope.All;
+    /// <summary>The environment it's for (every app's environment of that name) when <see cref="Scope"/> is Environment; empty otherwise.</summary>
+    public string Environment { get; set; } = "";
     /// <summary>Every app gets it; false: only the apps that picked it.</summary>
     public bool EveryApp { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
@@ -484,6 +559,21 @@ public class PreviewInfo
     /// <summary>Its last new commit or update: it's removed after the parent's PreviewExpiryDays without one.</summary>
     public DateTime LastActivityAt { get; set; } = DateTime.UtcNow;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    // ---- Environments ----
+    /// <summary>
+    /// An environment's name (staging, qa: lower case, as its variables' scope names it); null for a preview. An environment
+    /// follows <see cref="Branch"/> (or the newest of the branches <see cref="Pattern"/> matches), deploys on every push to
+    /// it, and never expires.
+    /// </summary>
+    public string? Environment { get; set; }
+    /// <summary>The branches an environment follows, as a glob (release/*): the one that got a new commit last; null: <see cref="Branch"/> only.</summary>
+    public string? Pattern { get; set; }
+    /// <summary>What an environment gets for its database: none of its own, an empty one, or a copy of production's; null for a preview (its parent's choice).</summary>
+    public PreviewDatabaseMode? Databases { get; set; }
+
+    /// <summary>It's an environment that lasts, not a preview.</summary>
+    public bool IsEnvironment => Kind == PreviewKind.Environment;
 }
 
 public class VolumeMount
@@ -589,6 +679,36 @@ public class Deployment
     /// </summary>
     public string? ImageDigest { get; set; }
 
+    // ---- Base image updates ----
+    /// <summary>The base images this deploy's build used, with their digests (<see cref="Images.BaseImage"/> as JSON); null without a build.</summary>
+    public string? BaseImages { get; set; }
+
+    /// <summary>
+    /// A base image update's deploy (<see cref="DeployTrigger.BaseImage"/>): the base images whose new build it was queued
+    /// for, as people write them ("node:22-alpine, nginx:stable-alpine"); null for any other deploy.
+    /// </summary>
+    public string? RebuiltFor { get; set; }
+
+    // ---- Wait for checks ----
+    /// <summary>
+    /// While the deploy, built, waits for its commit's checks before it takes over: what they are now ("Waiting for checks:
+    /// build (in progress), test (queued)"); null before and after the wait, and for a deploy that doesn't wait.
+    /// </summary>
+    public string? WaitingFor { get; set; }
+
+    // ---- Rolling releases ----
+    /// <summary>
+    /// The deploy's rolling release (<see cref="Deploy.RolloutState"/> as JSON): its stages, the stage under way and since
+    /// when, and how it ended with both versions' counts; null for a deploy that went live for everyone at once.
+    /// </summary>
+    public string? Rollout { get; set; }
+
+    /// <summary>What a person asked of the rolling release under way (Advance, Roll back), until the deploy takes it up.</summary>
+    public Deploy.RolloutAsk? RolloutAsk { get; set; }
+
+    /// <summary>Built, and waiting for its commit's checks before it takes over (<see cref="WaitingFor"/>).</summary>
+    public bool WaitingForChecks => IsActive && WaitingFor is not null;
+
     public bool IsActive => Status is DeployStatus.Queued or DeployStatus.Cloning or DeployStatus.Building or DeployStatus.Starting;
     public string ShortSha => CommitSha is { Length: >= 7 } ? CommitSha[..7] : CommitSha ?? "";
 }
@@ -618,18 +738,19 @@ public class Setting
 
 /// <summary>
 /// A database of an app's own that Gitberth made, or took over: a Postgres database and its role on a Postgres server
-/// container, or a Redis container of the app's own. Its connection URL is set in the app's <see cref="Variable"/>.
+/// container, a Redis container of the app's own, or file storage: a bucket of its own on the file storage server, with a key
+/// that reaches only it. Its connection URL is set in the app's <see cref="Variable"/> (file storage: S3's variables).
 /// </summary>
 public class ManagedDatabase
 {
     public int Id { get; set; }
     public int AppId { get; set; }
     public DatabaseKind Kind { get; set; }
-    /// <summary>Postgres: the server's container; Redis: the app's Redis container.</summary>
+    /// <summary>Postgres: the server's container; Redis: the app's Redis container; file storage: gitberth-storage.</summary>
     public string Server { get; set; } = "";
-    /// <summary>Postgres: the database's name; Redis: the network alias apps reach it by.</summary>
+    /// <summary>Postgres: the database's name; Redis: the network alias apps reach it by; file storage: its bucket.</summary>
     public string Name { get; set; } = "";
-    /// <summary>Postgres: the role that owns the database; null for Redis.</summary>
+    /// <summary>Postgres: the role that owns the database; null for Redis; file storage: its key's ID (the secret is the password).</summary>
     public string? Role { get; set; }
     /// <summary>The password, encrypted with SecretProtector.</summary>
     public string ProtectedPassword { get; set; } = "";
@@ -658,4 +779,9 @@ public class ApiToken
     public DateTime? LastUsedAt { get; set; }
     public string? LastUsedIp { get; set; }
     public DateTime? RevokedAt { get; set; }
+    /// <summary>
+    /// The user it belongs to: it never does more than they may (Security.Rights), and it goes when they're removed. Null only
+    /// for a token from before users that the start-up hasn't given to the first Owner yet.
+    /// </summary>
+    public int? UserId { get; set; }
 }

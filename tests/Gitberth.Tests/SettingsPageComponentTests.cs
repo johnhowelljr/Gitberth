@@ -53,8 +53,8 @@ public sealed class SettingsPageComponentTests
         await using var page = new PageRig();
         var cut = Open(page);
 
-        Assert.Equal(29, cut.FindAll("nav.gb-toc a").Count);
-        Assert.Equal("settings#password", cut.Find("nav.gb-toc a").GetAttribute("href"));
+        Assert.Equal(30, cut.FindAll("nav.gb-toc a").Count);
+        Assert.Equal("settings#agents", cut.Find("nav.gb-toc a").GetAttribute("href"));
         Assert.Contains("No token", Text(Section(cut, "github")));
         // No Docker answer to "docker version", no Railpack in this image.
         var system = Text(Section(cut, "system"));
@@ -558,45 +558,6 @@ public sealed class SettingsPageComponentTests
         await page.ChangeToAsync(() => cut.Find("#watch-interval"), "90");
         await PageRig.Button(Section(cut, "deploys"), "Save").PressAsync();
         Assert.Equal("90", await page.Rig.Settings.GetAsync(SettingKeys.WatchIntervalSeconds));
-    }
-
-    [Fact]
-    public async Task A_new_password_must_match_and_the_current_one_be_right_then_this_browser_signs_in_again()
-    {
-        await using var page = new PageRig();
-        await page.Rig.Settings.SetAsync(SettingKeys.AdminPasswordHash, AdminPassword.Hash("the-old-password"));
-        var cut = Open(page);
-        var change = () => PageRig.Button(cut, "Change password");
-
-        await page.TypeAsync(() => cut.Find("#pw-now"), "the-old-password");
-        await page.TypeAsync(() => cut.Find("#pw-new"), "a-new-password");
-        await page.TypeAsync(() => cut.Find("#pw-again"), "a-new-passwort");
-        await change().PressAsync();
-        Assert.Equal((Severity.Error, "The new passwords don't match."), page.Said[^1]);
-
-        await page.TypeAsync(() => cut.Find("#pw-now"), "not-the-password");
-        await page.TypeAsync(() => cut.Find("#pw-again"), "a-new-password");
-        await change().PressAsync();
-        Assert.Equal((Severity.Error, "The current password is wrong."), page.Said[^1]);
-        Assert.Equal("a-new-password", cut.Find("#pw-new").GetAttribute("value"));
-
-        await page.TypeAsync(() => cut.Find("#pw-now"), "the-old-password");
-        await change().PressAsync();
-        Assert.StartsWith("http://localhost/account/renew?renewal=", page.Nav.Uri);
-        Assert.True(page.Nav.History.First().Options.ForceLoad);
-        Assert.Equal("", cut.Find("#pw-now").GetAttribute("value"));
-    }
-
-    [Fact]
-    public async Task Back_from_signing_in_again_the_page_says_the_password_changed()
-    {
-        await using var page = new PageRig();
-        page.Nav.NavigateTo("settings?password=changed");
-        Open(page);
-
-        Assert.Contains("Password changed. Every other browser is signed out.", page.Snacks);
-        Assert.Equal("http://localhost/settings#password", page.Nav.Uri);
-        Assert.True(page.Nav.History.First().Options.ReplaceHistoryEntry);
     }
 
     // ---- helpers ----

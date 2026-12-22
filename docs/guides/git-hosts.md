@@ -103,6 +103,7 @@ When a host has a token, **Browse** next to **Check** lists the repositories it 
 | Previews | Pull requests (from forks too, when the app allows them) and branches | Pull requests (from forks too, when the app allows them) and branches | Branches |
 | Commit statuses | Yes | Build statuses | No: it has no API |
 | Comment on a pull request | Yes | Yes | No: it has no API |
+| [Wait for checks](deploys-and-rollbacks.md#wait-for-checks-before-going-live) | The commit's statuses (Actions sets one for each job); a **warning** passes | The commit's build statuses (Pipelines sets them); **STOPPED** fails | No: it has no API |
 | [Build filters](deploys-and-rollbacks.md#skip-commits-that-dont-need-a-deploy) | Yes, comparing the commits with git | Yes | Yes |
 | [Repository variables](#variables-kept-with-the-repository) | Actions variables (secrets can't be read) | Repository variables (secured ones can't be read) | No: set them on the app's Environment tab |
 | Vercel's `VERCEL_GIT_PROVIDER` | `forgejo` or `gitea` | `bitbucket` | `git` |
@@ -110,8 +111,8 @@ When a host has a token, **Browse** next to **Check** lists the repositories it 
 ## Pull requests from forks
 
 A pull request from a fork gets a preview only while the app's **Also pull requests from forks** is on, and its code
-runs without the app's added capabilities, security options and GPUs, and without its secrets unless the app gives them
-(see [Forks and secrets](previews.md#forks-and-secrets)).
+runs without the app's added capabilities, security options, sysctls and GPUs, and without its secrets unless the app
+gives them (see [Forks and secrets](previews.md#forks-and-secrets)).
 
 On Forgejo and Gitea, anyone who can read a repository can open a pull request without a fork, by pushing for review
 (`git push origin HEAD:refs/for/main/my-topic`). Gitberth counts a pull request as the repository's own only when it

@@ -122,6 +122,22 @@ public sealed class UnifiedServicesTests : IDisposable
     }
 
     [Fact]
+    public async Task A_restore_creates_it_again_on_the_volumes_it_made_for_it_and_a_start_takes_none_left_from_before()
+    {
+        // A picked restore made (or filled) its volumes a moment ago: a database server runs on them, never refused them as
+        // a volume left from an app that was here before (scenario 65's copy of a MySQL server was). A start asks first.
+        var id = await WhoamiAsync(container: false);
+        Assert.Null(await _rig.Actions.StartAsync("gb-whoami"));
+        Assert.False(Assert.Single(_rig.Created).UseExistingData);
+
+        AppDefinition app;
+        await using (var db = _rig.Db.CreateDbContext())
+            app = await db.Apps.AsNoTracking().SingleAsync(a => a.Id == id);
+        Assert.Null(await _rig.Actions.CreateAgainAsync(app, default, useExistingData: true));
+        Assert.True(_rig.Created[1].UseExistingData);
+    }
+
+    [Fact]
     public async Task Removing_an_existing_app_removes_its_container_and_forgets_what_gitberth_kept()
     {
         var row = await _rig.Catalog.AdoptAsync("sample-bun-elysia");

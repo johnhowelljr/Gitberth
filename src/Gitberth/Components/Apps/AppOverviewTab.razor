@@ -214,6 +214,12 @@
             <UploadCard View="View" Changed="Changed" />
         }
 
+        @* Its last hour on its domains, as Gitberth's edge counted it (its Analytics tab has the rest). *@
+        @if (App.AppId is int trafficId && App.Role != ContainerRole.Self && View.Row is not { IsPreview: true })
+        {
+            <TrafficCard AppId="trafficId" Href="@App.Href" Name="@App.Title" HasDomain="@AddressRows.Any(a => a.Kind == AddressKind.Domain)" />
+        }
+
         <SectionCard Title="Recent activity" Icon="@Icons.Material.Outlined.History" Tip="app.overview.activity">
             <Actions><a class="gb-card-link" href="@($"{App.Href}/activity")">All<SvgIcon Icon="@Icons.Material.Outlined.ChevronRight" /></a></Actions>
             <ChildContent>
@@ -304,6 +310,12 @@
                     }
                 </Foot>
             </SectionCard>
+        }
+
+        @* What an app Gitberth builds was built from, and whether one of those images has a new build (Base image updates). *@
+        @if (App.Source is AppSource.Git or AppSource.Upload && App.AppId is int baseAppId)
+        {
+            <BaseImagesCard AppId="baseAppId" Href="@App.Href" Preview="@(View.Row is { IsPreview: true })" Changed="Changed" />
         }
 
         @if (App.Source is AppSource.Git or AppSource.Upload && App.AppId is int appId)

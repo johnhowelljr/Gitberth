@@ -5,6 +5,7 @@
 @inject Gitberth.Compose.ComposeApps ComposeApps
 @inject Gitberth.Templates.TemplateBuiltIns BuiltIns
 @inject Gitberth.SharedVariables.SharedVariableService SharedVariables
+@inject Gitberth.Previews.PreviewService Previews
 
 @*
     The Environment tab: the container's own variables, editable, secrets masked with Show and Copy; the image's own
@@ -101,16 +102,21 @@ else
                 <div class="gb-envtbl" role="table" aria-label="Variables set from its databases">
                     @foreach (var m in managed)
                     {
-                        <div class="gb-envrow" role="row" style="grid-template-columns:minmax(0,1fr) minmax(0,1.4fr)">
-                            <span class="gb-envkey" role="cell"><span>@m.Variable</span><span class="gb-tag" data-tip="app.env.secret"><SvgIcon Icon="@Icons.Material.Filled.Lock" />Secret</span></span>
-                            <span class="gb-envval" role="cell" style="font-family:var(--gb-sans)">
-                                <span>From @DatabaseService.From(m)</span>
-                                @if (compose)
-                                {
-                                    <span class="gb-t3 gb-env-parts">In parts too: <span class="gb-mono">@string.Join(", ", DatabaseUrls.PartNames(m.Variable, m.Kind))</span></span>
-                                }
-                            </span>
-                        </div>
+                        @foreach (var name in DatabaseService.VariablesOf(m, managed, OnServer))
+                        {
+                            var own = name == m.Variable;
+                            <div class="gb-envrow" role="row" style="grid-template-columns:minmax(0,1fr) minmax(0,1.4fr)">
+                                <span class="gb-envkey" role="cell"><span>@name</span>@if (name is not ("KV_REST_API_URL" or "UPSTASH_REDIS_REST_URL"))
+                                    {<span class="gb-tag" data-tip="app.env.secret"><SvgIcon Icon="@Icons.Material.Filled.Lock" />Secret</span>}</span>
+                                <span class="gb-envval" role="cell" style="font-family:var(--gb-sans)">
+                                    <span>@(own || name == "KV_URL" ? $"From {DatabaseService.From(m)}" : $"Upstash's REST API for {DatabaseService.From(m)}, through Gitberth's KV stand-in")</span>
+                                    @if (compose && own)
+                                    {
+                                        <span class="gb-t3 gb-env-parts">In parts too: <span class="gb-mono">@string.Join(", ", DatabaseUrls.PartNames(m.Variable, m.Kind))</span></span>
+                                    }
+                                </span>
+                            </div>
+                        }
                     }
                 </div>
                 @if (Shadowed.Count > 0)
@@ -208,8 +214,11 @@ else
     // The variables Gitberth sets from the app's own databases (Settings › Databases).
     private IReadOnlyList<ManagedDatabase> managed = [];
 
-    // A variable set from a database: any other app's row of it is Gitberth's, shown but not edited here.
-    private bool IsManaged(string key) => managed.Any(m => m.Variable == key);
+    // A variable set from a database (a Redis's REST API's too): any other app's row of it is Gitberth's, shown but not edited here.
+    private bool IsManaged(string key) => managed.Any(m => DatabaseService.VariablesOf(m, managed, OnServer).Contains(key));
+
+    // An app on a server: its Redis gives it REDIS_URL alone (the KV stand-in runs on this host).
+    private bool OnServer => View.Row?.EngineId is not null;
 
     // A Git or Compose app is given its databases' variables by each deploy, over its own values of those names.
     private bool Deployed => View.Row?.Deployed == true;
@@ -259,6 +268,8 @@ else
         }
         catch (Exception) { builtIns = []; }
         if (View.Summary.Source != AppSource.Git || View.Row is not { } row || vercelFor == row.Id) return;
+        try { environments = row.IsPreview ? [] : await Previews.EnvironmentNamesAsync(row.Id); }
+        catch (Exception) { environments = []; }
         vercelFor = row.Id;
         try { vercel = await Apps.VercelVariablesAsync(row); }
         catch (Exception) { vercel = null; }
@@ -322,7 +333,7 @@ else
                 }
                 @if (scoped && row.Scope != EnvScope.All)
                 {
-                    <span class="gb-tag gb-tag--outline" data-tip="app.env.scope" data-tip-detail="@ScopeTitle(row.Scope)">@EnvScopes.Label(row.Scope)</span>
+                    <span class="gb-tag gb-tag--outline" data-tip="app.env.scope" data-tip-detail="@ScopeTitle(row.Scope, row.Environment)">@EnvScopes.Label(row.Scope, row.Environment)</span>
                 }
                 @if (gitberths)
                 {
@@ -358,10 +369,14 @@ else
                 @if (scoped && !row.Removed && !ReadOnly && row.Original?.FromImage != true)
                 {
                     <select class="gb-input gb-input--sm" style="width:auto;margin-right:4px" aria-label="@($"Which deploys get {row.Key}")" data-tip-text="Which deploys get it"
-                            value="@row.Scope" @onchange="e => SetScope(row, e.Value?.ToString())">
+                            value="@ScopeValue(row)" @onchange="e => SetScope(row, e.Value?.ToString())">
                         <option value="@EnvScope.All">All deploys</option>
                         <option value="@EnvScope.Production">Production</option>
                         <option value="@EnvScope.Preview">Previews</option>
+                        @foreach (var name in EnvironmentChoices(row))
+                        {
+                            <option value="@($"{EnvScope.Environment}:{name}")">@name</option>
+                        }
                     </select>
                 }
                 @if (secret && !row.Removed)
@@ -451,17 +466,37 @@ else
         : row.Secret ? "Secret: masked everywhere and kept out of logs. Click to make it a plain variable."
         : "Not secret. Click to mask it everywhere and keep it out of logs.";
 
-    // Which deploys get it: every one, production's (the app's own container), or previews'. One name can have a value in each.
+    // Which deploys get it: every one, production's (the app's own container), previews', or one environment's (Environment:staging).
+    // One name can have a value in each.
     private Task SetScope(EnvRowDraft row, string? value)
     {
-        if (!Enum.TryParse<EnvScope>(value, out var scope) || scope == row.Scope) return Task.CompletedTask;
+        var environment = "";
+        if (value?.StartsWith($"{EnvScope.Environment}:", StringComparison.Ordinal) == true)
+        {
+            environment = value[(EnvScope.Environment.ToString().Length + 1)..];
+            value = EnvScope.Environment.ToString();
+        }
+        if (!Enum.TryParse<EnvScope>(value, out var scope) || scope == row.Scope && environment == row.Environment) return Task.CompletedTask;
         row.Scope = scope;
+        row.Environment = environment;
         return Changed.InvokeAsync();
     }
 
-    private static string ScopeTitle(EnvScope scope) => scope == EnvScope.Production
-        ? "Only production gets it: the app's own container, not its previews. It wins over a value for every deploy with the same name."
-        : "Only previews get it, not production. It wins over a value for every deploy with the same name.";
+    private static string ScopeValue(EnvRowDraft row) => row.Scope == EnvScope.Environment ? $"{EnvScope.Environment}:{row.Environment}" : row.Scope.ToString();
+
+    // The app's environments, and the one the row is for when that one is gone (so the choice still shows it).
+    private IEnumerable<string> EnvironmentChoices(EnvRowDraft row) =>
+        row.Scope == EnvScope.Environment && row.Environment.Length > 0 && !environments.Contains(row.Environment) ? [.. environments, row.Environment] : environments;
+
+    private static string ScopeTitle(EnvScope scope, string? environment = null) => scope switch
+    {
+        EnvScope.Production => "Only production gets it: the app's own container, not its previews. It wins over a value for every deploy with the same name.",
+        EnvScope.Environment => $"Only the {environment} environment gets it. It wins over a value for every deploy with the same name.",
+        _ => "Only previews get it, not production. It wins over a value for every deploy with the same name.",
+    };
+
+    // The app's environments that last (staging, qa): each a choice of scope.
+    private IReadOnlyList<string> environments = [];
 
     private Task ToggleBuild(EnvRowDraft row)
     {

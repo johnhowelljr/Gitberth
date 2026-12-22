@@ -227,6 +227,31 @@ public sealed class GitLabApi(IHttpClientFactory httpFactory, SettingsService se
         }
     }
 
+    /// <summary>
+    /// A commit's statuses (GET …/repository/commits/:sha/statuses), for Wait for checks: its pipelines' jobs and the
+    /// statuses others posted on it, the newest of each name.
+    /// </summary>
+    /// <exception cref="GitLabApiException">GitLab couldn't be reached, or said no.</exception>
+    public async Task<List<JsonElement>> CommitStatusesAsync(GitLabConnection conn, GitLabRepoRef project, string sha, CancellationToken ct = default)
+    {
+        var all = new List<JsonElement>();
+        await foreach (var s in ListAsync(conn, $"projects/{project.ApiId}/repository/commits/{Uri.EscapeDataString(sha)}/statuses",
+            $"read the checks of {project.FullName}'s commit {sha[..Math.Min(7, sha.Length)]}", ct, maxPages: 5))
+            all.Add(s);
+        return all;
+    }
+
+    /// <summary>A commit's pipelines, newest first (GET …/pipelines?sha=), for Wait for checks: the first page.</summary>
+    /// <exception cref="GitLabApiException">GitLab couldn't be reached, or said no.</exception>
+    public async Task<List<JsonElement>> CommitPipelinesAsync(GitLabConnection conn, GitLabRepoRef project, string sha, CancellationToken ct = default)
+    {
+        var all = new List<JsonElement>();
+        await foreach (var p in ListAsync(conn, $"projects/{project.ApiId}/pipelines?sha={Uri.EscapeDataString(sha)}",
+            $"read the pipelines of {project.FullName}'s commit {sha[..Math.Min(7, sha.Length)]}", ct, maxPages: 1))
+            all.Add(p);
+        return all;
+    }
+
     /// <summary>The project's CI/CD variables, every environment scope.</summary>
     /// <exception cref="GitLabApiException">GitLab couldn't be reached, or said no.</exception>
     public async Task<List<GitLabVariable>> ListVariablesAsync(GitLabConnection conn, GitLabRepoRef project, CancellationToken ct = default)

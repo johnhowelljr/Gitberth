@@ -52,7 +52,7 @@ public sealed class BackupPaths(GitberthOptions options)
     public string Log => Path.Combine(RestoreDir, "restore.log");
 
     /// <summary>Gitberth's own files and folders a backup holds, as they're named under the data folder.</summary>
-    public static readonly IReadOnlyList<string> DataFiles = ["gitberth.db", "stats.db", "uptime.db", "audit.db"];
+    public static readonly IReadOnlyList<string> DataFiles = ["gitberth.db", "stats.db", "uptime.db", "audit.db", Analytics.AnalyticsStore.FileName];
 
     // [builder B, logs that last] The apps' kept logs (Settings › Logs): saved only when "App logs" is ticked, and put back
     // with the rest of Gitberth's data when a backup has them.

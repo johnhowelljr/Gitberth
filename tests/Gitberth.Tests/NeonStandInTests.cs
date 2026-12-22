@@ -144,6 +144,9 @@ internal sealed class StandInDocker
     public List<IReadOnlyList<string>> Commands { get; } = [];
     public List<(IReadOnlyList<string> Args, IReadOnlyDictionary<string, string>? Environment)> Runs { get; } = [];
 
+    /// <summary>The environment each command was given (by its place in <see cref="Commands"/>): a docker exec's values.</summary>
+    public Dictionary<int, IReadOnlyDictionary<string, string>?> Environments { get; } = [];
+
     /// <summary>A command's answer before anything else's, when it gives one (a run Docker refuses, say).</summary>
     public Func<IReadOnlyList<string>, ProcessResult?>? Answers { get; set; }
 
@@ -174,6 +177,7 @@ internal sealed class StandInDocker
         lock (this)
         {
             Commands.Add(a);
+            Environments[Commands.Count - 1] = options?.Environment;
             if (Answers?.Invoke(a) is { } answer) return Task.FromResult(answer);
             return Task.FromResult(Answer(a, options));
         }
@@ -209,8 +213,11 @@ internal sealed class StandInDocker
                 Containers.Remove(gone);
                 return Ok();
             case ["ps", "-aq", "--filter", var filter]:
-                var (key, value) = (filter["label=".Length..].Split('=')[0], filter.Split('=')[2]);
-                return Ok(string.Join('\n', Containers.Values.Where(c => c["Config"]!["Labels"]![key]?.GetValue<string>() == value).Select(c => c["Id"]!.GetValue<string>())));
+                // label=key=value, or label=key for any value.
+                var parts = filter["label=".Length..].Split('=', 2);
+                var (key, value) = (parts[0], parts.Length > 1 ? parts[1] : null);
+                return Ok(string.Join('\n', Containers.Values.Where(c => c["Config"]!["Labels"]![key]?.GetValue<string>() is { } v && (value is null || v == value))
+                    .Select(c => c["Id"]!.GetValue<string>())));
             default:
                 return new ProcessResult(1, "", "unknown command " + string.Join(' ', a));
         }
@@ -226,7 +233,8 @@ internal sealed class StandInDocker
             if (a[i] == "--label") labels[a[i + 1].Split('=', 2)[0]] = a[i + 1].Split('=', 2)[1];
             if (a[i] == "--network-alias") aliases.Add(a[i + 1]);
         }
-        var image = a[a.ToList().IndexOf("--entrypoint") + 2];
+        // The image follows --entrypoint's value, or (a run without one) ends the command.
+        var image = a.ToList().IndexOf("--entrypoint") is var at and >= 0 ? a[at + 2] : a[^1];
         return new JsonObject
         {
             ["Id"] = "id-" + Guid.NewGuid().ToString("N")[..8],
@@ -234,7 +242,7 @@ internal sealed class StandInDocker
             ["Image"] = image,
             ["Created"] = DateTime.UtcNow.ToString("o"),
             ["Config"] = new JsonObject { ["Image"] = image, ["Labels"] = labels, ["User"] = Value(a, "--user") },
-            ["State"] = new JsonObject { ["Status"] = "running", ["Running"] = true },
+            ["State"] = new JsonObject { ["Status"] = "running", ["Running"] = true, ["ExitCode"] = 0 },
             ["HostConfig"] = new JsonObject { ["NetworkMode"] = Value(a, "--network") },
             ["NetworkSettings"] = new JsonObject { ["Networks"] = new JsonObject { [Value(a, "--network")!] = new JsonObject { ["Aliases"] = aliases } } },
         };
@@ -364,7 +372,7 @@ public sealed class NeonStandInServiceTests : IDisposable
             "--network-alias", "db.postgres.neon.gitberth.internal", "--network-alias", "db-pooler.postgres.neon.gitberth.internal",
             "--network-alias", "api.postgres.neon.gitberth.internal",
             "--user", "65534:65534", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--sysctl", "net.ipv4.ip_unprivileged_port_start=0", "--memory", "512m", "--pids-limit", "256",
+            "--sysctl", "net.ipv4.ip_unprivileged_port_start=0", "--memory", "512m", "--cpus", Docker.HelperCpus.Of(1), "--pids-limit", "256",
             "--tmpfs", "/tmp:size=16m", "--tmpfs", "/data:size=1m",
             "-e", "GITBERTH_NEON_BACKEND=postgres:5432", "-e", "GITBERTH_NEON_CERT", "-e", "GITBERTH_NEON_KEY",
             "-e", "ASPNETCORE_HTTP_PORTS=", "-e", "ASPNETCORE_URLS=", "-e", "HOME=/tmp", "-e", "DOTNET_EnableDiagnostics=0", "-e", "DOTNET_gcServer=0",

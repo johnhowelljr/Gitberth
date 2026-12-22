@@ -16,7 +16,7 @@
 <MudDialog>
     <TitleContent>
         <div class="gb-dialog-title"><span class="gb-banner-icon" style="width:30px;height:30px"><SvgIcon Icon="@Icons.Material.Outlined.Download" /></span>Import data into @Database.Name</div>
-        <div class="gb-dialog-sub">Copies another Postgres database into it: its tables and their rows, views, sequences and functions, owned by @(Database.Role ?? Database.Name).</div>
+        <div class="gb-dialog-sub">@(Mongo ? $"Copies another MongoDB database into it: its collections and their documents, indexes and views, restored as {Database.Role ?? Database.Name}." : MySql ? $"Copies another {MySqlSql.Word(Database.Kind)} database into it: its tables and their rows, views, triggers and routines, loaded as {Database.Role ?? Database.Name}." : $"Copies another Postgres database into it: its tables and their rows, views, sequences and functions, owned by {Database.Role ?? Database.Name}.")</div>
     </TitleContent>
     <DialogContent>
         <div class="gb-stack" style="gap:12px" id="gb-import-dialog">
@@ -28,21 +28,21 @@
                 @if (from == ImportFrom.Url)
                 {
                     <Field Label="Connection string" For="gb-import-source" Tip="app.settings.databases.import.source" Error="@refused"
-                           Help="postgres://user:password@host:5432/database. It's used for this copy only, and never kept or shown. An encrypted connection unless it says ?sslmode=disable.">
+                           Help="@(Mongo ? "mongodb://user:password@host:27017/database, or Atlas's mongodb+srv:// one with the database to copy after the host. It's used for this copy only, and never kept or shown. Its options (tls, authSource…) are used as they are." : MySql ? "mysql://user:password@host:3306/database. It's used for this copy only, and never kept or shown. An encrypted connection unless it says ?ssl-mode=DISABLED." : "postgres://user:password@host:5432/database. It's used for this copy only, and never kept or shown. An encrypted connection unless it says ?sslmode=disable.")">
                         @* No value attribute: what's typed is never written back into the page. *@
-                        <input @key="fieldKey" id="gb-import-source" type="password" class="gb-input gb-input--mono" placeholder="postgres://user:password@host:5432/database"
+                        <input @key="fieldKey" id="gb-import-source" type="password" class="gb-input gb-input--mono" placeholder="@(Mongo ? "mongodb+srv://user:password@cluster0.example.net/database" : MySql ? "mysql://user:password@host:3306/database" : "postgres://user:password@host:5432/database")"
                                autocomplete="off" spellcheck="false" disabled="@busy" @oninput="e => { source = e.Value?.ToString() ?? string.Empty; refused = null; }" />
                     </Field>
                 }
                 else
                 {
                     <Field Label="Dump" Tip="app.settings.databases.import.file" Error="@refused"
-                           Help="@($"Plain SQL (.sql), gzipped SQL (.sql.gz), or pg_dump's custom (.dump, .backup) or tar (.tar) format, up to {DumpFiles.Size(DumpFiles.MaxSize)}. It's loaded as {Database.Role ?? Database.Name}, then removed.")">
+                           Help="@(Mongo ? $"A mongodump archive of one database (mongodump --db <name> --archive, gzipped with --gzip or not: .archive, .gz, .agz), up to {DumpFiles.Size(DumpFiles.MaxSize)}. Its collections are restored as {Database.Role ?? Database.Name}, renamed into {Database.Name}, then the file is removed." : MySql ? $"{MySqlSql.DumpTool(Database.Kind)}'s SQL, plain (.sql) or gzipped (.sql.gz), of one database, up to {DumpFiles.Size(DumpFiles.MaxSize)}. It's loaded as {Database.Role ?? Database.Name}, then removed: DEFINER clauses are taken out, and statements only root may run are left out and said." : $"Plain SQL (.sql), gzipped SQL (.sql.gz), or pg_dump's custom (.dump, .backup) or tar (.tar) format, up to {DumpFiles.Size(DumpFiles.MaxSize)}. It's loaded as {Database.Role ?? Database.Name}, then removed.")">
                         @* The picker stays in the page, hidden, while its file uploads: gitberth.js reads the file from it. *@
                         <div class="gb-row gb-row--wrap" hidden="@(uploading || uploaded is not null)">
                             <label class="gb-btn" data-tip="app.settings.databases.import.choose">
                                 <SvgIcon Icon="@Icons.Material.Outlined.UploadFile" />Choose a dump file…
-                                <input id="gb-import-file" type="file" accept="@DumpFiles.Accept" class="gb-sr-only" disabled="@busy" @onchange="UploadAsync" />
+                                <input id="gb-import-file" type="file" accept="@(Mongo ? MongoArchive.Accept : MySql ? DumpFiles.MySqlAccept : DumpFiles.Accept)" class="gb-sr-only" disabled="@busy" @onchange="UploadAsync" />
                             </label>
                         </div>
                         @if (uploading)
@@ -51,7 +51,7 @@
                                 <div class="gb-progress"><i style="width:@((total > 0 ? Math.Min(1, sent / (double)total) * 100 : 0).ToString("0.#", CultureInfo.InvariantCulture))%"></i></div>
                                 <div class="gb-row gb-row--wrap" style="justify-content:space-between">
                                     <span class="gb-help">Uploading @fileName: @DumpFiles.Size(sent)@(total > 0 ? $" of {DumpFiles.Size(total)}" : "")</span>
-                                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Close" OnClick="CancelUploadAsync">Cancel</Btn>
+                                    <Btn Needs="Act.See" Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Close" OnClick="CancelUploadAsync">Cancel</Btn>
                                 </div>
                             </div>
                         }
@@ -95,7 +95,7 @@
     <DialogActions>
         @if (result is null)
         {
-            <Btn Kind="BtnKind.Ghost" OnClick="Close" Disabled="@(busy || uploading)">Cancel</Btn>
+            <Btn Needs="Act.See" Kind="BtnKind.Ghost" OnClick="Close" Disabled="@(busy || uploading)">Cancel</Btn>
             <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Download" OnClick="ImportAsync" Busy="busy" Tip="app.settings.databases.import.run"
                  Disabled="@(!Ready || empty == false && !replace)">@(replace ? "Replace and import" : "Import")</Btn>
         }
@@ -103,7 +103,7 @@
         {
             @if (!result.Ok)
             {
-                <Btn Kind="BtnKind.Ghost" OnClick="Again">Back</Btn>
+                <Btn Needs="Act.See" Kind="BtnKind.Ghost" OnClick="Again">Back</Btn>
             }
             <Btn Kind="BtnKind.Primary" OnClick="() => MudDialog.Close(DialogResult.Ok(result))">Close</Btn>
         }
@@ -192,6 +192,12 @@
         }
     }
 
+    // A MySQL or MariaDB database takes a mysql:// connection string, or its dump tool's SQL.
+    private bool MySql => MySqlSql.IsMySql(Database.Kind);
+
+    // A MongoDB database takes a mongodb:// or mongodb+srv:// connection string, or a mongodump archive.
+    private bool Mongo => Database.Kind == DatabaseKind.MongoDb;
+
     // ---- The dump's upload: straight to Gitberth, never through the page's own connection ----
 
     private async Task UploadAsync(ChangeEventArgs e)
@@ -200,7 +206,7 @@
         if (string.IsNullOrEmpty(path) || uploading) return;
         // The browser says C:\fakepath\name: the name alone.
         fileName = path.Replace('\\', '/').Split('/')[^1];
-        if (DumpFiles.NameProblem(fileName) is { } wrong)
+        if ((Mongo ? MongoArchive.NameProblem(fileName) : MySql ? DumpFiles.MySqlNameProblem(fileName) : DumpFiles.NameProblem(fileName)) is { } wrong)
         {
             refused = wrong;
             return;

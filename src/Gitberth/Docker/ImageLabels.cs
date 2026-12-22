@@ -27,6 +27,12 @@ public static class ImageLabels
     /// </summary>
     public const string Proxies = "gitberth.proxies";
 
+    /// <summary>
+    /// "1" on an image (and a Compose web service's container) whose vercel.json has images: /_vercel/image resizes them
+    /// through Gitberth's image helpers (ImageResizing.ImageResizer), which are kept while any container here has it.
+    /// </summary>
+    public const string Images = "gitberth.images";
+
     /// <summary>The prefix the app's framework gives Vercel's variables, like NEXT_PUBLIC_.</summary>
     public const string EnvPrefix = "gitberth.env-prefix";
 

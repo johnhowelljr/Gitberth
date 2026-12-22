@@ -24,4 +24,8 @@ regexes = [
     '''^E2E_FROM_BITBUCKET$''',                                         # not a value: a test's variable name (a Bitbucket repository variable's key)
     '''0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef''',  # a test's agent key: the hex digits in order, four times
     '''0c1d2e3f-4a5b-4c6d-8e7f-001122334455''',                         # the Proxmox stand-in's token secret (a test's)
+    '''^ghp_0123456789abcdefABCDEF0123456789abcd$''',                   # a test's GitHub token in an ignored build step: digits and letters in order (its checksum is wrong); the deploy log hides it
+    '''^ghp_abc123def456$''',                                           # a test's GitHub token in an ignored build step, too short to be one
+    '''^tk-abcdef123456$''',                                            # a test's --token value in an ignored build step (the deploy log hides it)
+    '''^gitberth-0123456789abcdef$''',                                  # not a secret: a test's Bitbucket build status key (Gitberth's own, the hex digits in order)
 ]

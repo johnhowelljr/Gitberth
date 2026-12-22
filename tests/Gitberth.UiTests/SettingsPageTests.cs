@@ -30,9 +30,9 @@ public sealed class SettingsPageTests(GitberthBrowser gitberth)
         Assert.Equal(texts.Count, texts.Distinct().Count());
         // In alphabetical order, the sections it began with among them.
         Assert.Equal(texts.Order(StringComparer.OrdinalIgnoreCase), texts);
-        string[] first = ["Admin password", "Deploys", "Domains", "GitHub access", "Network", "Own LAN addresses", "Registries", "System", "Updates"];
+        string[] first = ["Deploys", "Domains", "GitHub access", "Network", "Own LAN addresses", "Registries", "System", "Updates", "Users"];
         Assert.Equal(first, texts.Where(t => first.Contains(t)).ToList());
-        foreach (var id in new[] { "github", "registries", "updates", "domains", "network", "own-lan", "deploys", "password", "system" })
+        foreach (var id in new[] { "github", "registries", "updates", "domains", "network", "own-lan", "deploys", "users", "system" })
             Assert.Equal(1, await page.Locator($"section#{id}").CountAsync());
         Assert.Empty(errors);
     }

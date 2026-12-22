@@ -1,0 +1,153 @@
+@* A deploy's rolling release (Deploy.RollingRelease): its stages with the one under way, each version's share of the
+   requests and its server errors, when the next stage comes, and Advance and Roll back while it runs; how it ended after. *@
+@inject AppActions Actions
+@inject ISnackbar Snackbar
+@inject IDialogService Dialogs
+
+@if (Rollout is { } r)
+{
+    var s = r.State;
+    <div class="gb-card gb-rollout @(s.Running ? "gb-rollout--live" : null)" id="deploy-rollout" data-tip="deploy.rollout">
+        <div class="gb-rollout-head">
+            <div style="min-width:0">
+                <div class="gb-rollout-title">
+                    <SvgIcon Icon="@Icons.Material.Outlined.Tune" Size="sm" />
+                    <Tip Key="deploy.rollout">Rolling release</Tip>
+                    @if (s.Running)
+                    {
+                        <span class="gb-pill gb-pill--info gb-pill--pulse"><span class="gb-pill-dot"></span>@(s.Stage < s.Stages.Count ? $"{s.Percent}% of visitors" : "Everyone")</span>
+                    }
+                    else
+                    {
+                        <span class="gb-pill gb-pill--@EndTone(s.Ended)"><span class="gb-pill-dot"></span>@EndWords(s.Ended)</span>
+                    }
+                </div>
+                <div class="gb-t3 gb-rollout-now" id="deploy-rollout-now">@NowLine(r)</div>
+            </div>
+            @if (s.Running && Live)
+            {
+                <div class="gb-row" style="gap:8px;flex-shrink:0">
+                    @if (s.Stage < s.Stages.Count)
+                    {
+                        <Btn Size="BtnSize.Sm" Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.FastForward" OnClick="AdvanceAsync" Disabled="@(busy || r.Asked is not null)" Tip="deploy.rollout.advance" id="deploy-rollout-advance">
+                            @(s.Stage + 1 >= s.Stages.Count ? "Send everyone" : $"Advance to {s.Stages[s.Stage + 1].Percent}%")
+                        </Btn>
+                    }
+                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Danger" Icon="@Icons.Material.Outlined.Undo" OnClick="RollBackAsync" Disabled="@(busy || r.Asked == RolloutAsk.RollBack)" Tip="deploy.rollout.roll-back" id="deploy-rollout-back">Roll back</Btn>
+                </div>
+            }
+        </div>
+        <ol class="gb-rollout-stages" aria-label="Stages">
+            @for (var n = 0; n <= s.Stages.Count; n++)
+            {
+                var done = n < s.Stage || !s.Running && s.Ended == RolloutEnd.Done;
+                var now = s.Running && n == s.Stage;
+                <li class="gb-rollout-stage @(done ? "done" : null) @(now ? "now" : null)" data-stage="@n">
+                    <span class="gb-rollout-dot"></span>
+                    <span class="gb-rollout-stage-t">@(n < s.Stages.Count ? $"{s.Stages[n].Percent}%" : "Everyone")</span>
+                    @if (n < s.Stages.Count)
+                    {
+                        <span class="gb-t3">@(s.Manual ? "until advanced" : Rollouts.MinutesWords(s.Stages[n].Minutes))</span>
+                    }
+                </li>
+            }
+        </ol>
+        <div class="gb-rollout-versions">
+            <div class="gb-rollout-version" id="deploy-rollout-new">
+                <div class="gb-t3"><Tip Key="deploy.rollout.new">New version</Tip></div>
+                <div class="gb-rollout-num">@Rollouts.Percent(r.Counts.NewPart) <span class="gb-t3">of requests</span></div>
+                <div class="gb-t3">@Rollouts.Count(r.Counts.NewRequests, "request") · @Rollouts.Count(r.Counts.NewErrors, "server error") (@Rollouts.Percent(r.Counts.NewShare))</div>
+            </div>
+            <div class="gb-rollout-version" id="deploy-rollout-old">
+                <div class="gb-t3"><Tip Key="deploy.rollout.old">Running version</Tip></div>
+                <div class="gb-rollout-num">@Rollouts.Percent(r.Counts.OldRequests + r.Counts.NewRequests == 0 ? 0 : 1 - r.Counts.NewPart) <span class="gb-t3">of requests</span></div>
+                <div class="gb-t3">@Rollouts.Count(r.Counts.OldRequests, "request") · @Rollouts.Count(r.Counts.OldErrors, "server error") (@Rollouts.Percent(r.Counts.OldShare))</div>
+            </div>
+        </div>
+        @if (s.Running && s.AutoRollback)
+        {
+            <p class="gb-help" style="margin:10px 0 0">
+                It rolls back by itself when the new version's share of server errors is at least @RolloutRule.Factor.ToString("0") times the running one's and @((RolloutRule.MinShare * 100).ToString("0"))% or more,
+                once it has had @RolloutRule.MinRequests requests and @RolloutRule.MinErrors errors.
+            </p>
+        }
+    </div>
+}
+
+@code {
+    /// <summary>The deploy's rolling release, as <see cref="AppActions.RolloutOfAsync"/> reads it; nothing shows for none.</summary>
+    [Parameter] public RolloutView? Rollout { get; set; }
+
+    /// <summary>The app whose release it is: Advance and Roll back ask its release.</summary>
+    [Parameter] public int AppId { get; set; }
+
+    /// <summary>The deploy is the app's release under way (its status is Rolling out): the buttons show.</summary>
+    [Parameter] public bool Live { get; set; }
+
+    /// <summary>Called once something was asked, so the page reads the release again.</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private bool busy;
+
+    private static string NowLine(RolloutView r)
+    {
+        var s = r.State;
+        if (!s.Running) return s.Why is { Length: > 0 } why ? why.TrimEnd('.') + "." : EndWords(s.Ended) + ".";
+        if (r.Asked == RolloutAsk.RollBack) return "Rolling back: everyone goes back to the running version.";
+        if (r.Asked == RolloutAsk.Advance) return "Advancing…";
+        if (s.Stage >= s.Stages.Count) return "Everyone goes to the new version now.";
+        var stage = $"Stage {s.Stage + 1} of {s.Stages.Count}: {s.Percent}% of visitors go to the new version";
+        return r.StageEnds is { } ends
+            ? $"{stage}, {(ends <= DateTime.UtcNow ? "the next step comes now" : $"until {ends.ToLocalTime().ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)} ({Rollouts.Seconds(ends - DateTime.UtcNow)} from now)")}."
+            : $"{stage}, until it's advanced.";
+    }
+
+    private static string EndWords(RolloutEnd? end) => end switch
+    {
+        RolloutEnd.Done => "Everyone on the new version",
+        RolloutEnd.RolledBack => "Rolled back",
+        RolloutEnd.Cancelled => "Cancelled",
+        _ => "Under way",
+    };
+
+    private static string EndTone(RolloutEnd? end) => end switch
+    {
+        RolloutEnd.Done => "success",
+        RolloutEnd.RolledBack => "warning",
+        _ => "secondary",
+    };
+
+    private async Task AdvanceAsync()
+    {
+        busy = true;
+        try
+        {
+            var error = await Actions.AskRolloutAsync(AppId, RolloutAsk.Advance);
+            Snackbar.Add(error ?? "Advancing the rolling release…", error is null ? Severity.Info : Severity.Warning);
+            await OnChanged.InvokeAsync();
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task RollBackAsync()
+    {
+        var confirmed = await Dialogs.ShowMessageBoxAsync("Roll back the rolling release?",
+            "Everyone goes back to the running version, and the new version is removed. The deploy ends rolled back; deploy again to try it once more.",
+            yesText: "Roll back", cancelText: "Cancel");
+        if (confirmed != true) return;
+        busy = true;
+        try
+        {
+            var error = await Actions.AskRolloutAsync(AppId, RolloutAsk.RollBack);
+            Snackbar.Add(error ?? "Rolling back…", error is null ? Severity.Info : Severity.Warning);
+            await OnChanged.InvokeAsync();
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

@@ -63,9 +63,17 @@ deploy.cancel:
 deploy.skipped:
   title: Skipped
   text: >-
-    Gitberth saw this commit, but its build filters or its message said not to deploy it: nothing was built, and the
-    running version stays. **Deploy** on the app's page builds it anyway.
+    Gitberth saw this commit, but its message, its vercel.json, the build filters or the ignored build step said not
+    to deploy it: nothing was built, and the running version stays. **Deploy** on the app's page builds it anyway.
   more: guides/deploys-and-rollbacks#what-a-skipped-commit-does
+
+deploy.waiting-for-checks:
+  title: Waiting for checks
+  text: >-
+    The new version is built, and waits for its commit's checks (your CI) before it takes over, as the app's **Wait for
+    checks before going live** says. Gitberth reads them every 20 to 30 seconds; nothing that runs changes until they
+    pass. **Cancel** ends the wait.
+  more: guides/deploys-and-rollbacks#wait-for-checks-before-going-live
 
 deploy.failed:
   title: The deploy failed
@@ -100,3 +108,38 @@ deploy.log:
     Everything the deploy did, line by line as it happens: the clone, what was detected, the build, the start of the
     new container and its checks. Secret values are masked.
   more: guides/deploys-and-rollbacks#the-deploy-page
+
+deploy.rollout:
+  title: Rolling release
+  text: >-
+    The new version gets a share of the domains' visitors for each stage, then everyone; or it's rolled back, by you or by
+    itself when its server errors go up. Each visitor stays on one version.
+  more: guides/rolling-releases
+
+deploy.rollout.advance:
+  title: Advance
+  text: >-
+    Starts the next stage now, or after the last one sends everyone to the new version: the old one stops, and the deploy
+    ends **Succeeded**.
+  more: guides/rolling-releases#watch-a-release-and-step-in
+
+deploy.rollout.roll-back:
+  title: Roll back
+  text: >-
+    Sends everyone back to the running version and removes the new one. The deploy ends **Rolled back**; deploy again to
+    try it once more.
+  more: guides/rolling-releases#watch-a-release-and-step-in
+
+deploy.rollout.new:
+  title: New version
+  text: >-
+    Its share of the requests so far, its requests and its server errors (500 to 599), as Gitberth's edge counted them since
+    the release began. 4xx answers aren't errors here.
+  more: guides/rolling-releases#whats-counted
+
+deploy.rollout.old:
+  title: Running version
+  text: >-
+    The version that ran before this deploy, which keeps the visitors the new one doesn't get: its share of the requests,
+    its requests and its server errors since the release began.
+  more: guides/rolling-releases#whats-counted

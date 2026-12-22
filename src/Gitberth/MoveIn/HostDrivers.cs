@@ -22,7 +22,9 @@ public sealed record HostDriver(string Package, string Name, string Host = "Neon
 /// Its folder has a Dockerfile of its own (Dockerfile, dockerfile or Containerfile), which Gitberth builds it with as it is:
 /// nothing Gitberth adds to a build of its own Dockerfiles (a file a step needs, like a stand-in's CA) reaches that one.
 /// </param>
-public sealed record AppCode(IReadOnlyList<HostDriver> Drivers, string? Why = null, bool OwnDockerfile = false)
+/// <param name="FileStore">The package of a host's own file store its code uses (`@netlify/blobs`), which works only on that host as it is; null for none.</param>
+/// <param name="MySqlDriver">The package of a driver that reaches its MySQL only at PlanetScale (`@planetscale/database`, over HTTP); null for none.</param>
+public sealed record AppCode(IReadOnlyList<HostDriver> Drivers, string? Why = null, bool OwnDockerfile = false, string? FileStore = null, string? MySqlDriver = null)
 {
     public static readonly AppCode None = new([]);
 
@@ -65,11 +67,29 @@ public static class HostDrivers
     /// has none), and each of the repo's own packages it depends on, theirs too, each read once. Nothing outside the clone
     /// is read, and neither is a package.json that's a link.
     /// </summary>
-    public static IReadOnlyList<HostDriver> InClone(string root, string? folder)
+    public static IReadOnlyList<HostDriver> InClone(string root, string? folder) => In(DependenciesInClone(root, folder));
+
+    /// <summary>The package of a host's own file store a set of dependencies names: Netlify Blobs' (`@netlify/blobs`); null for none.</summary>
+    public static string? FileStoreIn(IReadOnlyCollection<string> dependencies) => dependencies.Contains(NetlifyBlobs) ? NetlifyBlobs : null;
+
+    /// <summary>PlanetScale's serverless driver, which speaks HTTP to PlanetScale alone: it can't reach a plain MySQL.</summary>
+    public const string PlanetScaleDriver = "@planetscale/database";
+
+    /// <summary>The package of a driver that reaches its MySQL only at PlanetScale a set of dependencies names; null for none.</summary>
+    public static string? MySqlDriverIn(IReadOnlyCollection<string> dependencies) => dependencies.Contains(PlanetScaleDriver) ? PlanetScaleDriver : null;
+
+    /// <summary>Netlify Blobs' client, which finds its store through Netlify's own runtime unless it's given a site and a token.</summary>
+    public const string NetlifyBlobs = "@netlify/blobs";
+
+    /// <summary>
+    /// Every package the app at <paramref name="folder"/> of a clone depends on: its package.json's (the repo root's when the
+    /// folder has none), and each of the repo's own packages it depends on, theirs too, each read once.
+    /// </summary>
+    public static IReadOnlySet<string> DependenciesInClone(string root, string? folder)
     {
         var start = Read(root, Path.Combine(root, (folder ?? "").Trim('/').Replace('/', Path.DirectorySeparatorChar), "package.json"))
                     ?? Read(root, Path.Combine(root, "package.json"));
-        if (start is null) return [];
+        if (start is null) return new HashSet<string>(StringComparer.Ordinal);
         var all = new HashSet<string>(start.Dependencies, StringComparer.Ordinal);
         Dictionary<string, Package> local = start.Dependencies.Count == 0 ? new() : Packages(root);
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -84,7 +104,7 @@ public static class HostDrivers
                 if (local.ContainsKey(dependency)) next.Enqueue(dependency);
             }
         }
-        return In(all);
+        return all;
     }
 
     /// <summary>

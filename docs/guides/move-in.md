@@ -135,7 +135,7 @@ and lists each thing, with what to do:
   [A database its app can only reach where it is](#a-database-its-app-can-only-reach-where-it-is)).
 
 What's only worth saying comes after: a database that stays where it is, which the apps keep reaching over the internet
-as now (a MySQL, MongoDB or Redis kept too), a Redis that starts new and empty, and a name set in more than one place,
+as now (a MySQL, MongoDB or Redis you chose to keep, too), a Redis that starts new and empty, and a name set in more than one place,
 with which value wins (see [Variables, and which value wins](#variables-and-which-value-wins)).
 
 #### Values still missing
@@ -241,12 +241,13 @@ reason.
 | **Pasted or typed on the review** | Sensitive variables | Secret variables | None | None | Sealed variables | With no machine running, or a read-only token |
 | **Domains** | With their redirects | Custom domain and aliases | Custom domains | With their redirects | Custom domains | Its certificates' names |
 | **Postgres** | Copied | Netlify DB: copied | Copied | Copied | Copied, with Public Access on | From an uploaded dump |
-| **Redis** | Stays with Upstash | Stays where it is | New, empty | Key Value: new, empty | New, empty | None |
+| **Redis** | Upstash (KV): stays there, or new and empty | Stays where it is | New, empty | Key Value: new, empty | New, empty | None |
+| **Files** | Blob: stays there, or new and empty file storage | Netlify Blobs (an app's code tells it): stays there, or new and empty file storage | None | None | None | None |
 | **Schedules** | `vercel.json`'s crons, as before | Listed | Scheduler: a step for you | Cron jobs | Cron schedules | Listed |
 | **Release command** | None | None | The release phase | The pre-deploy command | The pre-deploy command | `release_command` |
-| **Listed, not brought over** | Firewall, protection, KV, Blob, Edge Config | Functions, forms, Identity | Other add-ons, review apps, dyno sizes | Disks' files, secret files | Volumes' files, replicas | Volumes' files, regions, sizes |
+| **Listed, not brought over** | Firewall, protection, KV's data, Blob's files, Edge Config | Functions, forms, Identity, Blobs | Other add-ons, review apps, dyno sizes | Disks' files, secret files | Volumes' files, replicas | Volumes' files, regions, sizes |
 
-MySQL and MongoDB databases stay where they are, on every host: Gitberth doesn't make them yet. Each host's own addresses
+A MySQL database is copied here as a Postgres one is (onto a MySQL server, see [MySQL and MariaDB](databases.md#mysql-and-mariadb)), and so is a MongoDB (onto a MongoDB server, see [MongoDB](databases.md#mongodb)). Each host's own addresses
 (`shop.vercel.app`, `shop.herokuapp.com`…) stay with it.
 
 ### Values the host hides
@@ -273,9 +274,14 @@ many.
 - **A project** becomes one app, built from its repo, production branch and root directory, with its install, build and
   output settings, framework and Node.js version. A static framework (Vite, Create React App, Gatsby, Hugo…) is a site;
   the others are web apps. A project deployed from the command line, or from v0, has no repo Gitberth can reach: give one.
-- **Variables**: Production's, Preview's, or both (**All**). Ones only for development, for a branch or for a custom
-  environment are listed, not brought over. Vercel's own system variables (VERCEL_URL and the rest) aren't copied:
-  Gitberth makes its own on every deploy, from the app's domain and commit, without asking Vercel.
+- **Variables**: Production's, Preview's, or both (**All**), and each custom environment's as that
+  [environment's own](environments.md#variables). Ones only for development or for a branch are listed, not brought over.
+  Vercel's own system variables (VERCEL_URL and the rest) aren't copied: Gitberth makes its own on every deploy, from the
+  app's domain and commit, without asking Vercel.
+- **Custom environments** (staging and the like) become the app's [environments that last](environments.md), each
+  following its branch: Vercel's "branch is" gives that branch, "starts with" and "ends with" a pattern (`release/*`).
+  One that follows no branch, or whose name Gitberth can't take (`production`), is said on the review: its values still
+  come over when it has a name, and you add it on the Environments tab. Their domains are listed, not brought over.
 - **Sensitive variables** (and the older Secret ones) are never shown again, not even on Vercel's dashboard, so each has
   a box on the review, and **Paste a .env** fills them at once: see [Values the host hides](#values-the-host-hides).
 - **Postgres** (Vercel Postgres, Neon) is copied from its direct address. `POSTGRES_URL`, `PGHOST` and the rest get the
@@ -286,11 +292,21 @@ many.
   [www redirect](domains.md#www-and-the-apex).
 - **Routing made in Vercel's dashboard** (its redirects and rules) comes over as the app's routing, used while the repo
   has no `vercel.json`. The repo's `vercel.json`, with its crons, is read on every deploy as before.
-- **Listed**: Upstash Redis (Vercel KV), Blob and Edge Config keep working from here through their variables, and their
-  data stays where it is. A Blob store reached only through Vercel's OIDC token needs a read-write token: a step says so.
+- **Upstash Redis (Vercel KV)**: leave it at Upstash, where its variables keep pointing, or **Start empty here**: the app
+  gets a Redis of its own, and Gitberth sets `KV_REST_API_URL`, `KV_REST_API_TOKEN` and the rest from it, so `@vercel/kv`
+  and `@upstash/redis` work unchanged (see [Vercel KV and Upstash code on a Redis](databases.md#vercel-kv-and-upstash-code-on-a-redis)).
+  Upstash's data isn't copied.
+- **Vercel Blob**: leave it on Vercel, where `BLOB_READ_WRITE_TOKEN` keeps reaching its files, or **Start empty here**:
+  the app gets [file storage](databases.md#file-storage) of its own, an empty S3 bucket (`S3_ENDPOINT`, `S3_BUCKET` and
+  its key), and `BLOB_READ_WRITE_TOKEN` isn't set. Blob's files can't be read into it from here, so they don't come, and
+  the app's code has to talk to S3 instead of Blob's API: the move's list of what's left to do says so. A Blob store
+  reached only through Vercel's OIDC token needs a read-write token to stay on Vercel: a step says so.
+- **Listed**: Edge Config keeps working from here through its variable, and its data stays where it is.
   The firewall, Password Protection, Vercel Authentication and Trusted IPs don't come over: Cloudflare Access and
-  Cloudflare's firewall can take their place. Functions in an `api/` folder of a project with no framework don't run
-  here yet. An Ignored Build Step that's a `git diff` of paths becomes the app's build filters; any other is listed.
+  Cloudflare's firewall can take their place. Functions in an `api/` folder run here as they did there, for a site of
+  files or a front end (see [Functions in an api/ folder](functions.md)); Go and Ruby ones, and an `api/` folder next to
+  a framework with its own server, don't yet. An Ignored Build Step that's a `git diff` of paths becomes the app's build filters; any other becomes the app's
+  [Ignored build step](deploys-and-rollbacks.md#ignored-build-step), which runs it as Vercel did.
 
 ### Netlify
 
@@ -310,6 +326,11 @@ many.
 - **Listed**: Netlify Functions (scheduled and edge ones too) don't run here yet. Forms and their submissions, Identity,
   Large Media, split tests, password protection and build plugins don't come over, apart from the framework plugins,
   whose work Gitberth does itself. Each build hook is listed: the app gets a [deploy hook](deploy-hooks.md) of its own.
+- **Netlify Blobs**: no variable names it, so the review lists it once an app's code is read and its `package.json`
+  depends on `@netlify/blobs`. Leave it on Netlify, where its files stay (the app reaches them from here only when its
+  code gives `getStore()` the site's ID and a token), or **Start empty here**: the app gets
+  [file storage](databases.md#file-storage) of its own, an empty S3 bucket, and its code has to talk to S3 instead of
+  `@netlify/blobs`. Netlify Blobs' files don't come over.
 
 ### Heroku
 
@@ -363,8 +384,8 @@ many.
 - **Shared variables** become Gitberth's shared variables, picked by the apps that use them.
 - **Postgres** is copied through its public address, so it needs **Public Access** on: on Railway, the database's
   **Settings › Networking › TCP Proxy**. With it off, the review has a step: turn it on and read the project again, or
-  start the database empty and [import its data later](#import-data-later). **Redis** becomes a new, empty one. MySQL and
-  MongoDB stay on Railway, and with Public Access on the apps get their public address.
+  start the database empty and [import its data later](#import-data-later). **MySQL** and **MongoDB** are copied the same
+  way, onto a MySQL or MongoDB server here. **Redis** becomes a new, empty one.
 - **Its settings** come over: the build and start commands, the pre-deploy command, the health check path, the watch
   paths, and the memory and CPU limits. Volumes start empty.
 - **Listed**: replicas and regions (each app runs once here), and storage buckets.
@@ -431,9 +452,9 @@ project's card says it too):
 
 | Choice | What happens |
 |---|---|
-| **Copy it here** | A Postgres of the app's own, on the server you pick under **Where**, with the old one's data copied in before the first deploy. Offered only for a Postgres Gitberth has an address for that reaches it. |
-| **Start empty here** | The same new database, empty: a Postgres on the server you pick, or a Redis of the app's own. The app's migrations or its own setup fill it. |
-| **Leave it where it is** | Nothing is made: the apps keep the old database's address, so it has to stay reachable from this host. A MySQL or MongoDB always stays, as Gitberth doesn't make them yet. |
+| **Copy it here** | A Postgres (or MySQL, or MongoDB) of the app's own, on the server you pick under **Where** (or a new one the move sets up), with the old one's data copied in before the first deploy. Offered only for a database Gitberth has an address for that reaches it. A MySQL's variables lose their TLS options (`ssl-mode`, `sslaccept`): Gitberth's own network has none a client can check. An app whose code uses PlanetScale's serverless driver (`@planetscale/database`) can't reach a plain MySQL, so its review suggests **Leave it where it is**. A MongoDB's variables lose the options a server here refuses (`tls`, SRV's, `replicaSet`, `authSource`: its own now); its database is named as the old one was when that's free, and a connection string that names no database (Atlas's and Railway's often don't) copies the one its user has there. |
+| **Start empty here** | The same new database, empty: a Postgres, MySQL or MongoDB on the server you pick, or a Redis of the app's own. The app's migrations or its own setup fill it. |
+| **Leave it where it is** | Nothing is made: the apps keep the old database's address, so it has to stay reachable from this host. |
 
 Beside the buttons, **Suggested** says what Gitberth would pick, and why: **Copy it here** when the host gave an address it
 can copy the data from, and for one its app reaches with Neon's own driver (Gitberth stands in for Neon in front of the
@@ -627,13 +648,17 @@ made there later doesn't follow. Make it on the app here.
 
 ## What isn't done yet
 
-- MySQL and MongoDB databases stay where they are, and a Redis's data isn't copied.
-- Netlify Functions, Vercel Functions in an `api/` folder, Netlify Forms and Netlify Identity don't run here.
+- A Redis's data isn't copied. A MySQL is copied onto a MySQL server (MariaDB isn't offered as its Where). A MongoDB copy
+  takes one database: an old host's user with several, and a connection string that names none, says which to name.
+- Netlify Functions, Netlify Forms and Netlify Identity don't run here. Vercel Functions in an `api/` folder do
+  ([Functions in an api/ folder](functions.md)), but not Go or Ruby ones, nor an `api/` folder next to a framework with
+  its own server.
 - A Heroku app's code comes from the repo you give, and so does a Fly.io app's: copying the code from Heroku's own Git,
   or running a Fly.io app's image from Fly.io's registry, comes later. A Netlify site deployed by hand, with no repo,
   can't come over as its files yet.
-- Only production comes over, with the previews' variables where the host had them: branch deploys, custom environments
-  and their domains are listed, not brought over.
+- Production comes over, with the previews' variables where the host had them, and Vercel's custom environments as
+  environments: branch deploys, and the custom environments' domains, are listed, not brought over. Railway's, Render's
+  and Fly.io's other environments aren't read.
 - `render.yaml` and `fly.toml` are read once, when A repository moves an app in, and their values go into the apps'
   settings. Only `vercel.json`, `netlify.toml` and the Procfile (for the app's process) are read again on every deploy.
 

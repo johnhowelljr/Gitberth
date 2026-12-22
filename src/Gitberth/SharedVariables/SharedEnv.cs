@@ -9,7 +9,8 @@ namespace Gitberth.SharedVariables;
 /// <summary>One shared variable's value as one app gets it.</summary>
 /// <param name="IsSecret">Marked secret, or secret by its name or value: masked wherever it's shown and kept out of logs.</param>
 /// <param name="BuildTime">Passed to builds too (a RAILPACK_ one always is).</param>
-public sealed record SharedValue(int Id, string Key, string Value, bool IsSecret, bool BuildTime, EnvScope Scope);
+/// <param name="Environment">The environment it's for, when <paramref name="Scope"/> is Environment.</param>
+public sealed record SharedValue(int Id, string Key, string Value, bool IsSecret, bool BuildTime, EnvScope Scope, string Environment = "");
 
 /// <summary>
 /// What of an app's shared variables isn't live yet: names it gets now that its container doesn't have, values that
@@ -46,22 +47,29 @@ public static class SharedEnv
     public static bool Reaches(SharedVariable v, int? appId) => v.EveryApp || appId is int id && v.Apps.Any(a => a.AppId == id);
 
     /// <summary>The shared variables that reach the app, as a deploy for production or previews takes them, oldest first.</summary>
-    public static List<SharedVariable> InScope(IEnumerable<SharedVariable> rows, int? appId, bool preview) =>
-        EnvScopes.ForDeploy(rows.Where(v => Reaches(v, appId)), preview);
+    public static List<SharedVariable> InScope(IEnumerable<SharedVariable> rows, int? appId, bool preview) => InScope(rows, appId, EnvTarget.Of(preview));
+
+    /// <summary>The shared variables that reach the app, as a deploy of <paramref name="target"/> takes them (an environment's too), oldest first.</summary>
+    public static List<SharedVariable> InScope(IEnumerable<SharedVariable> rows, int? appId, EnvTarget target) =>
+        EnvScopes.ForDeploy(rows.Where(v => Reaches(v, appId)), target);
 
     /// <summary>
     /// What the app gets: the shared variables in scope, less the names in <paramref name="taken"/> (its own, and its
     /// databases'), each with its value. A RAILPACK_ one is always build-time, as an app's own is.
     /// </summary>
-    public static List<SharedValue> Wanted(IEnumerable<SharedVariable> rows, int? appId, bool preview, IReadOnlySet<string> taken, SecretProtector protector)
+    public static List<SharedValue> Wanted(IEnumerable<SharedVariable> rows, int? appId, bool preview, IReadOnlySet<string> taken, SecretProtector protector) =>
+        Wanted(rows, appId, EnvTarget.Of(preview), taken, protector);
+
+    /// <summary>What a deploy of <paramref name="target"/> gets (<see cref="Wanted(IEnumerable{SharedVariable}, int?, bool, IReadOnlySet{string}, SecretProtector)"/>).</summary>
+    public static List<SharedValue> Wanted(IEnumerable<SharedVariable> rows, int? appId, EnvTarget target, IReadOnlySet<string> taken, SecretProtector protector)
     {
         var list = new List<SharedValue>();
-        foreach (var v in InScope(rows, appId, preview))
+        foreach (var v in InScope(rows, appId, target))
         {
             if (taken.Contains(v.Key)) continue;
             var value = protector.TryUnprotect(v.ProtectedValue);
             if (value.Length == 0) continue;
-            list.Add(new SharedValue(v.Id, v.Key, value, v.IsSecret || Masking.IsSecret(v.Key, value), v.BuildTime || EnvRules.IsRailpackKey(v.Key), v.Scope));
+            list.Add(new SharedValue(v.Id, v.Key, value, v.IsSecret || Masking.IsSecret(v.Key, value), v.BuildTime || EnvRules.IsRailpackKey(v.Key), v.Scope, v.Environment));
         }
         return list;
     }

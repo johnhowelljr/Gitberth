@@ -370,7 +370,7 @@ public sealed class ComesUpTests
         // An app with no repository given, a database made empty, a MySQL kept, a new Redis.
         p.Services.Add(new MoveService { Key = "edge", Name = "edge", Code = new MoveCode(null) });
         p.Datastores[0].Pick = DataChoice.Empty;
-        p.Datastores.Add(new MoveDatastore { Key = "mysql", Kind = DatastoreKind.MySql, Name = "legacy", Suggested = DataChoice.Keep, UsedBy = [new("svc-web", "MYSQL_URL")] });
+        p.Datastores.Add(new MoveDatastore { Key = "mysql", Kind = DatastoreKind.MySql, Name = "legacy", Suggested = DataChoice.Keep, Pick = DataChoice.Keep, UsedBy = [new("svc-web", "MYSQL_URL")] });
         p.Datastores.Add(new MoveDatastore { Key = "kv", Kind = DatastoreKind.Redis, Name = "cache", Pick = DataChoice.Copy, UsedBy = [new("svc-jobs", "REDIS_URL")] });
 
         Assert.Equal(

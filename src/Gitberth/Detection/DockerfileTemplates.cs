@@ -6,7 +6,7 @@ namespace Gitberth.Detection;
 /// The built-in Dockerfiles. They contain two marker comments that Gitberth expands at build time
 /// (see <see cref="DockerfileMarkers"/>); left unexpanded they are plain comments.
 /// </summary>
-public static class DockerfileTemplates
+public static partial class DockerfileTemplates
 {
     /// <summary>Newest GA .NET major; newer target frameworks use the -preview image tags.</summary>
     public const int LatestDotNet = 10;
@@ -55,10 +55,24 @@ public static class DockerfileTemplates
             + (NginxRouting.ProxyTargets(rules) is { Count: > 0 } targets
                 ? "COPY <<'EOF' " + NginxRouting.ProxiesFile + "\n" + NginxRouting.ProxiesConfig(targets) + "EOF\n"
                 : "")
+            + ImagesResolver(rules)
             // A rule nginx can't take fails the build here, with nginx's own words, rather than the container later.
             + "RUN nginx -t";
         return dockerfile.Replace(spa ? SpaNginx : StaticNginx, block, StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// For /_vercel/image (vercel.json's images), the resolver line the site's nginx finds Gitberth's image front with
+    /// (<see cref="NginxRouting.ResolverFile"/>): Docker's DNS in the image, and the container's own as it starts, from its
+    /// /etc/resolv.conf (nginx's entrypoint writes it from a template; the functions' start script does the same), so it's
+    /// right on Podman too. Nothing for a site without images.
+    /// </summary>
+    internal static string ImagesResolver(RoutingRules rules) => rules.Images is null ? "" :
+        "ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1\n"
+        + "COPY <<'EOF' /etc/nginx/templates/gitberth-resolver.inc.template\n" + ResolverLine("${NGINX_LOCAL_RESOLVERS}") + "EOF\n"
+        + "COPY <<'EOF' " + NginxRouting.ResolverFile + "\n" + ResolverLine(NginxRouting.DockerDns) + "EOF\n";
+
+    private static string ResolverLine(string dns) => $"resolver {dns} ipv6=off valid=10s;\n";
 
     /// <summary>Starting point when nothing was detected.</summary>
     public const string Starter = """
@@ -279,6 +293,13 @@ public static class DockerfileTemplates
         word = (end < 0 ? word : word[..end]).Trim('\'', '"');
         return word.Length > 0 && word.All(c => char.IsLetterOrDigit(c) || c == '_') ? word : null;
     }
+
+    /// <summary>
+    /// Whether a value from the repo (or a host's settings) can go on a Dockerfile's line: no line break or other control
+    /// character in it (nor Unicode's line and paragraph separators), any of which would end the line or the instruction
+    /// there and start one of the value's making (the security review of phase A, 2026-12-20).
+    /// </summary>
+    public static bool OneLine(string value) => !value.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029');
 
     // Exec form is JSON: a line break or tab in a command goes in as its escape.
     private static string Json(IEnumerable<string> args) =>

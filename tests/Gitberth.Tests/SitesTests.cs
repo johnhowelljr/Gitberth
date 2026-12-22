@@ -443,7 +443,7 @@ public sealed class SitesTests
         await using (var db = await rig.Apps.Db.CreateDbContextAsync())
             await db.Database.ExecuteSqlRawAsync("""
                 WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 65535)
-                INSERT INTO Sites (Name, CreatedAt, UpdatedAt) SELECT printf('%04x', i), '2026-12-15 00:00:00', '2026-12-15 00:00:00' FROM n WHERE i <> 43981
+                INSERT INTO Sites (Name, CreatedAt, UpdatedAt, PasswordVersion) SELECT printf('%04x', i), '2026-12-15 00:00:00', '2026-12-15 00:00:00', 0 FROM n WHERE i <> 43981
                 """);
         Assert.Equal("abcd", await rig.Sites.FreeRandomNameAsync());
 
@@ -1064,5 +1064,54 @@ public sealed class SitesTests
         {
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    // ---- Who may change sites (the security review of 2026-12-21) ----
+
+    // A Viewer could delete any site of files, or take any app's site name off it; a Developer could change the sites'
+    // domains, new sites' names and their time to live, which Settings › Sites keeps for Owners and Admins.
+    [Fact]
+    public async Task A_viewer_changes_no_site_and_a_developer_none_of_the_sites_settings()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        await rig.Sites.PutAsync(await rig.UploadAsync("v1.zip", ("index.html", "one")), "docs", mayMakeApp: false);
+        await rig.Sites.PutAsync(await rig.UploadAsync("v2.zip", ("index.html", "two")), "docs", mayMakeApp: false);
+        Assert.Null(await rig.Sites.SetAppNameAsync(rig.Apps.OrbId, "orb"));
+        var first = (await rig.Sites.GetAsync("docs"))!.Versions.Single(v => v.FileName == "v1.zip");
+
+        var viewer = new Security.Who(5, "vic", UserRole.Viewer);
+        var refused = Security.Rights.Refusal(viewer, Security.Act.ChangeApps);
+        using (Security.Rights.Begin(viewer))
+        {
+            Assert.Equal(refused, await rig.Sites.DeleteAsync("docs"));
+            Assert.Equal(refused, await rig.Sites.RenameAsync("docs", "mine"));
+            Assert.Equal(refused, await rig.Sites.RollBackAsync("docs", first.Id));
+            Assert.Equal(refused, await rig.Sites.MoveAsync("docs", "example.net"));
+            Assert.Equal(refused, await rig.Sites.SetAppNameAsync(rig.Apps.OrbId, "mine"));
+            Assert.Equal(refused, await rig.Sites.RemoveAppNameAsync(rig.Apps.OrbId));
+            Assert.Equal(refused, await rig.Sites.DeleteAsync("orb"));
+        }
+        var docs = (await rig.Sites.GetAsync("docs"))!;
+        Assert.Equal("v2.zip", docs.Summary.Current!.FileName);
+        Assert.Equal("orb", (await rig.Sites.ForAppAsync(rig.Apps.OrbId))!.Name);
+
+        var developer = new Security.Who(6, "dev", UserRole.Developer);
+        var settingsOnly = Security.Rights.Refusal(developer, Security.Act.Settings);
+        using (Security.Rights.Begin(developer))
+        {
+            Assert.Equal(settingsOnly, await rig.Sites.SetLifetimeAsync(1, 1));
+            Assert.Equal(settingsOnly, (await rig.Sites.AddDomainAsync("example.org")).Error);
+            Assert.Equal(settingsOnly, await rig.Sites.RemoveDomainAsync("example.net"));
+            Assert.Equal(settingsOnly, await rig.Sites.SetDefaultDomainAsync("example.net"));
+            Assert.Equal(settingsOnly, (await Assert.ThrowsAsync<Security.RightsException>(() => rig.Sites.SetRandomNamesAsync(true))).Message);
+            // A Developer still changes the sites themselves.
+            Assert.Null(await rig.Sites.RollBackAsync("docs", first.Id));
+            Assert.Null(await rig.Sites.RenameAsync("docs", "handbook"));
+        }
+        Assert.Equal(SiteLifetime.Default, await rig.Sites.LifetimeAsync());
+        Assert.False(await rig.Sites.RandomNamesAsync());
+        Assert.Equal(["example.net"], await rig.Sites.DomainsAsync());
+        Assert.NotNull(await rig.Sites.GetAsync("handbook"));
     }
 }

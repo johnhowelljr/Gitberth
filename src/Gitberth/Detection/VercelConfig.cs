@@ -53,6 +53,28 @@ internal sealed record VercelConfig(string? InstallCommand, string? BuildCommand
         return fromSettings.Count == 0 && fromNetlify.Count == 0 ? file : merged with { FromSettings = fromSettings, FromNetlify = fromNetlify };
     }
 
+    /// <summary>
+    /// Why a command or folder it gives can't go on a Dockerfile's line (<see cref="DockerfileTemplates.OneLine"/>): a line
+    /// break or another control character there ends the line, and what follows is a line of the repo's making (the security
+    /// review of phase A, 2026-12-20). Said by where it came from; null when every one can.
+    /// </summary>
+    public string? Unusable()
+    {
+        foreach (var (field, value, json, toml, setting, command) in new (string, string?, string, string, string, bool)[]
+        {
+            (InstallField, InstallCommand, "installCommand", "install command", "install command", true),
+            (BuildField, BuildCommand, "buildCommand", "build command", "build command", true),
+            (OutputField, OutputDirectory, "outputDirectory", "publish folder", "output folder", false),
+        })
+        {
+            if (value is null || DockerfileTemplates.OneLine(value)) continue;
+            var where = FromToml(field) ? $"The repo's netlify.toml's {toml}" : Settled(field) ? $"The {setting} in its build settings" : $"The repo's vercel.json's {json}";
+            return $"{where} has a line break or another control character in it, which can't go on a Dockerfile's line."
+                + (command ? " Put a longer command in a script of the repo (like build.sh) and run that." : " Name the folder without one.");
+        }
+        return null;
+    }
+
     /// <summary>The folder's vercel.json, or null when it has none or the file describes another folder (rootDirectory).</summary>
     public static VercelConfig? Load(string folder)
     {

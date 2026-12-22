@@ -5,8 +5,11 @@ namespace Gitberth.Notifications;
 /// <summary>Where a notification goes. Saved by name: only ever appended. [B6] Telegram, Gotify and Pushover at the end.</summary>
 public enum DestinationKind { Email, Discord, Slack, Ntfy, Webhook, Telegram, Gotify, Pushover }
 
-/// <summary>How Gitberth talks to a mail server. TLS from the first byte (port 465) isn't something .NET's mail client speaks.</summary>
-public enum SmtpSecurity { StartTls, None }
+/// <summary>
+/// How Gitberth talks to a mail server: STARTTLS (port 587), no encryption, or TLS from the first byte (port 465, sent by
+/// <see cref="ImplicitTlsSmtp"/>). Saved by name: only ever appended.
+/// </summary>
+public enum SmtpSecurity { StartTls, None, Tls }
 
 /// <summary>
 /// What a notification is about. Settings › Notifications turns each kind on or off; a test is always sent. Saved by name:
@@ -35,6 +38,8 @@ public enum NotifyEvent
     // [builder B, logs that last] Sending logs to a destination of Settings › Logs failed for 10 minutes, or works again
     // (LogDrainOk goes with LogDrainFailed).
     LogDrainFailed, LogDrainOk,
+    // The share of server errors (5xx) on an app's domains jumped in the 10 minutes after a deploy (Analytics.DeployErrorAlerts).
+    ErrorsAfterDeploy,
 }
 
 /// <summary>How bad it is: the color of a Discord embed, an ntfy priority, the word in a webhook's JSON.</summary>

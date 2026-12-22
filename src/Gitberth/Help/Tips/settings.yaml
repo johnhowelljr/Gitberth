@@ -677,6 +677,13 @@ settings.notifications.disk-low:
   default: "On"
   more: guides/troubleshooting#dockers-disk-is-filling-up
 
+settings.notifications.errors-after-deploy:
+  title: Errors jump after a deploy
+  text: >-
+    In the 10 minutes after a deploy, at least 5% of its domains' answers are server errors (5xx), 3 times the share of
+    the hour before, with at least 50 requests and 5 errors. Once per deploy; the app's page offers Roll back.
+  more: guides/analytics#the-alert-after-a-deploy
+
 settings.notifications.previews:
   title: Previews too
   text: >-
@@ -748,8 +755,8 @@ settings.notifications.destination.mail-server:
 settings.notifications.destination.port:
   title: Port
   text: >-
-    The port the mail server takes mail on. Big providers have 587 with **STARTTLS**; port 465, where TLS starts
-    before anything else, isn't something Gitberth's mail client speaks.
+    The port the mail server takes mail on: 587 with **STARTTLS**, which every big provider has, or 465 with **TLS**.
+    Picking **TLS** or **STARTTLS** changes 587 and 465 to match.
   default: "587"
   more: guides/notifications#add-a-destination
 
@@ -757,7 +764,7 @@ settings.notifications.destination.security:
   title: Security
   text: >-
     Whether the connection to the mail server is encrypted. **STARTTLS** turns encryption on before Gitberth signs in;
-    **None** sends everything as it is.
+    **TLS** is encrypted from the first byte (port 465); **None** sends everything as it is.
   default: STARTTLS
   more: guides/notifications#add-a-destination
 
@@ -766,6 +773,13 @@ settings.notifications.destination.security.starttls:
   text: >-
     The connection is encrypted before Gitberth signs in and sends, and the server's certificate has to be valid.
     Every big mail provider has it on port 587.
+  more: guides/notifications#add-a-destination
+
+settings.notifications.destination.security.tls:
+  title: TLS
+  text: >-
+    Encrypted from the first byte, before the mail server says anything ("implicit TLS", port 465), and the server's
+    certificate has to be valid. For a provider that offers port 465 rather than 587.
   more: guides/notifications#add-a-destination
 
 settings.notifications.destination.security.none:
@@ -1067,6 +1081,31 @@ settings.updates.new-apps:
   default: Tell me
   more: guides/updates#update-choices
 
+settings.updates.base-images:
+  title: New apps Gitberth builds
+  text: >-
+    The **Base image updates** choice a new Git or uploaded app starts with: what a new build of an image its
+    Dockerfile starts from does. Apps from before have **Tell me**; each app's own choice is in its **Settings › Source**.
+  more: guides/updates#base-image-updates
+
+settings.updates.base-images.rebuild:
+  title: Rebuild
+  text: >-
+    The commit it runs is built again with the new build, in the window above, once per new build.
+  more: guides/updates#base-image-updates
+
+settings.updates.base-images.notify:
+  title: Tell me
+  text: >-
+    Its page and the dashboard say so, with a **Rebuild** button, and a notification goes out once per new build.
+  more: guides/updates#base-image-updates
+
+settings.updates.base-images.off:
+  title: "Off"
+  text: >-
+    Its base images aren't checked until someone presses **Check now** on its page.
+  more: guides/updates#base-image-updates
+
 settings.updates.policy.off:
   title: When I ask
   text: >-
@@ -1166,6 +1205,14 @@ settings.domains.enabled:
   default: "Off"
   more: guides/domains#turn-on-domains
 
+settings.domains.analytics:
+  title: Count visits on app domains
+  text: >-
+    Gitberth's edge counts each app's and site's requests, page views and visitors from its own access log: no script in
+    your pages, no cookies, and no visitor's address stored. Off, it records nothing for any of them.
+  default: "On"
+  more: guides/analytics
+
 settings.domains.tunnel:
   title: Tunnel
   text: >-
@@ -1238,6 +1285,21 @@ settings.domains.check-again:
     Asks Cloudflare again whether protection is ready, after you change something in Zero Trust or the token's
     permissions.
   more: guides/domains#set-up-protection-once
+
+settings.domains.firewall:
+  title: Firewall
+  text: >-
+    Whether Gitberth's token can read the rules of every zone your apps' domains are in, which apps' firewalls change.
+    **Ready** means it can; changing them needs Zone › Zone WAF › Edit and Zone › Config Rules › Edit, and a token that
+    may only read them is told when a firewall is saved.
+  more: guides/firewall#before-you-start
+
+settings.domains.firewall-check:
+  title: Check the firewall
+  text: >-
+    Reads each zone's custom, rate limiting and configuration rules again, after you change the token's permissions.
+    When every zone answers, the apps' firewalls go to Cloudflare within 15 minutes.
+  more: guides/firewall#before-you-start
 
 # ---- Uptime and status page ----
 
@@ -1682,8 +1744,8 @@ settings.disk.remove-deleted:
 settings.databases:
   title: Databases
   text: >-
-    The Postgres servers apps' databases go on. An app adds a database and a role of its own, or a Redis, on its
-    **Settings** tab under **Databases**.
+    The Postgres servers apps' databases go on, and the file storage server. An app adds a database and a role of its
+    own, a Redis, or file storage, on its **Settings** tab under **Databases**.
   more: guides/databases#postgres-servers
 
 settings.databases.usable:
@@ -1740,6 +1802,56 @@ settings.databases.create:
     as a secret variable, reached by name on Gitberth's network and published nowhere. It becomes the default unless
     one was chosen.
   more: guides/databases#create-a-postgres-server
+
+settings.databases.storage:
+  title: File storage
+  text: >-
+    The file storage server: an S3-compatible server where each app with file storage keeps its files in a bucket of
+    its own. Gitberth makes it when the first app gets file storage, and keeps it running.
+  more: guides/databases#the-file-storage-server
+
+settings.databases.storage-running:
+  title: Running
+  text: >-
+    Whether the file storage server runs. Gitberth makes it again by itself within 10 minutes when it's gone or
+    stopped, and when an app with file storage is deployed.
+  more: guides/databases#the-file-storage-server
+
+settings.databases.storage-image:
+  title: Image
+  text: >-
+    The image the file storage server runs, Versity S3 Gateway, pinned to its version's digest: Gitberth moves it to a
+    new version with its own updates.
+  example: versity/versitygw:v1.12.0
+  more: guides/databases#the-file-storage-server
+
+settings.databases.storage-address:
+  title: Apps reach it at
+  text: >-
+    This host's LAN address and the server's port: what apps get in `S3_ENDPOINT`, and where browsers open presigned
+    URLs and public files. Gitberth reaches it on its own network as `storage.gitberth.internal`.
+  example: http://10.1.1.80:7070
+  more: guides/databases#file-storage
+
+settings.databases.storage-volume:
+  title: Its files
+  text: >-
+    The volume every app's bucket is in, with its files' details and the server's keys. Backups save it under
+    Gitberth's data, as **File storage**.
+  more: guides/databases#backups
+
+settings.databases.storage-kept:
+  title: No app
+  text: >-
+    A bucket no app has any more: its app was deleted with its databases' data kept. Its files stay until you delete
+    it; no key reaches it.
+  more: guides/databases#the-file-storage-server
+
+settings.databases.storage-delete:
+  title: Delete
+  text: >-
+    Deletes the bucket and every file in it, for good, once you confirm.
+  more: guides/databases#the-file-storage-server
 
 # ---- Save and restore (Shared/BackupSection.razor, Pages/RestoringPage.razor) ----
 
@@ -1827,7 +1939,8 @@ settings.backup.run:
   title: Restore everything
   text: >-
     Offered on a Gitberth with no apps yet. Asks you to type restore, then brings back everything the file holds and
-    restarts Gitberth on its data. Afterwards you sign in with the admin password of the machine the backup was saved on.
+    restarts Gitberth on its data. Afterwards you sign in with your user name and password from the machine the backup was
+    saved on.
   more: guides/backups-and-restore#steps
 
 settings.backup.pick:
@@ -2154,12 +2267,6 @@ settings.backup.auto.runs:
 
 # ---- Admin password ----
 
-settings.password:
-  title: Admin password
-  text: >-
-    The password you sign in to Gitberth with, as admin, its one account. Changing it signs every other browser out.
-  more: concepts/security#sign-in-and-the-lockout
-
 settings.password.current:
   title: Current password
   text: >-
@@ -2181,9 +2288,68 @@ settings.password.again:
 settings.password.change:
   title: Change password
   text: >-
-    Saves the new password. Every other browser that's signed in goes to the sign-in page, on its next request or
-    within a minute; this one stays signed in.
+    Saves the new password. Every other browser of yours that's signed in goes to the sign-in page, on its next request
+    or within a minute; this one stays signed in. Nobody else is signed out.
   more: concepts/security#sign-in-and-the-lockout
+
+# ---- Users ----
+
+settings.users:
+  title: Users
+  text: >-
+    Everyone who signs in to this Gitberth, each with a role: Owner (everything), Admin (everything but managing
+    Owners and restoring a whole backup; can give apps access to the host, so trust them with the server), Developer
+    (apps, no access to the host, no Gitberth settings) or Viewer (reads everything but secrets, changes nothing).
+  more: guides/users
+
+settings.users.role:
+  title: Role
+  text: >-
+    What the person may do. An Owner does everything; an Admin everything but managing Owners and restoring a whole
+    backup, and can give apps access to the host (so can take it over); a Developer deploys, operates and changes apps,
+    but gives none access to the host; a Viewer only looks, never at secrets. A change counts at their next click.
+  more: guides/users#roles
+
+settings.users.note:
+  title: Who it's for
+  text: >-
+    A name or email address for the list of open links, so you know whose each one is. The person picks their own
+    user name at the link.
+  more: guides/users#invite-someone
+
+settings.users.invite:
+  title: Create invitation link
+  text: >-
+    Makes a one-time link with the role chosen, shown once: whoever opens it within 24 hours picks a user name and a
+    password, and is in. Gitberth sends no email: send the link yourself.
+  more: guides/users#invite-someone
+
+settings.users.reset:
+  title: Reset password
+  text: >-
+    Makes a one-time link, valid 24 hours, at which this person picks a new password. Every browser of theirs signed
+    in before is signed out when they do.
+  more: guides/users#a-forgotten-password
+
+settings.users.reset-two-step:
+  title: Reset two-step
+  text: >-
+    For a lost phone: turns this person's two-step sign-in off, so they sign in with their password alone, then set it
+    up again. Their recovery codes stop working. An Admin can't reset an Owner's.
+  more: guides/users#two-step-sign-in
+
+settings.users.remove:
+  title: Remove
+  text: >-
+    Takes this person out: their sign-ins end at once and their API tokens go with them. The audit log keeps what
+    they did. Nobody removes themselves or the last Owner.
+  more: guides/users#remove-someone
+
+settings.users.take-back:
+  title: Take back
+  text: >-
+    Ends a link that hasn't been used yet: it lets no one in from now on.
+  more: guides/users#invite-someone
 
 # ---- Guest passes ----
 
@@ -2244,9 +2410,16 @@ settings.agents.access.operate:
 settings.agents.access.admin:
   title: Admin
   text: >-
-    Full control of this host, like signing in: it can create apps whose containers reach the whole host. Treat it like
-    the admin password.
+    Everything its person may do, like signing in as them: for an Owner or Admin, full control of this host, with apps
+    whose containers reach it all. Treat it like a password.
   more: guides/ai-agents#access-levels
+
+settings.agents.user:
+  title: Whose token
+  text: >-
+    The person the token belongs to. It never does more than they may: a Developer's Admin token changes no Gitberth
+    settings and gives no app access to the host, and a token goes when its person is removed.
+  more: guides/users#api-tokens
 
 settings.agents.prefix:
   title: The token's first characters
@@ -2320,6 +2493,15 @@ settings.agents.api:
     The address scripts call with one of these tokens, on your network only. Its OpenAPI description is at
     `/api/v1/openapi.json`.
   more: reference/api#calling-a-tool
+
+settings.agents.cli:
+  title: Command line
+  text: >-
+    The `gitberth` command line deploys a folder, pulls an app's variables into `.env.local`, reads its logs, promotes
+    and rolls back from a terminal, like Vercel's. It signs in with this address and one of these tokens: Operate is
+    enough to deploy, and only an Admin token pulls secret values. Its files for Windows, macOS and Linux are on each
+    release.
+  more: guides/cli
 
 # ---- Audit log ----
 
@@ -2536,3 +2718,116 @@ settings.engines.save:
   text: >-
     Checks the server once more with what's picked, then keeps it, its secret encrypted. Its containers show in Apps
     within seconds.
+
+settings.databases.mysql:
+  title: MySQL and MariaDB
+  text: >-
+    The MySQL and MariaDB servers apps' MySQL and MariaDB databases go on: the ones Gitberth found on this host and can sign
+    in to as root, and the ones it set up. Each kind has a default server of its own.
+  more: guides/databases#mysql-and-mariadb-servers
+
+settings.databases.mysql-user:
+  title: Gitberth signs in as
+  text: >-
+    root, inside the server's container, with the root password its settings give (`MYSQL_ROOT_PASSWORD` or
+    `MARIADB_ROOT_PASSWORD`), only to make and drop apps' databases and users. Whatever reads or writes an app's database
+    signs in as that app's own user.
+  more: guides/databases#mysql-and-mariadb-servers
+
+settings.databases.create-mysql:
+  title: Create a MySQL server
+  text: >-
+    Pulls `mysql:8.4`, pinned by its digest, and sets it up as an app: its data on a volume of its own, a generated root
+    password kept as a secret variable, reached by name on Gitberth's network and published nowhere. It becomes the
+    default MySQL server unless one was chosen.
+  more: guides/databases#create-a-mysql-or-mariadb-server
+
+settings.databases.create-mariadb:
+  title: Create a MariaDB server
+  text: >-
+    Pulls `mariadb:11.4`, pinned by its digest, and sets it up as an app, as Create a MySQL server does. It becomes the
+    default MariaDB server unless one was chosen.
+  more: guides/databases#create-a-mysql-or-mariadb-server
+
+settings.databases.mongodb:
+  title: MongoDB
+  text: >-
+    The MongoDB servers apps' MongoDB databases go on: the ones Gitberth found on this host whose settings give their admin
+    (authentication on), and the one it set up. New MongoDB databases go on the default.
+  more: guides/databases#mongodb-servers
+
+settings.databases.mongodb-user:
+  title: Gitberth signs in as
+  text: >-
+    The server's admin, inside its container, with the name and password its settings give (`MONGO_INITDB_ROOT_USERNAME`
+    and `MONGO_INITDB_ROOT_PASSWORD`), only to make and drop apps' databases and users. Whatever reads or writes an app's
+    database signs in as that app's own user.
+  more: guides/databases#mongodb-servers
+
+settings.databases.create-mongodb:
+  title: Create a MongoDB server
+  text: >-
+    Pulls `mongo:8.0`, pinned by its digest, and sets it up as an app: its data on a volume of its own, authentication on
+    with an admin whose generated password is kept as a secret variable, reached as mongodb on Gitberth's network and
+    published nowhere. It becomes the default MongoDB server unless one was chosen.
+  more: guides/databases#create-a-mongodb-server
+
+# ---- Sign-in ----
+
+settings.signin:
+  title: Sign-in
+  text: >-
+    How people sign in besides their password: two-step sign-in for everyone, and signing in with GitHub or Google.
+    An Owner changes these; each person sets up their own on their account page.
+  more: reference/gitberth-settings#sign-in
+
+settings.signin.required:
+  title: Require two-step sign-in
+  text: >-
+    Everyone signs in with a code from their phone after the password. Whoever hasn't set it up is shown the QR code
+    at their next sign-in. A passkey counts as both steps. Nobody signed in now is signed out.
+  more: guides/users#two-step-sign-in
+
+settings.signin.github:
+  title: Sign in with GitHub
+  text: >-
+    An OAuth app of yours at GitHub, with the callback address shown here. Each person links their GitHub account on
+    their account page; an account nobody linked signs no one in.
+  more: guides/users#sign-in-with-google-or-github
+
+settings.signin.google:
+  title: Sign in with Google
+  text: >-
+    An OAuth client of yours in the Google Cloud console, with the callback address shown here. Google takes only https
+    addresses (or localhost).
+  more: guides/users#sign-in-with-google-or-github
+
+settings.signin.callback:
+  title: Callback address to register
+  text: >-
+    Where the provider sends people back to Gitberth, for the address you opened Gitberth at. Register exactly this.
+  more: guides/users#sign-in-with-google-or-github
+
+settings.signin.client-id:
+  title: Client ID
+  text: >-
+    The OAuth app's or client's ID, from GitHub or Google.
+  more: guides/users#sign-in-with-google-or-github
+
+settings.signin.client-secret:
+  title: Client secret
+  text: >-
+    Kept encrypted and never shown again. Leave it empty to keep the saved one; paste a new one to replace it.
+  more: guides/users#sign-in-with-google-or-github
+
+settings.signin.save:
+  title: Save
+  text: >-
+    Saves the client ID and secret: the provider's button shows on the sign-in page, and people can link their accounts.
+  more: guides/users#sign-in-with-google-or-github
+
+settings.signin.remove:
+  title: Remove
+  text: >-
+    Takes the provider's button away. Linked accounts stay linked, and sign people in again once it's saved again.
+  more: guides/users#sign-in-with-google-or-github

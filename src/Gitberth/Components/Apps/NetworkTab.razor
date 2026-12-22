@@ -89,6 +89,18 @@
                           Refresh="@RefreshKey" Busy="@busy" OnChanged="ChildChangedAsync" OnLoaded="NetworksLoaded" />
         </div>
 
+        @* Who may open its domains: a password at Gitberth's edge, or Cloudflare Access; a preview follows its app's. *@
+        @if (App.Row is { } guarded && App.Summary.Role != ContainerRole.Tunnel)
+        {
+            <ProtectionCard AppId="guarded.Id" IsPreview="guarded.IsPreview" />
+        }
+
+        @* Rules Cloudflare applies to its domains: countries and addresses blocked, a rate limit, under attack. *@
+        @if (App.Row is { IsPreview: false } walled && App.Summary.Role != ContainerRole.Tunnel)
+        {
+            <FirewallCard AppId="walled.Id" />
+        }
+
         @if (App.Row is { IsPreview: false } row && App.Summary.Role != ContainerRole.Tunnel)
         {
             <SiteNameCard AppId="row.Id" AppName="@App.Summary.Title" HasWebPort="@(PortRules.WebOf(row.Ports) is not null)" />

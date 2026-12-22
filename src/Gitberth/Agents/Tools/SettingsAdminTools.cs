@@ -13,19 +13,19 @@ namespace Gitberth.Agents.Tools;
 
 /// <summary>
 /// Gitberth's own settings a person may change from Settings, through the same services: which notifications are sent,
-/// updates, uptime checks, the status page, and a Postgres server for apps' databases. Never tokens, the admin password, or
+/// updates, uptime checks, the status page, and a Postgres server for apps' databases. Never tokens, people, passwords, or
 /// the audit log's recording of changes made outside Gitberth: those stay with a signed-in person. Admin access.
 /// </summary>
 [McpServerToolType]
 public sealed class SettingsAdminTools(NotificationSettings notifications, SettingsService settings, AuditLog audit, UptimeSettings uptimeSettings, AgentContext ctx,
-    DatabaseServers servers, SharedVariables.SharedVariableService? shared = null)
+    DatabaseServers servers, SharedVariables.SharedVariableService? shared = null, MySqlServers? mysqlServers = null, MongoServers? mongoServers = null)
 {
     // ---- [B6] Settings › Shared variables ----
 
     private SharedVariables.SharedVariableService Shared => shared ?? throw new ToolError("Shared variables aren't available here.");
 
     [McpServerTool(Name = "list_shared_variables", Title = "List shared variables", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [ToolAccess(ApiAccess.Admin)]
+    [ToolAccess(ApiAccess.Admin), ToolAct(Security.Act.Settings)]
     [Description("Settings › Shared variables: each variable many apps use (its name, scope, value unless it's secret, whether it's for every app or the " +
         "apps that picked it), and every app a change of them isn't live in yet, with what changed and how applying makes it live. Secret values are never returned.")]
     public async Task<object> ListSharedVariables(CancellationToken ct = default)
@@ -35,7 +35,7 @@ public sealed class SettingsAdminTools(NotificationSettings notifications, Setti
     }
 
     [McpServerTool(Name = "set_shared_variable", Title = "Set a shared variable", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
-    [ToolAccess(ApiAccess.Admin)]
+    [ToolAccess(ApiAccess.Admin), ToolAct(Security.Act.Settings)]
     [Description("Adds or changes a shared variable (Settings › Shared variables), found by its name and scope, or removes it with remove. Only what's given " +
         "changes; a new one needs a value. apps makes it the picked apps' only (exactly those). Nothing restarts unless apply is true: then every app it isn't " +
         "live in yet gets it (a deploy for Git, upload and Compose apps, a recreate for any other). An app's own variable of the same name always wins.")]
@@ -125,7 +125,7 @@ public sealed class SettingsAdminTools(NotificationSettings notifications, Setti
     // ---- [B6] end ----
 
     [McpServerTool(Name = "set_notifications", Title = "Choose notifications", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [ToolAccess(ApiAccess.Admin)]
+    [ToolAccess(ApiAccess.Admin), ToolAct(Security.Act.Settings)]
     [Description("Chooses what Settings › Notifications sends to its destinations (where they go is set by a person, with their addresses and tokens). " +
         "Only what's given changes.")]
     public async Task<object> SetNotifications(
@@ -146,6 +146,7 @@ public sealed class SettingsAdminTools(NotificationSettings notifications, Setti
         [Description("When a scheduled command fails (and passes again).")] bool? job_failed = null,
         // [builder B, logs that last]
         [Description("When sending logs to a destination of Settings › Logs fails for 10 minutes (and works again).")] bool? logs_failed = null,
+        [Description("When the share of server errors (5xx) on an app's domains jumps in the 10 minutes after a deploy.")] bool? errors_after_deploy = null,
         [Description("About previews' deploys too.")] bool? previews = null,
         CancellationToken ct = default)
     {
@@ -160,6 +161,7 @@ public sealed class SettingsAdminTools(NotificationSettings notifications, Setti
             (NotifyEvent.JobFailed, job_failed),
             // [builder B, logs that last]
             (NotifyEvent.LogDrainFailed, logs_failed),
+            (NotifyEvent.ErrorsAfterDeploy, errors_after_deploy),
         };
         if (wanted.All(w => w.On is null) && previews is null) throw new ToolError("Say what to turn on or off: get_settings shows what's sent now.");
         foreach (var (e, on) in wanted)
@@ -174,13 +176,14 @@ public sealed class SettingsAdminTools(NotificationSettings notifications, Setti
     }
 
     [McpServerTool(Name = "set_update_settings", Title = "Change update settings", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [ToolAccess(ApiAccess.Admin)]
+    [ToolAccess(ApiAccess.Admin), ToolAct(Security.Act.Settings)]
     [Description("Changes Settings › Updates: how often apps' images are checked for updates, when automatic updates run (in Gitberth's time zone), " +
-        "and the policy new image apps start with. Only what's given changes.")]
+        "the policy new image apps start with, and the base image updates new Git and uploaded apps start with. Only what's given changes.")]
     public async Task<object> SetUpdateSettings(
         [Description("Check every this many hours (1 to 168).")] int? check_every_hours = null,
         [Description("Automatic updates run between these times, like 03:00-05:00.")] string? automatic_window = null,
         [Description("New apps from an image: off (when I ask), notify (tell me) or auto.")] string? default_policy = null,
+        [Description("New Git and uploaded apps: what a new build of a base image their image was built from does: rebuild, notify (tell me) or off.")] string? default_base_images = null,
         CancellationToken ct = default)
     {
         var hours = check_every_hours ?? await settings.GetIntAsync(UpdateWatcher.CheckHoursKey, 6, ct);
@@ -193,12 +196,23 @@ public sealed class SettingsAdminTools(NotificationSettings notifications, Setti
             "auto" or "automatic" or "automatically" => UpdatePolicy.Auto,
             _ => throw new ToolError("default_policy is off, notify or auto."),
         };
-        if (await UpdateSettingsSave.SaveAsync(settings, audit, hours, from, to, policy, ct) is { } problem) throw new ToolError(problem);
-        return new { check_every_hours = hours, automatic_window = $"{from.Trim()}-{to.Trim()}", time_zone = UpdateWatcher.ZoneName(), default_policy = UpdateSettingsSave.PolicyName(policy) };
+        var basePolicy = default_base_images is null ? await UpdateWatcher.DefaultBasePolicyAsync(settings, ct) : default_base_images.Trim().ToLowerInvariant() switch
+        {
+            "rebuild" or "auto" => UpdatePolicy.Auto,
+            "notify" or "tell_me" => UpdatePolicy.Notify,
+            "off" => UpdatePolicy.Off,
+            _ => throw new ToolError("default_base_images is rebuild, notify or off."),
+        };
+        if (await UpdateSettingsSave.SaveAsync(settings, audit, hours, from, to, policy, ct, basePolicy) is { } problem) throw new ToolError(problem);
+        return new
+        {
+            check_every_hours = hours, automatic_window = $"{from.Trim()}-{to.Trim()}", time_zone = UpdateWatcher.ZoneName(), default_policy = UpdateSettingsSave.PolicyName(policy),
+            default_base_images = BaseImageWords.Policy(basePolicy),
+        };
     }
 
     [McpServerTool(Name = "set_uptime_settings", Title = "Change uptime checks", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [ToolAccess(ApiAccess.Admin)]
+    [ToolAccess(ApiAccess.Admin), ToolAct(Security.Act.Settings)]
     [Description("Changes how often every app is checked from outside (Settings › Uptime and status page). An app's own check is turned on or off with update_app_settings.")]
     public async Task<object> SetUptimeSettings(
         [Description("Check every this many seconds (30 to 900).")] int interval_seconds,
@@ -209,7 +223,7 @@ public sealed class SettingsAdminTools(NotificationSettings notifications, Setti
     }
 
     [McpServerTool(Name = "set_status_page", Title = "Change the status page", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true)]
-    [ToolAccess(ApiAccess.Admin)]
+    [ToolAccess(ApiAccess.Admin), ToolAct(Security.Act.Settings)]
     [Description("Changes the public status page (Settings › Uptime and status page): on or off, its title and description, which apps it lists, " +
         "whether it shows response times, and the host name it's served on through the tunnel. Only what's given changes.")]
     public async Task<object> SetStatusPage(
@@ -251,8 +265,66 @@ public sealed class SettingsAdminTools(NotificationSettings notifications, Setti
         return new { enabled = saved.Enabled, title = saved.Title, description = saved.Description, apps = saved.Apps, response_times = saved.ResponseTimes, host = saved.Host };
     }
 
+    [McpServerTool(Name = "create_mysql_server", Title = "Set up a MySQL or MariaDB server", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
+    [ToolAccess(ApiAccess.Admin), ToolAct(Security.Act.Settings)]
+    [Description("Sets up a MySQL or MariaDB server for apps' databases, as Settings › Databases' Create a MySQL server and Create a MariaDB server do: an app " +
+        "called mysql or mariadb (or a free variant) running " + MySqlServers.MySqlImage + " or " + MySqlServers.MariaDbImage + " (pinned by digest), on Gitberth's network " +
+        "with no published port, its root password a secret variable. New databases of its kind go on it when no other server was chosen; list_databases says whether there is one.")]
+    public async Task<object> CreateMySqlServer(
+        [Description("mysql or mariadb.")] string kind,
+        [Description("Wait for it to be set up (pulled, created and checked), up to 10 minutes.")] bool wait = false,
+        CancellationToken ct = default)
+    {
+        if (mysqlServers is null) throw new ToolError("Gitberth can't set up a MySQL server from here.");
+        var k = kind?.Trim().ToLowerInvariant() switch
+        {
+            "mysql" => DatabaseKind.MySql,
+            "mariadb" or "maria" => DatabaseKind.MariaDb,
+            _ => throw new ToolError("kind is mysql or mariadb."),
+        };
+        var word = MySqlSql.Word(k);
+        var list = await mysqlServers.ListAsync(k, ct);
+        if (await mysqlServers.DefaultAsync(k, list, ct) is { } current)
+            return new { server = current.Container, created = false, message = $"New {word} databases already go on {current.Container}: there's no need for another server." };
+        if (list.Count(s => s.Usable) > 1)
+            throw ToolError.Conflict($"Gitberth can use {string.Join(", ", list.Where(s => s.Usable).Select(s => s.Container))}, and none is chosen for new {word} databases. " +
+                "A person chooses one in Settings › Databases.");
+        var creation = mysqlServers.Create(k);
+        if (!wait)
+            return new { started = true, phase = creation.Phase, message = $"Setting up a {word} server: list_databases shows it once it's made, or call again with wait." };
+        if (await AgentContext.WaitAsync(creation.Completion, ct) is not { } result)
+            return new { started = true, phase = creation.Phase, still_running = true, message = "It's still being set up: list_databases shows it once it's made." };
+        if (!result.Ok) throw ToolError.Conflict(result.Message);
+        return new { server = result.Key, id = result.AppId, created = true, message = result.Message };
+    }
+
+    [McpServerTool(Name = "create_mongodb_server", Title = "Set up a MongoDB server", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
+    [ToolAccess(ApiAccess.Admin), ToolAct(Security.Act.Settings)]
+    [Description("Sets up a MongoDB server for apps' databases, as Settings › Databases' Create a MongoDB server does: an app called MongoDB (container mongodb, " +
+        "or a free variant) running " + MongoServers.Image + " (pinned by digest), on Gitberth's network with no published port, authentication on with an admin " +
+        "of Gitberth's (root) whose password is a secret variable. New MongoDB databases go on it when no other server was chosen; list_databases says whether there is one.")]
+    public async Task<object> CreateMongoServer(
+        [Description("Wait for it to be set up (pulled, created and checked), up to 10 minutes.")] bool wait = false,
+        CancellationToken ct = default)
+    {
+        if (mongoServers is null) throw new ToolError("Gitberth can't set up a MongoDB server from here.");
+        var list = await mongoServers.ListAsync(ct);
+        if (await mongoServers.DefaultAsync(list, ct) is { } current)
+            return new { server = current.Container, created = false, message = $"New MongoDB databases already go on {current.Container}: there's no need for another server." };
+        if (list.Count(s => s.Usable) > 1)
+            throw ToolError.Conflict($"Gitberth can use {string.Join(", ", list.Where(s => s.Usable).Select(s => s.Container))}, and none is chosen for new MongoDB databases. " +
+                "A person chooses one in Settings › Databases.");
+        var creation = mongoServers.Create();
+        if (!wait)
+            return new { started = true, phase = creation.Phase, message = "Setting up a MongoDB server: list_databases shows it once it's made, or call again with wait." };
+        if (await AgentContext.WaitAsync(creation.Completion, ct) is not { } result)
+            return new { started = true, phase = creation.Phase, still_running = true, message = "It's still being set up: list_databases shows it once it's made." };
+        if (!result.Ok) throw ToolError.Conflict(result.Message);
+        return new { server = result.Key, id = result.AppId, created = true, message = result.Message };
+    }
+
     [McpServerTool(Name = "create_postgres_server", Title = "Set up a Postgres server", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
-    [ToolAccess(ApiAccess.Admin)]
+    [ToolAccess(ApiAccess.Admin), ToolAct(Security.Act.Settings)]
     [Description("Sets up a Postgres server for apps' databases, as Settings › Databases' Create a Postgres server does: an app called postgres (or a free " +
         "variant) running " + DatabaseServers.ServerImage + ", on Gitberth's network with no published port, its password a secret variable. New databases go on it " +
         "when no other server was chosen. Templates that need Postgres need one, and so does add_database's Postgres; list_databases says whether there is one.")]

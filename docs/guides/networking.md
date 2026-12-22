@@ -101,6 +101,57 @@ If a domain's tunnel route goes to a host port that would stop answering, the di
 
 One port of an app is its web port, marked with the globe in the **Web** column of the **Ports** table. **Open**, the app's domains, its health URL and its scheduled jobs use it. Moving the marker restarts nothing: the bar says **Nothing restarts: the web port is Gitberth's own.** and its button is **Save**.
 
+## Every domain goes through Gitberth's edge
+
+Each app's domains go from the Cloudflare tunnel to Gitberth's edge, a small nginx container next to Gitberth, which
+passes every request on to the app and [counts its visits](analytics.md). It's one more hop on the same machine. The
+app gets each request as it came:
+
+- the `Host` the visitor used, `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` as the tunnel sent them,
+  and Cloudflare's own headers (`CF-Connecting-IP`, `CF-IPCountry` and the others);
+- WebSockets and server-sent events, and streamed answers as they come (nothing is held back);
+- uploads of any size (the edge adds no limit of its own), and requests as long as the app keeps sending;
+- connections to the app kept open from one request to the next.
+
+So that no one app, and no one visitor, can take the edge from every other domain:
+
+- **Each domain** has up to 2,048 requests at once, and **each visitor** (an address; an IPv6 address by its first
+  half, its `/64`) up to 512, over every domain together. Past either, the request is answered `503` at once, and the edge
+  notes it in its own log. Requests to the other domains go on.
+- **The edge waits up to 2 minutes** for the app between two pieces of its answer (or of a request it sends on). A
+  WebSocket and an event stream (a request that asks for `text/event-stream`) may be quiet for up to an hour. An app whose
+  [vercel.json rules](domains.md#redirects-rewrites-and-headers-on-domains) have rewrites, `cleanUrls` or error pages
+  gets the 2 minutes for those too. Cloudflare itself gives an app 100 seconds for the start of an answer.
+- A request's headers must come within 15 seconds.
+
+The edge also applies an app's [vercel.json rules](domains.md#redirects-rewrites-and-headers-on-domains) and the
+[www redirects](domains.md#www-and-the-apex). Its configuration is checked with `nginx -t` before it's loaded, an app at
+a time, so one app's rules can't take the other apps down. If the edge stops, Gitberth makes it again within a minute.
+
+Apps from before move onto the edge by themselves: Gitberth puts each app into the edge first, checks that the edge
+answers for its domains the way the app does, then moves the domains, and checks each public address once more after
+the move. An app's first domain moves the same way, a few seconds after it's added (its later ones go through the edge
+at once), and so does an app coming back from its down page (after **Start**, or a deploy that had to stop it): its
+domains go straight to it first, then through the edge again. An app that's still starting is asked again for up to two
+minutes; one that takes longer to answer moves on Gitberth's next try, within 15 minutes.
+
+**Through Gitberth's edge**, on the **Domains** card of an app's **Network** tab, is on for every app. Turn it off for an
+app that needs what the edge can't carry: gRPC or HTTP/2 all the way to the app, say. Its domains then go straight from
+the tunnel to the app, as before, and its visits aren't counted. Its LAN port is never through the edge.
+
+### When an app stays off the edge
+
+Gitberth keeps an app's domains straight to it, and its **Domains** card says why, when:
+
+- a domain answered differently through the edge than straight from the app when it moved there (a `502` where the app
+  answered `200`, say). The app's next deploy, or **Through Gitberth's edge** turned off and on, tries the edge again;
+- the tunnel's route for one of its domains, as set in Cloudflare's dashboard, asks for HTTP/2 to the app
+  (`http2Origin`) or sets a `Host` header of its own, which the edge can't pass on;
+- nginx refuses the app's `vercel.json` rules (see
+  [When nginx refuses an app's rules](domains.md#when-nginx-refuses-an-apps-rules)).
+
+While it's off the edge, the app's visits aren't counted.
+
 ## Give a container its own LAN address
 
 A container can also have an address of its own on your LAN, besides its ports on the host's address. It answers there on every port it listens on, and the address stays the same across restarts and recreates.
@@ -254,6 +305,7 @@ device on the LAN: this host and its cloudflared reach it, when this host reache
 ## Related
 
 - [Domains](domains.md)
+- [Analytics](analytics.md)
 - [App settings](../reference/app-settings.md)
 - [How deploys and changes work](../concepts/how-deploys-work.md)
 - [Gitberth's settings](../reference/gitberth-settings.md#network)

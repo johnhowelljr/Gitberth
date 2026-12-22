@@ -2,13 +2,23 @@
     The design's button: primary (one per view), secondary (the default), ghost, danger, or an icon button. A link when
     it has an Href, a button otherwise. Busy spins its icon and stops further clicks. With a Tip, the button itself shows
     that tip on hover and keyboard focus (an icon button keeps its Label for screen readers).
+    A button that does something asks Security.Rights whether the signed-in person may (Needs: Operate unless it says less,
+    such as See for a button that only shows something): when they may not, it's shown disabled, saying why on hover, and it
+    has no click at all, so nothing the page is sent can press it.
 *@
+@using Gitberth.Security
 @if (Href is not null && !Disabled)
 {
     <a href="@Href" target="@Target" rel="@(Target == "_blank" ? "noopener" : null)" class="@Css" aria-label="@Name"
        data-tip="@Tip" data-tip-text="@(Tip is null ? Title : null)" data-tip-detail="@(Tip is not null ? Title : null)" @attributes="Extra">
         @Content
     </a>
+}
+else if (Refused is { } refused)
+{
+    <button type="button" class="@Css gb-btn--norights" aria-label="@Name" disabled data-tip-text="@refused" data-no-rights="true" @attributes="Extra">
+        @Content
+    </button>
 }
 else
 {
@@ -45,6 +55,13 @@ else
     [Parameter] public string? Class { get; set; }
     [Parameter] public RenderFragment? ChildContent { get; set; }
     [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? Extra { get; set; }
+    /// <summary>What the button does, as Security.Rights asks it of the signed-in person: Operate unless it says less.</summary>
+    [Parameter] public Act Needs { get; set; } = Act.Operate;
+    /// <summary>The signed-in person (the layout's cascading value); none in a component's own test, where nothing is refused.</summary>
+    [CascadingParameter] public Who? Person { get; set; }
+
+    // Why the signed-in person may not press it; null when they may (or it's a link, or nobody's known).
+    private string? Refused => Person is not null && !Rights.Allows(Person, Needs) ? Rights.Refusal(Person, Needs) : null;
 
     private string? Name => Label ?? (IconOnly ? Title : null);
 

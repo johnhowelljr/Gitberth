@@ -358,6 +358,27 @@ public sealed partial class ServerDeployTests
     }
 
     [Fact]
+    public async Task An_app_with_environments_isnt_moved_until_they_go_since_they_dont_come_back_by_themselves()
+    {
+        await ChangeAppAsync(a =>
+        {
+            a.EngineId = null;
+            a.CurrentImage = "gitberth/shop:2";
+        });
+        await using (var db = _db.CreateDbContext())
+        {
+            var env = new AppDefinition { Name = "Shop · staging", Slug = "shop-staging", Owner = "acme", Repo = "shop", Branch = "staging", ParentAppId = _appId };
+            db.Apps.Add(env);
+            await db.SaveChangesAsync();
+            db.Previews.Add(new PreviewInfo { AppId = env.Id, ParentAppId = _appId, Kind = PreviewKind.Environment, Branch = "staging", Ref = "refs/heads/staging", Environment = "staging" });
+            await db.SaveChangesAsync();
+        }
+        var (move, _, _) = Mover();
+        Assert.Contains("Shop has environments (staging): remove them first, then move it, and add them again after. They don't move with it.",
+            (await move.PlanAsync(_appId)).Refused);
+    }
+
+    [Fact]
     public async Task A_deploy_finishes_what_a_restore_that_didnt_finish_set_aside_before_its_databases_and_its_swap()
     {
         var (first, _) = await DeployAsync();

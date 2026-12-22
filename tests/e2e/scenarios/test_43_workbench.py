@@ -117,9 +117,12 @@ def test_terminal_files_and_config_files(page, new_page, gitberth, apps, uniq, e
     until(lambda: "connected" in flat(card.locator(".gb-card-sub").inner_text()), 30, "the terminal to connect",
           seen=lambda: flat(card.inner_text()))
     page.locator("#gb-term").click()
+    rows = page.locator("#gb-term .xterm-rows")
+    # Typed once the shell shows its prompt, as someone would: before it, the shell is still setting up its line (and
+    # redrawing it for the page's size), and what's typed meanwhile can be lost (once: "echo hi-$((6*7)etc/hostname").
+    until(lambda: rows.inner_text().rstrip().endswith(("#", "$")), 30, "the shell's prompt", seen=lambda: rows.inner_text())
     page.keyboard.type("echo hi-$((6*7)) && cat /etc/hostname")
     page.keyboard.press("Enter")
-    rows = page.locator("#gb-term .xterm-rows")
     until(lambda: "hi-42" in rows.inner_text(), 30, "the command's output in the terminal", seen=lambda: rows.inner_text())
     # A program that asks for the mouse (X10 reports, as mc or htop do; cat -v shows what it gets): a click reaches it.
     page.keyboard.type("printf '\\033[?1000h'; cat -v")

@@ -55,6 +55,9 @@ public static partial class Masking
             if (SecretOption(m.Groups["option"].Value)) hidden.Add(m.Groups["value"]);
         foreach (Match m in Assignment().Matches(masked))
             if (Marked(m.Groups["key"].Value, secretKeys) || IsSecretName(m.Groups["key"].Value)) hidden.Add(m.Groups["value"]);
+        // A request header a command sends (curl -H "Authorization: Bearer …"): its credential, when the header is one.
+        foreach (Match m in HeaderValue().Matches(masked))
+            if (SecretHeader(m.Groups["name"].Value)) hidden.Add(m.Groups["value"]);
         if (hidden.Count == 0) return masked;
         var result = new StringBuilder();
         var at = 0;
@@ -109,6 +112,15 @@ public static partial class Masking
     }
 
     private static bool Marked(string key, IReadOnlyCollection<string>? secretKeys) => secretKeys is not null && secretKeys.Contains(key);
+
+    // A header that carries a credential: Authorization (Proxy-Authorization), a cookie, or one named like a secret (X-Api-Key, PRIVATE-TOKEN).
+    private static bool SecretHeader(string name) =>
+        name.EndsWith("Authorization", StringComparison.OrdinalIgnoreCase) || name.Equals("Cookie", StringComparison.OrdinalIgnoreCase) || IsSecretName(name);
+
+    // A header as a command line writes one (-H "Authorization: Bearer abc", 'X-Api-Key: abc'): its name, and its value's
+    // credential, after the scheme word when there's one.
+    [GeneratedRegex(@"(?<![A-Za-z0-9_-])(?<name>[A-Za-z][A-Za-z0-9_-]*):[ \t]*(?:(?:Bearer|Basic|Token|Bot|Digest)[ \t]+)?(?<value>[^\s'""]+)", RegexOptions.IgnoreCase)]
+    private static partial Regex HeaderValue();
 
     [GeneratedRegex(@"(SECRET|PASSWORD|PASSWD|PWD|PASSPHRASE|(?:^|_)PASS(?:_|$)|TOKEN|API_?KEY|PRIVATE|CREDENTIAL|CONNECTION_?STRING|CONN_?STR|DSN|SALT|SIGNING|ACCESS_?KEY|_KEY$|^KEY$)", RegexOptions.IgnoreCase)]
     private static partial Regex SecretName();

@@ -54,7 +54,7 @@
                     <span class="r-when gb-t3" style="font-size:12px">added @s.CreatedAt.ToLocalTime().ToString("d MMM yyyy", CultureInfo.InvariantCulture)</span>
                     <span class="gb-row gb-engrow-acts">
                         <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.VerifiedUser" OnClick="() => TestAsync(s)" Busy="@(testing == s.Id)" Disabled="busy" Tip="settings.engines.test">Test</Btn>
-                        <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@(form?.Editing?.Id == s.Id ? Icons.Material.Outlined.ExpandLess : Icons.Material.Outlined.Tune)" OnClick="() => ToggleEditAsync(s)" Disabled="busy"
+                        <Btn Needs="Act.See" Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@(form?.Editing?.Id == s.Id ? Icons.Material.Outlined.ExpandLess : Icons.Material.Outlined.Tune)" OnClick="() => ToggleEditAsync(s)" Disabled="busy"
                              Tip="settings.engines.edit" aria-expanded="@(form?.Editing?.Id == s.Id ? "true" : "false")">@(form?.Editing?.Id == s.Id ? "Close" : "Edit")</Btn>
                         @if (!keeps.ContainsKey(s.Id))
                         {
@@ -207,7 +207,7 @@
                 </div>
             }
             <div class="gb-row gb-row--wrap" style="justify-content:flex-end">
-                <Btn Kind="BtnKind.Ghost" OnClick="Cancel" Disabled="busy">Cancel</Btn>
+                <Btn Needs="Act.See" Kind="BtnKind.Ghost" OnClick="Cancel" Disabled="busy">Cancel</Btn>
                 <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Check" OnClick="() => Confirm(f)" Disabled="@(busy || f.Certificate is not { Ok: true })" Tip="settings.engines.confirm">It's my server's</Btn>
             </div>
         }
@@ -289,7 +289,7 @@
                 </div>
             }
             <div class="gb-row gb-row--wrap" style="justify-content:flex-end">
-                <Btn Kind="BtnKind.Ghost" OnClick="Cancel" Disabled="busy">Cancel</Btn>
+                <Btn Needs="Act.See" Kind="BtnKind.Ghost" OnClick="Cancel" Disabled="busy">Cancel</Btn>
                 <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="() => SaveAsync(f)" Busy="busy" Disabled="@(busy || f.Check is not { Ok: true })" Tip="settings.engines.save">@(f.Editing is null ? "Add the server" : "Save")</Btn>
             </div>
         }

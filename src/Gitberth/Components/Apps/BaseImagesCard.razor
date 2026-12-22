@@ -1,0 +1,149 @@
+@inject UpdateService Updates
+@inject AppActions Actions
+@inject ISnackbar Snackbar
+
+@*
+    The Overview's Base images card, for an app Gitberth builds: the base images its running version was built from, each
+    with the build of it that was used and the newest its registry has (from the last check), "Base image update:
+    node:22-alpine" when one has a new build, Rebuild (the commit it runs, built again with its base images pulled) and
+    Check now. Shown once a build has kept them.
+*@
+@if (status is { Lines.Count: > 0 } s)
+{
+    <SectionCard Title="Base images" Icon="@Icons.Material.Outlined.Layers" Tip="app.overview.base-images">
+        <Actions>
+            @if (!Preview)
+            {
+                <a class="gb-card-link" href="@($"{Href}/settings#sec-source")">@BaseImageWords.Policy(s.Policy)<SvgIcon Icon="@Icons.Material.Outlined.ChevronRight" /></a>
+            }
+        </Actions>
+        <ChildContent>
+            <div class="gb-stack" style="gap:10px" id="base-images">
+                @if (s.Text is { } text)
+                {
+                    <div class="gb-row"><span class="gb-pill2 gb-tone-accent" data-tip="app.overview.base-image-update" id="base-image-update"><SvgIcon Icon="@Icons.Material.Outlined.CloudDownload" />@text</span></div>
+                }
+                else
+                {
+                    <span class="gb-t2" style="font-size:13px">Up to date: it was built from the newest build of @(s.Lines.Count == 1 ? "its base image" : "each base image") Gitberth checked.</span>
+                }
+                <dl class="gb-kv" style="grid-template-columns:minmax(0,1fr) auto;font-size:12.5px">
+                    @foreach (var line in s.Lines)
+                    {
+                        <dt><span class="gb-mono" style="overflow-wrap:anywhere">@line.Familiar</span>@(line.Service is { } service ? $" ({service})" : "")</dt>
+                        <dd>
+                            @if (line.Digest is null)
+                            {
+                                <span class="gb-t3" data-tip="app.overview.base-image.unknown">not known</span>
+                            }
+                            else if (line.Newer)
+                            {
+                                <span class="gb-mono" data-tip-text="@line.Digest">@Short(line.Digest)</span><span class="gb-t3"> → </span><span class="gb-mono" data-tip-text="@line.Latest">@Short(line.Latest!)</span>
+                            }
+                            else
+                            {
+                                <span class="gb-mono" data-tip-text="@line.Digest">@Short(line.Digest)</span>
+                            }
+                            @if (line.Error is { } error)
+                            {
+                                <span class="gb-help" style="color:var(--gb-warn-text);display:block">@error</span>
+                            }
+                        </dd>
+                    }
+                </dl>
+                @if (s.Policy == UpdatePolicy.Off)
+                {
+                    <div class="gb-help">Base image updates are Off: Gitberth checks them only when you press Check now.</div>
+                }
+                else if (s.Policy == UpdatePolicy.Auto)
+                {
+                    <div class="gb-help">Set to Rebuild: a new build is built in during the automatic updates' hours (Settings › Updates).</div>
+                }
+                @if (s.CheckedAt is { } at)
+                {
+                    <div class="gb-help">Checked @Format.Ago(at)</div>
+                }
+            </div>
+        </ChildContent>
+        <Foot>
+            <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Sync" OnClick="CheckAsync" Busy="checking" Disabled="busy" Tip="app.overview.base-images.check">Check now</Btn>
+            @if (s.Available)
+            {
+                <Btn Size="BtnSize.Sm" Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Build" OnClick="RebuildAsync" Busy="busy" Disabled="checking" Tip="app.overview.base-images.rebuild">Rebuild</Btn>
+            }
+        </Foot>
+    </SectionCard>
+}
+
+@code {
+    [Parameter, EditorRequired] public int AppId { get; set; }
+    /// <summary>The app's page (apps/gb-shop), for its Settings link.</summary>
+    [Parameter, EditorRequired] public string Href { get; set; } = "";
+    /// <summary>A preview follows its parent's Base image updates: no link to its own.</summary>
+    [Parameter] public bool Preview { get; set; }
+    /// <summary>Told when a rebuild was queued (the page shows its deploy).</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private BaseImageStatus? status;
+    private int? loadedFor;
+    private bool busy, checking;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (loadedFor == AppId) return;
+        loadedFor = AppId;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            status = await Updates.BaseStatusAsync(AppId);
+        }
+        catch (Exception)
+        {
+            status = null;
+        }
+    }
+
+    private async Task CheckAsync()
+    {
+        checking = true;
+        try
+        {
+            status = await Updates.CheckBasesAsync(AppId);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            checking = false;
+        }
+    }
+
+    private async Task RebuildAsync()
+    {
+        if (status is not { Available: true } s) return;
+        busy = true;
+        try
+        {
+            var id = await Actions.RebuildForBaseImagesAsync(AppId, BaseImages.Names(s.Newer.Select(l => l.Familiar)));
+            Snackbar.Add(id is int n ? $"Rebuilding: deploy #{n}" : "It isn't rebuilt now.", id is null ? Severity.Warning : Severity.Success);
+            await Changed.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    // An ID or digest as the page writes it: sha256:3a42… → 3a42….
+    private static string Short(string digest) => UpdateService.Abbrev(digest);
+}

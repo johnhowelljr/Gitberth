@@ -7,12 +7,12 @@ the new version: the plain swap).
   marker host. The Domains card says so; its preview (signed in only) shows the same page.
 - Gitberth's own pages never answer a marker host: /login, /_blazor/negotiate, /hooks/github, /apps and /css/app.css asked
   on the LAN with that Host get only the down page; an unknown marker a bare 404.
-- Starting it sends the domain back to the app, the marker gone.
+- Starting it sends the domain back to the app through Gitberth's edge, the marker gone.
 - A deploy that has to stop it shows the down page meanwhile, then the new version: never Cloudflare's error.
 - With its down page turned off, a stopped app's domain goes back to the app's port (Cloudflare's 502), and on again, to
   the down page.
 - A protected domain whose protection can't be applied (Cloudflare Access failing) shows only the down page, never the
-  app; once Access is back, Fix serves it behind Access again.
+  app; once Access is back, Fix serves it behind Access again, through the edge.
 """
 import re
 import time
@@ -20,6 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from e2e.edge import edge_service, sent_to_edge, wait_through_edge
 from e2e.github_reports import set_variables, wait_deployment
 from e2e.net import call
 from e2e.wait import until
@@ -140,8 +141,9 @@ def stopped(world, gitberth, cloudflare):
 def started(stopped, gitberth, cloudflare):
     w = stopped
     w.start_said = act(gitberth, w.page, w.app, "Start")
-    w.back = visit_until(cloudflare, w.url, lambda r: r.get("status") == 200 and "gbe2e-testapp" in (r.get("body") or ""), "the domain to reach the app again")
-    w.back_rule = own_service_rule(cloudflare, w.host)
+    w.back_rule = wait_through_edge(cloudflare, w.host)
+    w.back = visit_until(cloudflare, w.url, lambda r: r.get("status") == 200 and "gbe2e-testapp" in (r.get("body") or "") and sent_to_edge(r),
+                         "the domain to reach the app through Gitberth's edge again")
     return w
 
 
@@ -206,10 +208,11 @@ def held(switched_off, gitberth, cloudflare, standins):
     finally:
         standins.clear_failures(rule)
     fix(gitberth, w.page, w.app, w.host)
-    w.back_rule = until(lambda: (lambda r: r if r and (r.get("originRequest") or {}).get("access") and not marker_of(r) else None)(own_service_rule(cloudflare, w.host)),
-                        90, "the domain to be served behind Access again", seen=lambda: cloudflare.rules_for(w.host))
+    w.back_rule = until(lambda: (lambda r: r if r and (r.get("originRequest") or {}).get("access") and not marker_of(r) and r.get("service") == edge_service()
+                                 else None)(own_service_rule(cloudflare, w.host)),
+                        90, "the domain to be served behind Access again, through Gitberth's edge", seen=lambda: cloudflare.rules_for(w.host))
     cloudflare.wait_runs()
-    w.back_allowed = visit_until(cloudflare, w.url, lambda r: r.get("status") == 200, "the app behind Access again", who=ALLOWED)
+    w.back_allowed = visit_until(cloudflare, w.url, lambda r: r.get("status") == 200 and sent_to_edge(r), "the app behind Access again, through the edge", who=ALLOWED)
     return w
 
 
@@ -258,11 +261,11 @@ class TestStopped:
 
 
 class TestStarted:
-    def test_the_domain_goes_back_to_the_app_without_the_marker(self, started):
+    def test_the_domain_goes_back_to_the_app_through_the_edge_without_the_marker(self, started):
         w = started
         assert w.start_said == f"Started {w.app.name}.", w.start_said
-        assert w.back["status"] == 200, w.back
-        assert w.back_rule["service"] != "http://localhost:8080" and marker_of(w.back_rule) is None, w.back_rule
+        assert w.back["status"] == 200 and sent_to_edge(w.back), w.back
+        assert w.back_rule["service"] == edge_service() and marker_of(w.back_rule) is None, w.back_rule
 
 
 class TestDeploy:
@@ -306,5 +309,5 @@ class TestHeldBack:
 
     def test_once_access_is_back_fix_serves_it_behind_access_again(self, held):
         w = held
-        assert w.back_rule["service"] != "http://localhost:8080", w.back_rule
-        assert w.back_allowed["status"] == 200 and "gbe2e-testapp" in w.back_allowed["body"], w.back_allowed
+        assert w.back_rule["service"] == edge_service(), w.back_rule
+        assert w.back_allowed["status"] == 200 and "gbe2e-testapp" in w.back_allowed["body"] and sent_to_edge(w.back_allowed), w.back_allowed

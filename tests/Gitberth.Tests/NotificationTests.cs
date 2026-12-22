@@ -252,7 +252,7 @@ public sealed partial class NotificationTests : IDisposable
         // back, a token, Docker's disk) as their defaults say.
         Assert.True(NotificationSettings.ParseEvents("""["Crashed","Nonsense","Test"]""").SetEquals([NotifyEvent.Crashed, NotifyEvent.Down, NotifyEvent.CertificateExpiring,
             NotifyEvent.BroughtBack, NotifyEvent.TokenExpiring, NotifyEvent.DiskLow, NotifyEvent.BackupFailed, NotifyEvent.UpdateAvailable, NotifyEvent.HighCpu, NotifyEvent.UnhealthyRestarted, NotifyEvent.JobFailed,
-            NotifyEvent.LogDrainFailed]));
+            NotifyEvent.LogDrainFailed, NotifyEvent.ErrorsAfterDeploy]));
         Assert.Empty(NotificationSettings.ParseMuted("[]"));
     }
 
@@ -264,7 +264,7 @@ public sealed partial class NotificationTests : IDisposable
         var on = NotificationSettings.ParseEvents(saved);
         Assert.True(on.SetEquals([NotifyEvent.DeployFailed, NotifyEvent.Crashed, NotifyEvent.Unhealthy, NotifyEvent.CertificateExpiring,
             NotifyEvent.BroughtBack, NotifyEvent.TokenExpiring, NotifyEvent.DiskLow, NotifyEvent.BackupFailed, NotifyEvent.UpdateAvailable, NotifyEvent.HighCpu, NotifyEvent.UnhealthyRestarted, NotifyEvent.JobFailed,
-            NotifyEvent.LogDrainFailed]), string.Join(", ", on.Order()));
+            NotifyEvent.LogDrainFailed, NotifyEvent.ErrorsAfterDeploy]), string.Join(", ", on.Order()));
         // Saved again now, every kind is known: one turned off stays off.
         var written = NotificationSettings.WriteEvents(on.Remove(NotifyEvent.DiskLow));
         Assert.DoesNotContain(NotifyEvent.DiskLow, NotificationSettings.ParseEvents(written));
@@ -313,6 +313,7 @@ public sealed partial class NotificationTests : IDisposable
             [NotifyEvent.UnhealthyRestarted] = "Gitberth restarts an unhealthy app",
             [NotifyEvent.JobFailed] = "a scheduled command fails",
             [NotifyEvent.LogDrainFailed] = "sending logs fails",
+            [NotifyEvent.ErrorsAfterDeploy] = "errors jump after a deploy",
         };
         // Every switch Settings has is here: a new one needs its words.
         Assert.Equal(NotificationSettings.Choosable.Order(), words.Keys.Order());
@@ -340,6 +341,7 @@ public sealed partial class NotificationTests : IDisposable
     [InlineData(NotifyEvent.JobOk, "job.ok")]
     [InlineData(NotifyEvent.LogDrainFailed, "logs.destination-failed")]
     [InlineData(NotifyEvent.LogDrainOk, "logs.destination-ok")]
+    [InlineData(NotifyEvent.ErrorsAfterDeploy, "deploy.errors-jumped")]
     public void The_new_kinds_have_their_own_names_in_a_webhook(NotifyEvent kind, string name)
     {
         Assert.Equal(name, NotificationFormats.EventName(kind));

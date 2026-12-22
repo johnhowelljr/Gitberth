@@ -44,7 +44,8 @@ public sealed record AppTraits(string? Prefix, bool AuthJs, bool ChecksVercel = 
 /// <param name="Preview">A preview deployment of a branch or pull request (a preview row's deploy), not an app on another branch.</param>
 /// <param name="Provider">VERCEL_GIT_PROVIDER: github, or gitlab for a GitLab project (whose namespace is the owner).</param>
 public sealed record DeployFacts(string? MainDomain, string Owner, string Repo, string Branch, string? CommitSha, string? CommitMessage, string? CommitAuthor,
-    AppTraits Traits, bool Production = true, string? ProductionDomain = null, int? PullRequest = null, bool Preview = false, string Provider = "github");
+    AppTraits Traits, bool Production = true, string? ProductionDomain = null, int? PullRequest = null, bool Preview = false, string Provider = "github",
+    string? TargetEnv = null);
 
 /// <summary>
 /// Vercel's system environment variables, so code written for Vercel finds what it expects: where the app lives
@@ -94,12 +95,14 @@ public static partial class VercelEnv
     public static List<EnvValue> For(DeployFacts f)
     {
         var environment = f.Production ? "production" : "preview";
+        // An environment that lasts (staging) is a preview to VERCEL_ENV, and its own name to VERCEL_TARGET_ENV, as on Vercel.
+        var target = f.TargetEnv is { Length: > 0 } custom ? custom : environment;
         // Code that checks process.env.VERCEL takes these to mean it runs on Vercel; the production URL is safe.
         var url = f.Traits.ChecksVercel ? null : f.MainDomain;
         (string Key, string? Value)[] vars =
         [
             ("VERCEL_ENV", environment),
-            ("VERCEL_TARGET_ENV", environment),
+            ("VERCEL_TARGET_ENV", target),
             ("VERCEL_URL", url),
             ("VERCEL_BRANCH_URL", url),
             // A preview's production URL is its parent's main domain, not its own.

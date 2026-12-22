@@ -164,6 +164,7 @@ public class BackupPostgresApartTests
 
     [Theory]
     [InlineData(BackupFormat.DatabasesApart, UploadProblem.None)]
+    [InlineData(BackupFormat.MySqlApart, UploadProblem.None)]
     [InlineData(BackupFormat.NewestManifest + 1, UploadProblem.TooNew)]
     public async Task A_manifest_newer_than_this_gitberth_reads_is_refused(int format, UploadProblem problem)
     {

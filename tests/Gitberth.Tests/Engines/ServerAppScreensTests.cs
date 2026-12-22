@@ -72,7 +72,7 @@ public sealed class ServerAppScreensTests
         await using var _ = page;
 
         var cut = AppPage(page, "gb-shop");
-        cut.WaitForAssertion(() => Assert.Equal(["Overview", "Environment", "Network", "Previews", "Settings", "Logs", "Terminal", "Files", "Activity"], Tabs(cut)), Wait);
+        cut.WaitForAssertion(() => Assert.Equal(["Overview", "Environment", "Network", "Environments", "Previews", "Settings", "Logs", "Analytics", "Terminal", "Files", "Activity"], Tabs(cut)), Wait);
         Assert.Contains("Runs on Rack", PageRig.Text(cut.Find(".gb-hero-meta")));
         // Open goes to its own address there; the hero says it as its LAN address, never "Not published" on this host.
         cut.WaitForAssertion(() => Assert.Equal($"http://{Ip}:8080", cut.Find(".gb-hero-actions a[data-tip='app.open']").GetAttribute("href")), Wait);

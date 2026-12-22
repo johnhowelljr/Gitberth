@@ -43,7 +43,7 @@ It does every step below for you, checking each one, and ends with Gitberth's ad
 password it made up:
 
 ```text
-Gitberth 1.18.0 is running.
+Gitberth 1.19.0 is running.
 
   Open      http://192.168.50.10:8080
   Sign in   admin
@@ -141,7 +141,7 @@ Docker pulls the image and starts a container called `gitberth`.
 1. Open `http://192.168.50.10:8080` in your browser.
 2. Sign in with the username `admin` and the password from `.env`.
 
-![The Gitberth sign-in page, with the username admin filled in](../images/login.webp)
+![The Gitberth sign-in page: a user name and a password](../images/login.webp)
 
 If you left the password empty, Gitberth made one and wrote it to a file in its data folder (never to its log):
 
@@ -151,8 +151,9 @@ docker exec gitberth cat /data/initial-admin-password
 
 The file goes once you change the password.
 
-To change the password later, go to **Settings** › **Admin password**. The new one needs at least 10 characters, and
-changing it signs every other browser out.
+This password is the first Owner's, `admin`. To change it later, open **Your account** in the account menu at the top
+right. The new one needs at least 10 characters, and changing it signs every other browser of yours out. To let other
+people in, invite them in **Settings › Users** (see [Users and roles](../guides/users.md)).
 
 > **Note**
 > After 5 failed sign-ins from one address within 15 minutes, Gitberth refuses that address for a while and says

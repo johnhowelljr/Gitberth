@@ -25,6 +25,7 @@ public static class PreviewStates
             return (PreviewState.Building, active.Status switch
             {
                 DeployStatus.Cloning => "Fetching the code…",
+                DeployStatus.Building when active.WaitingFor is not null => "Waiting for checks…",
                 DeployStatus.Building => "Building…",
                 DeployStatus.Starting => "Starting…",
                 _ => "Queued…",

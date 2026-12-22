@@ -14,7 +14,7 @@
     <Actions>
         <MudMenu AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" AriaLabel="Export">
             <ActivatorContent>
-                <Btn Icon="@Icons.Material.Outlined.Download" EndIcon="@Icons.Material.Outlined.ExpandMore" OnClick="context.ToggleAsync" Tip="audit.export">Export</Btn>
+                <Btn Needs="Act.See" Icon="@Icons.Material.Outlined.Download" EndIcon="@Icons.Material.Outlined.ExpandMore" OnClick="context.ToggleAsync" Tip="audit.export">Export</Btn>
             </ActivatorContent>
             <ChildContent>
                 <MudMenuItem Icon="@Icons.Material.Outlined.TableChart" OnClick="() => DownloadAsync(AuditEndpoints.ExportUrl(filter, AuditExportFormat.Csv))" data-tip="audit.export.csv">This view as CSV</MudMenuItem>
@@ -231,7 +231,7 @@ else
     <div class="gb-list-foot audit-foot">
         @if (more)
         {
-            <Btn OnClick="MoreAsync" Busy="loading" Icon="@Icons.Material.Outlined.ExpandMore">Load more</Btn>
+            <Btn Needs="Act.See" OnClick="MoreAsync" Busy="loading" Icon="@Icons.Material.Outlined.ExpandMore">Load more</Btn>
         }
         <span>Showing @AuditLook.Count(entries.Count, "entry", "entries")@(total is long all && all > entries.Count ? $" of {all.ToString("N0", CultureInfo.InvariantCulture)}" : ""), newest first.</span>
     </div>

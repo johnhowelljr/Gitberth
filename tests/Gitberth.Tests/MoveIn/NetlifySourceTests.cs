@@ -258,7 +258,7 @@ public sealed class NetlifySourceTests
     }
 
     [Fact]
-    public async Task Netlify_db_is_a_postgres_copied_from_its_direct_url_and_mongodb_stays_where_it_is()
+    public async Task Netlify_db_is_a_postgres_copied_from_its_direct_url_and_a_mongodb_is_copied_from_its_own()
     {
         var (source, _, _) = Make(Shop());
 
@@ -269,11 +269,11 @@ public sealed class NetlifySourceTests
         Assert.Equal((DatastoreKind.Postgres, "neondb", DirectUrl, DataChoice.Copy, null), (pg.Kind, pg.Name, pg.Url, pg.Suggested, pg.Unreachable));
         Assert.Equal([new DatastoreUse(ShopId, "NETLIFY_DATABASE_URL"), new DatastoreUse(ShopId, "NETLIFY_DATABASE_URL_UNPOOLED")], pg.UsedBy);
         var mongo = project.Datastores[1];
-        Assert.Equal((DatastoreKind.Mongo, DataChoice.Keep, null), (mongo.Kind, mongo.Suggested, mongo.Url));
+        Assert.Equal((DatastoreKind.Mongo, DataChoice.Copy, MongoUrl, null), (mongo.Kind, mongo.Suggested, mongo.Url, mongo.Unreachable));
         Assert.Equal([new DatastoreUse(ShopId, "MONGO_URL")], mongo.UsedBy);
         var site = project.Services[0];
         Assert.Equal(["postgres", "postgres", "mongo"], site.Variables.Where(v => v.PointsAt is not null).Select(v => v.PointsAt));
-        Assert.Contains(project.Notes, n => n.Text == "The MongoDB database stays where it is: Gitberth doesn't make MongoDB databases yet.");
+        Assert.DoesNotContain(project.Notes, n => n.Text.Contains("MongoDB", StringComparison.Ordinal));
         Assert.Contains(project.Notes, n => n.Text.StartsWith("The Redis in UPSTASH_REDIS_URL (Upstash, Redis Cloud…) keeps working from here", StringComparison.Ordinal));
     }
 

@@ -223,4 +223,4 @@ def test_a_version_that_doesnt_start_is_undone(page, gitberth, engine, standins,
         assert f.read() == world.tag
     assert os.stat(marker).st_mtime_ns == stamp
     held = docker("run", "--rm", "-v", f"gitberth-data-before-{GOOD}:/c:ro", ALPINE, "ls", "-A", "/c").split()
-    assert "gitberth.db" in held and "keys" in held and set(held) <= {"gitberth.db", "stats.db", "uptime.db", "audit.db", "keys"}, held
+    assert "gitberth.db" in held and "keys" in held and set(held) <= {"gitberth.db", "stats.db", "uptime.db", "audit.db", "analytics.db", "keys"}, held

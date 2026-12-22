@@ -56,8 +56,10 @@ PRIVILEGED_LEFT_OUT = "Runs without privileged mode, because it would give the p
 FORK_LEFT_OUT = "Runs without added capabilities (NET_ADMIN), because the pull request comes from a fork and its code mustn't reach the host."
 TAB_FOOT = ("Host folders aren't mounted, and host devices and privileged mode aren't passed in, so a preview never writes into "
             "production's files or takes its devices.")
-# Forks' previews get none of the app's secrets unless the app gives them (set_previews leaves that off).
-FORKS_FOOT = "A pull request from a fork also runs without added capabilities, security options or GPUs, and without the app's secrets."
+# The parent gives its extra permissions to previews and environments (copied turns that on), never to a fork's; and forks'
+# previews get none of the app's secrets unless the app gives them (set_previews leaves that off).
+FORKS_FOOT = ("Added capabilities, security options, sysctls and GPUs are passed in, as an Owner or Admin chose in Settings › Previews, "
+              "but never to a pull request from a fork. A pull request from a fork also runs without the app's secrets.")
 
 
 def caps(names):
@@ -147,9 +149,9 @@ def overview(page, gitberth, key):
 
 @pytest.fixture(scope="class")
 def copied(gitberth, github, engine, standins):
-    """The parent with everything (applied, and running with it), previews of pull requests and branches with forks on,
-    then a commit on a new branch test and a fork's pull request: both previewed and deployed. Production writes a file
-    into each of its volumes and its host folder."""
+    """The parent with everything (applied, and running with it), previews of pull requests and branches with forks on and
+    the parent's extra permissions given to them, then a commit on a new branch test and a fork's pull request: both
+    previewed and deployed. Production writes a file into each of its volumes and its host folder."""
     with own_apps(gitberth, standins, "copying") as (page, made):
         repo, app, first = new_app(page, gitberth, github, made.track, unique("cpy"))
         folder = f"/tmp/gbe2e-{app.slug}-files"
@@ -157,7 +159,7 @@ def copied(gitberth, github, engine, standins):
         applied = wait_final(gitberth, applied_id)
 
         mark = standins.seq()
-        said = gitberth.set_previews(page, app, mode="Pull requests and branches", forks=True)
+        said = gitberth.set_previews(page, app, mode="Pull requests and branches", forks=True, host_access=True)
         assert said.startswith("Saved"), said
         repo.wait_pulls_listed(since=mark, timeout=90)
         branch_sha = repo.commit({"marker.txt": "the branch test"}, branch="test", message="Work on test")["sha"]
@@ -221,7 +223,7 @@ class TestWhatAPreviewCopies:
         assert checked and "Health check OK (200)" in texts, \
             f"{p.label}'s preview's deploy didn't check the health URL {HEALTH_URL}:\n" + "\n".join(texts[-30:])
 
-    def test_the_repos_own_branch_keeps_the_added_capabilities(self, copied, engine, gitberth):
+    def test_the_repos_own_branch_keeps_the_added_capabilities_it_was_given(self, copied, engine, gitberth):
         w = copied
         p = preview_deployed(w, gitberth, "branch")
         assert what_runs(engine.inspect(p.container))["added capabilities"] == ["NET_ADMIN"]

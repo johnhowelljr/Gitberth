@@ -136,7 +136,7 @@ public sealed class SaveRestoreUiTextTests
         Assert.Equal("It holds Gitberth's data alone.", BackupText.Holds([Items[0]]));
         Assert.Equal(["Gitberth brings back 2 apps, 2 volumes, 1 database server and 1 other container from the backup saved on homelab, with its own data.", BackupText.SignInNote],
             BackupText.ConfirmLines(summary));
-        Assert.Contains("admin password of the machine the backup was saved on", BackupText.SignInNote);
+        Assert.Contains("your user name and password from the machine the backup was saved on", BackupText.SignInNote);
     }
 
     [Fact]
@@ -148,7 +148,7 @@ public sealed class SaveRestoreUiTextTests
         Assert.Equal("Restoring, part 1 of 2", BackupText.Headline(running));
         Assert.Equal("2 of 4 steps done", BackupText.Steps(running));
         Assert.Contains("restarts on the saved data", BackupText.Lead(running));
-        Assert.Contains("comes back by itself; then sign in with the admin password of the machine the backup was saved on", BackupText.RestartNote);
+        Assert.Contains("comes back by itself; then sign in with your user name and password from the machine the backup was saved on", BackupText.RestartNote);
         Assert.Equal("Restoring, part 2 of 2", BackupText.Headline(running with { Phase = 2 }));
         Assert.Equal("Restored", BackupText.Headline(running with { Active = false, Finished = true }));
         Assert.Equal("Restored, but 1 step failed", BackupText.Headline(running with { Active = false, Finished = true, Failed = 1 }));

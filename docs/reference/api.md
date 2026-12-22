@@ -62,9 +62,19 @@ Over MCP a refusal or failure is a tool error whose text is the plain sentence t
 |---|---|
 | **Read** | Every read tool: apps, logs, stats, deploys, previews, health, domains, uptime, the audit log, databases, updates, settings, Docker Hub's search, an image's tags. |
 | **Operate** | Read, plus deploy, restart, start, stop, roll back, cancel a deploy, promote a preview, check for and apply updates, run a cron job now, and previews on or off. |
-| **Admin** | Every tool below. It's full control of this host, like signing in: it can create apps whose containers reach the whole host, so treat an Admin token like the admin password. Shared variables are Admin's, listing them too: `get_app` says which reach an app, with no values. |
+| **Admin** | Every tool below. For an Owner or Admin it's full control of this host, like signing in: it can create apps whose containers reach the whole host, so treat their Admin token like their password. Shared variables are Admin's, listing them too: `get_app` says which reach an app, with no values. |
 
-No tool makes, lists or revokes tokens, changes the admin password, or stops the audit log recording Docker changes made
+A token belongs to the person who made it, and never does more than they may: Gitberth asks its access level and its
+person's role (see [Users and roles](../guides/users.md#api-tokens)). A Viewer's tokens are Read only; a Developer's Admin
+token creates, changes and deletes apps and reads a bypass secret, but calls none of the tools that change Gitberth's own
+settings (`list_shared_variables`, `set_shared_variable`, `set_notifications`, `set_update_settings`,
+`set_uptime_settings`, `set_status_page`, `create_mysql_server`, `create_mongodb_server`, `create_postgres_server`), gives
+no app access to the host (a Compose file asking for it is held at its deploy; a change, a config file, a command or an
+upload reaching into an app that has it is refused: see [Access to the host](../guides/users.md#access-to-the-host)). A tool
+its person may not use is left out of `tools/list` (and `allowed: false` in `GET /api/v1/tools`), and a call is refused
+with 403 and the reason. Whatever a token changes is in the audit log as the token and its person: `ci (dana)`.
+
+No tool makes, lists or revokes tokens, manages people, changes a password, or stops the audit log recording Docker changes made
 outside Gitberth. That's a promise about the tools: only for Read and Operate tokens is it the whole story, since an app
 an Admin token creates can reach the whole host.
 
@@ -97,7 +107,7 @@ through its server, and refuse what its page refuses:
 
 ### `list_apps`
 
-Every app on this Gitberth host (Git apps, registry and local images, Compose apps, containers made by hand), as the Apps page lists them: its key (use it to name the app in other tools), name, source, state, image or commit, address, uptime and whether an update is waiting. Previews aren't listed here: list_previews lists an app's.
+Every app on this Gitberth host (Git apps, registry and local images, Compose apps, containers made by hand), as the Apps page lists them: its key (use it to name the app in other tools), name, source, state, image or commit, address, its last deploy (number, status and when), uptime and whether an update is waiting. Previews aren't listed here: list_previews lists an app's.
 
 Access: **Read** · read-only
 
@@ -140,6 +150,18 @@ Access: **Read** · read-only
 |---|---|---|---|
 | `app` | string | yes | The app: its key, name or number. |
 
+### `get_app_analytics`
+
+What Gitberth's edge counted on the app's domains, as its Analytics tab shows it: requests, page views, visitors, bytes, the share of 4xx and 5xx answers and response times (p50, p95) for the last hour, 24 hours, 7, 30 or 90 days, with a point a minute, an hour or a day; and the top pages, referrers, countries, browsers, operating systems and devices, the slowest pages (95th percentile) and the paths that answered 5xx (whole days, UTC); the totals of the period just before (for the change); and the alert after its last deploy, when its server errors jumped. Visitors are counted a day at a time, without cookies or stored addresses. Only requests to the app's domains are counted, not its LAN port. Page views a single-page app posts with Vercel's analytics (@vercel/analytics) count too.
+
+Access: **Read** · read-only
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
+| `range` | string | no | 1h, 24h (the default), 7d, 30d or 90d. |
+| `top` | integer | no | How many entries each list has (1 to 50). Default 10. |
+
 ### `list_deployments`
 
 A Git or Compose app's deploys, newest first: number, status, trigger, commit, who asked, and when. get_deployment reads one with its log; rollback_app goes back to one that succeeded.
@@ -172,6 +194,36 @@ Access: **Read** · read-only
 | Argument | Type | Required | What it is |
 |---|---|---|---|
 | `app` | string | yes | The parent app: its key, name or number. |
+
+### `list_environments`
+
+A Git app's environments that last (staging, qa: each follows a branch or a pattern such as release/*, deploys on every push to it and never expires), as its Environments tab lists them: key, name, the branch it follows, state, commit, address, its database, how many variables are its own, and whether it can be promoted to production.
+
+Access: **Read** · read-only
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
+
+### `get_app_firewall`
+
+The app's firewall, as its Network tab's Firewall card shows it: the countries and addresses it blocks, the addresses it always lets through, its rate limit (requests per period per visitor's address, then blocked for a while) and whether Cloudflare's under attack check is on; the names it covers; why it can't be put at Cloudflare now (off); how it's doing in each zone of its domains, read from Cloudflare now; and what of it Cloudflare can't take (notes).
+
+Access: **Read** · read-only
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
+
+### `get_app_protection`
+
+Who may open the app's domains, as its Network tab's Protection card shows it: off, a password Gitberth's edge asks for, or Cloudflare Access; where it applies (production and previews, previews only, production only); how long a visitor stays signed in; whether it has a bypass secret; the addresses it protects; and its share links (who made each, when, until when it lets anyone in, when it was last used). Never the password, the secret or a link's address.
+
+Access: **Read** · read-only
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
 
 ### `get_health`
 
@@ -220,7 +272,7 @@ Access: **Read** · read-only
 
 ### `list_databases`
 
-Apps' databases (Postgres databases and Redis that Gitberth made or took over): kind, server, name, the variable their connection string is set in, and size. Never a connection string or a password. Without an app: the Postgres servers on this host and every app's databases.
+Apps' databases (Postgres, MySQL, MariaDB and MongoDB databases, Redis and file storage that Gitberth made or took over): kind, server, name (file storage: its bucket), the variable their connection string is set in, and size (file storage: its files and how many, and whether anyone can read them, at public_url). Never a connection string, a password or a key. Without an app: the Postgres, MySQL, MariaDB and MongoDB servers on this host, the file storage server and every app's databases.
 
 Access: **Read** · read-only
 
@@ -302,7 +354,7 @@ No arguments.
 
 ### `deploy_app`
 
-Deploys a Git app (clone, build, start, zero-downtime where it can) or a Compose app (its images pulled anew), like the Deploy button: production always builds the app's own branch, its newest commit, or with commit one earlier commit of that branch (or one production ran before), to go back or forward to it. A preview's code reaches production only through promote_preview. Returns at once with the deployment_id; with wait it follows the deploy (up to 10 minutes) and returns how it ended with the log's last lines. An app that runs a registry's image isn't deployed: use apply_update.
+Deploys a Git app (clone, build, start, zero-downtime where it can) or a Compose app (its images pulled anew), like the Deploy button: production always builds the app's own branch, its newest commit, or with commit one earlier commit of that branch (or one production ran before), to go back or forward to it. A preview's code reaches production only through promote_preview. Returns at once with the deployment_id; with wait it follows the deploy (up to 10 minutes) and returns how it ended with the log's last lines. It goes live once built, without waiting for the commit's checks, unless wait_for_checks asks it to. An app that runs a registry's image isn't deployed: use apply_update.
 
 Access: **Operate**
 
@@ -312,6 +364,7 @@ Access: **Operate**
 | `no_cache` | boolean | no | Build without the build cache: every step runs again and base images are pulled. |
 | `commit` | string | no | A Git app: build exactly this commit of the app's own branch (its SHA, 7 to 40 hex characters) instead of its newest. Only a commit on the branch, or one production ran before, is built: any other fails when it's fetched. |
 | `wait` | boolean | no | Wait for the deploy to end (up to 10 minutes) and return its outcome. |
+| `wait_for_checks` | boolean | no | A Git app whose settings wait for checks before going live (update_app_settings' wait_for_checks): this deploy waits for its commit's checks too, as a new commit's would, though it was started by hand. |
 
 ### `restart_app`
 
@@ -367,6 +420,26 @@ Access: **Operate** · idempotent
 |---|---|---|---|
 | `app` | string | yes | The app: its key, name or number. |
 
+### `advance_rollout`
+
+The app's rolling release under way goes to its next stage now, like Advance on the deploy's page: after the last stage, everyone goes to the new version and the old one is removed. A release set to by_hand waits for this at each stage. get_deployment shows where it is.
+
+Access: **Operate**
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
+
+### `roll_back_rollout`
+
+The app's rolling release under way is rolled back, like Roll back on the deploy's page: everyone goes back to the running version, the new version is removed, and the deploy ends RolledBack. Deploy again to try it once more.
+
+Access: **Operate** · idempotent
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
+
 ### `promote_preview`
 
 Deploys a preview's commit to production, like Promote on the Previews tab: production runs that commit until its branch gets a newer one. Name the preview by its key from list_previews.
@@ -376,6 +449,17 @@ Access: **Operate**
 | Argument | Type | Required | What it is |
 |---|---|---|---|
 | `preview` | string | yes | The preview: its key (from list_previews) or number. |
+| `wait` | boolean | no | Wait for production's deploy to end (up to 10 minutes) and return the outcome. |
+
+### `promote_environment`
+
+Deploys the commit an environment (staging) runs to production, like Promote on its Environments tab: production builds that commit with its own variables and runs it until its branch gets a newer one. Name the environment by its key from list_environments.
+
+Access: **Operate**
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `environment` | string | yes | The environment: its key (from list_environments) or number. |
 | `wait` | boolean | no | Wait for production's deploy to end (up to 10 minutes) and return the outcome. |
 
 ### `check_updates`
@@ -486,13 +570,13 @@ Access: **Admin** · idempotent
 | `app` | string | yes | The app: its key, name or number. |
 | `set` | array of objects | no | Variables to add or change. |
 | `remove` | array of strings | no | Names of variables to remove (every scope of the name, unless remove_scope says one). |
-| `remove_scope` | string | no | Git apps: only remove the names' values for this scope: all, production or preview. |
+| `remove_scope` | string | no | Git apps: only remove the names' values for this scope: all, production, preview, or an environment's name (staging). |
 | `next_deploy` | boolean | no | Git apps: save them for the next deploy instead of deploying now. |
 | `wait` | boolean | no | Wait for the change (or its deploy) to end, up to 10 minutes. |
 
 ### `update_app_settings`
 
-Changes an app's settings, as its Settings and Network tabs do, and applies them the way the page would (live where Docker can, else a redeploy or a recreate): name, health check path, memory and CPU limits, restart policy, an image app's image and tag (pulled first when it isn't on this host) and updates policy, a Git app's auto-deploy and build filters, the down page and its message, the uptime check, or the whole list of ports (on its own: not with other container settings in the same call). Only what's given changes. Previews: set_previews and set_preview_settings.
+Changes an app's settings, as its Settings and Network tabs do, and applies them the way the page would (live where Docker can, else a redeploy or a recreate): name, health check path, memory and CPU limits, restart policy, an image app's image and tag (pulled first when it isn't on this host) and updates policy, a Git app's auto-deploy, build filters, ignored build step, base image updates and whether a new commit waits for its checks (your CI) before going live, the down page and its message, the uptime check, whether its domains go through Gitberth's edge and whether the edge counts its visits, or the whole list of ports (on its own: not with other container settings in the same call). Only what's given changes. Previews: set_previews and set_preview_settings.
 
 Access: **Admin** · idempotent
 
@@ -508,20 +592,31 @@ Access: **Admin** · idempotent
 | `image` | string | no | Image apps: the image and tag or digest to run, like nginx:1.31 (list_image_tags lists them). Pulled first when it isn't on this host, with the app's registry sign-in; then the app is recreated on it. |
 | `updates` | string | no | Image apps: off (when I ask), notify (tell me) or auto (update by itself). |
 | `auto_deploy` | boolean | no | Git apps: deploy new commits by themselves. |
-| `watch_paths` | string | no | Git apps: build filters, one pattern per line: a commit deploys by itself only when it changes a file these match. Empty for any file. |
-| `ignored_paths` | string | no | Git apps: a commit whose changed files all match these patterns doesn't deploy by itself. Empty for none. |
+| `watch_paths` | string | no | Git apps: build filters, one pattern per line as in a .gitignore (a !pattern line gives back what an earlier one took): a commit deploys by itself only when it changes a file these match. Empty for any file. |
+| `ignored_paths` | string | no | Git apps: a commit whose changed files all match these patterns doesn't deploy by itself; a !pattern line gives back what an earlier one took. Empty for none. |
+| `ignored_build_step` | string | no | Git apps: the ignored build step, as Vercel's: one command run before a new commit deploys by itself, in the app's folder (git, bash, curl and Node, the commit's last 10 commits, Vercel's variables); exit 0 skips the commit, any other exit builds it. A vercel.json ignoreCommand wins. Empty for none. |
 | `build` | string | no | Git apps: auto (what Gitberth detects, else Railpack) or railpack (always Railpack). A custom Dockerfile is written in the app's Settings tab. |
+| `base_image_updates` | string | no | Git and uploaded apps: what a new build of a base image their image was built from (a FROM line's tag) does: rebuild (the commit it runs, built again with it in the automatic updates' hours), notify (tell me: its page, the dashboard and a notification) or off. |
+| `wait_for_checks` | string | no | Git apps: wait for checks before going live: off, all (every check the commit has on its Git host must pass) or named (the checks in check_names). A new commit that deploys by itself is built, then waits: all passed, it goes live; one failed or was cancelled, or not done in time, it ends Failed and the running version stays. Gitberth's own status never counts. Not on a plain Git server. |
+| `check_names` | string | no | Git apps, with wait_for_checks named: the checks to wait for, one per line, as the Git host names them (a GitHub workflow job's name, like build; a commit status's context; a GitLab job's name). |
+| `checks_for_previews` | boolean | no | Git apps: whether previews wait for their commit's checks too (off by default). |
+| `checks_minutes` | integer | no | Git apps: the minutes a deploy waits for its checks before it gives up and ends Failed (1 to 720; 60 by default). |
+| `rolling_releases` | string | no | Git and uploaded apps: rolling releases: off, automatic (each stage gives the new version its share of visitors for its minutes, then everyone) or by_hand (each stage waits for advance_rollout). Production only; the new version must be able to run next to the old one (no volume, a domain through Gitberth's edge). A rollback, a restart or a settings change goes live at once. |
+| `rollout_stages` | string | no | With rolling_releases: the stages as percent:minutes, comma between, up to 4, shares rising (like 10:5, 50:10; after the last, everyone). 10:5 by default. |
+| `rollout_auto_rollback` | boolean | no | With rolling_releases: roll back by itself when the new version's share of server errors (5xx) goes well above the running one's (on by default). |
 | `down_page` | boolean | no | Show the down page on the app's domains while it can't be served. |
 | `down_page_message` | string | no | The down page's message; empty for none. |
 | `uptime_check` | boolean | no | Check the app from outside (its main domain, else its LAN address). |
 | `uptime_path` | string | no | The path the uptime check asks for; empty for /. |
+| `through_edge` | boolean | no | Its domains go through Gitberth's edge, which counts their traffic (on by default). Off sends them straight to the app, for one that needs gRPC or HTTP/2 to it; then nothing is counted. Turning it on again also tries the edge again after a check held it back. |
+| `analytics` | boolean | no | Gitberth's edge counts the app's visits (on by default); off, nothing is recorded for it. |
 | `ports` | array of objects | no | The app's ports, as a whole new list. |
 | `next_deploy` | boolean | no | Git apps: save container changes for the next deploy instead of deploying now. |
 | `wait` | boolean | no | Wait for the change (or its deploy) to end, up to 10 minutes. |
 
 ### `set_preview_settings`
 
-Changes a Git app's preview settings, as its Settings tab's Previews section does: how many previews run at most, the days without a new commit before one is removed, whether pull requests from forks get previews and whether those get the app's secret variables, whether previews' domains are behind Cloudflare Access, and each preview's database (none of its own, an empty one, or a copy of production's). Only what's given changes; previews on or off is set_previews. Forks: Whoever opens a pull request from a fork decides what its preview builds and runs here, on your network. Turn this on only if you trust everyone who can open one. Their secrets: A fork's code can read every variable its preview gets, so whoever opens a pull request from a fork can read the app's secrets, the shared ones that reach it, and the repo's. A copy of production's database: A copy holds whatever production's database holds, people's personal data too, and a preview runs a pull request's code with it. Choose it only when everyone who can open a pull request may see that data. A pull request from a fork gets an empty one unless forks' previews get secrets.
+Changes a Git app's preview settings, as its Settings tab's Previews section does: how many previews run at most, the days without a new commit before one is removed, whether pull requests from forks get previews and whether those get the app's secret variables, whether previews' domains are behind Cloudflare Access, each preview's database (none of its own, an empty one, or a copy of production's), and whether previews and environments get the app's extra permissions (an Owner's or Admin's to change). Only what's given changes; previews on or off is set_previews. Forks: Whoever opens a pull request from a fork decides what its preview builds and runs here, on your network. Turn this on only if you trust everyone who can open one. Their secrets: A fork's code can read every variable its preview gets, so whoever opens a pull request from a fork can read the app's secrets, the shared ones that reach it, and the repo's. A copy of production's database: A copy holds whatever production's database holds, people's personal data too, and a preview runs a pull request's code with it. Choose it only when everyone who can open a pull request may see that data. A pull request from a fork gets an empty one unless forks' previews get secrets. Extra permissions: A preview or an environment runs whatever its branch holds, with the app's extra permissions. Turn this on only if you trust everyone who can push a branch to the repo.
 
 Access: **Admin** · idempotent
 
@@ -534,19 +629,20 @@ Access: **Admin** · idempotent
 | `fork_secrets` | boolean | no | Whether previews of pull requests from forks get the app's secret variables (its own, the shared ones and the repo's), and a copy of production's database when previews get one; off, they get its plain ones only and an empty database. Needs forks on. |
 | `protect` | boolean | no | Whether previews' domains are behind Cloudflare Access (visitors sign in first). |
 | `databases` | string | no | Each preview's database: none (none of its own), empty (an empty one, the default) or copy_of_production. |
+| `host_access` | boolean | no | Whether previews and environments of the repo's own branches get the app's extra permissions: capabilities beyond Docker's own, security options but no-new-privileges, sysctls and GPUs (a pull request from a fork never does). Only an Owner's or Admin's token can change it. |
 
 ### `add_database`
 
-Gives the app a database of its own, as its Settings tab › Databases does: a Postgres database and role on a Postgres server, or a Redis of its own. An app on a Proxmox server gets a Postgres or a Redis container of its own there instead, made by its next deploy. Its connection string goes in the variable (DATABASE_URL or REDIS_URL by default), and the app is redeployed or recreated with it. The connection string is never returned.
+Gives the app a database of its own, as its Settings tab › Databases does: a Postgres database and role on a Postgres server, a MySQL or MariaDB database and a user that reaches only it on a MySQL or MariaDB server, a MongoDB database and a user with readWrite on it alone on a MongoDB server, a Redis of its own, or file storage (an S3 bucket of its own on Gitberth's file storage server, with a key that reaches only it). An app on a Proxmox server gets a Postgres or a Redis container of its own there instead, made by its next deploy (file storage is for apps on this host). Its connection string goes in the variable (DATABASE_URL or REDIS_URL by default; file storage's are S3's: S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, the AWS SDK's and S3_FORCE_PATH_STYLE; an app's first MySQL or MariaDB database adds MYSQL_URL, MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD and MYSQL_DATABASE; an app's first MongoDB database adds MONGODB_URI and MONGO_URL, the same mongodb:// URL), and the app is redeployed or recreated with it. MySQL, MariaDB and MongoDB are for apps on this host. The connection string is never returned.
 
 Access: **Admin**
 
 | Argument | Type | Required | What it is |
 |---|---|---|---|
 | `app` | string | yes | The app: its key, name or number. |
-| `kind` | string | yes | postgres or redis. |
-| `variable` | string | no | The variable the connection string goes in; DATABASE_URL for Postgres, REDIS_URL for Redis when left out. |
-| `server` | string | no | Postgres on this host: the server's container (list_databases lists them); the default server when left out. Not used for an app on a Proxmox server. |
+| `kind` | string | yes | postgres, mysql, mariadb, mongodb, redis or storage (file storage). |
+| `variable` | string | no | The variable the connection string goes in; DATABASE_URL for Postgres, REDIS_URL for Redis when left out. Not used for file storage. |
+| `server` | string | no | Postgres, MySQL, MariaDB or MongoDB on this host: the server's container (list_databases lists them); the kind's default server when left out. Not used for an app on a Proxmox server. |
 
 ### `remove_database`
 
@@ -560,6 +656,17 @@ Access: **Admin** · destructive: needs `confirm`
 | `database` | string | yes | The database: its id (list_databases) or its variable (DATABASE_URL). |
 | `delete_data` | boolean | no | Delete its data too. Without it the data stays on the server. |
 | `confirm` | string | no | With delete_data: the app's name, repeated, to show it's meant. |
+
+### `set_file_storage_public`
+
+Turns "Anyone can read its files" on or off for the app's file storage, as its Settings tab › Databases does: on, anyone on the LAN reads (GET) its files at the file storage server's address, the bucket and the file's key, without a key (never lists or writes them); off, only keys and presigned URLs do. The app isn't deployed for it.
+
+Access: **Admin** · idempotent
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
+| `anyone` | boolean | yes | true: anyone can read its files; false: only the app (and presigned URLs). |
 
 ### `create_deploy_hook`
 
@@ -582,6 +689,48 @@ Access: **Admin** · destructive: needs `confirm`, idempotent
 |---|---|---|---|
 | `app` | string | yes | The app: its key, name or number. |
 | `hook` | string | yes | The hook: its name or id (get_app lists them). |
+
+### `add_environment`
+
+Adds an environment that lasts to a Git app, like Add environment on its Environments tab: staging, qa and the like. It follows a branch (or the newest of the branches a pattern such as release/* matches), deploys on every push to it with the app's settings (build filters, ignored build step, Wait for checks), never expires, and has its own container, LAN port, domain (under the app's main one when domains are on), site name, variables (set_env_vars with its name as the scope) and database. Its first deploy starts at once.
+
+Access: **Admin**
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
+| `name` | string | yes | The environment's name: lower-case letters, digits and '-', like staging. |
+| `branch` | string | yes | The branch it follows, like staging, or a pattern like release/* (not the app's production branch). |
+| `database` | string | no | What it gets for its database: none (none of its own), empty (an empty one of its own, the default) or copy (a copy of production's). |
+| `site_name` | string | no | Its name under the sites' domain (inkwell-staging), when sites have a domain; empty for none. |
+
+### `remove_environment`
+
+Removes one of a Git app's environments, like Remove on its Environments tab: its container, images, volumes, own databases with their data, domain, and the app's variables scoped to it. Production isn't touched. Pass confirm with the environment's name.
+
+Access: **Admin** · destructive: needs `confirm`
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `environment` | string | yes | The environment: its key (from list_environments) or number. |
+| `confirm` | string | no | The environment's name (staging), repeated, to show it's meant. |
+
+### `set_app_firewall`
+
+Sets the app's firewall, as Save firewall on its Network tab does, and puts it at Cloudflare at once (the zones of its domains, as Gitberth's own rules: rules made in Cloudflare stay). Each argument left out keeps what the app has. block_countries: ISO codes (FR, US; T1 is Tor, XX unknown), [] for none. block_addresses and allow_addresses: addresses and ranges (203.0.113.7, 198.51.100.0/24, 2001:db8::/32), [] for none; allowed ones skip the blocks, the rate limit and under attack. rate_limit_requests 0 turns the rate limit off; with it, rate_limit_period (10, 60, 120, 300, 600 or 3600 seconds) and rate_limit_block (10, 60, 120, 300, 600, 3600 or 86400 seconds). Cloudflare's Free plan can't limit one domain's requests. Needs Gitberth's Cloudflare token to have Zone › Zone WAF › Edit and Zone › Config Rules › Edit. Returns the firewall and what happened at Cloudflare.
+
+Access: **Admin** · idempotent
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
+| `block_countries` | array of strings | no | Countries to block, by ISO code. [] for none. |
+| `block_addresses` | array of strings | no | Addresses and ranges to block. [] for none. |
+| `allow_addresses` | array of strings | no | Addresses and ranges always let through. [] for none. |
+| `rate_limit_requests` | integer | no | Requests a visitor may send in the period; 0 turns the rate limit off. |
+| `rate_limit_period` | integer | no | The period the requests are counted over, in seconds. Default 10. |
+| `rate_limit_block` | integer | no | How long a visitor over the limit is blocked, in seconds. Default 60. |
+| `under_attack` | boolean | no | Cloudflare's under attack check for the app's domains: true or false. |
 
 ### `add_domain`
 
@@ -641,6 +790,63 @@ Access: **Admin** · idempotent
 | `hostname` | string | yes | One of the app's domains: the zone's apex (example.com) or its www name. |
 | `on` | boolean | yes | true to redirect the other name here, false to stop. |
 
+### `set_app_protection`
+
+Sets who may open the app's domains, as Save protection on its Network tab does: mode off, password (Gitberth's edge asks visitors for it; nothing to set up outside Gitberth) or access (Cloudflare Access, an emailed code; needs Settings › Domains › Protection). applies is all (production and previews), previews or production; an app that isn't deployed from a repo has only production. A new password signs every visitor out; leave it out to keep the one the app has. Choosing one mode turns the other off. A protected domain always goes through Gitberth's edge.
+
+Access: **Admin** · idempotent
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
+| `mode` | string | yes | off, password or access. |
+| `applies` | string | no | all (production and previews, the default), previews or production. |
+| `password` | string | no | A new password, at least 8 characters. Leave it out to keep the app's. |
+| `days` | integer | no | How long a visitor stays signed in, in days (1 to 365). Default 30. |
+
+### `make_share_link`
+
+Makes a share link for a password-protected app, as Make a share link on its Network tab does: an address with a token (?_vercel_share=…) that lets whoever opens it in without the password, then goes on to the same address without the token. It works until it's revoked, or for the days given.
+
+Access: **Admin**
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
+| `host` | string | no | One of its protected addresses (a domain, or a preview's). Default: its main one. |
+| `days` | integer | no | How many days it lets anyone in (1 to 365). Leave it out for until it's revoked. |
+
+### `revoke_share_link`
+
+Revokes one of the app's share links, by its id (get_app_protection lists them): it lets nobody in any more, and whoever came in with it is signed out.
+
+Access: **Admin** · idempotent
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
+| `link` | integer | yes | The share link's id. |
+
+### `get_bypass_secret`
+
+The app's bypass secret for automation: a request with it in the x-vercel-protection-bypass header (or x-gitberth-protection-bypass) gets past the password; add x-vercel-set-bypass-cookie: true (or samesitenone) to get the visitor's cookie too. Null when it has none: make_bypass_secret makes one.
+
+Access: **Admin** · idempotent
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
+
+### `make_bypass_secret`
+
+Makes the app's bypass secret, or makes it again: the old one stops working at once. Returns the new secret.
+
+Access: **Admin**
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
+
 ### `list_shared_variables`
 
 Settings › Shared variables: each variable many apps use (its name, scope, value unless it's secret, whether it's for every app or the apps that picked it), and every app a change of them isn't live in yet, with what changed and how applying makes it live. Secret values are never returned.
@@ -690,11 +896,12 @@ Access: **Admin** · idempotent
 | `unhealthy_restarted` | boolean | no | When Gitberth restarts an app Docker says is unhealthy (and when it stops trying). |
 | `job_failed` | boolean | no | When a scheduled command fails (and passes again). |
 | `logs_failed` | boolean | no | When sending logs to a destination of Settings › Logs fails for 10 minutes (and works again). |
+| `errors_after_deploy` | boolean | no | When the share of server errors (5xx) on an app's domains jumps in the 10 minutes after a deploy. |
 | `previews` | boolean | no | About previews' deploys too. |
 
 ### `set_update_settings`
 
-Changes Settings › Updates: how often apps' images are checked for updates, when automatic updates run (in Gitberth's time zone), and the policy new image apps start with. Only what's given changes.
+Changes Settings › Updates: how often apps' images are checked for updates, when automatic updates run (in Gitberth's time zone), the policy new image apps start with, and the base image updates new Git and uploaded apps start with. Only what's given changes.
 
 Access: **Admin** · idempotent
 
@@ -703,6 +910,7 @@ Access: **Admin** · idempotent
 | `check_every_hours` | integer | no | Check every this many hours (1 to 168). |
 | `automatic_window` | string | no | Automatic updates run between these times, like 03:00-05:00. |
 | `default_policy` | string | no | New apps from an image: off (when I ask), notify (tell me) or auto. |
+| `default_base_images` | string | no | New Git and uploaded apps: what a new build of a base image their image was built from does: rebuild, notify (tell me) or off. |
 
 ### `set_uptime_settings`
 
@@ -728,6 +936,27 @@ Access: **Admin** · idempotent
 | `apps` | array of strings | no | The apps it lists (keys, names or numbers); an empty list for every app with uptime checks. |
 | `response_times` | boolean | no | Show each app's response time. |
 | `host` | string | no | The host name it's served on through the tunnel, like status.example.com; empty for none. |
+
+### `create_mysql_server`
+
+Sets up a MySQL or MariaDB server for apps' databases, as Settings › Databases' Create a MySQL server and Create a MariaDB server do: an app called mysql or mariadb (or a free variant) running mysql:8.4@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac or mariadb:11.4@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0 (pinned by digest), on Gitberth's network with no published port, its root password a secret variable. New databases of its kind go on it when no other server was chosen; list_databases says whether there is one.
+
+Access: **Admin**
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `kind` | string | yes | mysql or mariadb. |
+| `wait` | boolean | no | Wait for it to be set up (pulled, created and checked), up to 10 minutes. |
+
+### `create_mongodb_server`
+
+Sets up a MongoDB server for apps' databases, as Settings › Databases' Create a MongoDB server does: an app called MongoDB (container mongodb, or a free variant) running mongo:8.0@sha256:409c6c0c62512e19f2b24460e17d5114ed147d555ef4b782d72c902cb816c81c (pinned by digest), on Gitberth's network with no published port, authentication on with an admin of Gitberth's (root) whose password is a secret variable. New MongoDB databases go on it when no other server was chosen; list_databases says whether there is one.
+
+Access: **Admin**
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `wait` | boolean | no | Wait for it to be set up (pulled, created and checked), up to 10 minutes. |
 
 ### `create_postgres_server`
 
@@ -801,8 +1030,27 @@ An upload that's a project (a `package.json`, a `Dockerfile`…) becomes an app 
 for the app's first deploy, and the answer has `deploy` with how it ended. An upload with nothing to serve (no
 `index.html`) is refused with 400; a name that can't be a site's, or that's taken, with 400 or 409.
 
+## The token, and an app's variables
+
+Two reads the [`gitberth` command line](../guides/cli.md) uses, open to any script. They aren't tools, so an AI agent over
+MCP is never handed a secret value by them.
+
+| Request | Access | What it does |
+|---|---|---|
+| `GET /api/v1/whoami` | Read | The token itself: `{"token", "access", "user", "role", "expires_at", "version", "address"}`, its name and access, the person it belongs to and their role, when it expires (left out when it doesn't), and Gitberth's version and address. |
+| `GET /api/v1/apps/<name>/env` | Read | The app's variables as a deploy gets them: `?environment=production` (the default) or `preview` (a Git app's previews). Its own (a Production or Preview value wins over one for every deploy, and an empty one isn't set), then the [shared variables](../guides/environment-variables.md) that reach it, less the names it sets itself. The answer is `{"app", "key", "environment", "secrets", "variables": [{"name", "value", "secret", "build_time", "from"}]}`, `from` being `app` or `shared`. A secret one (marked secret, or secret by its name or value, like a URL with a password) comes by name only, its `value` null. |
+| `GET /api/v1/apps/<name>/env?secrets=true` | Admin | The same with the secret ones' values. A Read or Operate token is refused with 403, and so is a Viewer's. Every such read is in the [audit log](../guides/audit-log.md) under the token's name, with the variables' names and never their values (`app.env.secrets.read`), and so is a refusal. |
+
+```bash
+curl -s -H "Authorization: Bearer $GITBERTH_TOKEN" "http://192.168.50.10:8080/api/v1/apps/orders-api/env?environment=preview"
+```
+
+An app that isn't deployed by Gitberth (an image, a container made by hand) has its container's own variables, for
+production only.
+
 ## Related
 
+- [The command line](../guides/cli.md): `gitberth deploy`, `env pull`, `logs`, `promote`, `rollback` and `ls`, with an API token.
 - [AI agents and the API](../guides/ai-agents.md): making a token and connecting Claude Code, VS Code, Cursor, Claude Desktop or a script.
 - [Gitberth settings](gitberth-settings.md#ai-agents-and-api): the **AI agents and API** section.
 - [Audit log](../guides/audit-log.md): what every token did.

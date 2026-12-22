@@ -121,14 +121,15 @@ def test_an_agent_deploys_an_app_over_mcp_and_the_api_as_its_token(page, gitbert
     error, done = tool(gitberth, token, "deploy_app", {"app": app.key, "wait": True}, timeout=660)
     assert not error, done
     assert done["status"] == "Succeeded" and done["finished"] is True, done
-    assert done["requested_by"] == f"the token {name}", done
+    # The token is the admin's (G2): its entries name it with its person.
+    assert done["requested_by"] == f"the token {name} (admin)", done
     dep = gitberth.db.deployment(done["deployment_id"])
     # Kind|Via|address|name: the deploy remembers who asked, so its outcome is told against them.
-    assert dep["RequestedBy"].startswith("ApiToken|Mcp|") and dep["RequestedBy"].endswith("|" + name), dep
+    assert dep["RequestedBy"].startswith("ApiToken|Mcp|") and dep["RequestedBy"].endswith(f"|{name} (admin)"), dep
     told = until(lambda: (lambda t: t if len(t) >= 2 else None)(audit.since(mark, "action IN ('app.deploy.queued', 'app.deploy.succeeded') AND app_id = ?", app.id)),
                  30, "the deploy queued and succeeded in the audit log")
     assert [(e["action"], e["actor_kind"], e["actor"], e["via"]) for e in told] == [
-        ("app.deploy.queued", "ApiToken", name, "Mcp"), ("app.deploy.succeeded", "ApiToken", name, "Mcp")], told
+        ("app.deploy.queued", "ApiToken", f"{name} (admin)", "Mcp"), ("app.deploy.succeeded", "ApiToken", f"{name} (admin)", "Mcp")], told
     # The audit log says it to the agent too.
     error, log = tool(gitberth, token, "query_audit_log", {"who": f"ApiToken:{name}", "app": app.key})
     assert not error, log
@@ -189,7 +190,7 @@ def test_an_agent_deploys_an_app_over_mcp_and_the_api_as_its_token(page, gitbert
     assert done["status"] == "Succeeded", done
     told = until(lambda: (lambda t: t if len(t) >= 2 else None)(audit.since(mark, "action IN ('app.deploy.queued', 'app.deploy.succeeded') AND app_id = ?", app.id)),
                  30, "the API's deploy queued and succeeded in the audit log")
-    assert [(e["action"], e["actor"], e["via"]) for e in told] == [("app.deploy.queued", name, "Api"), ("app.deploy.succeeded", name, "Api")], told
+    assert [(e["action"], e["actor"], e["via"]) for e in told] == [("app.deploy.queued", f"{name} (admin)", "Api"), ("app.deploy.succeeded", f"{name} (admin)", "Api")], told
     # A Read token over the API: 401 (revoked), and the tools and the OpenAPI document with a good one.
     status, _, _ = call("POST", gitberth.url("/api/v1/tools/list_apps"), body={}, headers={"Authorization": f"Bearer {read_token}"})
     assert status == 401

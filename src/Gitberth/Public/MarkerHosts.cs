@@ -3,7 +3,7 @@ using System.Globalization;
 namespace Gitberth.Public;
 
 /// <summary>What a marker host asks for: a domain's down page, or the status page.</summary>
-public enum MarkerKind { Down, Status, Guest }
+public enum MarkerKind { Down, Status, Guest, Protect }
 
 /// <param name="DomainId">The domain whose down page it is (<see cref="Data.CustomDomain.Id"/>); null for the other pages.</param>
 /// <param name="Label">A guest pass's address name (3fa94c21); null for the other pages.</param>
@@ -17,7 +17,9 @@ public sealed record Marker(MarkerKind Kind, int? DomainId, string? Label = null
 /// <item><c>d-&lt;domainId&gt;.down.gitberth.invalid</c>: that domain's down page;</item>
 /// <item><c>status.gitberth.invalid</c>: the status page;</item>
 /// <item><c>g-&lt;label&gt;.guest.gitberth.invalid</c>: a guest pass's address, its key prompt and, for a guest signed in with
-/// it, Gitberth's UI (<see cref="Guests.GuestGate"/>).</item>
+/// it, Gitberth's UI (<see cref="Guests.GuestGate"/>);</item>
+/// <item><c>protect.gitberth.invalid</c>: Gitberth's edge asking about password protection (<see cref="Protection.ProtectionGate"/>):
+/// its checks, the password page and its form, and share links. Only the edge's configuration sends it, with its key.</item>
 /// </list>
 /// Any other name under <c>gitberth.invalid</c> is still Gitberth's, and gets a bare 404.
 /// </summary>
@@ -28,6 +30,9 @@ public static class MarkerHosts
 
     /// <summary>The status page's marker host.</summary>
     public const string Status = "status." + Root;
+
+    /// <summary>The marker host of password protection's questions from the edge.</summary>
+    public const string Protect = "protect." + Root;
 
     private const string DownSuffix = ".down." + Root;
 
@@ -47,6 +52,7 @@ public static class MarkerHosts
     {
         if (Normalize(host) is not { } h) return null;
         if (h == Status) return new Marker(MarkerKind.Status, null);
+        if (h == Protect) return new Marker(MarkerKind.Protect, null);
         if (h.StartsWith("g-", StringComparison.Ordinal) && h.EndsWith(GuestSuffix, StringComparison.Ordinal))
         {
             var label = h[2..^GuestSuffix.Length];

@@ -228,6 +228,19 @@ sites.rollback:
     The site serves this version again, at once. The newer ones stay in the list.
   more: guides/sites#roll-back
 
+sites.tab.overview:
+  title: Overview
+  text: >-
+    The site's files, its versions to roll back to, its name and its address.
+  more: guides/sites
+
+sites.tab.analytics:
+  title: Analytics
+  text: >-
+    What Gitberth's edge counted on the site's address: visitors, page views, requests and errors, its top pages,
+    referrers and countries. An app's site name shows the app's counts.
+  more: guides/analytics#the-analytics-tab
+
 sites.rename:
   title: The site's name
   text: >-
@@ -247,3 +260,24 @@ sites.app-name:
     A name under the sites' domain for this app: it's at my-app.example.net too, with nothing to set up in Cloudflare.
     It goes with the app.
   more: guides/sites#give-an-app-a-site-name
+
+# ---- A site of files' password (Components/Pages/SitePage.razor) ----
+
+sites.password:
+  title: Password
+  text: >-
+    Gitberth's edge asks visitors for it on a page at the site's address before they get its files. A site name that
+    goes to an app follows the app's protection instead.
+  more: guides/protection#protect-a-site
+
+sites.password-save:
+  title: Set password
+  text: >-
+    At least 8 characters; Gitberth keeps only its hash. Changing it signs every visitor out.
+  more: guides/protection#protect-a-site
+
+sites.password-remove:
+  title: Take it off
+  text: >-
+    The site is open to anyone with its address again.
+  more: guides/protection#protect-a-site

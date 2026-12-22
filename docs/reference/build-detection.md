@@ -35,6 +35,7 @@ picked what it did, or what to change in your repository so it picks something e
 | `package.json` for Bun: Elysia, `Bun.serve`, a script that runs bun | `oven/bun:<version>`, run with bun | Detected, else 3000 |
 | A Python script (`main.py` with `if __name__ == "__main__":`, `bot.py`, `worker.py`…) | `python <file>` | None, unless it serves HTTP |
 | `index.html` | nginx | 80 |
+| A site (any of the nginx rows above, or a `package.json` with no framework and no server) with an `api/` folder | nginx, with its [functions](../guides/functions.md) beside it on Node.js and Python | 80 |
 | Anything else Railpack knows (`mix.exs`, `gleam.toml`, `CMakeLists.txt`, `build.zig`, `start.sh`…) | [Railpack](railpack.md) | 8080, given as `PORT` |
 
 "Detected" means Gitberth reads the port from the app's start command, its configuration or its code.
@@ -108,10 +109,15 @@ a Dockerfile to the repository, or write one in Gitberth with **Customize the Do
   that uses `@astrojs/node` already.
 - Gitberth adds the adapter version that matches the framework's and points the config's import at it, only in the
   build's copy of the repository. Astro 4 and older with static output still build a static site.
+- Functions in an `api/` folder run beside a site Gitberth serves with nginx, Node.js, TypeScript and Python ones, as on
+  Vercel. A `package.json` with no framework and nothing that starts a server is then a site of files (Vercel's
+  "Other"). See [Functions in an api/ folder](../guides/functions.md).
 - The routing in `vercel.json` (`redirects`, `rewrites`, `headers`, `cleanUrls`, `trailingSlash`, `routes`) goes into the
   nginx configuration of a site Gitberth serves with nginx, and onto the domains of an app with its own server or a
   Compose app's web service. See
   [Routing rules from vercel.json](../guides/deploy-from-github.md#routing-rules-from-verceljson).
+- `images` in `vercel.json` makes `/_vercel/image` resize images there, as on Vercel. See
+  [Image resizing at /_vercel/image](../guides/deploy-from-github.md#image-resizing-at-_vercelimage).
 
 ### Node.js servers
 
@@ -302,7 +308,8 @@ has a `build` script, Node.js runs it in the app's own build stage, and only the
 ## Static sites
 
 A folder with `index.html`, or one in `public/`, `www/`, `site/`, `docs/`, `html/`, `src/`, `dist/` or `build/`, is served
-by nginx on port 80.
+by nginx on port 80. Its `api/` folder's [functions](../guides/functions.md) run beside it; when they're its only Python
+files, its `requirements.txt` is theirs, and it stays a site.
 
 ## Repos with several apps
 

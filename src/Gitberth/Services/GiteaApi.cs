@@ -164,6 +164,38 @@ public sealed class GiteaApi(IHttpClientFactory httpFactory, GitHostStore hosts)
         }
     }
 
+    /// <summary>
+    /// A commit's statuses, the newest of each context (GET …/commits/:ref/status), for Wait for checks: 50 at a time, page
+    /// after page while a page is full, at most <see cref="MaxPages"/> of them.
+    /// </summary>
+    /// <exception cref="GiteaApiException">The instance couldn't be reached, or said no.</exception>
+    public async Task<List<JsonElement>> CommitStatusesAsync(Connection conn, GiteaRepoRef repo, string sha, CancellationToken ct = default)
+    {
+        var all = new List<JsonElement>();
+        var doing = $"read the checks of {repo.FullName}'s commit {sha[..Math.Min(7, sha.Length)]}";
+        for (var page = 1; page <= MaxPages; page++)
+        {
+            using var response = await SendAsync(conn, HttpMethod.Get,
+                $"repos/{Escape(repo)}/commits/{Uri.EscapeDataString(sha)}/status?limit=50&page={page.ToString(CultureInfo.InvariantCulture)}", null, ct);
+            await EnsureReadAsync(response, conn, doing, ct);
+            int count;
+            try
+            {
+                using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+                if (!doc.RootElement.TryGetProperty("statuses", out var statuses) || statuses.ValueKind != JsonValueKind.Array)
+                    return all;
+                count = statuses.GetArrayLength();
+                all.AddRange(statuses.EnumerateArray().Select(s => s.Clone()));
+            }
+            catch (JsonException)
+            {
+                throw new GiteaApiException($"{conn.Name}'s answer couldn't be read when Gitberth tried to {doing}.");
+            }
+            if (count < 50) break;
+        }
+        return all;
+    }
+
     // ---- What deploys report ----
 
     /// <summary>A commit status: pending, success, failure or error, under the context (one per app), as GitHub's are.</summary>

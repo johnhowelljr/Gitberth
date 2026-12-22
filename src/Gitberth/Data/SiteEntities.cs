@@ -35,6 +35,15 @@ public class SiteDefinition
     /// </summary>
     public DateTime? VisitedAt { get; set; }
 
+    /// <summary>
+    /// A site of files' password (its page › Password), hashed as the admin password is: Gitberth's edge asks visitors for
+    /// it first. Null: open to anyone. An app's name follows its app's protection instead.
+    /// </summary>
+    public string? PasswordHash { get; set; }
+
+    /// <summary>Goes up with each new password: every visitor signed in under an earlier one is signed out.</summary>
+    public int PasswordVersion { get; set; }
+
     public List<SiteVersion> Versions { get; set; } = [];
 }
 

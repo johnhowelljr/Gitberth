@@ -149,6 +149,17 @@ public sealed class BitbucketApi(IHttpClientFactory httpFactory, GitHostStore ho
         }
     }
 
+    /// <summary>A commit's build statuses (GET …/commit/:sha/statuses), for Wait for checks: one per key, as each was last set.</summary>
+    /// <exception cref="BitbucketApiException">Bitbucket couldn't be reached, or said no.</exception>
+    public async Task<List<JsonElement>> CommitStatusesAsync(Connection conn, BitbucketRepoRef repo, string sha, CancellationToken ct = default)
+    {
+        var all = new List<JsonElement>();
+        await foreach (var s in ListAsync(conn, $"repositories/{Escape(repo)}/commit/{Uri.EscapeDataString(sha)}/statuses",
+            $"read the build statuses of {repo.FullName}'s commit {sha[..Math.Min(7, sha.Length)]}", ct))
+            all.Add(s);
+        return all;
+    }
+
     // ---- What deploys report ----
 
     /// <summary>A GitHub status's state as Bitbucket's build state: pending is in progress, error stopped.</summary>

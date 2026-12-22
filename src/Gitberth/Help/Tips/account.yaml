@@ -1,0 +1,125 @@
+# Tips for the account page (Components/Pages/Account.razor). See Help/TipCatalog.cs for the rules.
+
+account.page:
+  title: Your account
+  text: >-
+    Your own corner of Gitberth: how it names you, your password and your API tokens. Each person who signs in has
+    one; a guest pass has none.
+  more: guides/users#your-account
+
+account.profile:
+  title: You
+  text: >-
+    The user name you sign in with, which doesn't change, and your role, which an Owner or Admin sets in Settings ›
+    Users.
+  more: guides/users#roles
+
+account.display:
+  title: Display name
+  text: >-
+    How the pages name you, such as in the top bar's menu and in Settings › Users. Your user name when it's empty.
+  more: guides/users#your-account
+
+account.email:
+  title: Email
+  text: >-
+    Optional: so the others know who you are. Gitberth sends nothing to it.
+  more: guides/users#your-account
+
+account.save:
+  title: Save
+  text: >-
+    Saves your display name and email. It's in the audit log under your name.
+  more: guides/users#your-account
+
+account.password:
+  title: Password
+  text: >-
+    Your own password: at least 10 characters. Changing it signs every other browser of yours out, and nobody else.
+  more: concepts/security#sign-in-and-the-lockout
+
+account.two-step:
+  title: Two-step sign-in
+  text: >-
+    After your password, Gitberth asks for the six-digit code an authenticator app on your phone shows, so a password
+    alone doesn't sign anyone in as you. Ten recovery codes stand in for the phone if you lose it.
+  more: guides/users#two-step-sign-in
+
+account.two-step.set-up:
+  title: Set up two-step sign-in
+  text: >-
+    Shows a QR code for your authenticator app (and its key, to type instead). Nothing changes until you type the code
+    the app shows and click Turn on.
+  more: guides/users#two-step-sign-in
+
+account.two-step.code:
+  title: Code from your app
+  text: >-
+    The six digits your authenticator app shows for Gitberth right now. A recovery code works here too, once.
+  more: guides/users#two-step-sign-in
+
+account.two-step.on:
+  title: Turn on
+  text: >-
+    Turns two-step sign-in on with the code your app shows, and shows ten recovery codes once: save them somewhere safe.
+  more: guides/users#two-step-sign-in
+
+account.two-step.new-codes:
+  title: New recovery codes
+  text: >-
+    Ten new recovery codes, shown once, with a code from your app: the old ones stop working.
+  more: guides/users#two-step-sign-in
+
+account.two-step.off:
+  title: Turn off
+  text: >-
+    With a code from your app (or a recovery code): your password alone signs you in again, and your recovery codes
+    stop working. Where an Owner requires it, you set it up again at your next sign-in.
+  more: guides/users#two-step-sign-in
+
+account.passkeys:
+  title: Passkeys
+  text: >-
+    Sign in with your device's fingerprint, face or PIN instead of your password and a code. Browsers offer passkeys only
+    when Gitberth is opened over https, or on localhost. A password reset removes them.
+  more: guides/users#passkeys
+
+account.passkeys.name:
+  title: Name
+  text: >-
+    Which device or password manager keeps this passkey, so the list tells them apart.
+  more: guides/users#passkeys
+
+account.passkeys.add:
+  title: Add a passkey
+  text: >-
+    Your browser asks you to confirm with your fingerprint, face or PIN, and the passkey is added. Then Sign in with a
+    passkey on the sign-in page uses it.
+  more: guides/users#passkeys
+
+account.passkeys.remove:
+  title: Remove
+  text: >-
+    This passkey signs no one in from now on. Remove it from the device or password manager too.
+  more: guides/users#passkeys
+
+account.linked:
+  title: Google and GitHub
+  text: >-
+    Link your Google or GitHub account to sign in with it. An Owner sets each one up in Settings › Sign-in. With
+    two-step sign-in on, the code is still asked after it.
+  more: guides/users#sign-in-with-google-or-github
+
+account.linked.link:
+  title: Link
+  text: >-
+    Opens the provider's page: agree there, and you come back with the account linked. It's known by its own ID there,
+    never by an email address. Only this button starts a link, and only this browser finishes it.
+    A password reset unlinks it.
+  more: guides/users#sign-in-with-google-or-github
+
+account.linked.unlink:
+  title: Unlink
+  text: >-
+    This account doesn't sign you in to Gitberth any more. You can link it again later.
+  more: guides/users#sign-in-with-google-or-github

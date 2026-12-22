@@ -97,7 +97,7 @@ public sealed class GitAppFactoryTests
             Url = "https://github.com/acme/shop", Subdirectory = "web", Deploy = false, WatchPaths = "!web/keep",
         }));
         Assert.Equal(GitAppRefusal.Invalid, bad.Kind);
-        Assert.StartsWith("Watch paths: line 1 starts with !", bad.Message, StringComparison.Ordinal);
+        Assert.StartsWith("Watch paths: every pattern starts with !", bad.Message, StringComparison.Ordinal);
         Assert.Equal(count, await CountAsync(page));
     }
 

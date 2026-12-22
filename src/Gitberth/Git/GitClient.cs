@@ -297,14 +297,15 @@ public sealed class GitClient(GitberthOptions options, SettingsService settings,
 
     /// <summary>
     /// Fetches one more commit, by its SHA, into a shallow copy <see cref="CloneAsync"/> or <see cref="FetchAsync"/> made:
-    /// only that commit, so its files can be compared with the checked-out one's (<see cref="ChangedFilesAsync"/>).
+    /// only that commit, so its files can be compared with the checked-out one's (<see cref="ChangedFilesAsync"/>). With a
+    /// <paramref name="depth"/> above 1, that many of its commits: the checked-out one's, for its history (git diff HEAD^ HEAD).
     /// </summary>
     /// <exception cref="GitException">The host doesn't have it (a force-push removed it), or can't be reached.</exception>
-    public async Task FetchCommitAsync(RepoRef repo, string sha, string dir, CancellationToken ct = default)
+    public async Task FetchCommitAsync(RepoRef repo, string sha, string dir, CancellationToken ct = default, int depth = 1)
     {
         if (!IsSha(sha)) throw new GitException($"'{sha}' isn't a commit.");
         var remote = await RemoteAsync(repo, ct);
-        var (fetched, hasToken) = await RunAsync(["fetch", "--depth", "1", "--no-tags", remote.Url, sha], dir, null, ct, remote: remote);
+        var (fetched, hasToken) = await RunAsync(["fetch", "--depth", Math.Max(1, depth).ToString(CultureInfo.InvariantCulture), "--no-tags", remote.Url, sha], dir, null, ct, remote: remote);
         if (!fetched.Ok) throw new GitException(Explain(fetched.ErrorText, repo, null, hasToken, remote.Instance));
     }
 

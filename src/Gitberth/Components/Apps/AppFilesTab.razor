@@ -6,6 +6,7 @@
 @inject IJSRuntime JS
 @inject IDialogService Dialogs
 @inject ISnackbar Snackbar
+@inject IServiceProvider Provider
 
 @*
     An app's Files tab (B3): each of its container's volumes and host folders, browsed (name, size, when it changed, mode,
@@ -43,9 +44,16 @@ else
             @if (mounts.Count == 0)
             {
                 <div style="padding:14px 18px 18px">
-                    <EmptyState Small="true" Icon="@Icons.Material.Outlined.FolderOff" Title="No volumes or host folders">
-                        @(problem ?? $"{container} keeps nothing in a volume or a host folder: what it writes is inside the container. Add a volume on its Settings tab for data that must stay.")
-                    </EmptyState>
+                    @if (hostRefused)
+                    {
+                        <EmptyState Small="true" Icon="@Icons.Material.Outlined.Lock" Title="Owners and Admins only">@problem</EmptyState>
+                    }
+                    else
+                    {
+                        <EmptyState Small="true" Icon="@Icons.Material.Outlined.FolderOff" Title="No volumes or host folders">
+                            @(problem ?? $"{container} keeps nothing in a volume or a host folder: what it writes is inside the container. Add a volume on its Settings tab for data that must stay.")
+                        </EmptyState>
+                    }
                 </div>
             }
             else
@@ -66,7 +74,7 @@ else
                         }
                     </nav>
                     <span class="gb-grow"></span>
-                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Refresh" OnClick="() => LoadAsync()" Disabled="busy" Tip="files.refresh">Refresh</Btn>
+                    <Btn Needs="Act.See" Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Refresh" OnClick="() => LoadAsync()" Disabled="busy" Tip="files.refresh">Refresh</Btn>
                     <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Download" OnClick="() => DownloadAsync(path, true)" Disabled="busy" Tip="files.download-folder">Download folder</Btn>
                     @if (!Mount.ReadOnly)
                     {
@@ -173,8 +181,14 @@ else
     [Parameter, EditorRequired] public AppView View { get; set; } = default!;
     /// <summary>A Compose app's services, the web service first; empty for any other app.</summary>
     [Parameter] public IReadOnlyList<string> Services { get; set; } = [];
+    /// <summary>Who's looking: a container that reaches the host has its files for Owners and Admins only.</summary>
+    [CascadingParameter] public Who? Person { get; set; }
 
     private IReadOnlyList<FileMount>? mounts;
+    // The container reaches the host and the person may not: its files aren't offered (problem says why).
+    private bool hostRefused;
+
+    private bool MayReachHost => Person is { } person ? Rights.Allows(person, Act.Host) : Rights.Permits(Act.Host);
     private int mountIndex;
     private string path = "";
     private FileListing? listing;
@@ -242,7 +256,7 @@ else
             ? Gitberth.Compose.ComposeNames.Member(row.Slug, Service)
             : View.Summary.Container;
         target = View.Summary.OnServer && container == View.Summary.Container && View.Summary.ContainerId is { } id ? id : container;
-        (mountIndex, path, listing, editing, problem) = (0, "", null, null, null);
+        (mountIndex, path, listing, editing, problem, hostRefused) = (0, "", null, null, null, false);
         // A container on another engine (a Proxmox server's) is asked of through that engine, and its mounts are its own.
         var engine = View.Summary.Engine is { } on ? Engines.Get(on.Id) : null;
         if (View.Summary.Engine is { } gone && engine is null)
@@ -254,6 +268,14 @@ else
         try
         {
             var inspect = await (engine?.Api ?? Engines.Home.Api).InspectContainerAsync(target);
+            // A container that reaches the host (Docker's socket, a host folder, Gitberth's data…): its files are the host's,
+            // an Owner's and an Admin's only (the security review of 2026-12-21).
+            if (engine is null && inspect is not null && !MayReachHost && Provider.GetService<HostGuard>() is { } guard
+                && HostGuard.Said(View.Summary.Title, await guard.OfContainerAsync(target, View.Row?.Slug), "open its files") is { } refused)
+            {
+                (mounts, problem, hostRefused, bound) = ([], refused, true, false);
+                return;
+            }
             mounts = AppFiles.MountsOf(inspect, engine is null ? await Files.DataHostDirAsync() : null, engine?.Id);
             if (inspect is null) problem = $"{container} has no container now.";
         }

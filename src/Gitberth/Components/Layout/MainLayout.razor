@@ -2,7 +2,10 @@
 @implements IDisposable
 @inject IJSRuntime JS
 @inject NavigationManager Nav
+@inject UserAccounts Users
 
+@* The signed-in person, as Rights knows them now, for every component below (dialogs too): what they may press. *@
+<CascadingValue Value="person" IsFixed="false">
 <MudThemeProvider Theme="GitberthTheme.Theme" IsDarkMode="true" />
 <MudPopoverProvider />
 <MudDialogProvider MaxWidth="MaxWidth.Small" FullWidth="true" CloseOnEscapeKey="true" />
@@ -29,22 +32,32 @@
             <TopSearch />
             <div class="gb-topbar-right">
                 <DockerStatus />
+                @if (Rights.Allows(person, Act.ChangeApps))
+                {
                 <Btn Kind="BtnKind.Primary" Href="apps/new" Icon="@Icons.Material.Outlined.Add" Label="New app" Tip="topbar.new-app">
                     <span class="gb-lbl-long">New app</span><span class="gb-lbl-short">New</span>
                 </Btn>
+                }
                 <AttentionPill />
                 <HelpMenu />
                 <MudMenu AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" AriaLabel="Account">
                     <ActivatorContent>
-                        <button type="button" class="gb-avatar" aria-label="Account" aria-haspopup="menu" data-tip="topbar.account" @onclick="context.ToggleAsync">A</button>
+                        <button type="button" class="gb-avatar" aria-label="Account" aria-haspopup="menu" data-tip="topbar.account" @onclick="context.ToggleAsync">@Initial</button>
                     </ActivatorContent>
                     <ChildContent>
-                        <div class="gb-menu-header">
-                            <div class="gb-menu-title">admin</div>
-                            <div class="gb-menu-sub">Administrator</div>
+                        <div class="gb-menu-header" id="account-menu-who">
+                            <div class="gb-menu-title">@(user?.Shown ?? person?.Name ?? "")</div>
+                            <div class="gb-menu-sub">@(person is null ? "" : person.Guest ? "Guest pass" : person.Role.ToString())</div>
                         </div>
                         <MudDivider />
-                        <MudMenuItem Icon="@Icons.Material.Outlined.Settings" Href="settings">Settings</MudMenuItem>
+                        @if (Rights.Allows(person, Act.OwnAccount))
+                        {
+                            <MudMenuItem Icon="@Icons.Material.Outlined.AccountCircle" Href="account">Your account</MudMenuItem>
+                        }
+                        @if (Rights.Allows(person, Act.Settings))
+                        {
+                            <MudMenuItem Icon="@Icons.Material.Outlined.Settings" Href="settings">Settings</MudMenuItem>
+                        }
                         <MudMenuItem Icon="@Icons.Material.Outlined.Logout" OnClick="SignOutAsync">Sign out</MudMenuItem>
                     </ChildContent>
                 </MudMenu>
@@ -71,11 +84,39 @@
         </main>
     </NotAuthorized>
 </AuthorizeView>
+</CascadingValue>
 
 @code {
-    private bool drawerOpen;
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
 
-    protected override void OnInitialized() => Nav.LocationChanged += OnLocationChanged;
+    private bool drawerOpen;
+    // The signed-in person (their role as it is now) and their account.
+    private Who? person;
+    private UserView? user;
+
+    private string Initial => (user?.Shown ?? person?.Name ?? "?") is { Length: > 0 } name ? name[..1].ToUpperInvariant() : "?";
+
+    protected override void OnInitialized()
+    {
+        Nav.LocationChanged += OnLocationChanged;
+        Users.Changed += OnUsersChanged;
+    }
+
+    protected override async Task OnParametersSetAsync() => await ReadPersonAsync();
+
+    private async Task ReadPersonAsync()
+    {
+        if (AuthState is null) return;
+        person = Rights.ActingFor((await AuthState).User, Users);
+        user = person?.UserId is { } id ? Users.Find(id) : null;
+    }
+
+    // A change of role, name or removal shows at once: what they may press, and the menu's name.
+    private void OnUsersChanged() => _ = InvokeAsync(async () =>
+    {
+        await ReadPersonAsync();
+        StateHasChanged();
+    });
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -94,5 +135,9 @@
 
     private async Task SignOutAsync() => await JS.InvokeVoidAsync("gitberth.submitForm", "gb-logout");
 
-    public void Dispose() => Nav.LocationChanged -= OnLocationChanged;
+    public void Dispose()
+    {
+        Nav.LocationChanged -= OnLocationChanged;
+        Users.Changed -= OnUsersChanged;
+    }
 }

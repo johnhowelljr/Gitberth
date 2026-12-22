@@ -29,8 +29,10 @@ public sealed record DomainState(string Hostname, bool Working, string Summary, 
 /// <param name="ProtectionProblem">Why a domain can't be put behind Cloudflare Access now (Settings › Domains › Protection); null when it can, or wasn't checked.</param>
 /// <param name="EdgeRules">The app's image carries vercel.json's routing: it applies on these domains, through Gitberth's edge.</param>
 /// <param name="EdgeRefused">nginx refused those rules at the last sync, in its own words: the domains go straight to the app, without them.</param>
+/// <param name="ViaEdge">The app's domains go through Gitberth's edge, which counts their traffic.</param>
+/// <param name="Straight">Why they go straight to the app although its switch says through the edge (a check held them, or a tunnel setting); null otherwise.</param>
 public sealed record DomainsOverview(bool TokenSaved, TunnelInfo? Tunnel, string? Problem, IReadOnlyList<DomainState> Domains, bool Enabled = true, string? ProtectionProblem = null,
-    bool EdgeRules = false, string? EdgeRefused = null);
+    bool EdgeRules = false, string? EdgeRefused = null, bool ViaEdge = false, string? Straight = null);
 
 public sealed record SyncReport(IReadOnlyList<DomainNote> Notes)
 {
@@ -107,7 +109,7 @@ public sealed record DomainAdd(string? Error, SyncReport Report, bool NeedsHostB
 public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactory, SettingsService settings, CloudflareApi cloudflare, TunnelLocator tunnels, Engines.HomeEngine home,
     ILogger<DomainService> logger, Lazy<HostPortMap>? hostPorts = null, Lazy<AppActions>? actions = null, Lazy<AppSettingsService>? appSettings = null,
     GitberthOptions? options = null, DownStates? down = null, Audit.AuditLog? audit = null, Backup.RestoreGate? restoreGate = null, EdgeService? edge = null,
-    Deploy.ServerApps? servers = null, RewriteTargets? rewrites = null)
+    Deploy.ServerApps? servers = null, RewriteTargets? rewrites = null, EdgeMoves? moves = null, Protection.ProtectionKeys? protectionKeys = null)
 {
     public const string TurnedOff = "Domains are turned off in Settings, so Gitberth leaves Cloudflare alone.";
 
@@ -147,6 +149,7 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
     /// </summary>
     public async Task<SyncReport> SetEnabledAsync(bool enabled, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.Settings);
         // Under the lock: once this returns, no sync is still running against the old setting.
         await _gate.WaitAsync(ct);
         try
@@ -243,6 +246,7 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
     /// </summary>
     public async Task<string?> SetMainAsync(int appId, string hostname, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
         await _gate.WaitAsync(ct);
         try
         {
@@ -275,6 +279,7 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
     /// <summary>Checks the token against the tunnel on this host, saves both, and routes every app's domains.</summary>
     public async Task<(string? Error, SyncReport Report, TunnelInfo? Tunnel)> SaveTokenAsync(string token, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.Settings);
         var saved = await SaveTokenCoreAsync(token, ct);
         // The token itself never goes in the log: only that one was saved, for which tunnel.
         AuditSetting("domains.token.saved", saved.Tunnel is { } t && saved.Error is null
@@ -317,8 +322,9 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
             await settings.SetAsync(SettingKeys.CloudflareTunnelId, tunnel.TunnelId, ct);
             // When it expires, as Cloudflare's verify said: Settings shows it, and the token watch warns ahead of it.
             await settings.SetAsync(Credentials.CredentialKeys.CloudflareTokenExpires, expires?.ToString("O", System.Globalization.CultureInfo.InvariantCulture), ct);
-            // A new token may see Access where the old one couldn't.
+            // A new token may see Access where the old one couldn't, and may change the zones' rules.
             _team = null;
+            _firewallApplied = null;
             return (null, await SyncCoreAsync(widen: null, ct), tunnel);
         }
         finally
@@ -329,6 +335,7 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
 
     public async Task RemoveTokenAsync(CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.Settings);
         await _gate.WaitAsync(ct);
         try
         {
@@ -365,6 +372,7 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
 
     private async Task<DomainAdd> AddCoreAsync(int appId, string input, CancellationToken ct)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
         var hostname = DomainNames.Normalize(input);
         if (DomainNames.Problem(hostname) is { } problem) return new(problem, SyncReport.Nothing);
         await _gate.WaitAsync(ct);
@@ -404,6 +412,7 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
 
     private async Task<DomainAdd> AddAndPublishCoreAsync(int appId, string input, CancellationToken ct)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
         var hostname = DomainNames.Normalize(input);
         if (DomainNames.Problem(hostname) is { } problem) return new(problem, SyncReport.Nothing);
         var map = hostPorts?.Value ?? throw new InvalidOperationException("Publishing a web port needs the host-port map.");
@@ -485,6 +494,7 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
 
     private async Task<DomainAdd> AddWhenPublishedCoreAsync(int appId, string input, Task<PortChangeResult> publishing, CancellationToken ct)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
         var hostname = DomainNames.Normalize(input);
         if (DomainNames.Problem(hostname) is { } problem) return new(problem, SyncReport.Nothing);
         var published = await publishing.WaitAsync(ct);
@@ -564,6 +574,7 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
     /// </summary>
     public async Task<SyncReport> RemoveAsync(int appId, string hostname, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
         await _gate.WaitAsync(ct);
         try
         {
@@ -697,7 +708,9 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
     private async Task<bool> PendingAsync(CancellationToken ct)
     {
         // Or Gitberth's edge couldn't be got running.
-        if (_tunnelBehind || _edgeBehind) return true;
+        // An app still waiting to move onto the edge (its check couldn't run, or it didn't answer yet) is checked again too.
+        // Or an app's firewall couldn't be put at Cloudflare because Cloudflare failed for a moment.
+        if (_tunnelBehind || _edgeBehind || _edgeStaged || _firewallBehind) return true;
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         if (await db.DomainRemovals.AnyAsync(ct)) return true;
         if (_accessSettled && !_accessRecheck) return false;
@@ -770,12 +783,21 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
             var wildcards = sitesDomains.Select(d => "*." + d).ToList();
             var sitesPlan = sitesDomains.Count == 0 ? null
                 : new SitesPlan(sitesDomains, (await db.Sites.AsNoTracking().Where(s => s.AppId != null).Select(s => new { s.AppId, s.Name, s.Domain }).ToListAsync(ct))
-                    .Select(s => (s.AppId!.Value, s.Name, Sites.SiteDomains.Of(s.Domain, sitesDomains)!)).ToList());
-            // Gitberth's edge, made ready before the tunnel sends anyone there: an app whose image carries vercel.json's
-            // routing has its domains go through it (so its rules apply), and each www redirect's other name goes there.
-            var edgePlan = await PlanEdgeAsync(apps, picked, tunnel, notes, ct, sitesPlan);
+                    .Select(s => (s.AppId!.Value, s.Name, Sites.SiteDomains.Of(s.Domain, sitesDomains)!)).ToList())
+                {
+                    // The sites of files with a password: the edge puts its gate in front of each.
+                    Guarded = (await db.Sites.AsNoTracking().Where(s => s.AppId == null && s.PasswordHash != null).Select(s => new { s.Id, s.Name, s.Domain }).ToListAsync(ct))
+                        .Select(s => ($"{s.Name}.{Sites.SiteDomains.Of(s.Domain, sitesDomains)}", Protection.ProtectionCookie.SiteGuard(s.Id))).ToList(),
+                };
+            // Gitberth's edge, made ready before the tunnel sends anyone there: every app's domains go through it (its
+            // vercel.json rules apply there, and its traffic is counted), and each www redirect's other name goes there.
+            var edgePlan = await PlanEdgeAsync(apps, picked, tunnel, notes, ct, sitesPlan, ingress);
             // From now on, one waiting to remove the edge leaves it, however this sync ends.
             _edgeWanted = edgePlan.Wanted;
+            _edgeApps = edgePlan.Service is null ? new HashSet<int>() : edgePlan.Apps;
+            _edgeStaged = edgePlan.Service is not null && edgePlan.Staged.Count > 0;
+            // An app whose server is in the edge now while its domains still go straight: checked, then moved by a sync.
+            if (edgePlan.Service is not null) CheckStaged(apps, picked, edgePlan.Staged);
             string Effective(int appId, string service) => edgePlan.Service is { } through && edgePlan.Apps.Contains(appId) ? through : service;
             targets = services.ToDictionary(s => s.Key, s => Effective(s.Key, s.Value));
 
@@ -808,7 +830,7 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
 
             // Gitberth's own service (where cloudflared reaches Gitberth), worked out once, and only when something needs it:
             // GitHub's webhook host, the status page's host, a guest pass, or a domain that may show the down page.
-            var ownService = webhookHost is not null || statusHost is not null || guests.Count > 0 || apps.Any(a => a.DownPage && a.Domains.Count > 0
+            var ownService = webhookHost is not null || statusHost is not null || guests.Count > 0 || edgePlan.Withheld.Count > 0 || apps.Any(a => a.DownPage && a.Domains.Count > 0
                     && (!services.ContainsKey(a.Id) || down?.For(a.Id) is not null || a.Domains.Any(d => d.Protected)))
                 ? await OwnServiceAsync(tunnel, ct)
                 : null;
@@ -893,6 +915,8 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
             var routed = routes.ToDictionary(r => r.Hostname, r => r.Service, StringComparer.OrdinalIgnoreCase);
             bool HeldShowsDownPage(AppDefinition app) => app.DownPage && ownService is not null;
             var access = await PlanAccessAsync(token, tunnel, apps, removals, services, checks, leftovers, notes, ct, routed, HeldShowsDownPage);
+            // A password-protected domain the edge can't guard now is held back the same way.
+            access.Withheld.UnionWith(edgePlan.Withheld);
             var held = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var route in routes.Where(r => access.Withheld.Contains(r.Hostname)).ToList())
             {
@@ -1063,6 +1087,17 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
                 }
             }
             await db.SaveChangesAsync(ct);
+            // Apps' firewalls at Cloudflare: when their rules or names changed since the last time (a domain added or
+            // removed, an app deleted), after Gitberth starts, or when Cloudflare failed for a moment the last time.
+            notes.AddRange(await SyncFirewallCoreAsync(token, tunnel, zones, force: false, ct));
+            // The apps this sync moved onto the edge: their public addresses are checked once cloudflared runs it.
+            if (edgePlan.Service is not null && moves is not null)
+            {
+                var since = LastTunnelChange?.At ?? DateTime.UtcNow;
+                foreach (var app in apps.Where(a => edgePlan.Apps.Contains(a.Id) && services.ContainsKey(a.Id) && moves.IsReady(a.Id)))
+                    moves.AfterMove(app.Id, app.Name, version is long v ? () => WaitForTunnelAsync(v, since, TimeSpan.FromSeconds(60)) : () => Task.FromResult(true),
+                        why => HoldEdgeAsync(app.Id, why));
+            }
             // Nothing needs the edge any more: it goes once the tunnel sends nobody there.
             await TidyEdgeAsync(edgePlan, final, version, ct);
             return new SyncReport(notes) { TunnelVersion = version, Targets = targets, Containers = containers, Exposed = exposed };
@@ -1085,6 +1120,46 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
             notes.Add(new DomainNote(null, $"Gitberth couldn't work out the tunnel's routes ({ex.Message}). Nothing was changed.", Problem: true));
             return new SyncReport(notes) { TunnelVersion = version, Targets = targets, Containers = containers, Exposed = exposed };
         }
+    }
+
+    // The staged apps that run: each checked on the edge in the background (EdgeMoves), then moved by the sync that follows.
+    private void CheckStaged(List<AppDefinition> apps, IReadOnlyDictionary<int, (string Service, string Container)> picked, IReadOnlySet<int> staged)
+    {
+        if (moves is null) return;
+        foreach (var app in apps.Where(a => staged.Contains(a.Id)))
+        {
+            if (!picked.TryGetValue(app.Id, out var there) || PortRules.WebOf(app.Ports) is not { } web) continue;
+            var upstream = app.OnServer ? there.Service : $"http://{there.Container}:{web.ContainerPort}";
+            moves.Check(app.Id, app.Name, app.Domains.Select(d => d.Hostname).ToList(), upstream,
+                ready: async () =>
+                {
+                    logger.LogInformation("Gitberth's edge answers for {App} as the app does: its domains move there", app.Name);
+                    await SyncAsync();
+                },
+                hold: why => HoldEdgeAsync(app.Id, why));
+        }
+    }
+
+    /// <summary>
+    /// Holds an app's domains straight to it after a check found them answering differently through the edge: saved with
+    /// why (its Domains card says it), and a sync sends them straight again. Its next deploy, or the switch turned off and on,
+    /// tries the edge again.
+    /// </summary>
+    internal async Task HoldEdgeAsync(int appId, string why)
+    {
+        string? name;
+        await using (var db = await dbFactory.CreateDbContextAsync())
+        {
+            var app = await db.Apps.FirstOrDefaultAsync(a => a.Id == appId);
+            if (app is null || !app.ThroughEdge) return;
+            app.EdgeHeld = why;
+            name = app.Name;
+            await db.SaveChangesAsync();
+        }
+        moves?.Forget(appId);
+        logger.LogWarning("{App}'s domains go straight to it, not through Gitberth's edge: {Why}", name, why);
+        await AuditAppAsync(appId, "app.edge.held", "", n => $"{n}'s domains go straight to it, not through Gitberth's edge: {why}");
+        await SyncAsync();
     }
 
     /// <summary>
@@ -1345,18 +1420,23 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
             var checks = StillThere(await ChecksAsync(ct), ingress);
             // An app whose image carries vercel.json's routing has its domains go through Gitberth's edge, unless nginx
             // refused its rules at the last sync: then they go straight to the app, without them.
-            var (edgeRules, edgeService) = await EdgeOfAsync(picked.Container, tunnel, ct, redirects: domains.Any(d => d.RedirectTwin));
+            var (edgeRules, edgeService) = await EdgeOfAsync(picked.Container, tunnel, ct, redirects: true);
             var refused = edgeRules ? EdgeRefused(app.Id) : null;
-            var viaEdge = edgeRules && refused is null;
+            // Through the edge as the last sync sent it (or, before any since Gitberth started, as its routes say), unless
+            // it's turned off, held back by a check, or a tunnel setting keeps it straight.
+            var edgeAddresses = await EdgeServicesAsync(edgeService, ct);
+            var straight = app.EdgeHeld ?? EdgeBlocked(app.Id);
+            var viaEdge = edge is not null && app.ThroughEdge && straight is null && refused is null
+                && (ThroughEdgeNow(app.Id) || edgeRules || domains.Any(d => edgeAddresses.Any(s => s is not null && TunnelRoutes.SameService(d.Service, s))));
             var newVersion = picked.Container != app.ContainerName;
             foreach (var domain in domains)
             {
                 var route = TunnelRoutes.RouteState(ingress, domain.Hostname, app, viaEdge && edgeService is { } through ? through : service, domain.Service,
                     domain.KeepPaths, newVersion);
                 if (viaEdge && edgeService is null)
-                    route = (false, "vercel.json's rules don't apply yet: Gitberth's edge doesn't run. Fix starts it.", DomainFix.Sync);
+                    route = (false, edgeRules ? "vercel.json's rules don't apply yet: Gitberth's edge doesn't run. Fix starts it." : "Gitberth's edge doesn't run yet. Fix starts it.", DomainFix.Sync);
                 else if (viaEdge && route.Ok)
-                    route = (true, $"Port {web.ContainerPort}{(newVersion ? " on the new version" : "")}, through Gitberth's edge with vercel.json's rules", DomainFix.None);
+                    route = (true, $"Port {web.ContainerPort}{(newVersion ? " on the new version" : "")}, through Gitberth's edge{(edgeRules ? " with vercel.json's rules" : "")}", DomainFix.None);
                 else if (refused is not null && route.Ok)
                     route = (true, $"Port {web.ContainerPort}{(newVersion ? " on the new version" : "")}, straight to the app: nginx refused its vercel.json rules", DomainFix.None);
                 var dns = await CheckDnsAsync(token, tunnel, domain.Hostname, zones, notes: null, ct);
@@ -1396,7 +1476,8 @@ public sealed partial class DomainService(IDbContextFactory<GitberthDb> dbFactor
                     : !route.Ok ? new DomainState(domain.Hostname, false, route.Summary, route.Fix, warning, isMain, domain.Protected)
                     : new DomainState(domain.Hostname, false, dns.Summary, dns.Fix, warning, isMain, domain.Protected)));
             }
-            return new DomainsOverview(true, tunnel, null, states, ProtectionProblem: protection, EdgeRules: edgeRules, EdgeRefused: refused);
+            return new DomainsOverview(true, tunnel, null, states, ProtectionProblem: protection, EdgeRules: edgeRules && viaEdge, EdgeRefused: refused, ViaEdge: viaEdge,
+                Straight: app.ThroughEdge ? straight : null);
         }
         catch (CloudflareApiException ex)
         {

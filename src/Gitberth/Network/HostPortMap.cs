@@ -189,10 +189,10 @@ public sealed class HostPortMap(
     private readonly SemaphoreSlim _gate = new(1, 1);
     private Reading? _last;
 
-    /// <summary>A map, and the newest container event Gitberth had when it was read.</summary>
-    private sealed record Reading(HostPortView View, ContainerEvent? Newest);
+    /// <summary>A map, the newest container event Gitberth had when it was read, and where the containers' changes stood.</summary>
+    private sealed record Reading(HostPortView View, ContainerEvent? Newest, long? Mark);
 
-    /// <summary>The map, as read in the last 15 seconds unless a container started or stopped since.</summary>
+    /// <summary>The map, as read in the last 15 seconds unless a container changed since (started, stopped, removed…).</summary>
     public async Task<HostPortView> GetViewAsync(CancellationToken ct = default)
     {
         if (Fresh(_last) is { } fresh) return fresh;
@@ -202,8 +202,9 @@ public sealed class HostPortMap(
             if (Fresh(_last) is { } again) return again;
             // Taken before reading: an event that comes in meanwhile, even one dated earlier, makes this reading out of date.
             var newest = Newest();
+            var mark = events.Mark;
             var view = await ReadAsync(ct);
-            _last = new Reading(view, newest);
+            _last = new Reading(view, newest, mark);
             return view;
         }
         finally
@@ -254,8 +255,12 @@ public sealed class HostPortMap(
 
     private ContainerEvent? Newest() => events.Events.Count > 0 ? events.Events[^1] : null;
 
+    // A removal (a port change's old copy, stopped, that still had its port) is no event the watcher keeps: the containers'
+    // mark moves on with it, and with every other change heard of or made. Read while Docker's events weren't followed, a
+    // map lasts its 15 seconds unless an event comes in.
     private HostPortView? Fresh(Reading? reading) =>
-        reading is not null && DateTime.UtcNow - reading.View.ReadAt < Kept && ReferenceEquals(Newest(), reading.Newest) ? reading.View : null;
+        reading is not null && DateTime.UtcNow - reading.View.ReadAt < Kept && ReferenceEquals(Newest(), reading.Newest)
+            && (reading.Mark is null || reading.Mark == events.Mark) ? reading.View : null;
 
     private async Task<HostPortView> ReadAsync(CancellationToken ct)
     {

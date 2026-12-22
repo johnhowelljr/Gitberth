@@ -1,5 +1,5 @@
 @* A deploy's status as a pill (pulsing while it runs); its tip says what that status means (status.deploy.<status>). *@
-<span class="gb-pill gb-pill--@Tone @(Deployment.IsActive ? "gb-pill--pulse" : "")" data-tip="@(Tip ?? TipKeys.Deploy(Deployment.Status))">
+<span class="gb-pill gb-pill--@Tone @(Deployment.IsActive || Deployment.Status == DeployStatus.RollingOut ? "gb-pill--pulse" : "")" data-tip="@(Tip ?? (Deployment.WaitingForChecks ? TipKeys.DeployWaiting : TipKeys.Deploy(Deployment.Status)))">
     <span class="gb-pill-dot"></span>@Label
 </span>
 
@@ -8,7 +8,8 @@
     /// <summary>Another tip than the status's own (its key in the catalog).</summary>
     [Parameter] public string? Tip { get; set; }
 
-    private string Label => Deployment.Status switch
+    // Built, and waiting for its commit's checks (your CI) before it takes over: still Building underneath.
+    private string Label => Deployment.WaitingForChecks ? "Waiting for checks" : Deployment.Status switch
     {
         DeployStatus.Queued => "Queued",
         DeployStatus.Cloning => "Cloning",
@@ -19,6 +20,7 @@
         DeployStatus.RolledBack => "Rolled back",
         DeployStatus.Cancelled => "Cancelled",
         DeployStatus.Skipped => "Skipped",
+        DeployStatus.RollingOut => "Rolling out",
         _ => Deployment.Status.ToString(),
     };
 

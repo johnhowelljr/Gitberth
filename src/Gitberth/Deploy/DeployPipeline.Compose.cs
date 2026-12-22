@@ -151,15 +151,20 @@ public sealed partial class DeployPipeline
         // has (privileged mode, the Docker socket, a host folder…); a push, a poll, a hook, the watcher's retry, a promote, a
         // restart or an API token doesn't, and with no release that ran, none at all (the security review of 2026-12-17).
         // Nothing has changed yet.
-        if (!target.Preview && !AdminsOwn(dep))
+        if (!target.Preview && !AdminsOwn(dep, users))
         {
             var more = ComposeTransform.HostAccess(plan.Model, target);
             var ran = runningFile is not null && JsonNode.Parse(await File.ReadAllTextAsync(runningFile, CancellationToken.None)) is JsonObject runningModel
                 ? runningModel : null;
             if (ran is not null) more.ExceptWith(ComposeTransform.HostAccess(ran, target));
+            // Asked for by a person who may not give an app the host (a Developer, a guest): an Owner or Admin deploys it.
+            var person = users is not null && Audit.AuditActors.Parse(dep.RequestedBy)?.Kind == Audit.AuditActorKind.User;
             if (more.Count > 0)
-                throw new DeployException($"This commit gives {app.Slug} more of this host than {(ran is null ? "an app gets without you" : "the release that runs has")}: "
-                    + $"{string.Join("; ", more)}. Gitberth deploys that only when you do: press Deploy on its page.");
+                throw new DeployException(person
+                    ? $"This commit gives {app.Slug} more of this host than {(ran is null ? "an app gets without an Owner or Admin" : "the release that runs has")}: "
+                        + $"{string.Join("; ", more)}. Only an Owner or Admin can deploy that: they press Deploy on its page."
+                    : $"This commit gives {app.Slug} more of this host than {(ran is null ? "an app gets without you" : "the release that runs has")}: "
+                        + $"{string.Join("; ", more)}. Gitberth deploys that only when you do: press Deploy on its page.");
         }
         log.Line($"Services: {string.Join(", ", plan.Services.Select(s => s == target.WebService ? $"{s} (the web service, {plan.Members[s]})" : s))}");
 
@@ -186,6 +191,8 @@ public sealed partial class DeployPipeline
         dep.ImageTag = plan.Images.GetValueOrDefault(target.WebService);
         dep.Images = new ComposeImages(plan.Images, new Dictionary<string, string>()).ToJson();
 
+        // Its services built: a new commit waits for its checks (your CI) here when the app says so, before any is brought up.
+        await WaitForChecksAsync(app, dep, request, log, ct, environment: preview?.IsEnvironment == true);
         await SetStatusAsync(db, dep, DeployStatus.Starting);
         // The new release's release command (B2), in a one-off container of its service, before it's brought up: with the
         // services it depends on as they run, when they do.
@@ -197,7 +204,7 @@ public sealed partial class DeployPipeline
         // What each service ran, by its image's ID, held by the app's own tag: a rollback runs it again even once its tag moved.
         if (outcome.Ok) dep.Images = (await RecordImagesAsync(app.Slug, plan, log)).ToJson();
         var networks = await db.AppNetworks.AsNoTracking().Where(n => n.AppId == app.Id).OrderBy(n => n.Id).ToListAsync(CancellationToken.None);
-        return (new Prepared(dep.ImageTag ?? "", null, null, source.Traits), outcome with { Networks = networks });
+        return (new Prepared(dep.ImageTag ?? "", null, null, source.Traits, Images: ImageResizing.ImageResizer.RoutesHaveImages(target.Routes)), outcome with { Networks = networks });
     }
 
     // ---- The release's files ----
@@ -363,13 +370,20 @@ public sealed partial class DeployPipeline
 
     // What the transform needs: the app, the deploy, and the release's folders as Gitberth and the Docker host see them.
     /// <summary>
-    /// A deploy that's the admin's own say on what the Compose file takes of the host: the app made, Deploy or an upload by
-    /// someone signed in to Gitberth's page (not an API token), or a rollback to a release that ran.
+    /// A deploy that's an Owner's or an Admin's own say on what the Compose file takes of the host: the app made, Deploy or
+    /// an upload by someone signed in to Gitberth's page (not an API token) whom Rights lets give an app the host
+    /// (<see cref="Security.Act.Host"/>: a Developer or a guest pass may not), or a rollback to a release that ran. Without
+    /// people (<paramref name="users"/> null: older tests), anyone signed in is the admin, as before people.
     /// </summary>
-    internal static bool AdminsOwn(Deployment dep) =>
-        dep.Trigger == DeployTrigger.Rollback
-        || dep.Trigger is DeployTrigger.Created or DeployTrigger.Manual or DeployTrigger.Upload
-            && Audit.AuditActors.Parse(dep.RequestedBy)?.Kind == Audit.AuditActorKind.User;
+    internal static bool AdminsOwn(Deployment dep, Security.UserAccounts? users = null)
+    {
+        if (dep.Trigger == DeployTrigger.Rollback) return true;
+        if (dep.Trigger is not (DeployTrigger.Created or DeployTrigger.Manual or DeployTrigger.Upload)) return false;
+        if (Audit.AuditActors.Parse(dep.RequestedBy) is not { Kind: Audit.AuditActorKind.User } actor) return false;
+        if (users is null) return true;
+        // As they are now: a removed person, or one moved to Developer since, gives nothing.
+        return users.FindByName(actor.Name) is { } user && Security.Rights.Allows(new Security.Who(user.Id, user.UserName, user.Role), Security.Act.Host);
+    }
 
     private async Task<ComposeTarget> TargetAsync(AppDefinition app, Deployment dep, ComposeSource source, IReadOnlyList<(string Key, string Value)> values, PreviewInfo? preview)
     {
@@ -520,7 +534,9 @@ public sealed partial class DeployPipeline
                 var context = Text(b["context"]) ?? source.ProjectDir;
                 var text = Text(b["dockerfile_inline"]) ?? RepoFiles.ReadBounded(Path.IsPathRooted(Text(b["dockerfile"]) ?? "") ? Text(b["dockerfile"])!
                     : Path.Combine(context, Text(b["dockerfile"]) ?? "Dockerfile"), RepoFiles.MaxDockerfile);
-                if (text is not null && ForkBuilds.Fetch(text) is { } add) throw new DeployException(ForkBuilds.FetchRefused($"the service {build.Service}'s Dockerfile", add));
+                // One Gitberth can't read (a link, or too big) isn't built: BuildKit would read what wasn't checked.
+                if (text is null) throw new DeployException(ForkBuilds.Unread($"the service {build.Service}'s Dockerfile"));
+                if (ForkBuilds.Fetch(text) is { } add) throw new DeployException(ForkBuilds.FetchRefused($"the service {build.Service}'s Dockerfile", add));
             }
         var byCompose = new List<ComposeBuild>();
         var can = await BuildsCanAsync(ct);
@@ -540,6 +556,8 @@ public sealed partial class DeployPipeline
             }
             await GatedAsync(log, async () =>
             {
+                // The release's tag may name an image already (the commit that runs, built again): it goes back to it unless this takes over.
+                await NoteTagAsync(dep, build.Tag);
                 log.Step(dep.NoCache ? $"Building {build.Service} ({build.Tag}) without the build cache" : $"Building {build.Service} ({build.Tag})");
                 var (built, env) = args.Value;
                 // Its image lands in the engine; and it reaches the other containers by name where builds can (EngineBuilds):
@@ -554,12 +572,19 @@ public sealed partial class DeployPipeline
                 List<string> Command(bool withReach) => [.. list.Take(list.Count - 1), .. bases, .. withReach ? reach : [], context];
                 // The layouts of base images only this host has stay for both tries.
                 var basesDir = Path.Combine(workDir, $"bases-{build.Service}");
+                // The digests of the base images its build's output names.
+                var resolved = new Images.BaseImages.Collector();
+                void OnLine(string line)
+                {
+                    log.Line(line);
+                    resolved.Line(line);
+                }
                 try
                 {
-                    Task<ProcessResult> Built() => _docker.BuildAsync(Command(true), new ProcessOptions { Environment = env, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);
+                    Task<ProcessResult> Built() => _docker.BuildAsync(Command(true), new ProcessOptions { Environment = env, OnLine = OnLine, MaxCapture = 16 * 1024 }, ct);
                     var result = fork ? await Built() : await WithLocalBasesAsync(can, basesDir, bases, Built, log, ct);
                     if (!result.Ok && (result.StdOut + result.StdErr).Contains("entitlement network.host", StringComparison.Ordinal))
-                        result = await _docker.BuildAsync(Command(false), new ProcessOptions { Environment = env, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);
+                        result = await _docker.BuildAsync(Command(false), new ProcessOptions { Environment = env, OnLine = OnLine, MaxCapture = 16 * 1024 }, ct);
                     if (!result.Ok)
                         throw new DeployException(result.ExitCode == -1 ? result.ErrorText : $"The image of {build.Service} didn't build; the log above shows why. The running services weren't touched.");
                 }
@@ -567,6 +592,10 @@ public sealed partial class DeployPipeline
                 {
                     DropLocalBases(basesDir);
                 }
+                // What it was built from: its Dockerfile's FROM tags, with the build args it was given.
+                var file = built.IndexOf("-f") is var f and >= 0 && f + 1 < built.Count ? built[f + 1] : null;
+                var text = file is null ? null : File.Exists(file) && new FileInfo(file).LinkTarget is null ? RepoFiles.ReadBounded(file, RepoFiles.MaxDockerfile) : null;
+                await RecordBasesAsync(dep, Images.BaseImages.FromDockerfile(text, Images.BaseImages.BuildArgsOf(built, env)), build.Service, resolved, log);
             }, ct);
             (services[build.Service] as JsonObject)?.Remove("build");
         }
@@ -579,14 +608,29 @@ public sealed partial class DeployPipeline
             {
                 await GatedAsync(log, async () =>
                 {
+                    foreach (var build in byCompose) await NoteTagAsync(dep, build.Tag);
                     log.Step($"Building {string.Join(", ", byCompose.Select(b => b.Service))} with docker compose build");
                     // Where buildx builds in a container of its own, it joins Gitberth's network first, as for Gitberth's own builds
                     // (never for a fork's, which pulls its images).
                     if (!fork && !Engines.EngineBuilds.ReachesContainers(can)) await JoinBuilderAsync(log, ct);
-                    List<string> command = ["build", .. dep.NoCache ? new[] { "--no-cache", "--pull" } : fork ? ["--pull"] : [], "--build-arg", await CacheNamespaceAsync(app.Id),
+                    List<string> command = ["build", .. dep.NoCache ? new[] { "--no-cache", "--pull" } : fork || PullsBases(dep) ? ["--pull"] : [], "--build-arg", await CacheNamespaceAsync(app.Id),
                         .. fork ? ForkBuilds.FrontendArgs : [], .. byCompose.Select(b => b.Service)];
-                    var result = await Composer.RunAsync(app.ComposeProject, buildFile, source.ProjectDir, command, log.Line, ct);
+                    var resolved = new Images.BaseImages.Collector();
+                    var result = await Composer.RunAsync(app.ComposeProject, buildFile, source.ProjectDir, command, line =>
+                    {
+                        log.Line(line);
+                        resolved.Line(line);
+                    }, ct);
                     if (!result.Ok) throw new DeployException("docker compose build failed; the log above shows why. The running services weren't touched.");
+                    // What each was built from: its Dockerfile's FROM tags, with the file's build args.
+                    foreach (var build in byCompose)
+                    {
+                        var b = build.Build;
+                        var context = Text(b["context"]) ?? source.ProjectDir;
+                        var named = Text(b["dockerfile"]) ?? "Dockerfile";
+                        var text = Text(b["dockerfile_inline"]) ?? RepoFiles.ReadBounded(Path.IsPathRooted(named) ? named : Path.Combine(context, named), RepoFiles.MaxDockerfile);
+                        await RecordBasesAsync(dep, Images.BaseImages.FromDockerfile(text, ComposeBuildArgs(b["args"])), build.Service, resolved, log);
+                    }
                 }, ct);
             }
             finally
@@ -595,6 +639,18 @@ public sealed partial class DeployPipeline
             }
             foreach (var build in byCompose) (services[build.Service] as JsonObject)?.Remove("build");
         }
+    }
+
+    // A Compose build section's args (a map, or a list of NAME=value), for the FROM lines they fill in.
+    private static Dictionary<string, string> ComposeBuildArgs(JsonNode? args)
+    {
+        var given = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (args is JsonObject map)
+            foreach (var (key, value) in map) { if (Text(value) is { } v) given[key] = v; }
+        else if (args is JsonArray list)
+            foreach (var item in list)
+                if (Text(item) is { } pair && pair.IndexOf('=') is var eq and > 0) given[pair[..eq]] = pair[(eq + 1)..];
+        return given;
     }
 
     private async Task GatedAsync(DeployLog log, Func<Task> build, CancellationToken ct)
@@ -648,7 +704,7 @@ public sealed partial class DeployPipeline
         };
         if (dep.CommitSha is { Length: > 0 } sha) args.AddRange(["--label", $"gitberth.commit={sha}"]);
         if (dep.NoCache || b["no_cache"]?.GetValueKind() == JsonValueKind.True) args.Add("--no-cache");
-        if (dep.NoCache || b["pull"]?.GetValueKind() == JsonValueKind.True) args.Add("--pull");
+        if (dep.NoCache || PullsBases(dep) || b["pull"]?.GetValueKind() == JsonValueKind.True) args.Add("--pull");
         if (Text(b["target"]) is { Length: > 0 } stage) args.AddRange(["--target", stage]);
         if (Text(b["shm_size"]) is { Length: > 0 } shm) args.AddRange(["--shm-size", shm]);
         if (b["platforms"] is JsonArray { Count: 1 } one && Text(one[0]) is { } platform) args.AddRange(["--platform", platform]);
@@ -750,6 +806,9 @@ public sealed partial class DeployPipeline
             if (ComposeReleases.PickRollback(history, dep.Id, id => releases.ResolvedOf(id) is not null) is int back && releases.ResolvedOf(back) is { } previous)
             {
                 log.Step($"Bringing the release of deploy #{back} back");
+                // With the images it ran: a service this deploy built again under that release's tag (the same commit, without
+                // the cache) gets its tag back on the image it ran first.
+                await PutTagsBackAsync(dep, app, log);
                 var (backDir, backWeb, backModel) = await RunsAsync(previous);
                 // With the images it ran: a pulled one whose tag moved since (this deploy pulled it anew) runs by its pin.
                 var ranBack = await RanAsync(back);
@@ -789,16 +848,35 @@ public sealed partial class DeployPipeline
     private async Task<string?> UpAsync(string project, string file, string projectDir, string pull, string slug, JsonObject model, bool everyShared,
         DeployLog log)
     {
-        var made = await Composer.RunAsync(project, file, projectDir, ["up", "--no-start", "--remove-orphans", "--pull", pull, "--quiet-pull"], log.Line);
+        var made = await UpOnceMoreAsync(project, file, projectDir, ["up", "--no-start", "--remove-orphans", "--pull", pull, "--quiet-pull"], log);
         if (!made.Ok) return $"docker compose up didn't make every service: {LastLine(made.ErrorText)}";
         if (await JoinSharedAsync(slug, model, everyShared, log) is { } joinFailed) return joinFailed;
         var wait = WaitFor(model, ComposeWait);
         if (wait > ComposeWait) log.Line($"Its file gives a service up to {Minutes(wait - StartGrace)} to start, so up waits up to {Minutes(wait)}.");
         var seconds = Math.Max(10, (int)wait.TotalSeconds).ToString(CultureInfo.InvariantCulture);
-        var result = await Composer.RunAsync(project, file, projectDir,
-            ["up", "-d", "--remove-orphans", "--wait", "--wait-timeout", seconds, "--pull", "missing", "--quiet-pull"], log.Line);
+        var result = await UpOnceMoreAsync(project, file, projectDir,
+            ["up", "-d", "--remove-orphans", "--wait", "--wait-timeout", seconds, "--pull", "missing", "--quiet-pull"], log);
         return result.Ok ? null : $"docker compose up didn't bring every service up: {LastLine(result.ErrorText)}";
     }
+
+    /// <summary>
+    /// docker compose up, tried once more when Docker's image store lost a race between two downloads of the same file
+    /// (<see cref="ImageStoreRace"/>): nothing was made from it, and the pull goes through the next time.
+    /// </summary>
+    private async Task<ProcessResult> UpOnceMoreAsync(string project, string file, string projectDir, IReadOnlyList<string> command, DeployLog log)
+    {
+        var result = await Composer.RunAsync(project, file, projectDir, command, log.Line);
+        if (result.Ok || !ImageStoreRace(result.ErrorText)) return result;
+        log.Line("Docker's image store lost a file it was saving (two downloads of the same file at once): pulling again.");
+        return await Composer.RunAsync(project, file, projectDir, command, log.Line);
+    }
+
+    /// <summary>
+    /// containerd's content store losing a race between two pulls of the same file, a layer or an attestation: "failed commit
+    /// on ref "…": commit failed: rename …/ingest/…/data …/blobs/sha256/…: no such file or directory".
+    /// </summary>
+    internal static bool ImageStoreRace(string error) =>
+        error.Contains("failed commit on ref", StringComparison.Ordinal) && error.Contains("commit failed", StringComparison.Ordinal);
 
     private static string LastLine(string text) =>
         text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault() ?? "it failed";

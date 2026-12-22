@@ -22,11 +22,19 @@ public static partial class PreviewDatabases
     /// <param name="github">The repo's GitHub variables, which every deploy gets unless the app has a value of its own.</param>
     /// <param name="provided">What Gitberth sets for the preview itself: a database of its own, whose variable takes production's place.</param>
     public static List<Shared> Find(IEnumerable<(string Key, string Value, EnvScope Scope)> own, IEnumerable<(string Name, string Value)> github,
-        IEnumerable<string>? provided = null)
+        IEnumerable<string>? provided = null) =>
+        Find(own.Select(v => (v.Key, v.Value, v.Scope, "")), github, provided, Apps.EnvTarget.Preview);
+
+    /// <summary>
+    /// The same for a deploy of <paramref name="target"/>: a preview's, or an environment's (staging), whose own values (its
+    /// scope's) take production's place as a preview's do.
+    /// </summary>
+    public static List<Shared> Find(IEnumerable<(string Key, string Value, EnvScope Scope, string Environment)> own, IEnumerable<(string Name, string Value)> github,
+        IEnumerable<string>? provided, Apps.EnvTarget target)
     {
         var set = own.Where(v => v.Value.Length > 0).ToList();
-        var forPreviews = set.Where(v => v.Scope == EnvScope.Preview).Select(v => v.Key).Concat(provided ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var previewGets = set.Where(v => v.Scope is EnvScope.All or EnvScope.Preview).Select(v => v.Key).Concat(provided ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var forPreviews = set.Where(v => target.Owns(v.Scope, v.Environment)).Select(v => v.Key).Concat(provided ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var previewGets = set.Where(v => target.Takes(v.Scope, v.Environment)).Select(v => v.Key).Concat(provided ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var shared = set.Where(v => v.Scope == EnvScope.All && !forPreviews.Contains(v.Key) && LooksLikeDatabase(v.Key, v.Value))
             .Select(v => new Shared(v.Key, FromGitHub: false))
             .Concat(github.Where(v => v.Value.Length > 0 && !previewGets.Contains(v.Name) && LooksLikeDatabase(v.Name, v.Value))
@@ -39,12 +47,16 @@ public static partial class PreviewDatabases
     /// Where the repo's own variables are kept, as <see cref="Services.RepoVariables.Words"/> says it ("the repo's GitHub
     /// variables", "the repo's Forgejo Actions variables", …).
     /// </param>
-    public static string Refusal(IReadOnlyList<Shared> shared, string parent, string repoVariables = "the repo's GitHub variables")
+    /// <param name="environment">An environment's deploy (staging): said of it rather than of a preview.</param>
+    public static string Refusal(IReadOnlyList<Shared> shared, string parent, string repoVariables = "the repo's GitHub variables", string? environment = null)
     {
         var names = Join(shared.Select(s => s.Name).ToList());
         var from = shared.All(s => s.FromGitHub) ? $"from {repoVariables}"
             : shared.Any(s => s.FromGitHub) ? $"from Gitberth and {repoVariables}" : "set in Gitberth for all deploys";
         var it = shared.Count == 1 ? "it" : "each";
+        if (environment is { Length: > 0 } name)
+            return $"{names} would reach the {name} environment with production's value ({from}), so its build and code would use production's database. "
+                + $"On {parent}'s Environment tab, give {it} a value for {name}: a database of its own, or the same value if {name} may share production's.";
         return $"{names} would reach this preview with production's value ({from}), so the preview's build and code would use production's database. "
             + $"On {parent}'s Environment tab, give {it} a value for Previews: a database of the previews' own, or the same value if previews may share production's.";
     }

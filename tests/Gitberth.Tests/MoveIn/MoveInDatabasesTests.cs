@@ -82,8 +82,8 @@ public sealed class MoveInDatabasesTests
         var shop = project.Datastores[0];
         shop.Pick = null;
         shop.Server = null;
-        // A MySQL stays where it is whatever (nothing to pick); one no ticked app uses has nothing to pick either.
-        project.Datastores.Add(new MoveDatastore { Key = "mysql", Kind = DatastoreKind.MySql, Name = "legacy", Suggested = DataChoice.Keep, UsedBy = [new("svc-web", "MYSQL_URL")] });
+        // A MySQL picked to stay where it is needs no place; one no ticked app uses has nothing to pick either.
+        project.Datastores.Add(new MoveDatastore { Key = "mysql", Kind = DatastoreKind.MySql, Name = "legacy", Suggested = DataChoice.Keep, Pick = DataChoice.Keep, UsedBy = [new("svc-web", "MYSQL_URL")] });
         project.Datastores.Add(new MoveDatastore { Key = "kv", Kind = DatastoreKind.Redis, Name = "cache", UsedBy = [new("svc-gone", "REDIS_URL")] });
         Assert.Equal(DataChoice.Keep, MoveInService.ChoiceOf(project.Datastores[1]));
 

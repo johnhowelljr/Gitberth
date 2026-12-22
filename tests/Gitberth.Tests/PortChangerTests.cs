@@ -1651,6 +1651,23 @@ public sealed class PortChangerTests
     }
 
     [Fact]
+    public async Task A_removal_Docker_refuses_once_is_tried_again()
+    {
+        // Under load Docker refuses a removal now and then. The old copy left behind would keep its host port and block
+        // the next change: the UI test's change back to 9101 was refused, "taken by sample-…_old_… (stopped)".
+        Postgres();
+        _engine.Fail = Once("remove", OldName, 500, "removal of container is already in progress");
+        var changer = Changer();
+
+        var done = await changer.ApplyAsync(await changer.PlanAsync("postgres", Publish5432));
+
+        Assert.Equal(PortChangeOutcome.Done, done.Outcome);
+        Assert.DoesNotContain("couldn't be removed", done.Message);
+        Assert.DoesNotContain(_engine.Boxes, b => b.Name == OldName);
+        Assert.True((await changer.PlanAsync("postgres", [new PortRule(5432, "tcp", PortAccess.Lan, 5433)])).CanApply);
+    }
+
+    [Fact]
     public async Task A_new_container_a_rollback_left_behind_never_starts_either()
     {
         // The new postgres exited, and the original came back; Docker didn't remove the new one.

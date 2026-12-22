@@ -127,14 +127,16 @@ public sealed class SmallBitsLeftoversTests
 
             // The password is never in the log (a Read API token reads Gitberth's own log): it's in a file of the data
             // folder only its owner reads, and the log says where.
-            var hash = await settings.GetAsync(SettingKeys.AdminPasswordHash);
+            // The first Owner's, called admin.
+            string hash;
+            using (var context = db.CreateDbContext()) hash = context.Users.Single().PasswordHash;
             Assert.StartsWith("pbkdf2-sha256$", hash, StringComparison.Ordinal);
             var file = Path.Combine(data, AdminAuthService.InitialPasswordFile);
             var password = (await File.ReadAllTextAsync(file)).Trim();
             Assert.True(AdminPassword.Verify(password, hash!));
             Assert.DoesNotContain(log.All, l => l.Contains(password, StringComparison.Ordinal));
             Assert.Contains(log.All, l => l == $"Warning: No GITBERTH_ADMIN_PASSWORD was set. Gitberth made one and wrote it to {file} "
-                + $"(`docker exec gitberth cat {file}`): sign in as 'admin' with it, and change it under Settings.");
+                + $"(`docker exec gitberth cat {file}`): sign in as 'admin' with it, and change it on your account page.");
             if (!OperatingSystem.IsWindows()) Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(file));
 
             // Changing the password removes the file: it no longer says the password.

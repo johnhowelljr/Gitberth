@@ -45,7 +45,8 @@ flowchart TD
 
 ## Make a token
 
-1. Open **Settings** and go to **AI agents and API**.
+1. Open **Your account** from the account menu at the top right (an Owner or Admin can also use **Settings › AI agents
+   and API**).
 2. Give the token a name for what will use it, like `Claude Code` or `Nightly report`. The audit log names the token
    for everything it does, so make one per agent or script.
 3. Choose its **Access** (see below) and when it **Expires**: in 30 days, 90 days, a year, or never.
@@ -77,10 +78,24 @@ give it to that agent or script, and revoke the old one. A token nobody uses isn
 | **Operate** | Read, plus deploy, restart, start, stop, roll back, cancel a deploy, promote a preview, check for and apply image updates, run a cron job now, and turn previews on and off. |
 | **Admin** | Full control of this host, like signing in: create and delete apps (from a repo, an image, a Compose file or a template), change their settings and variables, domains, databases, deploy hooks and previews' settings (forks, protection, databases), set up a Postgres server for apps' databases, and Gitberth's notification, update, uptime and status page settings. |
 
-**Treat an Admin token like the admin password.** It can create apps, and an app's container can be given the Docker
-socket or the host's files, which reach everything on the host. No tool makes, lists or revokes tokens, changes the admin
-password, or stops the audit log recording Docker changes made outside Gitberth, but that's a promise about the tools:
-only for Read and Operate tokens is it the whole story.
+### A token is its person's
+
+Each token belongs to the person who made it, and never does more than they may: Gitberth asks its access level and its
+person's role, as the role is now (see [Users and roles](users.md#roles)). A Developer's Admin token creates, changes and
+deletes apps but changes no Gitberth settings (notifications, updates, uptime, the status page, database servers, shared
+variables), gives no app access to the host (a host folder such as Docker's socket, privileged mode, devices: a Compose
+file with any of them is held at its first deploy), and changes nothing of what runs in an app that has it (its image,
+variables, Compose file, config files, commands, a new upload; see [Access to the host](users.md#access-to-the-host)); a
+Viewer's tokens are Read only, and see no secret values. A tool a token's person may not use is left out of
+its list, and refused with the reason (**The token ci is dana's, a Viewer: Viewers can't deploy, restart or stop
+apps.**). When a person is removed, their tokens go. Everything a token changes is in the audit log as the token and its
+person: `ci (dana)`. Everyone makes and revokes their own tokens on **Your account**; Owners and Admins see everyone's in
+**Settings › AI agents and API**.
+
+**Treat an Owner's or Admin's Admin token like their password.** It can create apps, and an app's container can be given
+the Docker socket or the host's files, which reach everything on the host (Gitberth included). A Developer's can't. No tool makes, lists or revokes tokens,
+manages people, changes a password, or stops the audit log recording Docker changes made outside Gitberth, but that's a
+promise about the tools: only for Read and Operate tokens is it the whole story.
 
 An agent is shown only the tools its token may call. One that calls another anyway is told which access it needs (and
 the refusal is in the audit log). Over HTTP, `GET /api/v1/tools` lists every tool, with `allowed` saying whether this
@@ -178,6 +193,13 @@ curl -s -X POST http://192.168.50.10:8080/api/v1/tools/deploy_app \
 `/api/v1/openapi.json` describes every tool as an OpenAPI 3.1 document, for agent frameworks and API clients that read
 one. See [the tools reference](../reference/api.md#calling-a-tool) for the answers and status codes.
 
+### A terminal: the command line
+
+`gitberth`, a small program for Windows, macOS and Linux, does the everyday things from a terminal with one of these
+tokens, the way Vercel's command line does: `gitberth deploy` puts a folder up, `gitberth env pull` writes an app's
+variables into `.env.local`, and `logs`, `promote`, `rollback` and `ls` do what they say. See
+[The command line](cli.md).
+
 ## What an agent can ask
 
 Ask in plain words; the agent picks the tools. For example:
@@ -187,6 +209,8 @@ Ask in plain words; the agent picks the tools. For example:
 - "The last deploy of orders-api broke the checkout: roll it back." (`list_deployments`, `rollback_app`)
 - "Build orders-api from commit 1d2948c of main." (`deploy_app` with `commit`)
 - "Give website a Postgres database." (`add_database`)
+- "Give shop a MySQL database." (`create_mysql_server` if there's no MySQL server yet, then `add_database` with `kind: mysql`)
+- "Give inkwell a MongoDB." (`create_mongodb_server` if there's no MongoDB server yet, then `add_database` with `kind: mongodb`)
 - "Install Miniflux for me." (`list_templates`, then `create_postgres_server` if there's no Postgres server yet, then
   `create_app` with `template` and its inputs)
 - "Set STRIPE_KEY on orders-api as a secret, for production only." (`set_env_vars`)
@@ -196,7 +220,8 @@ Ask in plain words; the agent picks the tools. For example:
 ## Safety
 
 - **Give each agent the least access it needs.** A Read token is enough to look into problems; Operate to deploy and
-  restart; Admin only for an agent you'd trust with the admin password, since it's full control of this host.
+  restart; an Owner's or Admin's Admin token only for an agent you'd trust with their password, since it's full control of
+  this host.
 - **Destructive tools ask twice.** Stopping, deleting and rolling back an app, turning its previews off (when it has
   some), removing a domain and deleting a database's data need `confirm` set to the app's name (or the domain), the way
   the web page asks you to type it. Agents usually show you such a call before they make it.
@@ -215,6 +240,7 @@ Ask in plain words; the agent picks the tools. For example:
 ## Related
 
 - [Tools for AI agents and the HTTP API](../reference/api.md): every tool and its arguments.
+- [The command line](cli.md): `gitberth deploy`, `env pull`, `logs`, `promote`, `rollback` and `ls`.
 - [Gitberth settings](../reference/gitberth-settings.md#ai-agents-and-api): the **AI agents and API** section.
 - [Audit log](audit-log.md): what every token did.
 - [App templates](templates.md): what `create_app`'s `template` source installs.

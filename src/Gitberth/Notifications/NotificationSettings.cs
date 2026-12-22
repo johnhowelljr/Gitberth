@@ -27,6 +27,7 @@ public sealed class NotificationSettings(SettingsService settings, Audit.AuditLo
         NotifyEvent.JobFailed,
         // [builder B, logs that last]
         NotifyEvent.LogDrainFailed,
+        NotifyEvent.ErrorsAfterDeploy,
     ];
 
     /// <summary>
@@ -44,6 +45,7 @@ public sealed class NotificationSettings(SettingsService settings, Audit.AuditLo
         NotifyEvent.JobFailed,
         // [builder B, logs that last]
         NotifyEvent.LogDrainFailed,
+        NotifyEvent.ErrorsAfterDeploy,
     ];
 
     /// <summary>
@@ -177,6 +179,7 @@ public sealed class NotificationSettings(SettingsService settings, Audit.AuditLo
         NotifyEvent.JobFailed => "a scheduled command fails",
         // [builder B, logs that last]
         NotifyEvent.LogDrainFailed => "sending logs fails",
+        NotifyEvent.ErrorsAfterDeploy => "errors jump after a deploy",
         _ => throw new ArgumentException($"{e} isn't chosen in Settings.", nameof(e)),
     };
 

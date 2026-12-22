@@ -36,6 +36,12 @@ public sealed record BuildSettings
     /// redirects, rewrites, headers, cleanUrls, trailingSlash). Used only when the repo has no vercel.json of its own.
     /// </summary>
     public string? Routing { get; init; }
+    /// <summary>
+    /// The Ignored build step, as Vercel's dashboard keeps it: a command run before an automatic deploy of a new commit,
+    /// whose exit 0 skips it (<see cref="Deploy.IgnoredBuildStep"/>). The repo's vercel.json's ignoreCommand wins. Unlike the
+    /// rest, a change needs no new build: it only decides whether the next commits build. Null: none.
+    /// </summary>
+    public string? IgnoreCommand { get; init; }
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -46,7 +52,7 @@ public sealed record BuildSettings
     /// <summary>Nothing set: the app is built as detection says, as before.</summary>
     [JsonIgnore]
     public bool IsEmpty => InstallCommand is null && BuildCommand is null && StartCommand is null && OutputDirectory is null
-        && Framework is null && DockerfilePath is null && NodeVersion is null && Process is null && Routing is null;
+        && Framework is null && DockerfilePath is null && NodeVersion is null && Process is null && Routing is null && IgnoreCommand is null;
 
     /// <summary>Blank strings become null and text is trimmed, so an empty field is "unset", never an empty command.</summary>
     public BuildSettings Normalized() => new()
@@ -60,6 +66,7 @@ public sealed record BuildSettings
         NodeVersion = Clean(NodeVersion),
         Process = Clean(Process),
         Routing = Clean(Routing),
+        IgnoreCommand = Clean(IgnoreCommand),
     };
 
     /// <summary>The column's JSON: null when nothing is set.</summary>

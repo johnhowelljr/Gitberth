@@ -1,6 +1,6 @@
 # Image updates
 
-Apps that run an image, rather than being built from Git, can be checked for a newer image and updated from their page, or updated by Gitberth on its own at night. This page covers how checks work, the update choices, updating an app, what happens when an update fails, and how to roll an update back. A Git app updates when it deploys a new commit instead (see [Deploys and rollbacks](deploys-and-rollbacks.md)). An image app on a [Proxmox server](proxmox-servers.md) follows its tag too, and its update is a deploy there: see [Apps on a Proxmox server](#apps-on-a-proxmox-server).
+Apps that run an image, rather than being built from Git, can be checked for a newer image and updated from their page, or updated by Gitberth on its own at night. This page covers how checks work, the update choices, updating an app, what happens when an update fails, and how to roll an update back. A Git app updates when it deploys a new commit instead (see [Deploys and rollbacks](deploys-and-rollbacks.md)), and when an image its Dockerfile starts from gets a new build: see [Base image updates](#base-image-updates). An image app on a [Proxmox server](proxmox-servers.md) follows its tag too, and its update is a deploy there: see [Apps on a Proxmox server](#apps-on-a-proxmox-server).
 
 ```mermaid
 flowchart TD
@@ -176,6 +176,50 @@ An app from an image that runs on a [Proxmox server](proxmox-servers.md) has the
   tag it follows, and **Update** offers the newer image again.
 - **A deploy made before Gitberth kept the digest** (an app deployed by an older version) is compared with what its tag
   names on this host, until its next deploy keeps one.
+
+## Base image updates
+
+A Git app's image starts from other images: `FROM node:22-alpine`, `FROM nginx:stable-alpine`, Railpack's own. When one of
+those tags gets a new build in its registry (security fixes, mostly), the app's image keeps the old one until it's built
+again. Gitberth watches them for every app it builds, a Git app or an uploaded one, and does what the app's **Base image
+updates** says.
+
+**What's watched.** After each build, Gitberth keeps the base images it used, with the build of each one (its digest, as
+the build's log says it): the registry tags in every `FROM` line of the Dockerfile it built (the repository's, your custom
+one, or Gitberth's own), with the `ARG`s before the first `FROM` filled in; the images Railpack's plan starts from; each
+service a Compose app builds. Left out: `scratch`, an earlier stage's name, and a tag pinned to a digest
+(`FROM node:22@sha256:…`), which never gets a new build (the log says so). The log says them all: **Base images:
+node:22-alpine (3a42…)**. A rollback takes the base images of the deploy that built its image.
+
+**How it's checked.** On the same schedule as image apps' checks (every 6 hours by default, in **Settings › Updates**),
+one request per tag, however many apps use it, with the sign-in in **Settings › Registries** for a private one. A registry
+that answers "too many requests" (Docker Hub's pull limit) is left alone for an hour. A base image only this host has is
+never checked.
+
+**The choices**, in the app's **Settings › Source**:
+
+- **Rebuild**: Gitberth deploys the commit the app runs again, with its base images pulled, during the automatic updates'
+  hours (03:00 to 05:00 by default, as image apps' automatic updates). Once per new build: a rebuild that fails keeps the
+  running version, as any failed deploy does (the commit's tag goes back to the image it runs, so a restart starts that
+  one too), and the app's page offers **Rebuild** for it.
+- **Tell me** (the default): the app's **Overview** shows **Base image update: node:22-alpine** with a **Rebuild** button,
+  so do the dashboard and the Apps list's **Update** tag, its **Activity** says it, and a notification goes out once per
+  new build.
+- **Off**: nothing is checked, until you press **Check now**.
+
+A preview follows its app's choice. **Settings › Updates** has the choice new Git and uploaded apps start with; apps from
+before Gitberth watched base images have **Tell me**.
+
+**The Base images card** on the app's **Overview** lists each base image with the build it was built from and, when there's
+a newer one, both (**3a42… → 9f1c…**). **Check now** asks the registries right away. **Rebuild** starts the deploy.
+
+**The rebuild** is a deploy with the trigger **Base image update**: its log and the dashboard's **Recent deploys** say
+**node:22-alpine has a new build**. It builds the same commit with its build cache, and `--pull`, so Docker asks the
+registry for each base image; one that's only on this host is used as it is.
+
+Limits: a base image whose build Gitberth couldn't tell (an older Docker that doesn't print it, and no copy here to read
+it from) isn't watched until a build tells it; its line says **not known**. Images a Dockerfile copies from
+(`COPY --from=image`) aren't watched, only `FROM` lines.
 
 ## Related
 

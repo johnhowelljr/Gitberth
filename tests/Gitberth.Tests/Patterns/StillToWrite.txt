@@ -96,7 +96,6 @@ c5d0064a  Gitberth.Detection.JvmProject.KotlinPlugin
 0e689c8b  Gitberth.Detection.JvmProject.RootProjectName
 e48cc399  Gitberth.Detection.NodeScripts.EnvAssignment
 3f3fc1e0  Gitberth.Detection.NodeScripts.Quoted
-b1a69edf  Gitberth.Detection.NodeScripts.SafeName
 92d745cf  Gitberth.Detection.NodeScripts.Separators
 5abd3f84  Gitberth.Detection.NodeVersions.Comparator
 973e1ba8  Gitberth.Detection.NodeVersions.FirstNumber

@@ -18,6 +18,9 @@ public static class TipKeys
 
     public static string Deploy(DeployStatus status) => "status.deploy." + Kebab(status.ToString());
 
+    /// <summary>A deploy that's built and waits for its commit's checks before it takes over (its status is still Building).</summary>
+    public const string DeployWaiting = "status.deploy.checks";
+
     public static string Access(AddressKind kind) => "badge.access." + Kebab(kind.ToString());
 
     public static string Source(AppSource source) => "badge.source." + Kebab(source.ToString());
@@ -35,6 +38,7 @@ public static class TipKeys
     public static IEnumerable<string> Computed =>
         Enum.GetValues<AppState>().Select(State)
             .Concat(Enum.GetValues<DeployStatus>().Select(Deploy))
+            .Append(DeployWaiting)
             .Concat(Enum.GetValues<AddressKind>().Select(Access))
             .Concat(Enum.GetValues<AppSource>().Select(Source))
             .Concat(Enum.GetValues<HubBadge>().Select(Badge).OfType<string>());

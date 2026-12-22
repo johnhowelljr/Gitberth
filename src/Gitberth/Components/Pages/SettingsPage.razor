@@ -1,4 +1,5 @@
 @page "/settings"
+@attribute [Authorize(Policy = Rights.Policies.Settings)]
 @using Gitberth.Credentials
 @using Gitberth.Security
 @inject SettingsService Settings
@@ -27,7 +28,7 @@
 
 <PageTitle>Settings · Gitberth</PageTitle>
 
-<PageHead Title="Settings" Tip="settings.page" Lead="The theme, GitHub, GitLab and registry access, notifications, domains, uptime checks and the status page, the network, updates, apps' databases, backups, and this Gitberth installation.">
+<PageHead Title="Settings" Tip="settings.page" Lead="The people who sign in, the theme, GitHub, GitLab and registry access, notifications, domains, uptime checks and the status page, the network, updates, apps' databases, backups, and this Gitberth installation.">
     <Crumbs><a href="apps">Apps</a><SvgIcon Icon="@Icons.Material.Outlined.ChevronRight" /><span>Settings</span></Crumbs>
 </PageHead>
 
@@ -40,25 +41,6 @@
     </nav>
 
     <div class="gb-stack">
-        <section class="gb-card gb-sec" id="password" aria-labelledby="password-t">
-            @Head("password-t", Icons.Material.Outlined.Lock, "Admin password", "Sign in as admin. Use at least 10 characters. Changing it signs every other browser out.", TocTip("password"))
-            <div class="gb-sec-body">
-                @if (guest)
-                {
-                    <p class="gb-help" id="password-as-guest">You're signed in with a guest pass: the admin password is changed from Gitberth's own address only.</p>
-                }
-                else
-                {
-                <div class="gb-fgrid gb-fgrid--3">
-                    <Field Label="Current password" For="pw-now" Tip="settings.password.current"><input id="pw-now" type="password" class="gb-input" value="@currentPassword" @oninput="e => currentPassword = e.Value?.ToString() ?? string.Empty" autocomplete="current-password" /></Field>
-                    <Field Label="New password" For="pw-new" Tip="settings.password.new"><input id="pw-new" type="password" class="gb-input" value="@newPassword" @oninput="e => newPassword = e.Value?.ToString() ?? string.Empty" autocomplete="new-password" /></Field>
-                    <Field Label="New password again" For="pw-again" Tip="settings.password.again"><input id="pw-again" type="password" class="gb-input" value="@repeatPassword" @oninput="e => repeatPassword = e.Value?.ToString() ?? string.Empty" autocomplete="new-password" /></Field>
-                </div>
-                <div class="gb-row gb-row--wrap" style="justify-content:flex-end"><Btn Icon="@Icons.Material.Outlined.Lock" OnClick="ChangePasswordAsync" Disabled="busy" Tip="settings.password.change">Change password</Btn></div>
-                }
-            </div>
-        </section>
-
         <ApiTokensSection />
 
         <section class="gb-card gb-sec" id="appearance" aria-labelledby="appearance-t">
@@ -142,7 +124,8 @@
                     <p class="gb-help">
                         A <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">Cloudflare API token</a>: Create Token › Create Custom Token,
                         with <strong>@CloudflareApi.Permissions</strong>, for your account and your domains' zones. To protect domains, it also needs
-                        <strong>@CloudflareApi.AccessAppsPermission</strong> and <strong>@CloudflareApi.AccessOrganizationPermission</strong>.
+                        <strong>@CloudflareApi.AccessAppsPermission</strong> and <strong>@CloudflareApi.AccessOrganizationPermission</strong>; for apps' firewalls,
+                        <strong>@CloudflareApi.FirewallWafPermission</strong> and <strong>@CloudflareApi.FirewallConfigPermission</strong>.
                         Routes you already made in Cloudflare that go to an app become its domains.
                     </p>
                     @if (cloudflareNotes.Count > 0)
@@ -154,6 +137,8 @@
                             }
                         </ul>
                     }
+                    <SwitchRow @key="@($"an{switchKey}")" Title="Count visits on app domains" Value="analyticsOn" ValueChanged="SetAnalyticsOnAsync" Disabled="busy" Tip="settings.domains.analytics"
+                               Sub="@(analyticsOn ? "Every app's domains go through Gitberth's edge, which counts requests, page views and visitors of each app and site, without cookies or stored addresses. An app can be left out on its Network tab." : "Off: Gitberth's edge records no visits of any app or site.")" />
                     @if (cloudflareSaved)
                     {
                         <div class="gb-h3 gb-row" style="margin-top:6px;gap:8px" id="protection">
@@ -187,7 +172,7 @@
                             </Field>
                             <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
                                 <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveEmailsAsync" Busy="protectBusy" Tip="settings.domains.emails-save">Save</Btn>
-                                <Btn Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Refresh" OnClick="CheckProtectionAsync" Disabled="protectBusy" Tip="settings.domains.check-again">Check again</Btn>
+                                <Btn Needs="Act.See" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Refresh" OnClick="CheckProtectionAsync" Disabled="protectBusy" Tip="settings.domains.check-again">Check again</Btn>
                             </div>
                         </div>
                         @if (protectionNotes.Count > 0)
@@ -199,6 +184,39 @@
                                 }
                             </ul>
                         }
+
+                        <div class="gb-h3 gb-row" style="margin-top:14px;gap:8px" id="firewall">
+                            <span>Firewall<Tip Key="settings.domains.firewall" /></span>
+                            @if (firewall is { Ready: true })
+                            {
+                                <span class="gb-tag gb-tag--good">Ready</span>
+                            }
+                            else if (firewall is not null)
+                            {
+                                <span class="gb-tag gb-tag--warn">Not ready</span>
+                            }
+                        </div>
+                        <p class="gb-help">
+                            An app's firewall (on its Network tab) blocks countries and addresses, limits requests and turns on Cloudflare's under attack check for its
+                            domains, through rules in your zones at Cloudflare. Gitberth's token needs <strong>@CloudflareApi.FirewallWafPermission</strong> (custom and
+                            rate limiting rules) and <strong>@CloudflareApi.FirewallConfigPermission</strong> (under attack) for that. Rules you made in Cloudflare stay as they are.
+                        </p>
+                        @if (firewall?.Problem is { } fwWhy)
+                        {
+                            <Banner Tone="warn" Title="The firewall isn't ready">@fwWhy</Banner>
+                        }
+                        @if (firewall is { Zones.Count: > 0 })
+                        {
+                            <ul class="gb-dnotes" style="padding-left:18px" id="firewall-zones">
+                                @foreach (var z in firewall.Zones)
+                                {
+                                    <li style="@(z.InPlace ? null : "color:var(--gb-warn-text)")">@z.Summary</li>
+                                }
+                            </ul>
+                        }
+                        <div class="gb-row gb-row--wrap">
+                            <Btn Needs="Act.See" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Refresh" OnClick="CheckFirewallAsync" Busy="firewallBusy" Tip="settings.domains.firewall-check">Check the firewall</Btn>
+                        </div>
                     }
                 }
             </div>
@@ -538,6 +556,8 @@
 
         <SharedVariablesSection />
 
+        <SignInSection />
+
         <section class="gb-card gb-sec" id="sites" aria-labelledby="sites-t">
             @Head("sites-t", Icons.Material.Outlined.Language, "Sites", "Drop a folder, get its own address: the domain the sites live under, the names new ones get, and how long they stay.", TocTip("sites"))
             <SitesSection />
@@ -603,19 +623,23 @@
                     <Seg T="UpdatePolicy" Options="PolicyOptions" Value="defaultPolicy" ValueChanged="v => defaultPolicy = v" Label="Update policy for new apps" />
                 </Field>
                 <p class="gb-help">@PolicyHelp</p>
+                <Field Label="New apps Gitberth builds: a new build of a base image" Tip="settings.updates.base-images">
+                    <Seg T="UpdatePolicy" Options="BasePolicyOptions" Value="defaultBasePolicy" ValueChanged="v => defaultBasePolicy = v" Label="Base image updates for new apps" />
+                </Field>
+                <p class="gb-help" id="upd-base-help">@BasePolicyHelp</p>
                 <div class="gb-row gb-row--wrap" style="justify-content:flex-end"><Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveUpdatesAsync" Disabled="@(busy || HoursProblem is not null || WindowProblem is not null)">Save</Btn></div>
             </div>
         </section>
 
         <UptimeSection />
+
+        <UsersSection />
     </div>
 </div>
 
 @code {
     [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
 
-    // Signed in with a guest pass: the admin password, API tokens and guest passes are for Gitberth's own address only.
-    private bool guest;
     // The keys the update watcher and New app read.
     private const string CheckHoursKey = UpdateWatcher.CheckHoursKey;
     private const string AutoWindowKey = UpdateWatcher.AutoWindowKey;
@@ -627,7 +651,6 @@
     // Each section by its title (Domains without its "(Cloudflare)"), and its tip: the link and the section's title show it.
     internal static readonly (string Id, string Text, string Icon, string Tip)[] Toc =
     [
-        ("password", "Admin password", Icons.Material.Outlined.Lock, Tip: "settings.password"),
         ("agents", "AI agents and API", Icons.Material.Outlined.SmartToy, Tip: "settings.agents"),
         ("appearance", "Appearance", Icons.Material.Outlined.Palette, Tip: "settings.appearance"),
         ("audit", "Audit log", Icons.Material.Outlined.Policy, Tip: "settings.audit"),
@@ -652,10 +675,12 @@
         ("registries", "Registries", Icons.Material.Outlined.Key, Tip: "settings.registries"),
         ("backup", "Save and restore", Icons.Material.Outlined.SettingsBackupRestore, Tip: "settings.backup"),
         ("shared-variables", "Shared variables", Icons.Material.Outlined.DataObject, Tip: "settings.shared-variables"),
+        ("signin", "Sign-in", Icons.Material.Outlined.Login, Tip: "settings.signin"),
         ("sites", "Sites", Icons.Material.Outlined.Language, Tip: "settings.sites"),
         ("system", "System", Icons.Material.Outlined.Info, Tip: "settings.system"),
         ("updates", "Updates", Icons.Material.Outlined.CloudDownload, Tip: "settings.updates"),
         ("uptime", "Uptime and status page", Icons.Material.Outlined.MonitorHeart, Tip: "settings.uptime"),
+        ("users", "Users", Icons.Material.Outlined.Group, Tip: "settings.users"),
     ];
 
     // A section's tip, as its link in the list has it.
@@ -690,7 +715,6 @@
     private LanTest? lanTest;
     private bool lanBusy;
     private int interval;
-    private string currentPassword = "", newPassword = "", repeatPassword = "";
     private DockerInfo? dockerInfo;
     private string? gitVersion;
     // Settings › System's Railpack line: the version in this image, and gitberth-buildkit's state.
@@ -726,6 +750,8 @@
         }
     }
     private bool domainsEnabled, cloudflareSaved;
+    // Analytics for the whole Gitberth, as saved.
+    private bool analyticsOn = true;
     // Bumped when saving the switch fails, which re-creates it so it shows the saved state rather than the click.
     private int switchKey;
     private string? newCloudflareToken, tunnelProblem;
@@ -739,6 +765,8 @@
     private int checkHours = 6;
     private string windowFrom = "03:00", windowTo = "05:00";
     private UpdatePolicy defaultPolicy = UpdatePolicy.Notify;
+    // What a new build of a base image does for new Git and uploaded apps (each app's own is on its Settings tab).
+    private UpdatePolicy defaultBasePolicy = UpdatePolicy.Notify;
 
     // GitHub integration: the two switches (bumped key: a failed save shows the saved state again), and instant deploys.
     private bool statusesOn = true, commentsOn = true, hookBusy, showSecret;
@@ -804,6 +832,21 @@
 
     private string? WindowProblem => UpdateSettingsSave.WindowProblem(windowFrom, windowTo);
 
+    // Base image updates for new apps from a repository or an upload, as their Settings tab names them.
+    private static readonly List<SegOption<UpdatePolicy>> BasePolicyOptions =
+    [
+        new(UpdatePolicy.Auto, "Rebuild", Icons.Material.Outlined.Build, Tip: "settings.updates.base-images.rebuild"),
+        new(UpdatePolicy.Notify, "Tell me", Icons.Material.Outlined.NotificationsNone, Tip: "settings.updates.base-images.notify"),
+        new(UpdatePolicy.Off, "Off", Icons.Material.Outlined.NotificationsOff, Tip: "settings.updates.base-images.off"),
+    ];
+
+    private string BasePolicyHelp => (defaultBasePolicy switch
+    {
+        UpdatePolicy.Off => "New Git and uploaded apps don't watch the images their Dockerfile starts from (FROM node:22-alpine…).",
+        UpdatePolicy.Auto => "When an image a new Git or uploaded app's Dockerfile starts from (FROM node:22-alpine…) gets a new build, Gitberth builds the commit it runs again with it, in the window above. A build that fails keeps the running version.",
+        _ => "When an image a new Git or uploaded app's Dockerfile starts from (FROM node:22-alpine…) gets a new build, its page and the dashboard say so, with a Rebuild button, and a notification goes out.",
+    }) + " Each app's own setting is on its Settings tab.";
+
     private string PolicyHelp => defaultPolicy switch
     {
         UpdatePolicy.Off => "New apps are only checked for updates when you ask; you can change it per app.",
@@ -813,7 +856,6 @@
 
     protected override async Task OnInitializedAsync()
     {
-        if (AuthState is not null) guest = Gitberth.Guests.GuestPasses.IsGuest((await AuthState).User);
         browserHost = new Uri(Nav.BaseUri).Host;
         GitHubState.Changed += OnGitHubChanged;
         // Beside the rest: gitberth-buildkit's cache is sized by walking its volume, which can take a moment.
@@ -834,6 +876,7 @@
         // Only looked for while domains are on: off, Gitberth doesn't read the tunnel's container at all.
         if (domainsEnabled) (tunnel, tunnelProblem) = await Domains.FindTunnelAsync();
         if (domainsEnabled && cloudflareSaved) protection = await Domains.ProtectionAsync();
+        if (domainsEnabled && cloudflareSaved) firewall = await Domains.FirewallStatusAsync();
         await railpack;
     }
 
@@ -955,6 +998,27 @@
         finally
         {
             protectBusy = false;
+        }
+    }
+
+    // Whether Gitberth's token may read the zones' rules apps' firewalls go in: asked when Check the firewall is clicked.
+    private FirewallStatus? firewall;
+    private bool firewallBusy;
+
+    private async Task CheckFirewallAsync()
+    {
+        firewallBusy = true;
+        try
+        {
+            firewall = await Domains.FirewallStatusAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            firewallBusy = false;
         }
     }
 
@@ -1112,7 +1176,7 @@
             // with Save disabled while either finds something: what gets here is always saved, so its answer (that same
             // problem, or none) has nothing to add here. The AI agents' tool, which doesn't check first, says what it finds.
             // The save still records what changed in the audit log.
-            await UpdateSettingsSave.SaveAsync(Settings, Audit, checkHours, windowFrom, windowTo, defaultPolicy);
+            await UpdateSettingsSave.SaveAsync(Settings, Audit, checkHours, windowFrom, windowTo, defaultPolicy, basePolicy: defaultBasePolicy);
             Snackbar.Add("Saved", Severity.Success);
         }
         catch (Exception ex)
@@ -1223,6 +1287,26 @@
         return examples.Count == 0 ? null : string.Join(", ", examples);
     }
 
+    private async Task SetAnalyticsOnAsync(bool on)
+    {
+        busy = true;
+        try
+        {
+            await Domains.SetAnalyticsOnAsync(on);
+            analyticsOn = on;
+            Snackbar.Add(on ? "Gitberth's edge counts the apps' and sites' visits." : "Gitberth's edge counts no visits now.", Severity.Info);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+            switchKey++;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
     private async Task SetDomainsEnabledAsync(bool enabled)
     {
         busy = true;
@@ -1275,6 +1359,7 @@
             cloudflareSaved = true;
             cloudflareNotes = report.Notes;
             protection = await Domains.ProtectionAsync();
+            firewall = await Domains.FirewallStatusAsync();
             // A new token: a refusal of the old one goes at once, and its expiry is the one Cloudflare just gave.
             await Credentials.SavedAsync(CredentialWatch.CloudflareKey);
             cloudflareExpires = await ExpiryAsync(CredentialKeys.CloudflareTokenExpires);
@@ -1324,6 +1409,7 @@
     {
         tokenSaved = await Settings.GetAsync(SettingKeys.GitHubToken) is not null;
         domainsEnabled = await Domains.EnabledAsync();
+        analyticsOn = await Domains.AnalyticsOnAsync();
         cloudflareSaved = await Domains.TokenSavedAsync();
         cloudflareExpires = await ExpiryAsync(CredentialKeys.CloudflareTokenExpires);
         login = await Settings.GetAsync(SettingKeys.GitHubLogin);
@@ -1333,6 +1419,7 @@
         checkHours = await Settings.GetIntAsync(CheckHoursKey, 6);
         if (await Settings.GetAsync(AutoWindowKey) is { } window && window.Split('-') is [var from, var to]) (windowFrom, windowTo) = (from.Trim(), to.Trim());
         defaultPolicy = await UpdateWatcher.DefaultPolicyAsync(Settings);
+        defaultBasePolicy = await UpdateWatcher.DefaultBasePolicyAsync(Settings);
     }
 
     // Saved as Move in's review saves one too (GitTokens): checked with GitHub first, kept encrypted, in the audit log by who
@@ -1446,34 +1533,5 @@
             });
         Watch.CheckNow();
         Snackbar.Add("Saved", Severity.Success);
-    }
-
-    private async Task ChangePasswordAsync()
-    {
-        if (guest) return;
-        if (newPassword != repeatPassword)
-        {
-            Snackbar.Add("The new passwords don't match.", Severity.Error);
-            return;
-        }
-        var change = await Auth.ChangePasswordAsync(currentPassword, newPassword);
-        if (change.Error is { } error)
-        {
-            Snackbar.Add(error, Severity.Error);
-            return;
-        }
-        currentPassword = newPassword = repeatPassword = "";
-        // Every browser's sign-in ended with the old password; this one gets a new one at once, and comes back here.
-        Nav.NavigateTo($"account/renew?renewal={Uri.EscapeDataString(change.Renewal!)}", forceLoad: true);
-    }
-
-    // Back from the renewal after a password change (?password=changed).
-    [SupplyParameterFromQuery(Name = "password")] private string? PasswordQuery { get; set; }
-
-    protected override void OnAfterRender(bool firstRender)
-    {
-        if (!firstRender || PasswordQuery != "changed") return;
-        Snackbar.Add("Password changed. Every other browser is signed out.", Severity.Success);
-        Nav.NavigateTo("settings#password", replace: true);
     }
 }

@@ -38,6 +38,8 @@ flowchart TD
 
 When the checks fail, Gitberth writes the new container's last output into the log, removes it, and starts the previous container again: the deploy ends **Rolled back** with **Rolled back to the previous container.**
 
+A build of a commit whose image is still on the host takes the same tag, `gitberth/<app>:<commit>`: the commit the app runs, built again without the build cache, for a [base image update](../guides/updates.md#base-image-updates) or with other build-time values, or an earlier commit a rollback goes back to. When that deploy doesn't take over (its checks fail, it's cancelled, or something after its build fails), the tag goes back to the image it named before, and the log says so: **gitberth/website:3f2a1c9 names the image the app runs again.** So a settings change, a scheduled restart or a rollback afterwards starts the image that ran, never the one that failed. A Compose app's built services get theirs back the same way, before the release that ran before is brought back. Only if Gitberth's own process is killed in the middle of such a deploy does the tag stay on the new image.
+
 **Rollbacks, settings changes and scheduled restarts** of a Git app are deploys without a build: they skip the clone and build, and start from an image that's already on the host, with the same swap and checks. A rollback goes to the image of the deploy you picked, and is offered only while that image is still on the host. **Start** of a Git app whose container is gone is one too when its last image is still on the host; when it isn't, **Start** runs a full deploy of the branch.
 
 ## Deploys without downtime
@@ -68,6 +70,12 @@ sequenceDiagram
 - People who open the app by its host port, rather than its domain, still see a few seconds' gap.
 
 It's used when domains are on, the app has a domain and is running, cloudflared runs on the host's network, the web port is published (LAN or Host only) and isn't moving with this deploy, and a spare host port is free. **An app with a volume always swaps the usual way**, because two copies writing the same files at once isn't safe. When it can't be used, the log says why, starting with **The swap takes a few seconds of downtime:**.
+
+With [rolling releases](../guides/rolling-releases.md) on, a step comes between the checks and sending the domains to the
+new version: Gitberth's edge gives it a share of the visitors for each stage (each version's answers counted apart), and
+the old one keeps the rest. After the last stage the steps above go on; a release rolled back sends everyone back to
+the old version and removes the temporary container instead. Other apps reach the new version by the app's name only
+once everyone goes to it.
 
 ## An image update
 

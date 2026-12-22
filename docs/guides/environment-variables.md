@@ -123,7 +123,8 @@ way. Previews take their parent's with their next deploy.
 - For an app that runs an image, a value in its container that Gitberth didn't put there is the app's own. A value
   Gitberth put there shows **Shared** on its row; change it there to give the app its own.
 - **A database's variable wins too**, like `DATABASE_URL` from **Settings** › **Databases**.
-- **Scopes work as an app's own.** A **Production** or **Previews** value wins over an **All deploys** one of the same name.
+- **Scopes work as an app's own.** A **Production**, **Previews** or environment's value wins over an **All deploys** one of
+  the same name. One for an environment's name (staging) reaches every app's environment of that name.
 - A container Compose made outside Gitberth, and Gitberth itself, can't take them: the list says why.
 
 Each deploy's log says which shared variables it used, and which the app's own values took over. Secret values are masked
@@ -151,11 +152,13 @@ encrypted.
 
 [Security](../concepts/security.md) explains how the values are encrypted.
 
-## Production and previews (Git apps)
+## Production, previews and environments (Git apps)
 
-A Git app's variable is for **All deploys**, for **Production** only, or for **Previews** only: choose it at the end of
-the variable's row. One name can have a value for each, and a **Production** or **Previews** value wins over an **All
-deploys** one. See [Preview deployments](previews.md#environments).
+A Git app's variable is for **All deploys**, for **Production** only, for **Previews** only, or for one of its
+[environments](environments.md) (staging) only: choose it at the end of the variable's row. One name can have a value for
+each, and a **Production**, **Previews** or environment's value wins over an **All deploys** one. See
+[Preview deployments](previews.md#environments) and [Environments that last](environments.md#variables). An environment
+takes a changed value with its next deploy.
 
 A preview never gets production's database by accident. Gitberth gives each preview a database of its own when it can
 (the app's own [databases](databases.md#previews), or a `postgres://` URL to a server on this host it can use). Any other

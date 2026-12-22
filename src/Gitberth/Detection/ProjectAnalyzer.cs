@@ -60,6 +60,8 @@ public sealed partial class ProjectAnalyzer
             ?? (options.ProjectHint == NodeHint ? DetectNode(repoRoot, appDir, options) : null)
             ?? DetectDockerfile(repoRoot, appDir, options.ProjectHint)
             ?? InFolder(DetectDotNet(files, options), appDir)
+            // A site of files whose only Python is its api/ functions, as on Vercel: not a Python app.
+            ?? (FunctionsSite(repoRoot, appDir, appRoot, files) ? InFolder(DetectStatic(appRoot, StaticFolder(repoRoot, appDir, appRoot, settings)), appDir) : null)
             // A Django, Rails or Laravel app often has a package.json that only builds its front-end assets.
             ?? (NodeServes(appRoot) ? null : InFolder(Matches().FirstOrDefault(m => m.Strong)?.Result, appDir))
             ?? DetectNode(repoRoot, appDir, options)
@@ -68,7 +70,7 @@ public sealed partial class ProjectAnalyzer
             // Nothing Gitberth knows: Railpack may know it (DetectionResult.Unrecognized).
             ?? Unknown("Unknown project type", "No Dockerfile, .NET project, package.json, other app or index.html was found. Customize the Dockerfile to build it anyway.", unrecognized: true);
         if (result.Kind == ProjectKind.Unknown) result.BuildContext = appDir;
-        if (result.Kind is ProjectKind.Static or ProjectKind.NodeSpa or ProjectKind.DotNetWasm) WithRouting(result, repoRoot, appDir, settings);
+        if (result.Kind is ProjectKind.Static or ProjectKind.NodeSpa or ProjectKind.DotNetWasm) WithRouting(result, repoRoot, appDir, settings, options.DefaultNodeMajor);
         if (settings is not null) WithStartCommand(result, appRoot, appDir, settings);
         if (defaultWeb && result.SettingsProblem is null) Settled(result, DefaultWebLine);
         return (result, appRoot, files);
@@ -79,20 +81,110 @@ public sealed partial class ProjectAnalyzer
     /// vercel.json's, else Netlify's files', else its build settings'), so it applies on every address: the LAN port and the
     /// domains alike. What can't be done is said in <see cref="DetectionResult.RoutingNotes"/>.
     /// </summary>
-    private static void WithRouting(DetectionResult r, string repoRoot, string appDir, Apps.BuildSettings? settings = null)
+    private static void WithRouting(DetectionResult r, string repoRoot, string appDir, Apps.BuildSettings? settings = null, int defaultNode = NodeVersions.DefaultMajor)
     {
+        if (r.Dockerfile is null) return;
         var found = HostRouting.For(repoRoot, appDir, settings?.Routing, settings?.OutputDirectory);
-        if (found.Json is null || r.Dockerfile is null) return;
+        var functions = r.FunctionsBuild is null ? FunctionSet.None : ApiFunctions.Find(repoRoot, appDir);
+        var withFunctions = functions.Any && WithFunctions(r, repoRoot, appDir, settings, defaultNode, functions,
+            found.Json is null ? RoutingRules.None : VercelRouting.Parse(found.Json));
+        if (found.Json is null) return;
         var rules = VercelRouting.Parse(found.Json);
-        if (DockerfileTemplates.WithRouting(r.Dockerfile, rules) is not { } routed) return;
+        string? routed = null;
+        if (!withFunctions && (routed = DockerfileTemplates.WithRouting(r.Dockerfile, rules)) is null) return;
         r.AppliesRouting = true;
         r.RoutingNotes.AddRange(found.Notes);
         r.RoutingNotes.AddRange(rules.Skipped);
         if (!rules.Any) return;
-        r.Dockerfile = routed;
+        if (routed is not null) r.Dockerfile = routed;
         r.RoutingSummary = $"Routing from {found.File}: {rules.Summary}. It's in the site's nginx config, so it applies on the LAN port and on every domain.";
         var of = HostRouting.RoutingOf(found.File!);
         r.Evidence.Add($"{(of.StartsWith("the ", StringComparison.Ordinal) ? "The" + of[3..] : of)} ({rules.Summary}) goes into the site's nginx config");
+    }
+
+    /// <summary>
+    /// A site's api/ functions in its Dockerfile, with its routing (<see cref="DockerfileTemplates.WithFunctions"/>): the
+    /// Node they run on (the app's, or for a site without a package.json its .nvmrc, its build settings' or Gitberth's
+    /// default) and, for Python ones, the requirements the app gives (requirements.txt, api/requirements.txt, or
+    /// pyproject.toml's dependencies). False when the Dockerfile isn't one functions go into.
+    /// </summary>
+    private static bool WithFunctions(DetectionResult r, string repoRoot, string appDir, Apps.BuildSettings? settings, int defaultNode, FunctionSet functions, RoutingRules rules)
+    {
+        var appRoot = appDir.Length == 0 ? repoRoot : Path.Combine(repoRoot, appDir.Replace('/', Path.DirectorySeparatorChar));
+        var build = r.FunctionsBuild!;
+        if (build.Node == 0)
+        {
+            var (node, source) = NodeVersions.Resolve(appRoot, null, defaultNode);
+            if (source == NodeVersions.DefaultSource && SettingsNode(settings, defaultNode) is int settled) node = settled;
+            build = build with { Node = node };
+        }
+        if (functions.HasPython)
+        {
+            if (File.Exists(Path.Combine(appRoot, "requirements.txt"))) build = build with { Requirements = "requirements.txt" };
+            else if (File.Exists(Path.Combine(appRoot, "api", "requirements.txt"))) build = build with { Requirements = "api/requirements.txt" };
+            else if (ReadFirst(appRoot, "pyproject.toml") is { } toml)
+            {
+                try
+                {
+                    // Each goes on a line of the requirements file Gitberth writes in the Dockerfile: only what reads as a
+                    // requirement, never a line that ends its heredoc or a pip option (the security review of phase A).
+                    var dependencies = Toml.Strings(Toml.Parse(toml), "project", "dependencies").ToList();
+                    var requirements = dependencies.Where(DockerfileTemplates.IsRequirement).Select(d => d.Trim()).ToList();
+                    build = build with { Packages = requirements };
+                    if (dependencies.Count - requirements.Count is var left and > 0)
+                        r.Warnings.Add(left == 1
+                            ? "1 of pyproject.toml's dependencies isn't installed: it doesn't read as a Python requirement (PEP 508), like requests>=2.31."
+                            : $"{left} of pyproject.toml's dependencies aren't installed: they don't read as Python requirements (PEP 508), like requests>=2.31.");
+                }
+                catch (FormatException) { }
+            }
+        }
+        if (DockerfileTemplates.WithFunctions(r.Dockerfile!, rules, functions, build) is not { } dockerfile) return false;
+        r.Dockerfile = dockerfile;
+        r.Functions = functions;
+        r.Evidence.Add($"Runs {(functions.Functions.Count == 1 ? "1 function" : $"{functions.Functions.Count} functions")} from api/ ({functions.Runtimes}) beside its files, as Vercel does");
+        return true;
+    }
+
+    /// <summary>
+    /// Whether a folder without a package.json is a site of files (an index.html where a site's are) whose only Python files
+    /// are in api/, with Python functions there: Vercel serves it as files and runs those as functions, so it isn't taken for
+    /// a Python app because of its requirements.txt.
+    /// </summary>
+    private static bool FunctionsSite(string repoRoot, string appDir, string appRoot, RepoFiles files)
+    {
+        if (files.Exists("package.json")) return false;
+        var python = files.Files.Where(f => f.EndsWith(".py", StringComparison.OrdinalIgnoreCase)).ToList();
+        return python.Count > 0 && python.All(f => f.StartsWith("api/", StringComparison.Ordinal))
+            && StaticDirs.Any(d => File.Exists(Path.Combine(appRoot, d, "index.html"))) && ApiFunctions.Find(repoRoot, appDir).HasPython;
+    }
+
+    /// <summary>
+    /// Whether a package.json without a framework is a site of files with api/ functions (Vercel's "Other"), rather than a
+    /// server: nothing starts it (no production start script, no entry file that listens), and its api/ has functions.
+    /// </summary>
+    private static bool OtherSite(string repoRoot, string appDir, string root, PackageJson pkg) =>
+        !ServerMarkers.Any(pkg.Has) && !SsrFrameworks.Any(pkg.Has) && ProductionScript(pkg) is null && !ServesFromEntry(root, pkg)
+        && ApiFunctions.Find(repoRoot, appDir).Any;
+
+    /// <summary>
+    /// A site of files with api/ functions and a package.json but no framework, as Vercel's "Other" preset serves it: its
+    /// build script runs when it has one, and its output folder (vercel.json's or its build settings'), else public/ when
+    /// there is one, else the app's folder, is served as files.
+    /// </summary>
+    private static DetectionResult Other(DetectionResult r, string root, NodeBuild b, int node, VercelConfig? vercel)
+    {
+        var outDir = vercel?.OutputDirectory is { } own && NormalizeDir(own) is { } normalized ? normalized
+            : Directory.Exists(Path.Combine(root, "public")) ? "public" : "";
+        r.Kind = b.Build is null ? ProjectKind.Static : ProjectKind.NodeSpa;
+        r.Title = "Static website";
+        r.ContainerPort = 80;
+        var where = outDir.Length == 0 ? "the app's folder" : $"{outDir}/";
+        r.Evidence.Add(b.Build is null ? $"No framework, so {where} is served as files by nginx, as Vercel does"
+            : $"No framework: it builds with `{b.Build}`, and {where} is served as files by nginx, as Vercel does");
+        r.Dockerfile = DockerfileTemplates.OtherStatic(node, b with { OwnStart = false }, outDir);
+        r.FunctionsBuild = new FunctionsBuild(node, b, HtmlIsAppFolder: outDir.Length == 0);
+        return r;
     }
 
     // Frameworks that render on a Node server, besides the server frameworks in ServerMarkers.
@@ -391,6 +483,8 @@ public sealed partial class ProjectAnalyzer
         // The folder's vercel.json, then its netlify.toml's build command and publish folder, then its build settings: a
         // field the repo's vercel.json sets still wins over netlify.toml's, as it did before netlify.toml was read at all.
         vercel = VercelConfig.With(VercelConfig.Load(root), NetlifyConfig.Find(repoRoot, appDir), settings);
+        // A command or folder with a line break would be two of the Dockerfile's lines, the second of the repo's making.
+        if (vercel?.Unusable() is { } unusable) return InFolder(Problem(unusable, RepoProblemTitle), appDir);
         var r = new DetectionResult { DockerIgnore = DockerfileTemplates.NodeIgnore };
         // A server that needs Bun itself (Elysia, Bun.serve, a start script that runs bun) builds and runs on Bun's image.
         var bunReason = BuildsFrontEnd(pkg) ? null : BunReason(root, pkg, pm);
@@ -462,6 +556,8 @@ public sealed partial class ProjectAnalyzer
             return Spa(r, pkg, b, label, node, vercel?.OutputDirectory ?? outDir, spaFallback: true);
         }
 
+        // No framework and nothing that starts a server, but functions in api/: a site of files with its functions, as on Vercel.
+        if (!b.OwnStart && OtherSite(repoRoot, appDir, root, pkg)) return Other(r, root, b, node, vercel);
         return NodeServer(r, root, pkg, b, node);
     }
 
@@ -598,6 +694,11 @@ public sealed partial class ProjectAnalyzer
 
     private static DetectionResult Spa(DetectionResult r, PackageJson pkg, NodeBuild b, string title, int node, string outDir, bool spaFallback)
     {
+        // An output folder from the front end's own config (a vite.config's outDir, an angular.json's outputPath) goes on the
+        // Dockerfile's COPY line: one with a line break would be two lines.
+        if (!DockerfileTemplates.OneLine(outDir))
+            return Problem("Its build's output folder has a line break or another control character in it, which can't go on a Dockerfile's line. "
+                + "Name the folder without one where its build sets it (a vite.config's outDir, an angular.json's outputPath).", RepoProblemTitle);
         if (b.OwnStart)
         {
             // A start command of the app's own serves it (`npx serve dist`, a preview server): built and run in one stage as a
@@ -616,6 +717,7 @@ public sealed partial class ProjectAnalyzer
         r.Evidence.Add($"Builds into {outDir}/, which nginx serves{(spaFallback ? " with client-side routing" : "")}");
         if (b.Build is null) r.Warnings.Add("package.json has no \"build\" script, which this setup needs.");
         r.Dockerfile = DockerfileTemplates.NodeStatic(node, b, outDir, spaFallback);
+        r.FunctionsBuild = new FunctionsBuild(node, b, HtmlIsAppFolder: false);
         return r;
     }
 
@@ -681,6 +783,8 @@ public sealed partial class ProjectAnalyzer
                 ContainerPort = 80,
                 DockerIgnore = DockerfileTemplates.StaticIgnore,
                 Dockerfile = DockerfileTemplates.Static(dir),
+                // Its api/ functions run on the Node WithFunctions picks (0: not picked yet).
+                FunctionsBuild = new FunctionsBuild(0, null, HtmlIsAppFolder: dir.Length == 0),
             };
             r.Evidence.Add($"Found {(dir.Length == 0 ? "" : dir + "/")}index.html, served by nginx");
             return r;

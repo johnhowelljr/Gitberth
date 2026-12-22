@@ -46,7 +46,14 @@ public static class GitHubReports
         {
             DeployStatus.Queued or DeployStatus.Cloning or DeployStatus.Building or DeployStatus.Starting => ("pending", $"Building and deploying on Gitberth", logUrl),
             DeployStatus.Succeeded => ("success", address is null ? $"{what} is live" : $"{what} is live at {Bare(address)}", address ?? logUrl),
-            DeployStatus.Skipped => ("success", skip == SkipKind.Asked ? "Skipped: the commit asked not to be deployed" : "Skipped: nothing the app builds from changed", logUrl),
+            DeployStatus.Skipped => ("success", skip switch
+            {
+                SkipKind.Asked => "Skipped: the commit asked not to be deployed",
+                SkipKind.Ignored => "Skipped: the ignored build step said to skip it",
+                SkipKind.TurnedOff => "Skipped: vercel.json turns off automatic deploys of the branch",
+                _ => "Skipped: nothing the app builds from changed",
+            }, logUrl),
+            DeployStatus.RolledBack when Rollouts.RolledBack(error) => ("failure", "The rolling release was rolled back; the previous version still runs", logUrl),
             DeployStatus.RolledBack => ("failure", "The new version didn't pass its checks; the previous one still runs", logUrl),
             DeployStatus.Cancelled => ("error", $"{what} cancelled", logUrl),
             _ when error?.StartsWith("Gitberth restarted", StringComparison.Ordinal) == true => ("error", "Gitberth restarted during the deploy; it's tried again", logUrl),
@@ -234,8 +241,11 @@ public sealed class GitHubReporter(
         if (statuses && report.CommitSha is { } sha && preview?.HeadRepo is null && (target.StatusesOn ?? await OnAsync(target.StatusesKey, ct))
             && !target.State.Paused(GitHubFeature.Statuses, repo, Now()))
         {
-            var context = GitHubReports.Context(parentName, app.IsPreview);
-            var commitStatus = GitHubReports.Status(status, report.Error, context, address, logUrl, app.IsPreview, report.Skip);
+            // An environment that lasts reports as its app's deploy of its own name ("Gitberth: shop (staging)"), which Wait for
+            // checks knows for Gitberth's own as it does production's.
+            var context = preview is { IsEnvironment: true, Environment: { } environment } ? $"Gitberth: {parentName} ({environment})"
+                : GitHubReports.Context(parentName, app.IsPreview);
+            var commitStatus = GitHubReports.Status(status, report.Error, context, address, logUrl, app.IsPreview && preview is not { IsEnvironment: true }, report.Skip);
             await TryAsync(target, GitHubFeature.Statuses, repo, () => target.SetStatus(commitStatus, sha));
         }
 

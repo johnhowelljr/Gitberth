@@ -95,9 +95,10 @@ public sealed partial class DeployPipeline
     // its container by ServerDatabasesAsync), empty; none when the parent's previews get none (Settings › Previews). Each
     // variable with its connection string, pointing at the preview's own.
     private async Task<IReadOnlyList<ProvidedVariable>> ServerPreviewDatabasesAsync(AppDefinition preview, AppDefinition parent, IEngineDeploys deploys,
-        int deployment, string workDir, DeployLog log, CancellationToken ct)
+        int deployment, string workDir, DeployLog log, CancellationToken ct, Apps.EnvTarget? target = null)
     {
-        var forPreviews = parent.EnvVars.Where(v => v.Scope == EnvScope.Preview && protector.TryUnprotect(v.ProtectedValue).Length > 0)
+        var own = target ?? Apps.EnvTarget.Preview;
+        var forPreviews = parent.EnvVars.Where(v => own.Owns(v.Scope, v.Environment) && protector.TryUnprotect(v.ProtectedValue).Length > 0)
             .Select(v => v.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         try
         {

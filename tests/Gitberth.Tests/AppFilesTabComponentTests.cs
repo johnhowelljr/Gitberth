@@ -242,6 +242,29 @@ public sealed class AppFilesTabComponentTests
     private static List<string> Names(IRenderedComponent<AppFilesTab> cut) =>
         cut.FindAll(".gb-files-row[data-name]").Select(r => r.GetAttribute("data-name")!).ToList();
 
+    [Fact]
+    public async Task A_container_that_reaches_the_host_has_its_files_for_owners_and_admins_only()
+    {
+        // A host folder in a container (any: Docker's socket, /, Gitberth's data): its Files tab reached the host for a
+        // Developer (the security review of 2026-12-21, RG finding 1). An Owner or Admin still browses it.
+        await using var page = new PageRig();
+        await using var helper = new FilesHelper(page);
+        helper.Mount("gb-orb");
+        var view = await page.Rig.Catalog.GetAsync("gb-orb", "10.1.1.80") ?? throw new InvalidOperationException("No app gb-orb.");
+
+        var developer = page.Show<AppFilesTab>(p => p.Add(x => x.View, view).AddCascadingValue(new Gitberth.Security.Who(6, "dev", Gitberth.Data.UserRole.Developer)));
+        developer.WaitForAssertion(() => Assert.NotEmpty(developer.FindAll("#gb-files-card .gb-empty")), Wait);
+        Assert.Equal("Owners and Admins only", developer.Find("#gb-files-card .gb-empty-title").TextContent.Trim());
+        Assert.EndsWith("has access to the host (the host folder /srv/gb-orb/config, read-only): only an Owner or Admin can open its files.",
+            developer.Find("#gb-files-card .gb-empty p").TextContent.Trim());
+        Assert.Empty(developer.FindAll("#gb-files-mount"));
+        Assert.Empty(helper.Made);
+
+        var admin = page.Show<AppFilesTab>(p => p.Add(x => x.View, view).AddCascadingValue(new Gitberth.Security.Who(2, "ada", Gitberth.Data.UserRole.Admin)));
+        admin.WaitForAssertion(() => Assert.Equal(["/config · host folder /srv/gb-orb/config · read-only", "/data · volume gb-orb-data"],
+            admin.FindAll("#gb-files-mount option").Select(o => o.TextContent)), Wait);
+    }
+
     private static async Task<IRenderedComponent<AppFilesTab>> ShownAsync(PageRig page, string key, IReadOnlyList<string>? services = null)
     {
         var view = await page.Rig.Catalog.GetAsync(key, "10.1.1.80") ?? throw new InvalidOperationException($"No app {key}.");

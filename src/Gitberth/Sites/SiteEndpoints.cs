@@ -276,8 +276,12 @@ public static class SiteEndpoints
     private static async Task<bool> MayAsync(HttpContext context, ApiAccess needed, string what, Audit.AuditLog audit, ToolDenials denials)
     {
         var caller = ApiCaller.From(context.User)!;
-        if (caller.May(needed)) return true;
-        var message = $"The token {caller.Name} has {caller.Access} access, and {what} needs {needed}. " +
+        // Its access, and its user's role (Security.Rights): reading sites is seeing, the rest is changing them.
+        var act = needed == ApiAccess.Read ? Security.Act.See : Security.Act.ChangeApps;
+        if (caller.May(needed, act)) return true;
+        var message = caller.May(needed)
+            ? $"The token {caller.Name} is {caller.UserName}'s: {Security.Rights.Refusal(caller.Who, act)}"
+            : $"The token {caller.Name} has {caller.Access} access, and {what} needs {needed}. " +
             $"A person can make a token with {needed} access in Gitberth's Settings › AI agents and API.";
         if (denials.ShouldRecord(caller.TokenId, "sites") is int unrecorded)
             audit.Record(new Audit.AuditEntry("auth.token.denied", $"Refused {what} to the token {caller.Name}: it has {caller.Access} access, and it needs {needed}."

@@ -37,6 +37,14 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
     public DbSet<SiteDefinition> Sites => Set<SiteDefinition>();
     public DbSet<SiteVersion> SiteVersions => Set<SiteVersion>();
     public DbSet<GuestPass> GuestPasses => Set<GuestPass>();
+    public DbSet<ShareLink> ShareLinks => Set<ShareLink>();
+    // The people who sign in (Settings › Users), and their one-time invitation and password links.
+    public DbSet<GitberthUser> Users => Set<GitberthUser>();
+    public DbSet<UserLink> UserLinks => Set<UserLink>();
+    // Their ways to sign in besides a password: two-step's recovery codes, passkeys, and linked Google and GitHub accounts.
+    public DbSet<UserRecoveryCode> UserRecoveryCodes => Set<UserRecoveryCode>();
+    public DbSet<UserPasskey> UserPasskeys => Set<UserPasskey>();
+    public DbSet<UserLogin> UserLogins => Set<UserLogin>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -50,8 +58,11 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
             e.Property(a => a.DesiredState).HasConversion<string>();
             e.Property(a => a.Source).HasConversion<string>().HasDefaultValue(Gitberth.Apps.AppSource.Git).HasSentinel(Gitberth.Apps.AppSource.Git);
             e.Property(a => a.UpdatePolicy).HasConversion<string>().HasDefaultValue(Gitberth.Apps.UpdatePolicy.Off).HasSentinel(Gitberth.Apps.UpdatePolicy.Off);
+            // Tell me unless chosen: rows from before it came get it from the column's default.
+            e.Property(a => a.BaseImagePolicy).HasConversion<string>().HasDefaultValue(Gitberth.Apps.UpdatePolicy.Notify).HasSentinel(Gitberth.Apps.UpdatePolicy.Notify);
             e.Property(a => a.PreviewMode).HasConversion<string>().HasDefaultValue(PreviewMode.Off).HasSentinel(PreviewMode.Off);
             e.Property(a => a.PreviewDatabases).HasConversion<string>().HasDefaultValue(PreviewDatabaseMode.Empty).HasSentinel(PreviewDatabaseMode.Empty);
+            e.Property(a => a.PasswordScope).HasConversion<string>().HasDefaultValue(PasswordScope.Off).HasSentinel(PasswordScope.Off);
             // A preview's row names its parent without a foreign key, for the same reason as RegistryId below.
             e.HasIndex(a => a.ParentAppId);
             // RegistryId names a credential without a foreign key: adding one would make EF Core rebuild Apps, which five
@@ -107,9 +118,10 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
         });
         b.Entity<EnvVar>(e =>
         {
-            // One value per name and scope: All, Production and Preview can each have one.
-            e.HasIndex(v => new { v.AppId, v.Key, v.Scope }).IsUnique();
+            // One value per name and scope: All, Production, Preview and each environment can each have one.
+            e.HasIndex(v => new { v.AppId, v.Key, v.Scope, v.Environment }).IsUnique();
             e.Property(v => v.Scope).HasConversion<string>().HasDefaultValue(EnvScope.All).HasSentinel(EnvScope.All);
+            e.Property(v => v.Environment).HasDefaultValue("");
         });
         b.Entity<PreviewInfo>(e =>
         {
@@ -117,6 +129,7 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
             e.HasKey(p => p.AppId);
             e.HasIndex(p => p.ParentAppId);
             e.Property(p => p.Kind).HasConversion<string>();
+            e.Property(p => p.Databases).HasConversion<string>();
             // Goes with the preview's own row. The table that has the key changes, not Apps.
             e.HasOne<AppDefinition>().WithOne().HasForeignKey<PreviewInfo>(p => p.AppId).OnDelete(DeleteBehavior.Cascade);
         });
@@ -144,6 +157,7 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
             e.HasIndex(d => d.AppId);
             e.Property(d => d.Status).HasConversion<string>();
             e.Property(d => d.Trigger).HasConversion<string>();
+            e.Property(d => d.RolloutAsk).HasConversion<string>();
             e.HasOne<AppDefinition>().WithMany().HasForeignKey(d => d.AppId).OnDelete(DeleteBehavior.Cascade);
         });
         b.Entity<DeployHook>(e =>
@@ -169,11 +183,59 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
             e.ToTable("GuestPasses");
             e.HasIndex(g => g.Label).IsUnique();
         });
+        b.Entity<ShareLink>(e =>
+        {
+            e.ToTable("ShareLinks");
+            e.HasIndex(l => l.TokenHash).IsUnique();
+            e.HasIndex(l => l.AppId);
+            // Goes with its app. The table that has the key changes, not Apps.
+            e.HasOne<AppDefinition>().WithMany().HasForeignKey(l => l.AppId).OnDelete(DeleteBehavior.Cascade);
+        });
         b.Entity<ApiToken>(e =>
         {
             e.ToTable("ApiTokens");
             e.HasIndex(t => t.TokenHash).IsUnique();
             e.Property(t => t.Access).HasConversion<string>();
+            // A token is its user's: it goes with them.
+            e.HasIndex(t => t.UserId);
+            e.HasOne<GitberthUser>().WithMany().HasForeignKey(t => t.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+        b.Entity<GitberthUser>(e =>
+        {
+            e.ToTable("Users");
+            e.HasIndex(u => u.NormalizedName).IsUnique();
+            e.Property(u => u.Role).HasConversion<string>();
+        });
+        b.Entity<UserLink>(e =>
+        {
+            e.ToTable("UserLinks");
+            e.HasIndex(l => l.TokenHash).IsUnique();
+            e.Property(l => l.Kind).HasConversion<string>();
+            e.Property(l => l.Role).HasConversion<string>();
+            // A reset goes with its user.
+            e.HasOne<GitberthUser>().WithMany().HasForeignKey(l => l.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+        // A user's recovery codes, passkeys and linked accounts go with them.
+        b.Entity<UserRecoveryCode>(e =>
+        {
+            e.ToTable("UserRecoveryCodes");
+            e.HasIndex(c => c.UserId);
+            e.HasOne<GitberthUser>().WithMany().HasForeignKey(c => c.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+        b.Entity<UserPasskey>(e =>
+        {
+            e.ToTable("UserPasskeys");
+            e.HasIndex(k => k.CredentialId).IsUnique();
+            e.HasIndex(k => k.UserId);
+            e.HasOne<GitberthUser>().WithMany().HasForeignKey(k => k.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+        b.Entity<UserLogin>(e =>
+        {
+            e.ToTable("UserLogins");
+            // One account at a provider is one user's.
+            e.HasIndex(l => new { l.Provider, l.Subject }).IsUnique();
+            e.HasIndex(l => l.UserId);
+            e.HasOne<GitberthUser>().WithMany().HasForeignKey(l => l.UserId).OnDelete(DeleteBehavior.Cascade);
         });
         // An app's scheduled commands (its Scheduled commands card) and their runs, and its config files: each goes with its app. The
         // tables that have the keys change, not Apps.
@@ -203,8 +265,9 @@ public class GitberthDb(DbContextOptions<GitberthDb> options) : DbContext(option
         b.Entity<SharedVariable>(e =>
         {
             e.ToTable("SharedVariables");
-            e.HasIndex(v => new { v.Key, v.Scope }).IsUnique();
+            e.HasIndex(v => new { v.Key, v.Scope, v.Environment }).IsUnique();
             e.Property(v => v.Scope).HasConversion<string>();
+            e.Property(v => v.Environment).HasDefaultValue("");
             e.HasMany(v => v.Apps).WithOne().HasForeignKey(a => a.SharedVariableId).OnDelete(DeleteBehavior.Cascade);
         });
         b.Entity<SharedVariableApp>(e =>

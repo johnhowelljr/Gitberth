@@ -36,8 +36,12 @@ public sealed record JobOutcome(bool Ok, string Message, int? CommandId = null);
 /// </summary>
 public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffRunner runner, Engines.HomeEngine home, ActivityLog activity, Notifier notifier,
     ILogger<CommandJobs> logger, Lazy<AppCatalog>? catalog = null, Audit.AuditLog? audit = null, ServerApps? servers = null,
-    Security.SecretProtector? protector = null)
+    Security.SecretProtector? protector = null, Security.HostGuard? hostGuard = null)
 {
+    // An app that reaches the host: a command run in it, or in a container of its image with its settings, has that access too.
+    private async Task<string?> HostRefusalAsync(string key, CancellationToken ct) =>
+        hostGuard is null || catalog is null ? null : await hostGuard.RefusalAsync(catalog.Value, key, "add or change its scheduled commands", ct);
+
     /// <summary>What's said when a command of an app on a server was asked to run in a new container: it runs in the running one.</summary>
     internal const string OnServerPlace = "On a server it runs in the app's running container: a second container can't run beside it with its address and volumes.";
 
@@ -107,6 +111,8 @@ public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffR
     /// <summary>Adds a command to the app (its key); a container Gitberth keeps nothing about yet gets its row first, as any first edit does.</summary>
     public async Task<JobOutcome> AddAsync(string key, JobInput input, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
+        if (await HostRefusalAsync(key, ct) is { } refused) return new JobOutcome(false, refused);
         if (Problem(input) is { } problem) return new JobOutcome(false, problem);
         AppDefinition app;
         try
@@ -140,11 +146,13 @@ public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffR
 
     public async Task<JobOutcome> ChangeAsync(int commandId, JobInput input, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
         if (Problem(input) is { } problem) return new JobOutcome(false, problem);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var command = await db.ScheduledCommands.FirstOrDefaultAsync(c => c.Id == commandId, ct);
         if (command is null) return new JobOutcome(false, "That command is gone.");
         var app = await db.Apps.AsNoTracking().FirstAsync(a => a.Id == command.AppId, ct);
+        if (await HostRefusalAsync(app.ContainerName, ct) is { } refused) return new JobOutcome(false, refused);
         var before = Copy(command);
         command.Name = input.Name.Trim();
         command.Schedule = input.Schedule.Trim();
@@ -166,6 +174,7 @@ public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffR
 
     public async Task<JobOutcome> RemoveAsync(int commandId, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var command = await db.ScheduledCommands.FirstOrDefaultAsync(c => c.Id == commandId, ct);
         if (command is null) return new JobOutcome(true, "It's gone already.");
@@ -183,6 +192,7 @@ public sealed class CommandJobs(IDbContextFactory<GitberthDb> dbFactory, OneOffR
     /// <summary>Run now: the command starts at once, in the background; refused while it runs.</summary>
     public async Task<JobOutcome> RunNowAsync(int commandId, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.Operate);
         ScheduledCommand? command;
         AppDefinition? app;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
