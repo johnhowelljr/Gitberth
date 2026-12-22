@@ -470,6 +470,7 @@ public sealed class ComposeDeployTests : IDisposable
             ["networks"] = new JsonObject { ["default"] = new JsonObject { ["name"] = project + "_default" } },
         };
         static bool Makes(List<string> c) => c is ["compose", ..] && c.Contains("--no-start");
+        _pipeline.ImageStoreWait = TimeSpan.Zero;
         Files["compose.yaml"] = "services:\n  web:\n    image: nginx:1.27-alpine\n";
         var app = await GitAppAsync();
         _docker.Config = _ => File("gb-shop");
@@ -481,6 +482,21 @@ public sealed class ComposeDeployTests : IDisposable
         Assert.True(dep.Status == DeployStatus.Succeeded, dep.Error);
         Assert.Equal(2, _docker.All(Makes).Count);
         Assert.Contains("Docker's image store lost a file it was saving (two downloads of the same file at once): pulling again.", log);
+
+        // The same race, said the other way: the file the other download was saving is gone (the screenshots' run, Miniflux's
+        // first deploy beside the Postgres server's).
+        var again = await GitAppAsync(a => { a.Name = "Again"; a.Slug = "again"; a.Container = "gb-again_web"; a.Ports[0].HostPort = 3009; });
+        _docker.Config = _ => File("gb-again");
+        tripped = 0;
+        _docker.Answer = a => a.Contains("--no-start") && tripped++ == 0
+            ? Fail("NotFound: content digest sha256:fd622fa7310da7f0c2c5cd627a2fd38f23e8250b28eaf8698f6353215fe1b686: not found") : null;
+        var made = _docker.All(Makes).Count;
+
+        var (second, secondLog) = await DeployAsync(again);
+
+        Assert.True(second.Status == DeployStatus.Succeeded, second.Error);
+        Assert.Equal(made + 2, _docker.All(Makes).Count);
+        Assert.Contains("Docker's image store lost a file it was saving (two downloads of the same file at once): pulling again.", secondLog);
 
         // Anything else is said as it came, and not tried again.
         var other = await GitAppAsync(a => { a.Name = "Other"; a.Slug = "other"; a.Container = "gb-other_web"; a.Ports[0].HostPort = 3008; });

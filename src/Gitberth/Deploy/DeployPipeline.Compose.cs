@@ -27,6 +27,9 @@ public sealed partial class DeployPipeline
     /// <summary>How long docker compose up waits for every service to run (and be healthy, for one with a health check).</summary>
     internal TimeSpan ComposeWait { get; set; } = TimeSpan.FromMinutes(3);
 
+    /// <summary>How long docker compose up waits before it's tried again after Docker's image store tripped (<see cref="ImageStoreRace"/>): the other download finishes meanwhile.</summary>
+    internal TimeSpan ImageStoreWait { get; set; } = TimeSpan.FromSeconds(3);
+
     private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
 
     /// <summary>A Compose deploy's files: its release's folder, its Compose file, the folder Compose reads it from, and its images.</summary>
@@ -861,22 +864,26 @@ public sealed partial class DeployPipeline
 
     /// <summary>
     /// docker compose up, tried once more when Docker's image store lost a race between two downloads of the same file
-    /// (<see cref="ImageStoreRace"/>): nothing was made from it, and the pull goes through the next time.
+    /// (<see cref="ImageStoreRace"/>): nothing was made from it, and once the other download is done the pull goes through.
     /// </summary>
     private async Task<ProcessResult> UpOnceMoreAsync(string project, string file, string projectDir, IReadOnlyList<string> command, DeployLog log)
     {
         var result = await Composer.RunAsync(project, file, projectDir, command, log.Line);
         if (result.Ok || !ImageStoreRace(result.ErrorText)) return result;
         log.Line("Docker's image store lost a file it was saving (two downloads of the same file at once): pulling again.");
+        await Task.Delay(ImageStoreWait, CancellationToken.None);
         return await Composer.RunAsync(project, file, projectDir, command, log.Line);
     }
 
     /// <summary>
-    /// containerd's content store losing a race between two pulls of the same file, a layer or an attestation: "failed commit
-    /// on ref "…": commit failed: rename …/ingest/…/data …/blobs/sha256/…: no such file or directory".
+    /// containerd's content store losing a race between two pulls of the same file, a layer or an attestation (another app's
+    /// deploy, or the database server's, pulling the same image at the same time). It says so two ways: "failed commit on ref
+    /// "…": commit failed: rename …/ingest/…/data …/blobs/sha256/…: no such file or directory", or "NotFound: content digest
+    /// sha256:…: not found".
     /// </summary>
     internal static bool ImageStoreRace(string error) =>
-        error.Contains("failed commit on ref", StringComparison.Ordinal) && error.Contains("commit failed", StringComparison.Ordinal);
+        error.Contains("failed commit on ref", StringComparison.Ordinal) && error.Contains("commit failed", StringComparison.Ordinal)
+        || error.Contains("content digest sha256:", StringComparison.Ordinal) && error.Contains("not found", StringComparison.Ordinal);
 
     private static string LastLine(string text) =>
         text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault() ?? "it failed";
