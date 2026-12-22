@@ -1,8 +1,16 @@
 ﻿<Router AppAssembly="typeof(Program).Assembly" NotFoundPage="typeof(Pages.NotFound)">
     <Found Context="routeData">
         <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)">
-            <NotAuthorized>
-                <RedirectToLogin />
+            <NotAuthorized Context="denied">
+                @* Signed in, but a page their role doesn't open: why, said plainly. Signed out: the sign-in page. *@
+                @if (denied.User.Identity?.IsAuthenticated == true)
+                {
+                    <Pages.NoAccess PageType="routeData.PageType" />
+                }
+                else
+                {
+                    <RedirectToLogin />
+                }
             </NotAuthorized>
         </AuthorizeRouteView>
         <FocusPageTitle RouteData="routeData" Selector="h1" />

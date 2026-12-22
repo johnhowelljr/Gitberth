@@ -40,8 +40,21 @@ if (args is [UpdateGitberthRunner.Flag, var updatePlan])
 // Move in: --neon-standin is the Neon stand-in, a container of Gitberth's own image in front of a Postgres server
 // (NeonStandIn makes it), and nothing else of Gitberth runs in it; --neon-standin-ensure <server> <database> <role>
 // [pooled] makes sure of one from Gitberth's own container (docker exec), as a move does, and prints what an app needs.
+// --reset-password [user]: a user's new password, printed once (docker exec gitberth dotnet Gitberth.dll --reset-password dana),
+// the first Owner's when no name is given (--reset-admin-password, from before users, still works); the running Gitberth takes
+// it in within seconds and signs every browser of that user out. Adding --two-step-off turns their two-step sign-in off too.
+if (Gitberth.Security.AdminAuthService.ResetArguments(args) is { Reset: true } reset)
+    Environment.Exit(await Gitberth.Security.AdminAuthService.ResetFromCommandLineAsync(reset.User, reset.TwoStepOff));
 if (args is [Gitberth.Databases.NeonStandInServer.Flag])
     Environment.Exit(await Gitberth.Databases.NeonStandInServer.RunAsync());
+// --kv-standin is the KV stand-in, a container of Gitberth's own image that answers Upstash's REST API (Vercel KV) in front
+// of the apps' own Redis (KvStandIn makes it), and nothing else of Gitberth runs in it.
+if (args is [Gitberth.Databases.KvStandInServer.Flag])
+    Environment.Exit(await Gitberth.Databases.KvStandInServer.RunAsync());
+// --image-front is image resizing's front (/_vercel/image, vercel.json's images), a container of Gitberth's own image that
+// checks each request and has imgproxy resize the image (ImageResizer makes it), and nothing else of Gitberth runs in it.
+if (args is [Gitberth.ImageResizing.ImageFrontServer.Flag])
+    Environment.Exit(await Gitberth.ImageResizing.ImageFrontServer.RunAsync());
 if (args is [Gitberth.Databases.NeonStandIn.EnsureFlag, var neonServer, var neonDatabase, var neonRole, .. var neonRest] && neonRest.Length <= 1)
     Environment.Exit(await Gitberth.Databases.NeonStandIn.EnsureFromCommandLineAsync(neonServer, neonDatabase, neonRole, neonRest is ["pooled"]));
 
@@ -81,7 +94,9 @@ builder.Services.AddMudServices(config =>
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(AdminAuthService.ConfigureCookie);
-builder.Services.AddAuthorization();
+// Every page and endpoint asks Rights, the one place that decides what each role may do: one policy per act, the default
+// one (a bare [Authorize]) Act.See's.
+builder.Services.AddGitberthRights();
 // An open page checks the same every minute, so a browser left open is signed out too, not only on its next load.
 builder.Services.AddScoped<AuthenticationStateProvider, StampRevalidator>();
 builder.Services.AddDataProtection()
@@ -130,6 +145,13 @@ builder.Services.AddHttpClient(RegistryClient.ClientName, c =>
 builder.Services.AddSingleton<SecretProtector>();
 builder.Services.AddSingleton<SettingsService>();
 builder.Services.AddSingleton<LoginThrottle>();
+builder.Services.AddSingleton<UserAccounts>();
+// Two-step sign-in, sign-ins waiting for their second step, passkeys, and signing in with Google or GitHub.
+builder.Services.AddSingleton<TwoStep>();
+builder.Services.AddSingleton<SignInSteps>();
+builder.Services.AddSingleton<Passkeys>();
+builder.Services.AddSingleton<OAuthSignIn>();
+builder.Services.AddHttpClient(OAuthSignIn.ClientName, c => c.Timeout = TimeSpan.FromSeconds(15));
 builder.Services.AddSingleton<AdminAuthService>();
 builder.Services.AddSingleton<GitHubApi>();
 builder.Services.AddSingleton<RepoVariables>();
@@ -137,7 +159,21 @@ builder.Services.AddSingleton<CloudflareApi>();
 builder.Services.AddSingleton<TunnelLocator>();
 // Gitberth's edge (gitberth-edge): vercel.json's routing on the domains of apps that serve themselves, and www redirects.
 builder.Services.AddSingleton<EdgeService>();
+// Every app's domains move onto the edge after a check (EdgeMoves); its public checks never follow a redirect.
+builder.Services.AddHttpClient(Gitberth.Domains.EdgeMoves.ClientName, c => c.Timeout = TimeSpan.FromSeconds(10))
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+builder.Services.AddSingleton<Gitberth.Domains.EdgeMoves>();
+// What the edge counts (analytics.db): its access log followed, counted in batches, and read for the Analytics tab and agents.
+builder.Services.AddSingleton<Gitberth.Analytics.AnalyticsStore>();
+builder.Services.AddSingleton<Gitberth.Analytics.AnalyticsCounter>();
+builder.Services.AddSingleton<Gitberth.Analytics.AnalyticsQueries>();
 builder.Services.AddSingleton<DomainService>();
+// Password protection (D1): Gitberth's own key, wrong passwords counted per address, and the settings, share links,
+// bypass secrets and the edge's checks (answered at the marker host protect.gitberth.invalid).
+builder.Services.AddSingleton<Gitberth.Protection.ProtectionKeys>();
+builder.Services.AddSingleton<Gitberth.Protection.ProtectionThrottle>(_ => new Gitberth.Protection.ProtectionThrottle());
+builder.Services.AddSingleton<Gitberth.Protection.ProtectionService>();
+builder.Services.AddSingleton(sp => new Lazy<Gitberth.Previews.PreviewService>(sp.GetRequiredService<Gitberth.Previews.PreviewService>));
 builder.Services.AddSingleton<GitClient>();
 // Every call to Docker counted, by what was called and who called (Settings › System; the log at Debug, every 10 minutes).
 builder.Services.AddSingleton<DockerCalls>();
@@ -149,6 +185,9 @@ builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<DockerCli>
 // Gitberth's own container, as its helpers need it: its image, and where its data folder is on the Docker host. It's on this
 // host's engine.
 builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<SelfContainer>(sp, sp.GetRequiredService<Gitberth.Engines.HomeEngine>().Cli));
+// What this host's containers reach of the host (Act.Host): asked before a change gives an app more of it, and before a
+// terminal, files or a change reaches into one that has it.
+builder.Services.AddSingleton<HostGuard>();
 // ---- Compose apps (1.3): a repo's Compose file, or a pasted one, deployed as one app with all its services.
 builder.Services.AddSingleton<Gitberth.Compose.ComposeRunner>();
 builder.Services.AddSingleton<Gitberth.Compose.ComposeApps>();
@@ -318,6 +357,10 @@ builder.Services.AddSingleton<ThemeService>();
 // their schedules. Both adopt a container Gitberth keeps nothing about yet, through the catalog, when first set.
 builder.Services.AddSingleton(sp => new Lazy<AppCatalog>(sp.GetRequiredService<AppCatalog>));
 builder.Services.AddSingleton<Gitberth.Deploy.OneOffRunner>();
+builder.Services.AddSingleton<Gitberth.Deploy.IgnoredBuildStep>();
+// Wait for checks before going live: a built deploy reads its commit's checks on its Git host until they pass.
+builder.Services.AddSingleton<Gitberth.Deploy.ICommitChecks, Gitberth.Deploy.CommitChecks>();
+builder.Services.AddSingleton<Gitberth.Deploy.ChecksWaiter>();
 builder.Services.AddSingleton<Gitberth.Deploy.ReleaseCommands>();
 builder.Services.AddSingleton(sp => new Lazy<Gitberth.Deploy.ReleaseCommands>(sp.GetRequiredService<Gitberth.Deploy.ReleaseCommands>));
 builder.Services.AddSingleton<Gitberth.Deploy.CommandJobs>();
@@ -368,17 +411,43 @@ builder.Services.AddSingleton<GitHubPulls>();
 // Shared by PreviewService and AppActions: deleting an app never races a watcher pass that would make its previews again.
 builder.Services.AddSingleton<Gitberth.Previews.PreviewGate>();
 builder.Services.AddSingleton<Gitberth.Previews.PreviewService>();
+builder.Services.AddSingleton<Gitberth.Previews.EnvironmentActions>();
 // ---- Databases (1.3): an app's own Postgres database or Redis, made from its page, and each preview's own ----
 // The Postgres servers (Settings › Databases), which can set one up as an app; an app's databases, which its deploys set and
 // AppActions lets go of with it (each comes to the other when first needed).
 builder.Services.AddSingleton(sp => new Lazy<ImageService>(sp.GetRequiredService<ImageService>));
 builder.Services.AddSingleton(sp => new Lazy<AppCreator>(sp.GetRequiredService<AppCreator>));
 builder.Services.AddSingleton<Gitberth.Databases.DatabaseServers>();
+// The MySQL and MariaDB servers (Settings › Databases), which can set one up as an app, as the Postgres ones.
+builder.Services.AddSingleton<Gitberth.Databases.MySqlServers>();
+// The MongoDB servers (Settings › Databases), which can set one up as an app too.
+builder.Services.AddSingleton<Gitberth.Databases.MongoServers>();
 // Move in: the Neon stand-ins, for apps whose code reaches their copied database with Neon's own driver; their local CA
 // (kept in /data); and their keeper, which makes each again when it should and removes one no database goes through.
 builder.Services.AddSingleton<Gitberth.Databases.NeonCertificates>();
 builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<Gitberth.Databases.NeonStandIn>(sp, sp.GetRequiredService<Gitberth.Engines.HomeEngine>().Cli));
 builder.Services.AddHostedService<Gitberth.Databases.NeonStandInKeeper>();
+// The KV stand-in: Upstash's REST API in front of each app's own Redis, so Vercel KV's code runs unchanged; its keeper makes
+// it again after an update or a restore, and removes it when no app has a Redis.
+builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<Gitberth.Databases.KvStandIn>(sp, sp.GetRequiredService<Gitberth.Engines.HomeEngine>().Cli));
+builder.Services.AddHostedService<Gitberth.Databases.KvStandInKeeper>();
+// Once after the update: MySQL and MariaDB grants that named an app's database as a pattern name it alone.
+builder.Services.AddHostedService<Gitberth.Databases.MySqlGrantsOnce>();
+// Image resizing at /_vercel/image (vercel.json's images): its front and imgproxy, made with such an app's deploy; their
+// keeper makes them again after an update, and removes them when no app needs them.
+builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<Gitberth.ImageResizing.ImageResizer>(sp, sp.GetRequiredService<Gitberth.Engines.HomeEngine>().Cli));
+builder.Services.AddHostedService<Gitberth.ImageResizing.ImageResizerKeeper>();
+// File storage: one S3-compatible server (gitberth-storage) where each app with file storage has a bucket of its own; it's
+// published at this host's LAN address (presigned URLs open in a browser), and its keeper keeps it up while apps have it.
+builder.Services.AddHttpClient(Gitberth.Databases.StorageServer.ClientName, c => c.Timeout = TimeSpan.FromSeconds(30));
+builder.Services.AddSingleton(sp => new Gitberth.Databases.StorageServer(
+    sp.GetRequiredService<Gitberth.Engines.HomeEngine>().Cli, sp.GetRequiredService<GitberthOptions>(), sp.GetRequiredService<Gitberth.Security.SecretProtector>(),
+    sp.GetRequiredService<ILogger<Gitberth.Databases.StorageServer>>(), sp.GetRequiredService<IDbContextFactory<GitberthDb>>(),
+    lanAddress: ct => sp.GetRequiredService<IHostPortChecks>().LanAddressAsync(ct),
+    bindIp: ct => sp.GetRequiredService<IHostPortChecks>().LanHostIpAsync(ct),
+    suggestPort: (port, ct) => sp.GetRequiredService<HostPortMap>().SuggestAsync(port, "tcp", null, [], ct),
+    http: sp.GetRequiredService<IHttpClientFactory>()));
+builder.Services.AddHostedService<Gitberth.Databases.StorageServerKeeper>();
 builder.Services.AddSingleton<Gitberth.Databases.DatabaseService>();
 builder.Services.AddSingleton(sp => new Lazy<Gitberth.Databases.DatabaseService>(sp.GetRequiredService<Gitberth.Databases.DatabaseService>));
 // Uploaded dumps no import came for, at startup and on a timer (not only by the next upload).
@@ -429,6 +498,10 @@ builder.Services.AddHostedService<RepoWatcher>();
 // What a sync couldn't finish (the tunnel, a removed domain's route or DNS record, a protected domain not behind
 // Cloudflare Access yet, an Access application Cloudflare couldn't remove for the moment): tried again every 15 minutes.
 builder.Services.AddHostedService<RemovalRetry>();
+builder.Services.AddHostedService<Gitberth.Analytics.EdgeLogFollower>();
+// The alert after a deploy: its first 10 minutes' server errors against the hour before (Settings › Notifications, the app's banner).
+builder.Services.AddSingleton<Gitberth.Analytics.DeployErrorAlerts>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Gitberth.Analytics.DeployErrorAlerts>());
 // The rewrites' other sites, looked up and checked by Gitberth (public addresses alone), and again every few minutes.
 builder.Services.AddSingleton<Gitberth.Domains.RewriteTargets>();
 builder.Services.AddHostedService<Gitberth.Domains.RewriteRecheck>();
@@ -529,8 +602,10 @@ app.Use(Gitberth.Agents.AgentPaths.Middleware);
 // status-code pages like /not-found also pass through authorization.
 app.UseAuthentication();
 app.UseAuthorization();
-// What an API token changes is the token's in the audit log.
+// What an API token changes is the token's in the audit log, and asked of its user's role.
 app.Use(Gitberth.Agents.AgentPaths.ActorMiddleware);
+// What a signed-in person's request changes is asked of their role (Rights.Acting).
+app.Use(UserAccounts.Middleware);
 app.UseAntiforgery();
 // The UI's live connection (/_blazor) answers Gitberth's own pages only: another site's page (an app on another port of
 // this host, a site under a guest pass's domain) is refused, though the browser sends the sign-in's cookie with it.
@@ -544,67 +619,7 @@ app.MapStaticAssets();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
-// GitHub's webhook (instant deploys): anonymous, signed by GitHub with Gitberth's secret instead of a sign-in or a form token.
-// Every method is mapped, so its host answers a bare status code and never shows Gitberth's pages.
-GitHubWebhookEndpoint.Map(app);
-// GitLab's project hooks (instant deploys of GitLab projects): anonymous, with the secret token Gitberth set on the hook.
-GitLabWebhookEndpoint.Map(app);
-// (builder A) Forgejo's, Gitea's and Bitbucket's webhooks: anonymous, signed with the secret Gitberth set on each host's hooks.
-GitHostWebhookEndpoint.Map(app);
-// Deploy hooks: anonymous too, the token in the path being the secret; every method and path under /hooks/deploy is mapped
-// for the same reason.
-DeployHookEndpoint.Map(app);
-
-// ---- builder A: whether Gitberth answers, and as which version: without signing in (an update waits for the new version's
-// answer; a health check of one's own can use it too).
-app.MapMethods("/healthz", ["GET", "HEAD"], () => Results.Json(new { status = "ok", version = AppVersion.Number, commit = AppVersion.Commit })).AllowAnonymous();
-
-// The status page on the LAN, without signing in, while it's on (a bare 404 while it's off).
-app.MapMethods("/status", ["GET", "HEAD"], (HttpContext context, Gitberth.Public.PublicPages pages) => pages.StatusAsync(context, json: false)).AllowAnonymous();
-app.MapMethods("/status.json", ["GET", "HEAD"], (HttpContext context, Gitberth.Public.PublicPages pages) => pages.StatusAsync(context, json: true)).AllowAnonymous();
-// A domain's down page as its visitors would see it, for the Domains card (signed in only).
-app.MapGet("/down-page/preview", (HttpContext context, Gitberth.Public.PublicPages pages, string? host) => pages.PreviewAsync(context, host)).RequireAuthorization();
-
-app.MapPost("/logout", async (HttpContext context, IAntiforgery antiforgery, Gitberth.Audit.AuditLog audit) =>
-{
-    if (!await antiforgery.IsRequestValidAsync(context)) return Results.BadRequest();
-    var who = context.User.Identity is { IsAuthenticated: true, Name: { Length: > 0 } name } ? name : null;
-    await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-    if (who is not null) Gitberth.Audit.AuditEndpoints.SignedOut(audit, who, context);
-    return Results.Redirect("/login");
-});
-
-// Right after the admin password changed: the browser that changed it swaps its sign-in for one under the new password,
-// with the one-time renewal it was given. Every other browser's sign-in no longer counts.
-app.MapGet("/account/renew", AdminAuthService.RenewAsync);
-// A renewal counts once and for two minutes: a used, late or unknown one only leads back to the sign-in page. A good
-// one signs this browser in under the new password, with a sign-in that lasts past closing the browser, says so in the
-// audit log, and opens Settings › Password, which says the password changed. It's a GET because the Settings page
-// sends the browser there by navigating, and the renewal in its address is worth nothing once it's been used. The
-// handler (AdminAuthService.RenewAsync) is kept with the renewals it redeems, where its tests run it as this endpoint
-// does.
-
-// The audit log's export: the page's filtered view as CSV or JSON Lines, for signed-in people.
-Gitberth.Audit.AuditEndpoints.Map(app);
-// Save and restore's file: the save's download, made while it's sent, and the restore's upload (signed in only).
-Gitberth.Backup.BackupEndpoints.Map(app);
-// Import data's uploaded dump, streamed to the data folder until the dialog loads it (signed in only).
-Gitberth.Databases.DumpEndpoints.Map(app);
-// The app templates' icons, for New app's gallery (signed in only).
-Gitberth.Templates.TemplateEndpoints.Map(app);
-// ---- Builder B: an uploaded folder or archive (New app's, an app's new version; and the API's, with a token).
-UploadEndpoints.Map(app);
-Gitberth.Sites.SiteEndpoints.Map(app);
-// An app's terminal (a WebSocket) and its files' downloads and uploads: signed in, each with a one-time ticket.
-Gitberth.Workbench.TerminalEndpoint.Map(app);
-Gitberth.Workbench.FileEndpoints.Map(app);
-// ---- end of builder B's endpoints.
-// [builder B, logs that last] An app's History as text, as it's filtered (signed in only).
-Gitberth.Logs.LogEndpoints.Map(app);
-// The help's pictures and the tips' catalog (signed in only).
-Gitberth.Help.HelpEndpoints.Map(app);
-
-// AI agents (MCP, /mcp) and scripts (/api/v1), with an API token only: never the sign-in cookie.
-app.MapGitberthAgents();
+// Every endpoint besides the pages, each asking Rights for its act (or anonymous on purpose): GitberthEndpoints.
+GitberthEndpoints.Map(app);
 
 app.Run();

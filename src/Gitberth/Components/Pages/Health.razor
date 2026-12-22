@@ -105,7 +105,7 @@ else
         @if (!showAll && query.Length == 0 && up.Count > visible.Count)
         {
             <div class="gb-grp" style="justify-content:center">
-                <Btn Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ExpandMore" OnClick="() => showAll = true">Show the other @(up.Count - visible.Count)</Btn>
+                <Btn Needs="Act.See" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ExpandMore" OnClick="() => showAll = true">Show the other @(up.Count - visible.Count)</Btn>
             </div>
         }
         @if (down.Count > 0)
@@ -405,11 +405,11 @@ else
                 }
                 @if (asTable)
                 {
-                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ShowChart" OnClick="() => ToggleTable(c.Name)">Charts</Btn>
+                    <Btn Needs="Act.See" Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ShowChart" OnClick="() => ToggleTable(c.Name)">Charts</Btn>
                 }
                 else
                 {
-                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.TableRows" OnClick="() => ToggleTable(c.Name)" Tip="health.table">As a table</Btn>
+                    <Btn Needs="Act.See" Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.TableRows" OnClick="() => ToggleTable(c.Name)" Tip="health.table">As a table</Btn>
                 }
             </div>
             @if (asTable)

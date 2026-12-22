@@ -126,6 +126,8 @@ public sealed partial class DeployPipeline
         List<string> build =
         [
             "buildx", "build", "--builder", RailpackRelease.BuildKitContainer, "--load", "--progress=plain", "--provenance=false", "--sbom=false",
+            // A base image update's build asks the registries for Railpack's images again.
+            .. PullsBases(dep) ? ["--pull"] : Array.Empty<string>(),
             "-f", planPath, "-t", temporary,
             "--build-arg", $"BUILDKIT_SYNTAX={RailpackRelease.Frontend}",
             "--build-arg", $"cache-key={RailpackRelease.CacheKey(app.Id, app.Slug)}",
@@ -138,7 +140,16 @@ public sealed partial class DeployPipeline
         var finish = FinishArgs(app, commit, traits, cronLabel, info, tag, web, Path.Combine(railpackDir, "finish"));
         // Before the build folder, which comes last.
         if (routesLabel is not null) finish.InsertRange(finish.Count - 1, ["--label", $"{ImageLabels.Routes}={routesLabel}"]);
+        var resizes = ImageResizing.ImageResizer.RoutesHaveImages(routesLabel);
+        if (resizes) finish.InsertRange(finish.Count - 1, ["--label", $"{ImageLabels.Images}=1"]);
 
+        // The digests of Railpack's images its build's output names.
+        var resolved = new Images.BaseImages.Collector();
+        void OnLine(string line)
+        {
+            log.Line(line);
+            resolved.Line(line);
+        }
         if (_buildGate.CurrentCount == 0) log.Step(WaitLine);
         await _buildGate.WaitAsync(ct);
         var ran = false;
@@ -149,10 +160,12 @@ public sealed partial class DeployPipeline
             // Its build steps share gitberth-buildkit's place on Gitberth's network, with Docker's DNS there.
             var hosts = await _docker.NetworkHostsAsync(CancellationToken.None);
             if (hosts.Count > 0) log.Line(RailpackText.Reachable(hosts.Select(h => h.Host)));
+            // The final image takes the commit's tag, which may name one already (the one the app runs, built again).
+            await NoteTagAsync(dep, tag);
             log.Step(dep.NoCache ? RailpackText.BuildingWithoutCache(tag) : RailpackText.Building(tag));
             ran = true;
             var started = DateTimeOffset.UtcNow;
-            var result = await _docker.BuildAsync(build, new ProcessOptions { Environment = processEnv, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);
+            var result = await _docker.BuildAsync(build, new ProcessOptions { Environment = processEnv, OnLine = OnLine, MaxCapture = 16 * 1024 }, ct);
             if (!result.Ok && BuilderLost(result))
             {
                 // buildx's builder went with a restart of Gitberth, or gitberth-buildkit stopped meanwhile: ready again, built once more.
@@ -160,7 +173,7 @@ public sealed partial class DeployPipeline
                 BuildKit.ForgetBuilder();
                 await BuildKit.EnsureAsync(log, ct);
                 started = DateTimeOffset.UtcNow;
-                result = await _docker.BuildAsync(build, new ProcessOptions { Environment = processEnv, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);
+                result = await _docker.BuildAsync(build, new ProcessOptions { Environment = processEnv, OnLine = OnLine, MaxCapture = 16 * 1024 }, ct);
             }
             if (!result.Ok)
             {
@@ -200,7 +213,11 @@ public sealed partial class DeployPipeline
             BuildKit.BuildEnded();
             _buildGate.Release();
         }
-        return new Prepared(tag, null, null, traits, Railpack: true);
+        // What it was built from: the images Railpack's plan starts from (its builder's and its runtime's).
+        var images = RailpackPlanFile.Images(edited).Select(Images.ImageReference.Parse).OfType<Images.ImageReference>().ToList();
+        await RecordBasesAsync(dep, new Images.DockerfileBases(images.Where(i => i.Digest is null).Select(i => i.Canonical).Distinct(StringComparer.Ordinal).ToList(),
+            images.Where(i => i.Digest is not null).Select(i => i.Familiar).Distinct(StringComparer.Ordinal).ToList()), null, resolved, log, fromRegistry: true);
+        return new Prepared(tag, null, null, traits, Railpack: true, Images: resizes);
     }
 
     /// <summary>Railpack's own settings for the commands (Railpack 0.43's names), which the app's build settings fill in.</summary>

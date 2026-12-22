@@ -224,6 +224,7 @@ public static class NotificationFormats
         // [builder B, logs that last]
         NotifyEvent.LogDrainFailed => "logs.destination-failed",
         NotifyEvent.LogDrainOk => "logs.destination-ok",
+        NotifyEvent.ErrorsAfterDeploy => "deploy.errors-jumped",
         _ => "test",
     };
 

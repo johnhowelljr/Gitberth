@@ -1,6 +1,6 @@
 @page "/apps/move-in"
 @* Pages outside Components/Pages don't get its [Authorize]: without this, Move in opened without signing in. *@
-@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = Gitberth.Security.Rights.Policies.ChangeApps)]
 @using Gitberth.MoveIn
 @implements IDisposable
 @inject MoveInService Mover
@@ -156,7 +156,7 @@
                     <div class="gb-row">
                         <Btn Kind="BtnKind.Primary" EndIcon="@Icons.Material.Outlined.ArrowForward" OnClick="ConnectAsync" Busy="busy"
                              Disabled="@(token.Trim().Length == 0 || teams.Count > 1 && team is null)">@(teams.Count <= 1 ? "Continue" : source.TokenPage is null ? "Read it" : "List its projects")</Btn>
-                        <Btn Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ArrowBack" OnClick="BackToHosts" Disabled="busy">Back</Btn>
+                        <Btn Needs="Act.See" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ArrowBack" OnClick="BackToHosts" Disabled="busy">Back</Btn>
                     </div>
                 </div>
             </section>
@@ -211,7 +211,7 @@
             for (var i = 0; i < review.Count; i++)
             {
                 var index = i;
-                <MoveInReview Project="review[index]" Index="index" Changed="ReviewChangedAsync" Code="CodeOf(review[index])" Unreadable="unreadable" Repos="reads" Servers="servers" />
+                <MoveInReview Project="review[index]" Index="index" Changed="ReviewChangedAsync" Code="CodeOf(review[index])" Unreadable="unreadable" Repos="reads" Servers="servers" MySqlServers="mysqlServers" MongoServers="mongoServers" />
             }
             if (Blockers.Count > 0)
             {
@@ -451,6 +451,8 @@
         wasUnreadable.Clear();
         asked.Clear();
         servers = review.Any(p => p.Datastores.Any(d => d.Kind == DatastoreKind.Postgres)) ? await Mover.ServersAsync() : [];
+        mysqlServers = review.Any(p => p.Datastores.Any(d => d.Kind == DatastoreKind.MySql)) ? await Mover.MySqlServersAsync() : [];
+        mongoServers = review.Any(p => p.Datastores.Any(d => d.Kind == DatastoreKind.Mongo)) ? await Mover.MongoServersAsync() : [];
         await CheckAccessAsync(all: true);
         stage = Stage.Review;
     }
@@ -458,6 +460,8 @@
     // ---- Where each database goes: the Postgres servers Gitberth can use, and each source's version, asked once ----
 
     private IReadOnlyList<MoveServer> servers = [];
+    private IReadOnlyList<MoveServer> mysqlServers = [];
+    private IReadOnlyList<MoveServer> mongoServers = [];
     private readonly HashSet<MoveDatastore> asked = [];
 
     // A Postgres to copy whose version its host didn't say is asked it once, when there's a server here to ask from: the
@@ -538,6 +542,8 @@
                     s.Driver = read.GetValueOrDefault(s.Key)?.Driver;
                     s.OwnDockerfile = read.GetValueOrDefault(s.Key)?.OwnDockerfile == true;
                 }
+                // A file store only an app's code tells (Netlify Blobs): on the review once its code is read.
+                MoveInService.FileStores(p, read);
             }
         }
         finally

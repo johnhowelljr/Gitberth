@@ -33,7 +33,9 @@ public static partial class BuildSettingsRules
         var (_, label, value) = Fields(s).First(f => f.Field == field);
         if (value is null) return null;
         var what = label.ToLowerInvariant();
-        if (value.Contains('\n') || value.Contains('\r')) return $"The {what} must be one line.";
+        if (LineBreak(value)) return $"The {what} must be one line.";
+        // Any other control character: each field goes on a line of the Dockerfile, or into a path (the security review of phase A).
+        if (!Detection.DockerfileTemplates.OneLine(value)) return $"The {what} has a control character in it, which can't go on a Dockerfile's line.";
         if (value.Length > MaxLength) return $"The {what} is too long: {MaxLength:N0} characters at most.";
         return field switch
         {
@@ -46,8 +48,30 @@ public static partial class BuildSettingsRules
         };
     }
 
-    /// <summary>Every field's problem, for the save.</summary>
-    public static List<string> Problems(BuildSettings s) => Fields(s).Select(f => Problem(s, f.Field)).OfType<string>().ToList();
+    /// <summary>Every field's problem, for the save (the Ignored build step's too).</summary>
+    public static List<string> Problems(BuildSettings s) =>
+        [.. Fields(s).Select(f => Problem(s, f.Field)).OfType<string>(), .. IgnoreProblem(s.IgnoreCommand) is { } ignore ? [ignore] : Array.Empty<string>()];
+
+    /// <summary>What's wrong with an Ignored build step, in plain words; null when it can be saved (or is empty).</summary>
+    public static string? IgnoreProblem(string? command)
+    {
+        if (string.IsNullOrWhiteSpace(command)) return null;
+        if (LineBreak(command)) return "The ignored build step must be one line: put a longer script in a file of the repo, like bash ignore.sh.";
+        if (!Detection.DockerfileTemplates.OneLine(command)) return "The ignored build step has a control character in it: put a longer script in a file of the repo, like bash ignore.sh.";
+        if (command.Trim().Length > Detection.VercelGit.MaxCommand) return $"The ignored build step is too long: {Detection.VercelGit.MaxCommand:N0} characters at most.";
+        return null;
+    }
+
+    // A line break of any kind: CR, LF, NEL, and Unicode's line and paragraph separators.
+    private static bool LineBreak(string value) => value.AsSpan().IndexOfAny("\r\n\u0085\u2028\u2029") >= 0;
+
+    /// <summary>The change's line for the Ignored build step (secrets a command carries hidden); null when it didn't change.</summary>
+    public static (string Label, string Before, string After)? IgnoreChange(BuildSettings? before, BuildSettings? after)
+    {
+        var a = before?.Normalized().IgnoreCommand;
+        var b = after?.Normalized().IgnoreCommand;
+        return a == b ? null : ("Ignored build step", a is null ? "none" : Security.Masking.Text(a), b is null ? "none" : Security.Masking.Text(b));
+    }
 
     /// <summary>
     /// The change's lines: one per field that changed, before and after ("detected" when unset), with a secret a command

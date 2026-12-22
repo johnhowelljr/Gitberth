@@ -78,6 +78,21 @@
             }
         }
     }
+    @* The app's extra permissions reach its previews and environments only when an Owner or Admin gives them (Act.Host):
+       shown while it has some, or while they're given. *@
+    @if (Extra.Count > 0 || loaded.HostAccess)
+    {
+        <div class="gb-mt">
+            <SwitchRow Title="Previews and environments get extra permissions" Value="hostAccess" ValueChanged="v => hostAccess = v" Changed="@(hostAccess != loaded.HostAccess)"
+                       Tip="app.settings.previews.host-access" Needs="Act.Host" Sub="@HostAccessSub" />
+        </div>
+        @if (hostAccess && Extra.Count > 0)
+        {
+            <Banner Tone="serious" Title="The code on any branch, run with these permissions">
+                A preview or an environment runs whatever its branch holds, with @PreviewCopy.Said(Extra). Turn this on only if you trust everyone who can push a branch to @App.RepoFullName.
+            </Banner>
+        }
+    }
     <div class="gb-row" style="justify-content:flex-end;gap:8px;margin-top:14px">
         @if (Dirty)
         {
@@ -98,7 +113,7 @@
     private PreviewMode mode;
     private PreviewDatabaseMode databases;
     private int limit, days;
-    private bool forks, forkSecrets, protect, busy;
+    private bool forks, forkSecrets, protect, hostAccess, busy;
     private int? loadedFor;
 
     private static readonly IReadOnlyList<SegOption<PreviewMode>> ModeOptions =
@@ -117,7 +132,14 @@
 
 
     // Forks off takes their secrets with them.
-    private PreviewSettings Wanted => new(mode, limit, days, forks, protect, databases, forks && forkSecrets);
+    private PreviewSettings Wanted => new(mode, limit, days, forks, protect, databases, forks && forkSecrets, hostAccess);
+
+    // The app's extra permissions (capabilities beyond Docker's own, security options, sysctls, GPUs), as its settings have them now.
+    private List<string> Extra => PreviewCopy.ExtraPermissions(GitExtras.Parse(App.RuntimeExtras));
+
+    private string HostAccessSub => Extra.Count == 0
+        ? $"{App.Name} has none now. On: a preview or an environment gets the ones it's given later, but never a pull request from a fork."
+        : $"{App.Name} has {PreviewCopy.Said(Extra)}. Off: its previews and environments run without them. On: they run with them too, but never a pull request from a fork.";
 
     // A copy of production's data is no less secret: off, a fork's preview gets an empty database in its place.
     private string ForkSecretsSub => "Off: a fork's preview gets the app's plain variables only, never a secret one (its own, shared or the repo's)"
@@ -138,7 +160,7 @@
     };
 
     // "database for DATABASE_URL (on postgres) and Redis for REDIS_URL".
-    private string Own(IReadOnlyList<PreviewDatabaseOf> own) => AppFacts.Names(own.Select(o => o.Kind == DatabaseKind.Redis
+    private string Own(IReadOnlyList<PreviewDatabaseOf> own) => AppFacts.Names(own.Select(o => o.Kind == DatabaseKind.Storage ? "an empty bucket of its own for its file storage" : o.Kind == DatabaseKind.Redis
         ? $"Redis for {o.Variable}" : Server is { } on ? $"Postgres for {o.Variable} (on {on})" : $"database for {o.Variable} (on {o.Server})").ToList());
 
     private bool Dirty => Wanted != loaded;
@@ -186,8 +208,8 @@
         await ReadDatabasesAsync();
     }
 
-    private void Undo() => (mode, limit, days, forks, forkSecrets, protect, databases) =
-        (loaded.Mode, loaded.Limit, loaded.ExpiryDays, loaded.Forks, loaded.ForkSecrets, loaded.Protect, loaded.Databases);
+    private void Undo() => (mode, limit, days, forks, forkSecrets, protect, databases, hostAccess) =
+        (loaded.Mode, loaded.Limit, loaded.ExpiryDays, loaded.Forks, loaded.ForkSecrets, loaded.Protect, loaded.Databases, loaded.HostAccess);
 
     private async Task SaveAsync()
     {

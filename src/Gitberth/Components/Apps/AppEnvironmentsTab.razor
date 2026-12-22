@@ -1,0 +1,372 @@
+@using Gitberth.Previews
+@implements IDisposable
+@inject PreviewService Previews
+@inject AppActions Actions
+@inject Gitberth.Domains.DomainService DomainList
+@inject Gitberth.Sites.SiteService SiteList
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+@inject IDialogService Dialogs
+
+@*
+    A Git app's Environments tab: production, each environment that lasts (staging, qa: each follows a branch, deploys on
+    every push to it, and stays up with its own address, variables and database), and its previews, with what can be done
+    with each environment (Open, Log, Redeploy, Variables, Promote to production, Remove) and Add environment.
+*@
+@if (View.Row is not { } parent)
+{
+    <div class="gb-skel" style="height:200px;border-radius:12px"></div>
+}
+else
+{
+    <SectionCard Title="Environments" Icon="@Icons.Material.Outlined.Layers" Flush="true" Tip="app.environments"
+                 Sub="@($"Production, and environments that last: each follows a branch of {parent.RepoFullName} and deploys on every push to it")">
+        <Actions>
+            <Btn Size="BtnSize.Sm" Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Add" OnClick="AddAsync" Disabled="busy" Tip="app.environments.add">Add environment</Btn>
+        </Actions>
+        <ChildContent>
+            <div>
+                @* Production: the app itself. *@
+                <div class="gb-drow">
+                    <div style="min-width:0">
+                        <div class="gb-drow-host" style="font-family:inherit">
+                            <SvgIcon Icon="@Icons.Material.Outlined.Public" Size="sm" Class="gb-t3" />
+                            <span>Production</span>
+                            <span class="gb-tag gb-tag--outline" data-tip="app.environments.production">@parent.Branch</span>
+                        </div>
+                        <div class="gb-drow-sub">
+                            @if (parent.CurrentCommit is { Length: >= 7 } prodCommit)
+                            {
+                                <span class="gb-mono">@prodCommit[..7]</span>
+                                <span> · </span>
+                            }
+                            <span>@(parent.AutoDeploy ? $"deploys on every push to {parent.Branch}" : "deployed by hand or by Promote")</span>
+                        </div>
+                        <div class="gb-drow-sub gb-row" style="gap:12px;flex-wrap:wrap">
+                            @if (productionDomain is { } prodDomain)
+                            {
+                                <a href="@($"https://{prodDomain}/")" target="_blank" rel="noopener" class="gb-mono">@prodDomain</a>
+                            }
+                            <a href="@View.Summary.Href" class="gb-t3">Its page</a>
+                        </div>
+                    </div>
+                    <span class="gb-pill2 @(View.Summary.Running ? "gb-tone-good" : "gb-tone-neutral")" data-tip-text="@View.Summary.StateText">
+                        <i class="gb-st-dot @(View.Summary.Running ? "gb-st-dot--running" : "gb-st-dot--stopped")"></i>
+                        @(View.Summary.Running ? "Ready" : View.Summary.StateText)
+                    </span>
+                    <div class="gb-drow-acts d-acts"></div>
+                </div>
+
+                @if (rows is null)
+                {
+                    <div class="gb-card-body"><div class="gb-skel" style="height:56px"></div></div>
+                }
+                else
+                {
+                    @foreach (var e in rows)
+                    {
+                        <div class="gb-drow" @key="e.AppId">
+                            <div style="min-width:0">
+                                <div class="gb-drow-host" style="font-family:inherit">
+                                    <SvgIcon Icon="@Icons.Material.Outlined.Layers" Size="sm" Class="gb-t3" />
+                                    <a href="@($"apps/{Uri.EscapeDataString(e.Key)}")">@e.Environment</a>
+                                    @if (e.BranchUrl.Length > 0)
+                                    {
+                                        <a href="@e.BranchUrl" target="_blank" rel="noopener" class="gb-tag gb-tag--outline gb-mono" data-tip="app.environments.follows">@e.Follows</a>
+                                    }
+                                    else
+                                    {
+                                        <span class="gb-tag gb-tag--outline gb-mono" data-tip="app.environments.follows">@e.Follows</span>
+                                    }
+                                </div>
+                                <div class="gb-drow-sub">
+                                    @if (e.Commit is { } commit)
+                                    {
+                                        <span class="gb-mono" data-tip-text="@e.CommitMessage">@commit</span>
+                                        <span> · </span>
+                                    }
+                                    @if (e.Pattern is not null && e.Branch.Length > 0)
+                                    {
+                                        <span>from @e.Branch · </span>
+                                    }
+                                    <span data-tip="app.environments.variables">@(e.Variables == 1 ? "1 variable of its own" : $"{e.Variables} variables of its own")</span>
+                                    <span> · </span>
+                                    <span data-tip="app.environments.database">@DatabaseWords(e.Databases)</span>
+                                </div>
+                                <div class="gb-drow-sub gb-row" style="gap:12px;flex-wrap:wrap">
+                                    @if (e.Domain is { } domain)
+                                    {
+                                        <a href="@($"https://{domain}/")" target="_blank" rel="noopener" class="gb-mono">@domain</a>
+                                    }
+                                    @if (e.LanUrl is { } lan)
+                                    {
+                                        <a href="@lan" target="_blank" rel="noopener" class="gb-mono" data-tip-text="On the LAN">@lan.Replace("http://", "", StringComparison.Ordinal)</a>
+                                    }
+                                    <a href="@($"apps/{Uri.EscapeDataString(e.Key)}")" class="gb-t3">Its page</a>
+                                </div>
+                            </div>
+                            <span class="gb-pill2 @Tone(e.State)" data-tip="@StateTip(e.State)" data-tip-detail="@e.StateText">
+                                @if (e.State == PreviewState.Building)
+                                {
+                                    <i class="gb-st-dot gb-st-dot--busy"></i>
+                                }
+                                else if (e.State == PreviewState.Ready)
+                                {
+                                    <i class="gb-st-dot gb-st-dot--running"></i>
+                                }
+                                else if (e.State == PreviewState.Failed)
+                                {
+                                    <SvgIcon Icon="@Icons.Material.Outlined.ErrorOutline" />
+                                }
+                                else
+                                {
+                                    <i class="gb-st-dot gb-st-dot--stopped"></i>
+                                }
+                                @e.StateText
+                            </span>
+                            <div class="gb-drow-acts d-acts">
+                                @if (OpenUrl(e) is { } open)
+                                {
+                                    <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.OpenInNew" Href="@open" Target="_blank">Open<span class="gb-sr"> @e.Environment</span></Btn>
+                                }
+                                @if (e.DeploymentId is int deployment)
+                                {
+                                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Article" Href="@($"apps/{e.AppId}/deployments/{deployment}")">Log<span class="gb-sr"> of @e.Environment</span></Btn>
+                                }
+                                @* Redeploy, promote and remove are an operator's: a Viewer has no menu here. *@
+                                @if (Person is null || Rights.Allows(Person, Act.Operate))
+                                {
+                                    <MudMenu AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" AriaLabel="@($"More for {e.Environment}")">
+                                        <ActivatorContent>
+                                            <button type="button" class="gb-btn gb-btn--icon gb-btn--ghost" aria-label="@($"More for {e.Environment}")" data-tip-text="More" @onclick="context.ToggleAsync">
+                                                <SvgIcon Icon="@Icons.Material.Outlined.MoreHoriz" />
+                                            </button>
+                                        </ActivatorContent>
+                                        <ChildContent>
+                                            <MudMenuItem Icon="@Icons.Material.Outlined.RocketLaunch" OnClick="() => RedeployAsync(e)" Disabled="@(busy || e.State == PreviewState.Building || e.Branch.Length == 0)" data-tip="app.environments.redeploy">Redeploy</MudMenuItem>
+                                            <MudMenuItem Icon="@Icons.Material.Outlined.LayersClear" OnClick="() => RedeployAsync(e, noCache: true)" Disabled="@(busy || e.State == PreviewState.Building || e.Branch.Length == 0)" data-tip="app.menu.deploy-no-cache">Redeploy without the build cache</MudMenuItem>
+                                            <MudMenuItem Icon="@Icons.Material.Outlined.Key" Href="@($"{View.Summary.Href}/environment")" data-tip="app.environments.variables">Variables</MudMenuItem>
+                                            <MudMenuItem Icon="@Icons.Material.Outlined.Upgrade" OnClick="() => PromoteAsync(e)" Disabled="@(busy || !e.CanPromote)" data-tip="app.environments.promote">Promote to production…</MudMenuItem>
+                                            <MudDivider />
+                                            <MudMenuItem Icon="@Icons.Material.Outlined.Delete" IconColor="Color.Error" OnClick="() => RemoveAsync(e)" Disabled="busy" data-tip="app.environments.remove">Remove…</MudMenuItem>
+                                        </ChildContent>
+                                    </MudMenu>
+                                }
+                            </div>
+                        </div>
+                    }
+                    @if (rows.Count == 0)
+                    {
+                        <div class="gb-card-body">
+                            <EmptyState Small="true" Icon="@Icons.Material.Outlined.Layers" Title="No environments yet">
+                                Add one, such as staging: it follows a branch, deploys on every push to it, and stays up with its own address, variables and database.
+                                Promote it when it's ready, and production builds the same commit.
+                            </EmptyState>
+                        </div>
+                    }
+                }
+
+                @* Previews: their own tab. *@
+                <div class="gb-drow">
+                    <div style="min-width:0">
+                        <div class="gb-drow-host" style="font-family:inherit">
+                            <SvgIcon Icon="@Icons.Material.Outlined.Preview" Size="sm" Class="gb-t3" />
+                            <a href="@($"{View.Summary.Href}/previews")">Previews</a>
+                        </div>
+                        <div class="gb-drow-sub">@PreviewsLine(parent)</div>
+                    </div>
+                    <span></span>
+                    <div class="gb-drow-acts d-acts">
+                        <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Href="@($"{View.Summary.Href}/previews")" Icon="@Icons.Material.Outlined.Preview">See previews</Btn>
+                    </div>
+                </div>
+            </div>
+        </ChildContent>
+        <Foot>
+            <p class="gb-help">
+                Each environment is an app of its own, built with @View.Summary.Title's settings, on a port of its own@(View.Row?.OnServer == true ? " on the same server" : "").
+                Its variables are @(View.Summary.Title)'s for all deploys and its own, set on the Environment tab (one value for an environment wins over the one for all deploys).
+                Host folders aren't mounted, and host devices and privileged mode aren't passed in, so an environment never writes into production's files.
+            </p>
+        </Foot>
+    </SectionCard>
+}
+
+@code {
+    /// <summary>The signed-in person (the layout's); none in a component's own test.</summary>
+    [CascadingParameter] public Who? Person { get; set; }
+
+    [Parameter, EditorRequired] public AppView View { get; set; } = default!;
+    /// <summary>This host's LAN address, for the environments' LAN links.</summary>
+    [Parameter] public string LanHost { get; set; } = "";
+
+    private IReadOnlyList<EnvironmentRow>? rows;
+    private string? productionDomain;
+    private int previews;
+    private bool busy;
+    private Timer? timer;
+    private int? loadedFor;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (View.Row is not { } row || loadedFor == row.Id) return;
+        loadedFor = row.Id;
+        rows = null;
+        await LoadAsync();
+        timer?.Dispose();
+        timer = new Timer(_ => _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        }), null, 5000, 5000);
+    }
+
+    private async Task LoadAsync()
+    {
+        if (View.Row is not { } row) return;
+        try
+        {
+            rows = await Previews.ListEnvironmentsAsync(row.Id, LanHost);
+            productionDomain = await DomainList.MainHostnameAsync(row.Id);
+            previews = await Previews.CountAsync(row.Id);
+        }
+        catch (Exception ex)
+        {
+            rows ??= [];
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
+
+    private string PreviewsLine(AppDefinition parent) => parent.PreviewMode == PreviewMode.Off
+        ? "Off: turn them on in Settings › Previews for every pull request to get an app of its own"
+        : $"{(previews == 1 ? "1 preview" : $"{previews} previews")} · one per {(parent.PreviewMode == PreviewMode.PullRequestsAndBranches ? "pull request or branch" : "pull request")}, removed after {parent.PreviewExpiryDays} {(parent.PreviewExpiryDays == 1 ? "day" : "days")} without a new commit";
+
+    private static string DatabaseWords(PreviewDatabaseMode mode) => mode switch
+    {
+        PreviewDatabaseMode.Off => "no database of its own",
+        PreviewDatabaseMode.CopyOfProduction => "a copy of production's database",
+        _ => "an empty database of its own",
+    };
+
+    // The state pill's tip, given by name (Tip: "…") so the tips' test finds each key.
+    private static string StateTip(PreviewState state) => state switch
+    {
+        PreviewState.Building => Key(Tip: "app.environments.state.building"),
+        PreviewState.Ready => Key(Tip: "app.environments.state.ready"),
+        PreviewState.Failed => Key(Tip: "app.environments.state.failed"),
+        PreviewState.Waiting => Key(Tip: "app.environments.state.waiting"),
+        _ => Key(Tip: "app.environments.state.stopped"),
+    };
+
+    private static string Key(string Tip) => Tip;
+
+    private static string Tone(PreviewState state) => state switch
+    {
+        PreviewState.Ready => "gb-tone-good",
+        PreviewState.Building => "gb-tone-accent",
+        PreviewState.Failed => "gb-tone-critical",
+        PreviewState.Waiting => "gb-tone-warn",
+        _ => "gb-tone-neutral",
+    };
+
+    // Its domain, else its LAN address; only while it runs.
+    private static string? OpenUrl(EnvironmentRow e) => !e.Running ? null : e.Domain is { } domain ? $"https://{domain}/" : e.LanUrl;
+
+    private async Task AddAsync()
+    {
+        if (View.Row is not { } parent) return;
+        string? sites = null;
+        var hasDomains = false;
+        try
+        {
+            sites = await SiteList.DomainAsync();
+            hasDomains = await DomainList.EnabledAsync() && productionDomain is not null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Without them the dialog offers no site name, and says nothing of a domain.
+        }
+        var dialog = await Dialogs.ShowAsync<AddEnvironmentDialog>(null, new DialogParameters<AddEnvironmentDialog>
+        {
+            { d => d.AppId, parent.Id },
+            { d => d.AppName, View.Summary.Title },
+            { d => d.AppSlug, parent.Slug },
+            { d => d.ProductionBranch, parent.Branch },
+            { d => d.SitesDomain, sites },
+            { d => d.HasDomains, hasDomains },
+        }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (result is not { Canceled: false, Data: EnvironmentAdded added }) return;
+        Snackbar.Add(added.Warning ?? "Added: its first deploy starts in a moment.", added.Warning is null ? Severity.Success : Severity.Warning);
+        await LoadAsync();
+    }
+
+    private async Task RedeployAsync(EnvironmentRow e, bool noCache = false)
+    {
+        busy = true;
+        try
+        {
+            var deployment = await Actions.DeployAsync(e.AppId, noCache: noCache);
+            Nav.NavigateTo($"apps/{e.AppId}/deployments/{deployment}");
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task PromoteAsync(EnvironmentRow e)
+    {
+        if (View.Row is not { } parent) return;
+        var confirmed = await Dialogs.ShowMessageBoxAsync($"Promote {e.Environment} to production?",
+            $"{View.Summary.Title} builds {e.Commit ?? "its commit"} from {e.Branch} again, with production's variables, and runs it on its own address. It stays on that commit until "
+            + $"{parent.Branch} gets a new one, or until you deploy it by hand. The {e.Environment} environment keeps running.",
+            yesText: "Promote", cancelText: "Cancel");
+        if (confirmed != true) return;
+        busy = true;
+        try
+        {
+            var deployment = await Previews.PromoteAsync(e.AppId);
+            Nav.NavigateTo($"apps/{parent.Id}/deployments/{deployment}");
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task RemoveAsync(EnvironmentRow e)
+    {
+        var confirmed = await Dialogs.ShowMessageBoxAsync($"Remove the {e.Environment} environment?",
+            $"Its container, images and volumes go, and so do its own databases with their data{(e.Domain is { } domain ? $", and {domain} leaves the tunnel" : "")}"
+            + (e.Variables > 0 ? $". {(e.Variables == 1 ? "The variable" : $"The {e.Variables} variables")} you gave {e.Environment} on the Environment tab go too." : ".")
+            + $" Pushes to {e.Follows} don't deploy anywhere after this. Production isn't touched.",
+            yesText: "Remove", cancelText: "Cancel");
+        if (confirmed != true) return;
+        busy = true;
+        try
+        {
+            await Previews.RemoveEnvironmentAsync(e.AppId);
+            Snackbar.Add($"Removed the {e.Environment} environment.", Severity.Success);
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    public void Dispose() => timer?.Dispose();
+}

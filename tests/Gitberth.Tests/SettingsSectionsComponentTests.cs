@@ -155,13 +155,39 @@ public sealed class SettingsSectionsComponentTests
     }
 
     [Fact]
+    public async Task Picking_TLS_for_a_mail_server_moves_its_port_to_465_and_STARTTLS_back_to_587()
+    {
+        await using var page = new PageRig();
+        var cut = Notifications(page);
+        _ = PageRig.Button(cut, "Add a destination").PressAsync();
+        page.Layer.WaitForAssertion(() => Assert.NotEmpty(page.Layer.FindAll(".mud-dialog [role=radio]")), Wait);
+        await Radio(page, "Email").PressAsync();
+        page.Layer.WaitForAssertion(() => Assert.Equal("587", page.Layer.Find("#nd-port").GetAttribute("value")), Wait);
+
+        await Radio(page, "TLS").PressAsync();
+        page.Layer.WaitForAssertion(() => Assert.Equal("465", page.Layer.Find("#nd-port").GetAttribute("value")), Wait);
+        await Radio(page, "STARTTLS").PressAsync();
+        page.Layer.WaitForAssertion(() => Assert.Equal("587", page.Layer.Find("#nd-port").GetAttribute("value")), Wait);
+        // A port typed by hand stays as it is.
+        page.Layer.Find("#nd-port").Change("2525");
+        await Radio(page, "TLS").PressAsync();
+        page.Layer.WaitForAssertion(() => Assert.Equal("true", Radio(page, "TLS").GetAttribute("aria-checked")), Wait);
+        Assert.Equal("2525", page.Layer.Find("#nd-port").GetAttribute("value"));
+    }
+
+    private static AngleSharp.Dom.IElement Radio(PageRig page, string text) =>
+        page.Layer.FindAll(".mud-dialog [role=radio]").Single(b => PageRig.Text(b) == text);
+
+    [Fact]
     public async Task Every_event_is_switched_off_and_on_and_a_switch_the_database_refuses_goes_back()
     {
         await using var page = new PageRig();
         var notify = page.Services.GetRequiredService<NotificationSettings>();
         var cut = Notifications(page);
         var titles = cut.FindAll("#notifications button[role=switch]").Select(s => s.GetAttribute("aria-label")!).ToList();
-        Assert.Equal(16, titles.Count);
+        // The 15 kinds, Previews too, and (C2) Errors jump after a deploy.
+        Assert.Equal(17, titles.Count);
+        Assert.Contains("Errors jump after a deploy", titles);
 
         foreach (var title in titles)
         {

@@ -19,6 +19,17 @@ public sealed class ToolAccessAttribute(ApiAccess access) : Attribute
 }
 
 /// <summary>
+/// What a tool does, as Rights decides it for its token's user (<see cref="Security.Rights"/>), when it isn't what its access
+/// level says: a Read tool sees (<see cref="Security.Act.See"/>), an Operate tool operates, an Admin tool changes apps. Gitberth's
+/// own settings say <see cref="Security.Act.Settings"/>, a tool that hands out a secret <see cref="Security.Act.SeeSecrets"/>.
+/// </summary>
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class ToolActAttribute(Security.Act act) : Attribute
+{
+    public Security.Act Act { get; } = act;
+}
+
+/// <summary>
 /// A tool's refusal or failure, with the plain sentence the UI shows for the same thing. Over MCP it's a tool error with
 /// that message (the model reads it and can correct itself); over the HTTP API it's {"error": message} with <see cref="Status"/>.
 /// </summary>
@@ -64,9 +75,18 @@ public static class ToolJson
 /// <summary>One tool, as MCP lists it and the HTTP API serves it: the same function behind both.</summary>
 /// <param name="Function">Binds the arguments, runs the tool's method, and turns a failure into a <see cref="ToolError"/>.</param>
 /// <param name="Mcp">The same function, as the MCP server registers it (with its annotations).</param>
+/// <param name="Act">What it does, as Rights asks it of its token's user (<see cref="ToolActAttribute"/>).</param>
 public sealed record AgentTool(string Name, string Title, string Description, ApiAccess Access, bool ReadOnly, bool Destructive, bool Idempotent,
-    AIFunction Function, McpServerTool Mcp)
+    AIFunction Function, McpServerTool Mcp, Security.Act Act = Security.Act.See)
 {
+    /// <summary>The act a tool of an access level does when it says none of its own.</summary>
+    public static Security.Act DefaultAct(ApiAccess access) => access switch
+    {
+        ApiAccess.Read => Security.Act.See,
+        ApiAccess.Operate => Security.Act.Operate,
+        _ => Security.Act.ChangeApps,
+    };
+
     public JsonElement InputSchema => Function.JsonSchema;
 
     public ToolAnnotations Annotations => Mcp.ProtocolTool.Annotations ?? new ToolAnnotations();
@@ -84,7 +104,7 @@ public static class ToolCatalog
     public static readonly Type[] Types =
     [
         typeof(Tools.AppReadTools), typeof(Tools.SystemReadTools), typeof(Tools.OperateTools), typeof(Tools.AppAdminTools),
-        typeof(Tools.NetworkAdminTools), typeof(Tools.SettingsAdminTools),
+        typeof(Tools.NetworkAdminTools), typeof(Tools.SettingsAdminTools), typeof(Tools.ProtectionTools), typeof(Tools.FirewallTools),
     ];
 
     private static readonly Lazy<IReadOnlyList<AgentTool>> all = new(Build);
@@ -95,8 +115,8 @@ public static class ToolCatalog
 
     public static AgentTool? Find(string? name) => name is not null && byName.Value.TryGetValue(name, out var tool) ? tool : null;
 
-    // Which tools a token may call is ApiCaller.May, asked per tool as it's called (AgentEndpoints.Refusal) or listed
-    // (ListTools' allowed).
+    // Which tools a token may call is ApiCaller.May(tool): its access, and its user's role (Security.Rights), asked per tool as
+    // it's called (AgentEndpoints.Refusal) or listed (ListTools' allowed).
 
     /// <summary>The methods that are tools, with their class, for the tests that check every one has an access level.</summary>
     public static IEnumerable<(Type Type, MethodInfo Method, McpServerToolAttribute Tool)> Methods() =>
@@ -137,7 +157,8 @@ public static class ToolCatalog
                 OpenWorld = attr.OpenWorld,
                 SerializerOptions = ToolJson.Options,
             });
-            tools.Add(new AgentTool(name, attr.Title ?? name, description, access, attr.ReadOnly, attr.Destructive, attr.Idempotent, function, mcp));
+            var act = method.GetCustomAttribute<ToolActAttribute>()?.Act ?? AgentTool.DefaultAct(access);
+            tools.Add(new AgentTool(name, attr.Title ?? name, description, access, attr.ReadOnly, attr.Destructive, attr.Idempotent, function, mcp, act));
         }
         var duplicate = tools.GroupBy(t => t.Name).FirstOrDefault(g => g.Count() > 1);
         if (duplicate is not null) throw new InvalidOperationException($"Two tools are called {duplicate.Key}.");
@@ -171,6 +192,10 @@ internal sealed class ToolFunction(AIFunction inner) : DelegatingAIFunction(inne
         catch (ToolError)
         {
             throw;
+        }
+        catch (Security.RightsException ex)
+        {
+            throw new ToolError(ex.Message, StatusCodes.Status403Forbidden);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

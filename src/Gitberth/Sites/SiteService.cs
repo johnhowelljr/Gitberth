@@ -83,6 +83,11 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
 
     private string TarOf(int siteId, string sha) => Path.Combine(DirOf(siteId), sha + ".tar");
 
+    // Why the person acting now may not do an act, in their words; null when they may (or nobody acts: Gitberth's own jobs).
+    // Changing a site is changing apps (ChangeApps); the sites' domains, names and time to live are Gitberth's own settings,
+    // as Settings › Sites keeps them (the security review of 2026-12-21).
+    private static string? Refused(Security.Act act) => Security.Rights.Permits(act) ? null : Security.Rights.Refusal(Security.Rights.Acting, act);
+
     // ---- The domains ----
 
     /// <summary>The domains the sites live under, the default for new sites first; none when sites are off.</summary>
@@ -105,6 +110,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     /// </summary>
     public async Task<(string? Error, SyncReport? Report)> AddDomainAsync(string? input, CancellationToken ct = default)
     {
+        if (Refused(Security.Act.Settings) is { } refused) return (refused, null);
         var domain = DomainNames.Normalize(input);
         if (DomainNames.Problem(domain) is { } problem) return (problem.Replace("app.example.com", "example.net"), null);
         var before = await DomainsAsync(ct);
@@ -149,6 +155,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     /// </summary>
     public async Task<string?> RemoveDomainAsync(string domain, CancellationToken ct = default)
     {
+        if (Refused(Security.Act.Settings) is { } refused) return refused;
         var before = await DomainsAsync(ct);
         if (!before.Contains(domain)) return $"The sites don't live under {domain}.";
         var after = before.Where(d => d != domain).ToList();
@@ -186,6 +193,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     /// <summary>A domain the sites live under becomes the default: new sites go under it. The sites there stay where they are. Returns why it can't, or null.</summary>
     public async Task<string?> SetDefaultDomainAsync(string domain, CancellationToken ct = default)
     {
+        if (Refused(Security.Act.Settings) is { } refused) return refused;
         var before = await DomainsAsync(ct);
         if (!before.Contains(domain)) return $"The sites don't live under {domain}.";
         if (before[0] == domain) return null;
@@ -217,6 +225,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     /// </summary>
     public async Task<string?> MoveAsync(string name, string domain, CancellationToken ct = default)
     {
+        if (Refused(Security.Act.ChangeApps) is { } refused) return refused;
         var list = await DomainsAsync(ct);
         if (!list.Contains(domain)) return $"The sites don't live under {domain}: add it in Settings › Sites first.";
         bool app;
@@ -432,6 +441,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     /// <summary>New sites nobody names get random names, or names after what was uploaded. The sites there are keep theirs.</summary>
     public async Task SetRandomNamesAsync(bool random, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.Settings);
         var before = await RandomNamesAsync(ct);
         if (before == random) return;
         await settings.SetAsync(SettingKeys.SitesNames, random ? RandomNames : null, ct);
@@ -483,6 +493,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     /// </summary>
     public async Task<string?> SetLifetimeAsync(int maxHours, int idleHours, CancellationToken ct = default)
     {
+        if (Refused(Security.Act.Settings) is { } refused) return refused;
         if ((SiteLifetime.Problem(maxHours) ?? SiteLifetime.Problem(idleHours)) is { } problem) return problem;
         var before = await LifetimeAsync(ct);
         var after = new SiteLifetime(maxHours, idleHours);
@@ -736,6 +747,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     /// <summary>The site serves an earlier version of its files again (one Gitberth still keeps). Returns why it can't, or null.</summary>
     public async Task<string?> RollBackAsync(string name, int versionId, CancellationToken ct = default)
     {
+        if (Refused(Security.Act.ChangeApps) is { } refused) return refused;
         await _gate.WaitAsync(ct);
         try
         {
@@ -769,6 +781,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     /// <summary>A site (of files, or an app's) takes another name: the old address stops answering at once. Returns why it can't, or null.</summary>
     public async Task<string?> RenameAsync(string name, string newName, CancellationToken ct = default)
     {
+        if (Refused(Security.Act.ChangeApps) is { } refused) return refused;
         var list = await DomainsAsync(ct);
         bool app;
         await _gate.WaitAsync(ct);
@@ -806,7 +819,8 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     /// A site goes: a site of files with every version Gitberth kept of it; an app's site name only (the app stays). Its
     /// address stops answering at once. Returns why it can't, or null.
     /// </summary>
-    public async Task<string?> DeleteAsync(string name, CancellationToken ct = default) => (await DeleteSiteAsync(name, null, ct)).Error;
+    public async Task<string?> DeleteAsync(string name, CancellationToken ct = default) =>
+        Refused(Security.Act.ChangeApps) ?? (await DeleteSiteAsync(name, null, ct)).Error;
 
     // A site goes, as DeleteAsync says. With expired: only when it says why for the row as it is now (null: it stays), and
     // the audit entry, by Gitberth, says its time to live was up.
@@ -853,6 +867,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     /// </summary>
     public async Task<string?> SetAppNameAsync(int appId, string input, string? domain = null, CancellationToken ct = default)
     {
+        if (Refused(Security.Act.ChangeApps) is { } refused) return refused;
         var list = await DomainsAsync(ct);
         if (list.Count == 0) return "Sites have no domain yet: choose one in Settings › Sites first.";
         if (domain is not null && !list.Contains(domain)) return $"The sites don't live under {domain}: it's one of {string.Join(", ", list)}.";
@@ -862,7 +877,9 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             await using var db = await dbFactory.CreateDbContextAsync(ct);
             var app = await db.Apps.AsNoTracking().FirstOrDefaultAsync(a => a.Id == appId, ct);
             if (app is null) return "That app no longer exists.";
-            if (app.IsPreview) return "A preview gets no site name of its own.";
+            // An environment that lasts (staging) has an address of its own; a preview doesn't.
+            if (app.IsPreview && !await db.Previews.AsNoTracking().AnyAsync(p => p.AppId == appId && p.Kind == PreviewKind.Environment, ct))
+                return "A preview gets no site name of its own.";
             var site = await db.Sites.FirstOrDefaultAsync(s => s.AppId == appId, ct);
             domain ??= site is null ? list[0] : SiteDomains.Of(site.Domain, list)!;
             var name = SiteNames.Normalize(input, domain);
@@ -897,6 +914,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     /// <summary>Takes an app's site name off it. Returns why it can't, or null.</summary>
     public async Task<string?> RemoveAppNameAsync(int appId, CancellationToken ct = default)
     {
+        if (Refused(Security.Act.ChangeApps) is { } refused) return refused;
         string? name;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
             name = await db.Sites.AsNoTracking().Where(s => s.AppId == appId).Select(s => s.Name).FirstOrDefaultAsync(ct);

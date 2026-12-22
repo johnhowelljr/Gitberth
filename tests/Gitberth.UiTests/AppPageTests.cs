@@ -14,9 +14,9 @@ public sealed class AppPageTests(GitberthBrowser gitberth)
 
     // The tabs every app has, whatever its source; a Git app adds its Previews after Network, and an app that isn't
     // Gitberth's own or its tunnel its Terminal and Files after Logs.
-    private static string[] TabsOf(bool git, bool workbench) =>
-        ["Overview", "Environment", "Network", .. git ? ["Previews"] : Array.Empty<string>(), "Settings", "Logs",
-         .. workbench ? ["Terminal", "Files"] : Array.Empty<string>(), "Activity"];
+    private static string[] TabsOf(bool git, bool workbench, bool analytics) =>
+        ["Overview", "Environment", "Network", .. git ? ["Environments", "Previews"] : Array.Empty<string>(), "Settings", "Logs",
+         .. analytics ? ["Analytics"] : Array.Empty<string>(), .. workbench ? ["Terminal", "Files"] : Array.Empty<string>(), "Activity"];
 
     // A sample that runs: the first Node.js one the list shows.
     private async Task<string> SampleAsync()
@@ -80,16 +80,18 @@ public sealed class AppPageTests(GitberthBrowser gitberth)
     [UiFact]
     public async Task Every_kind_of_app_has_the_same_tabs_and_each_opens()
     {
-        foreach (var (key, git, workbench) in new[] { ("gb-orb", true, true), ("postgres", false, true), (await SampleAsync(), false, true), ("cloudflare-tunnel", false, false) })
+        // Every app has its Analytics tab but Gitberth's own containers: the tunnel carries every domain and has none.
+        foreach (var (key, git, workbench, analytics) in new[] { ("gb-orb", true, true, true), ("postgres", false, true, true), (await SampleAsync(), false, true, true), ("cloudflare-tunnel", false, false, false) })
         {
             var (page, errors) = await gitberth.OpenAsync($"/apps/{key}");
             await page.Locator(".gb-hero h1").WaitForAsync(Slow);
             var tabs = (await page.Locator(".gb-tabbar .gb-tabbar-item").AllInnerTextsAsync()).Select(t => t.Trim().Split('\n')[0].Trim()).ToList();
-            var expected = TabsOf(git, workbench);
+            var expected = TabsOf(git, workbench, analytics);
             Assert.Equal(expected, tabs);
             foreach (var tab in expected.Skip(1))
             {
-                await page.Locator(".gb-tabbar .gb-tabbar-item", new() { HasTextString = tab }).ClickAsync();
+                // By its whole name: Environment's text is in Environments' too.
+                await page.Locator(".gb-tabbar").GetByRole(AriaRole.Link, new() { Name = tab, Exact = true }).ClickAsync();
                 await page.WaitForURLAsync(u => u.EndsWith("/" + tab.ToLowerInvariant(), StringComparison.Ordinal), new() { Timeout = 30_000 });
                 Assert.Equal("page", await page.Locator(".gb-tabbar .gb-tabbar-item.on").GetAttributeAsync("aria-current"));
             }

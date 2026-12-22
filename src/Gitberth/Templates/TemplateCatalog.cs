@@ -206,7 +206,8 @@ public sealed partial class TemplateCatalog
             }
             Unknown(m, ["kind", "variable"], "a database", problems);
             var kindText = Scalar(m, "kind") ?? "";
-            if (!Enum.TryParse<DatabaseKind>(kindText, ignoreCase: true, out var kind) || kindText.Any(char.IsDigit))
+            // A template's databases are Postgres or Redis: MySQL, MariaDB and MongoDB are an app's add-ons, not a template's (yet).
+            if (!Enum.TryParse<DatabaseKind>(kindText, ignoreCase: true, out var kind) || kindText.Any(char.IsDigit) || Databases.MySqlSql.IsMySql(kind) || kind == DatabaseKind.MongoDb)
             {
                 problems.Add($"A database's kind is postgres or redis, not {kindText}.");
                 continue;

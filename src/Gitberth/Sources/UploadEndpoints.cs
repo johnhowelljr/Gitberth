@@ -28,7 +28,7 @@ public static class UploadEndpoints
     public static void Map(WebApplication app)
     {
         // Signed in only, checked here: a page's upload is told 401, not sent to the sign-in page.
-        app.MapPost(BrowserPath, BrowserAsync);
+        app.MapPost(BrowserPath, BrowserAsync).WithMetadata(new Security.ChecksActAttribute(Security.Act.ChangeApps));
         app.MapPost(AgentPaths.ApiV1 + "/apps/{name}/upload", ApiAsync).RequireAuthorization(ApiTokenHandler.Policy).DisableAntiforgery();
     }
 
@@ -51,6 +51,11 @@ public static class UploadEndpoints
         if (context.User.Identity?.IsAuthenticated != true)
         {
             await PlainAsync(context, StatusCodes.Status401Unauthorized, "You're signed out. Sign in again, then upload it.");
+            return;
+        }
+        if (Security.Rights.RefusalFor(context, Security.Act.ChangeApps) is { } refused)
+        {
+            await PlainAsync(context, StatusCodes.Status403Forbidden, refused);
             return;
         }
         // The limit is Gitberth's own (UploadLimits.MaxUpload, counted as it's written), not the server's default.
@@ -83,10 +88,18 @@ public static class UploadEndpoints
         var appKey = context.Request.Query["app"].ToString();
         if (appKey.Length > 0)
         {
-            var row = (await catalog.GetAsync(appKey, "", ct))?.Row;
+            var found = await catalog.GetAsync(appKey, "", ct);
+            var row = found?.Row;
             if (row is not { FromUpload: true, IsPreview: false })
             {
                 await PlainAsync(context, StatusCodes.Status404NotFound, row is null ? $"There's no app called {appKey}." : $"{row.Name} isn't an uploaded app, so it takes no upload.");
+                return;
+            }
+            // An app that reaches the host runs its new version with that access: an Owner's or an Admin's to upload.
+            if (Security.Rights.RefusalFor(context, Security.Act.Host) is not null && context.RequestServices.GetService<Security.HostGuard>() is { } guard
+                && Security.HostGuard.Said(found!.Summary.Title, await guard.OfAppAsync(found, ct), "upload a new version of it") is { } hostRefused)
+            {
+                await PlainAsync(context, StatusCodes.Status403Forbidden, hostRefused);
                 return;
             }
             appId = row.Id;
@@ -180,6 +193,12 @@ public static class UploadEndpoints
             await RefuseAsync(context, caller, ApiAccess.Operate, audit, denials);
             return;
         }
+        // Its user's role bounds it too (Security.Rights): a Viewer's token uploads nothing, whatever its access.
+        if (!Security.Rights.Allows(caller.Who, Security.Act.ChangeApps))
+        {
+            await AgentPaths.WriteErrorAsync(context, StatusCodes.Status403Forbidden, $"The token {caller.Name} is {caller.UserName}'s: {Security.Rights.Refusal(caller.Who, Security.Act.ChangeApps)}");
+            return;
+        }
         // Which app, before any of the file is read: one that's there takes a new version; a name no app has makes one.
         Apps.AppView? view = null;
         try
@@ -198,6 +217,13 @@ public static class UploadEndpoints
         {
             await AgentPaths.WriteErrorAsync(context, StatusCodes.Status409Conflict,
                 $"{view.Summary.Title} isn't an uploaded app, so it takes no upload. Upload to a name no app has to make a new one.");
+            return;
+        }
+        // An app that reaches the host runs its new version with that access: an Owner's or an Admin's token's to upload.
+        if (view is not null && !Security.Rights.Allows(caller.Who, Security.Act.Host) && context.RequestServices.GetService<Security.HostGuard>() is { } guard
+            && Security.HostGuard.Said(view.Summary.Title, await guard.OfAppAsync(view, ct), "upload a new version of it") is { } hostRefused)
+        {
+            await AgentPaths.WriteErrorAsync(context, StatusCodes.Status403Forbidden, $"The token {caller.Name} is {caller.UserName}'s: {hostRefused}");
             return;
         }
         // A Compose app's new version runs the Compose file in the upload as it's written (privileges, the host's folders,

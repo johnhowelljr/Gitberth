@@ -19,7 +19,8 @@
   same with the set_domain_redirect tool over the HTTP API, with an Admin token.
 - An app whose rules nginx refuses (a lookbehind PCRE2 can't take): only it is left out. Its domain goes straight to it;
   its Domains card, its deploy log and Gitberth's log say so; the other apps keep their rules and the redirect keeps working.
-- With no domain needing it, the edge goes.
+- The edge stays while any app's domain goes through it, rules or not: with the apps that have rules gone, the static
+  site's domain still answers through it. With that last domain removed, the edge goes.
 
 Left to the unit tests (VercelRoutingTests): every pattern, condition and destination form, the number comparisons, every
 phase of the older routes, quoting, and what's skipped and why. The nginx the generator writes was also checked for real,
@@ -34,15 +35,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from e2e.edge import EDGE, edge_inspect, edge_port, sent_to_edge, wait_through_edge
 from e2e.engine import docker
 from e2e.net import call
-from e2e.wait import until
+from e2e.wait import stays, until
 from test_02_pull_request_previews import own_apps, unique
 from test_12_commit_statuses import add_domain, domains_turned_on
 from test_28_compose import created_app
 from test_29_mcp import make_token
 
-EDGE = "gitberth-edge"
 CARD = "section[aria-labelledby='gb-domains-title']"
 
 STATIC_VERCEL = {
@@ -180,17 +181,6 @@ def card_text(gitberth, page, app, wanted):
         return None
 
     return until(said, 90, f"the Domains card to say {wanted!r}", interval=3, seen=lambda: flat(card.inner_text()))
-
-
-def edge_port():
-    out = docker("port", EDGE, "80/tcp").strip().splitlines()
-    return int(out[0].rsplit(":", 1)[1])
-
-
-def edge_inspect():
-    """gitberth-edge's docker inspect, or None while there's none."""
-    found = json.loads(docker("container", "inspect", EDGE, check=False).strip() or "[]")
-    return found[0] if found else None
 
 
 def api(gitberth, token, tool, args):
@@ -534,11 +524,35 @@ class TestRefusedRules:
         gitberth.snackbar(w.page, re.escape(f"Token {w.token_name} is revoked."))
 
 
-def test_with_no_domain_needing_it_the_edge_goes(world, gitberth):
+def remove_domain(gitberth, page, app, host):
+    """The Domains card's Remove for the host, answered."""
+    gitberth.open(page, f"/apps/{app.key}/network")
+    card = page.locator(CARD)
+    card.get_by_role("button", name=f"Remove {host}", exact=True).click()
+    gitberth.confirm(page, "Remove")
+    until(lambda: not [d for d in gitberth.db.domains(app.id) if d["Hostname"] == host], 60, f"{host} to be removed",
+          seen=lambda: gitberth.db.domains(app.id))
+
+
+def test_the_edge_stays_while_a_domain_goes_through_it_and_goes_with_the_last(world, gitberth, cloudflare):
     w = world
-    for app in [getattr(w, name) for name in ("bad", "compose", "server", "site") if getattr(w, name, None)]:
+    # The static site's apex domain (the www redirect's; added here when those scenarios didn't run). Its site has no
+    # rules for the edge, yet its domain goes through it, as every app's does.
+    if not any(d["Hostname"] == w.zone for d in gitberth.db.domains(w.site.id)):
+        add_domain(gitberth, w.page, w.site, w.zone)
+    for app in [getattr(w, name) for name in ("bad", "compose", "server") if getattr(w, name, None)]:
         if gitberth.db.app(app.slug) is not None:
             gitberth.wait_idle(app.id, timeout=300)
             gitberth.delete_app(w.page, app)
+    # No app with rules is left, and the edge stays: the site's domain goes through it, and answers with the site.
+    wait_through_edge(cloudflare, w.zone)
+    home = visit_until(cloudflare, f"https://{w.zone}/", lambda r: r.get("status") == 200 and sent_to_edge(r), "the site's domain to answer through the edge")
+    assert "vr home" in home["body"] and low(home).get("x-gitberth-test") == "static", home
+    stays(lambda: (edge_inspect() or {}).get("State", {}).get("Running"), 5, "Gitberth's edge to keep running")
+    # With that last domain removed, nothing goes through the edge any more, and it goes.
+    remove_domain(gitberth, w.page, w.site, w.zone)
+    until(lambda: not cloudflare.rules_for(w.zone), 60, f"{w.zone}'s route to go", seen=lambda: cloudflare.rules_for(w.zone))
     until(lambda: edge_inspect() is None, 90, "Gitberth's edge to go",
           seen=lambda: docker("ps", "-a", "--filter", f"name={EDGE}", "--format", "{{.Names}} {{.Status}}"))
+    gitberth.wait_idle(w.site.id, timeout=300)
+    gitberth.delete_app(w.page, w.site)

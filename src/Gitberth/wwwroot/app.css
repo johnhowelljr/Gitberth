@@ -5055,6 +5055,10 @@ button.gb-netpick-row:focus-visible, button.gb-tag:focus-visible {
 
 .gb-token .gb-db-head strong { font-family: inherit; font-size: 13.5px; }
 
+/* An app's Protection card (Network tab): its share links and bypass secret, each a part of its own under the choice. */
+.gb-protect-part { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--gb-line-1); }
+.gb-protect-part strong { font-size: 13.5px; }
+
 /* Settings › Guest passes: the pass just made (its address and key, once), and every pass with what it's doing. */
 .gb-guest-made { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; padding: 14px 16px; border: 1px solid var(--gb-accent-line); border-radius: var(--gb-r-md); background: var(--gb-accent-soft); }
 .gb-guest-made-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; align-items: start; gap: 10px; }

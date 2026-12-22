@@ -21,7 +21,7 @@ public static class DumpEndpoints
     public static string UrlFor(int appId, int databaseId) =>
         $"{Path.TrimStart('/')}?app={appId.ToString(System.Globalization.CultureInfo.InvariantCulture)}&database={databaseId.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
 
-    public static void Map(WebApplication app) => app.MapPost(Path, UploadAsync);
+    public static void Map(WebApplication app) => app.MapPost(Path, UploadAsync).WithMetadata(new Security.ChecksActAttribute(Security.Act.ChangeApps));
 
     private static async Task UploadAsync(HttpContext context, IAntiforgery antiforgery, IOptions<AntiforgeryOptions> antiforgeryOptions, DatabaseService databases,
         ILoggerFactory loggers)
@@ -30,6 +30,11 @@ public static class DumpEndpoints
         if (context.User.Identity?.IsAuthenticated != true)
         {
             await PlainAsync(context, StatusCodes.Status401Unauthorized, "You're signed out. Sign in again, then upload the file.");
+            return;
+        }
+        if (Security.Rights.RefusalFor(context, Security.Act.ChangeApps) is { } refused)
+        {
+            await PlainAsync(context, StatusCodes.Status403Forbidden, refused);
             return;
         }
         if (!int.TryParse(context.Request.Query["app"], out var appId) || !int.TryParse(context.Request.Query["database"], out var databaseId))

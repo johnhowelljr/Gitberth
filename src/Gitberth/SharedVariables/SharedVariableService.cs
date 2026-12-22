@@ -105,6 +105,7 @@ public sealed class SharedVariableService(
     /// </summary>
     public async Task<SharedVariable> SaveAsync(SharedEdit edit, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.Settings);
         var key = edit.Key.Trim();
         if (SharedEnv.Problem(key, edit.Value, edit.Secret, isNew: edit.Id is null) is { } problem) throw new ArgumentException(problem);
         SharedVariable row;
@@ -176,6 +177,7 @@ public sealed class SharedVariableService(
     /// <summary>Takes a shared variable away: no app gets it from its next deploy (or Apply) on. False when it was gone already.</summary>
     public async Task<bool> RemoveAsync(int id, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.Settings);
         SharedVariable? gone;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
         {

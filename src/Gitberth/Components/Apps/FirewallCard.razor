@@ -1,0 +1,279 @@
+@using Gitberth.Domains
+@inject DomainService Domains
+@inject ISnackbar Snackbar
+
+@*
+    An app's firewall, on its Network tab under Protection: rules Cloudflare applies to its domains before a visitor gets
+    to the tunnel (countries and addresses blocked, addresses always let through, a rate limit per visitor, the under
+    attack challenge), saved to Cloudflare at once through the owner's token (DomainService.SaveFirewallAsync). It says
+    why the rules can't go to Cloudflare (domains off, no token, no domain, a permission the token lacks), how they're
+    doing in each zone of the app's domains, and what saving did there.
+*@
+@if (loaded && view is not null)
+{
+    <SectionCard Title="Firewall" Icon="@Icons.Material.Outlined.Shield" Tip="network.firewall" Sub="@($"Rules Cloudflare applies to {view.Name}'s domains")" Id="gb-firewall">
+        @if (view.Off is { } off)
+        {
+            <Banner Tone="warn" Title="Not at Cloudflare">@off</Banner>
+        }
+        else if (view.Zones.Count > 0)
+        {
+            <ul class="gb-fw-zones" aria-label="At Cloudflare" id="gb-firewall-zones">
+                @foreach (var z in view.Zones)
+                {
+                    <li data-zone="@z.Zone">
+                        <span class="gb-tag @(z.InPlace ? "gb-tag--good" : "gb-tag--warn")">@(z.InPlace ? "In place" : z.Problem ? "Can't change" : "Not yet")</span>
+                        <span>@z.Summary</span>
+                    </li>
+                }
+            </ul>
+        }
+        @if (view.Notes.Count > 0)
+        {
+            <ul class="gb-fw-notes" id="gb-firewall-notes">
+                @foreach (var note in view.Notes)
+                {
+                    <li>@note</li>
+                }
+            </ul>
+        }
+
+        <div class="gb-fgrid gb-fgrid--2">
+            <Field Label="Blocked countries" For="fw-country" Tip="network.firewall.countries" Help="Visitors from these countries get Cloudflare's block page. Type a name or a code.">
+                <div class="gb-fw-countries">
+                    @if (countries.Count > 0)
+                    {
+                        <ul class="gb-fw-chips" aria-label="Blocked countries" id="fw-countries">
+                            @foreach (var blocked in countries)
+                            {
+                                <li class="gb-fw-chip" data-country="@blocked" @key="blocked">
+                                    @Countries.Name(blocked)<span class="code">@blocked</span>
+                                    <button type="button" aria-label="@($"Stop blocking {Countries.Name(blocked)}")" disabled="@busy" @onclick="() => Unblock(blocked)"><SvgIcon Icon="@Icons.Material.Outlined.Close" Size="xs" /></button>
+                                </li>
+                            }
+                        </ul>
+                    }
+                    <div class="gb-fw-pick">
+                        <input id="fw-country" class="gb-input" value="@search" placeholder="Add a country" autocomplete="off" spellcheck="false" disabled="@busy"
+                               role="combobox" aria-autocomplete="list" aria-expanded="@(matches.Count > 0 ? "true" : "false")" aria-controls="fw-country-list"
+                               @oninput="Typed" @onkeydown="KeyAsync" />
+                        @if (matches.Count > 0)
+                        {
+                            <ul class="gb-fw-list" role="listbox" id="fw-country-list" aria-label="Countries">
+                                @for (var i = 0; i < matches.Count; i++)
+                                {
+                                    var (match, name) = matches[i];
+                                    var on = i == highlight;
+                                    <li role="option" aria-selected="@(on ? "true" : "false")">
+                                        <button type="button" class="gb-fw-opt @(on ? "on" : null)" data-country="@match" @onclick="() => Block(match)">
+                                            <span>@name</span><span class="code">@match</span>
+                                        </button>
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    </div>
+                </div>
+            </Field>
+            <Field Label="Rate limit" Tip="network.firewall.rate" Help="@RateHelp">
+                <Seg T="bool" Options="RateOptions" Value="rateOn" ValueChanged="v => { rateOn = v; error = null; }" Label="Rate limit" Disabled="busy" />
+                @if (rateOn)
+                {
+                    <div class="gb-fw-rate">
+                        <label class="gb-input"><input id="fw-requests" type="number" min="1" max="@FirewallRules.MaxRequests" value="@requests" disabled="@busy" aria-label="Requests"
+                                                       @oninput="e => { requests = int.TryParse(e.Value?.ToString(), out var n) ? n : null; error = null; }" /><span class="gb-input-suffix">requests</span></label>
+                        <select id="fw-period" class="gb-input" aria-label="Counted over" value="@period" disabled="@busy" @onchange="e => period = int.TryParse(e.Value?.ToString(), out var p) ? p : period">
+                            @foreach (var p in FirewallRules.Periods)
+                            {
+                                <option value="@p">per @FirewallRules.Seconds(p)</option>
+                            }
+                        </select>
+                        <select id="fw-timeout" class="gb-input" aria-label="Then blocked for" value="@timeout" disabled="@busy" @onchange="e => timeout = int.TryParse(e.Value?.ToString(), out var t) ? t : timeout">
+                            @foreach (var t in FirewallRules.Timeouts)
+                            {
+                                <option value="@t">then blocked for @FirewallRules.Seconds(t)</option>
+                            }
+                        </select>
+                    </div>
+                }
+            </Field>
+            <Field Label="Blocked addresses" For="fw-block" Tip="network.firewall.block" Help="Addresses and ranges, one per line: 203.0.113.7, 198.51.100.0/24, 2001:db8::/32." Error="@blockError">
+                <textarea id="fw-block" class="gb-input gb-input--mono" rows="3" placeholder="198.51.100.0/24" value="@blockText" disabled="@busy" spellcheck="false"
+                          @oninput="e => { blockText = e.Value?.ToString(); blockError = null; }"></textarea>
+            </Field>
+            <Field Label="Allowed addresses" For="fw-allow" Tip="network.firewall.allow" Help="Always let through: the blocks, the rate limit and under attack skip them." Error="@allowError">
+                <textarea id="fw-allow" class="gb-input gb-input--mono" rows="3" placeholder="203.0.113.7" value="@allowText" disabled="@busy" spellcheck="false"
+                          @oninput="e => { allowText = e.Value?.ToString(); allowError = null; }"></textarea>
+            </Field>
+        </div>
+        <SwitchRow Title="Under attack" Value="underAttack" ValueChanged="v => { underAttack = v; error = null; }" Disabled="busy" Tip="network.firewall.under-attack"
+                   Sub="Cloudflare checks every visitor's browser for a few seconds before it reaches the app: for while the app is under attack. Only the app's domains get it, not the rest of their zone." />
+        @if (error is not null)
+        {
+            <p class="gb-field-error" role="alert">@error</p>
+        }
+        <div class="gb-row gb-row--wrap" style="justify-content:flex-end;gap:8px;margin-top:8px">
+            <Btn Needs="Act.See" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Refresh" OnClick="CheckAsync" Disabled="busy" Tip="network.firewall.check">Check again</Btn>
+            <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="SaveAsync" Busy="busy" Tip="network.firewall.save">Save firewall</Btn>
+        </div>
+        @if (said.Count > 0)
+        {
+            <ul class="gb-dnotes" style="padding-left:18px;margin-top:10px" role="status" id="gb-firewall-said">
+                @foreach (var note in said)
+                {
+                    <li style="@(note.Problem ? "color:var(--gb-warn-text)" : null)">@note.Text</li>
+                }
+            </ul>
+        }
+    </SectionCard>
+}
+
+@code {
+    [Parameter, EditorRequired] public int AppId { get; set; }
+
+    private FirewallView? view;
+    private bool loaded, busy, rateOn, underAttack;
+    private int? loadedFor;
+    private List<string> countries = [];
+    private string? blockText, allowText, search, error, blockError, allowError;
+    private int? requests = 100;
+    private int period = 10, timeout = 60;
+    private List<(string Code, string Name)> matches = [];
+    private int highlight;
+    private IReadOnlyList<DomainNote> said = [];
+
+    private static readonly IReadOnlyList<SegOption<bool>> RateOptions =
+    [
+        new(false, "Off", Title: "No limit on requests"),
+        new(true, "On", Title: "Each visitor (address) may send so many requests in a period, then gets the block page for a while"),
+    ];
+
+    private string RateHelp => rateOn
+        ? "Per visitor's address, on all of the app's domains together. Cloudflare's Free plan can't limit one domain: Pro and up can."
+        : "Off: no limit on requests.";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (loaded && loadedFor == AppId) return;
+        loadedFor = AppId;
+        await LoadAsync();
+        loaded = true;
+    }
+
+    private async Task LoadAsync()
+    {
+        view = await Domains.GetFirewallAsync(AppId);
+        if (view is null) return;
+        var rules = view.Rules;
+        countries = rules.BlockCountries.ToList();
+        blockText = string.Join('\n', rules.BlockAddresses);
+        allowText = string.Join('\n', rules.AllowAddresses);
+        rateOn = rules.RateLimit is not null;
+        (requests, period, timeout) = rules.RateLimit is { } limit ? (limit.Requests, limit.Period, limit.Timeout) : (100, 10, 60);
+        underAttack = rules.UnderAttack;
+    }
+
+    private void Typed(ChangeEventArgs e)
+    {
+        search = e.Value?.ToString();
+        matches = Countries.Find(search).Where(c => !countries.Contains(c.Code)).ToList();
+        highlight = 0;
+    }
+
+    private Task KeyAsync(KeyboardEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case "ArrowDown" when matches.Count > 0:
+                highlight = (highlight + 1) % matches.Count;
+                break;
+            case "ArrowUp" when matches.Count > 0:
+                highlight = (highlight - 1 + matches.Count) % matches.Count;
+                break;
+            case "Enter" when matches.Count > 0:
+                Block(matches[Math.Clamp(highlight, 0, matches.Count - 1)].Code);
+                break;
+            case "Escape":
+                (search, matches) = (null, []);
+                break;
+            case "Backspace" when string.IsNullOrEmpty(search) && countries.Count > 0:
+                countries.RemoveAt(countries.Count - 1);
+                break;
+        }
+        return Task.CompletedTask;
+    }
+
+    private void Block(string code)
+    {
+        if (!countries.Contains(code)) countries.Add(code);
+        (search, matches, highlight, error) = (null, [], 0, null);
+    }
+
+    private void Unblock(string code) => (countries, error) = (countries.Where(c => c != code).ToList(), null);
+
+    // The rules as typed, or why they can't be saved (said under the field it's about).
+    private FirewallRules? Rules()
+    {
+        var (blocked, blockProblem) = FirewallRules.ParseAddresses(blockText);
+        var (allowed, allowProblem) = FirewallRules.ParseAddresses(allowText);
+        (blockError, allowError) = (blockProblem, allowProblem);
+        if (blockProblem is not null || allowProblem is not null) return null;
+        if (rateOn && requests is not int n)
+        {
+            error = "Rate limit: say how many requests.";
+            return null;
+        }
+        return new FirewallRules
+        {
+            BlockCountries = countries,
+            BlockAddresses = blocked,
+            AllowAddresses = allowed,
+            RateLimit = rateOn ? new FirewallRateLimit(requests!.Value, period, timeout) : null,
+            UnderAttack = underAttack,
+        };
+    }
+
+    private async Task SaveAsync()
+    {
+        error = null;
+        if (Rules() is not { } rules) return;
+        busy = true;
+        try
+        {
+            var (problem, report) = await Domains.SaveFirewallAsync(AppId, rules);
+            if (problem is not null)
+            {
+                error = problem;
+                return;
+            }
+            said = report.Notes;
+            await LoadAsync();
+            var trouble = report.Notes.Any(n => n.Problem);
+            Snackbar.Add(trouble ? "Saved. Some of it isn't at Cloudflare: see the card." : rules.Any ? "Saved: the firewall is at Cloudflare." : "Saved: the firewall has no rules.",
+                trouble ? Severity.Warning : Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task CheckAsync()
+    {
+        busy = true;
+        try
+        {
+            // Only what Cloudflare has: the fields keep what's typed and not saved yet.
+            said = [];
+            view = await Domains.GetFirewallAsync(AppId) ?? view;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

@@ -27,20 +27,25 @@ public sealed class AppSettingsService
     private readonly GitberthOptions _options;
     private readonly ILogger<AppSettingsService> _logger;
     private readonly Audit.AuditLog? _audit;
+    private readonly HostGuard? _guard;
 
     public AppSettingsService(AppCatalog catalog, AppService apps, Lazy<AppActions> actions, PortChanger changer, ContainerUpdater updater,
         Engines.HomeEngine home, AppLocks appLocks, DomainService domains, HealthSettings health, RestartSchedules restarts, SecretProtector protector,
         IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, ActivityLog activity, ILogger<AppSettingsService> logger,
-        Notifications.NotificationSettings? notify = null, Audit.AuditLog? audit = null, ServerApps? servers = null)
+        Notifications.NotificationSettings? notify = null, Audit.AuditLog? audit = null, ServerApps? servers = null, HostGuard? hostGuard = null)
         : this(new AppSettingsHost(catalog, apps, actions, appLocks, domains, health, restarts, protector, dbFactory, options, activity, notify, servers), changer, updater,
-            home.Recreate, options, logger, audit)
+            home.Recreate, options, logger, audit, hostGuard)
     {
     }
 
     /// <summary>The service over its seam: what it asks of the catalog, the Git apps' records, deploys, domains and Activity.</summary>
     /// <param name="audit">Where each applied change is recorded (SettingsAudit); none in older tests.</param>
+    /// <param name="hostGuard">
+    /// What the app's containers have of the host now, and which volumes reach it (Docker's answer); without it, only what
+    /// the settings themselves say is read (older tests).
+    /// </param>
     internal AppSettingsService(IAppSettingsHost host, PortChanger changer, ContainerUpdater updater, IContainerEngine engine, GitberthOptions options,
-        ILogger<AppSettingsService> logger, Audit.AuditLog? audit = null)
+        ILogger<AppSettingsService> logger, Audit.AuditLog? audit = null, HostGuard? hostGuard = null)
     {
         _host = host;
         _changer = changer;
@@ -49,6 +54,7 @@ public sealed class AppSettingsService
         _options = options;
         _logger = logger;
         _audit = audit;
+        _guard = hostGuard;
     }
 
     /// <summary>
@@ -62,6 +68,13 @@ public sealed class AppSettingsService
     public async Task<SettingsView?> LoadAsync(string key, CancellationToken ct = default)
     {
         if (await _host.ViewAsync(key, ct) is not { } view) return null;
+        var loaded = await LoadCoreAsync(view, key, ct);
+        // What it reaches of the host now: the tab says so, and keeps what runs in it to an Owner or Admin.
+        return _guard is null ? loaded : loaded with { HostReach = await _guard.OfAppAsync(view, ct) };
+    }
+
+    private async Task<SettingsView> LoadCoreAsync(AppView view, string key, CancellationToken ct)
+    {
         var app = view.Summary;
         // A Git app, or an inline Compose app: its record is the truth for its settings, and a deploy applies them. An app
         // on a server is one too, whatever its source; its container's volumes there are read for the Volumes section.
@@ -109,8 +122,11 @@ public sealed class AppSettingsService
         // one never shows the value it had. A Compose snippet holds only the wanted values, masked as they'll be.
         var secrets = MaskedKeys(edit);
         var own = OptionLines(edit.LoadedOptions, edit.WantedOptions).Concat(GitLines(edit.LoadedGit, edit.WantedGit)).ToList();
-        // Gitberth's own fields are checked whatever else changed, so Apply never meets them as an error halfway.
-        var ownProblems = OptionProblems(edit.LoadedOptions, edit.WantedOptions).Concat(GitProblems(edit.LoadedGit, edit.WantedGit)).ToList();
+        // Gitberth's own fields are checked whatever else changed, so Apply never meets them as an error halfway; and so is the
+        // host, an Owner's and an Admin's (Act.Host), whatever way the change takes.
+        var ownProblems = OptionProblems(edit.LoadedOptions, edit.WantedOptions)
+            .Concat(GitProblems(edit.LoadedGit, edit.WantedGit, plainGit: view.Row is { } gitRow && Git.RepoRef.Of(gitRow.Owner, gitRow.Repo) is Git.PlainGitRepoRef)).ToList();
+        if (await HostProblemAsync(view, edit, fields, ct) is { } host) ownProblems.Add(host);
         // A Git setting (how it's built, its Dockerfile, its filters) is the next deploy's build: it says so before the save, as the save does.
         var consequence = own.Count == 0 ? null
             : own.Any(l => l.How == ApplyKind.Rebuild) ? "Saved at once: nothing restarts. The next deploy builds it with the change."
@@ -222,6 +238,11 @@ public sealed class AppSettingsService
     /// </summary>
     public async Task<SettingsOutcome> ApplyAsync(SettingsPlan plan, ApplyTiming timing = ApplyTiming.Now, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
+        // Asked again of the app as it is now, whatever the plan says: a plan made before a role changed, or for another container.
+        if (!Rights.Permits(Act.Host) && await _host.ViewAsync(plan.Key, ct) is { } current
+            && await HostProblemAsync(current, plan.Edit, SettingsDiff.Changed(plan.Edit.Loaded, plan.Edit.Wanted), ct) is { } refused)
+            throw new RightsException(refused.Message);
         SettingsOutcome outcome;
         try
         {
@@ -517,6 +538,46 @@ public sealed class AppSettingsService
         return problems;
     }
 
+    // ---- The host (Act.Host: an Owner's and an Admin's) ----
+
+    /// <summary>
+    /// Why the person acting may not make this change: it gives the app more of the host than it has now (a host folder, a
+    /// volume a container with the host uses, privileged mode, a device…: <see cref="HostReach"/>), or it changes what runs in
+    /// an app that has some (anything but its limits, restart policy, ports, logging, how it's stopped, and Gitberth's own
+    /// options but the image updates follow and its registry sign-in; for a Git app, how it's built). Null when they may (an
+    /// Owner, an Admin, Gitberth's own jobs), or it reaches nothing of the host. What the app has is read from it as it is
+    /// now, not from the form alone.
+    /// </summary>
+    internal async Task<SettingProblem?> HostProblemAsync(AppView view, SettingsEdit edit, IReadOnlySet<SettingField> fields, CancellationToken ct)
+    {
+        if (Rights.Permits(Act.Host)) return null;
+        var title = view.Summary.Title;
+        var context = _guard is null ? HostReachContext.None : await _guard.ContextAsync(view.Row?.Slug, ct);
+        // What it has now: as its record or its container has it, as the form loaded it, and what Docker says of its containers.
+        var actual = DeployedRow(view) is { } deployed ? _host.GitContainer(deployed)
+            : view.Inspect is { } inspect ? ContainerSettingsJson.Read(inspect, null)
+            : view.Row is { } row ? (await _host.SnapshotAsync(row.Id, ct))?.Settings ?? edit.Loaded
+            : edit.Loaded;
+        var has = HostReach.Of(actual, context).Concat(HostReach.Of(edit.Loaded, context)).ToList();
+        if (_guard is not null) has.AddRange(await _guard.OfAppAsync(view, ct));
+        has = has.Distinct(StringComparer.Ordinal).ToList();
+
+        // What the change gives it beyond that: a volume it didn't have is asked whether a container with the host uses it.
+        var mounted = actual.Mounts.Concat(edit.Loaded.Mounts).Where(m => m.Kind == MountKind.Volume).Select(m => m.Source).ToHashSet(StringComparer.Ordinal);
+        var added = edit.Wanted.Mounts.Where(m => m.Kind == MountKind.Volume && !mounted.Contains(m.Source)).Select(m => m.Source).ToList();
+        var guarded = _guard is null || added.Count == 0 ? null : await _guard.GuardedVolumesAsync(added, view.Summary.Container, ct);
+        var more = HostReach.More(has, HostReach.Of(edit.Wanted, context with { GuardedVolumes = guarded }));
+        if (more.Count > 0)
+            return new SettingProblem(HostReach.Fields.Where(fields.Contains).Select(f => (SettingField?)f).FirstOrDefault(),
+                $"{Rights.Refusal(Rights.Acting, Act.Host)} This gives {title} {HostReach.Say(more)}.");
+        if (has.Count == 0) return null;
+        var runs = fields.Where(f => !HostReach.Harmless.Contains(f)).Select(f => (SettingField?)f).ToList();
+        var options = OptionLines(edit.LoadedOptions, edit.WantedOptions).Any(l => l.Label is "Tracked image" or "Registry sign-in");
+        var build = GitLines(edit.LoadedGit, edit.WantedGit).Any(l => l.How == ApplyKind.Rebuild);
+        if (runs.Count == 0 && !options && !build) return null;
+        return new SettingProblem(runs.FirstOrDefault(), $"{HostGuard.Refusal(title, has, "change what runs in it")} Its limits, restart policy and ports are still yours to change.");
+    }
+
     // The CHANGE lines of Gitberth's own data, applied at once.
     internal static IEnumerable<SettingLine> OptionLines(AppOptions before, AppOptions after)
     {
@@ -564,13 +625,35 @@ public sealed class AppSettingsService
             yield return new SettingLine(null, "Watch paths", FilterWords(before.WatchPaths, "any file"), FilterWords(after.WatchPaths, "any file"), ApplyKind.Gitberth);
         if (Deploy.BuildFilters.Normalize(before.IgnoredPaths) != Deploy.BuildFilters.Normalize(after.IgnoredPaths))
             yield return new SettingLine(null, "Ignored paths", FilterWords(before.IgnoredPaths, "none"), FilterWords(after.IgnoredPaths, "none"), ApplyKind.Gitberth);
+        // The Ignored build step too: kept with the build settings, but only the next commits are asked it.
+        if (after.Build is not null && BuildSettingsRules.IgnoreChange(before.Build, after.Build) is { } ignore)
+            yield return new SettingLine(null, ignore.Label, ignore.Before, ignore.After, ApplyKind.Gitberth);
+        // Base image updates: only what the next new build of a base image does.
+        if (before.BaseImages != after.BaseImages)
+            yield return new SettingLine(null, "Base image updates", Images.BaseImageWords.Policy(before.BaseImages), Images.BaseImageWords.Policy(after.BaseImages), ApplyKind.Gitberth);
+        // Wait for checks: only whether the next new commits wait for their CI before they go live. Null leaves them as they are.
+        if (after.Checks is not null && (before.Checks ?? Deploy.ChecksGate.Off).Normalized() is var was && was != after.Checks.Normalized())
+            yield return new SettingLine(null, "Wait for checks", was.Words(), after.Checks.Normalized().Words(), ApplyKind.Gitberth);
+        // Rolling releases: only how the next deploys go live. Null leaves them as they are.
+        if (after.Rolling is not null && (before.Rolling ?? Deploy.RollingRelease.Off) is var rolledBefore && rolledBefore != after.Rolling)
+            yield return new SettingLine(null, "Rolling releases", rolledBefore.Words(), after.Rolling.Words(), ApplyKind.Gitberth);
     }
 
-    /// <summary>What's wrong with a Git app's build filters, when they changed: each field's first problem.</summary>
-    internal static List<SettingProblem> GitProblems(GitOptions? before, GitOptions? after)
+    /// <summary>What's wrong with a Git app's build filters and its Wait for checks, when they changed: each field's first problem.</summary>
+    /// <param name="plainGit">The app's repo is on a plain Git server, which has no checks to wait for.</param>
+    internal static List<SettingProblem> GitProblems(GitOptions? before, GitOptions? after, bool plainGit = false)
     {
         var problems = new List<SettingProblem>();
         if (after is null) return problems;
+        if (after.Checks is { } checks && checks != (before?.Checks ?? Deploy.ChecksGate.Off))
+        {
+            if (plainGit && checks.Mode != Deploy.ChecksMode.Off)
+                problems.Add(new(null, "Wait for checks: a plain Git server has no API Gitberth can read a commit's checks from, so its apps can't wait for them."));
+            else if (Deploy.ChecksGate.Problem(checks) is { } checksProblem)
+                problems.Add(new(null, checksProblem));
+        }
+        if (after.Rolling is { } rolling && rolling != (before?.Rolling ?? Deploy.RollingRelease.Off) && Deploy.RollingRelease.Problem(rolling) is { } rollingProblem)
+            problems.Add(new(null, rollingProblem));
         if (Deploy.BuildFilters.Normalize(after.WatchPaths) != Deploy.BuildFilters.Normalize(before?.WatchPaths)
             && Deploy.BuildFilters.Problem(after.WatchPaths, "Watch paths") is { } watch)
             problems.Add(new(null, watch));

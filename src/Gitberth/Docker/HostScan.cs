@@ -142,6 +142,10 @@ public static class HostScanHelper
         : kind == Workbench.AppFiles.HelperKind ? FilesHelper
         : kind == Health.StatsHelper.Kind ? Health.StatsHelper.What
         : kind == Databases.NeonStandIn.HelperKind ? Databases.NeonStandIn.What
+        : kind == Databases.KvStandIn.HelperKind ? Databases.KvStandIn.What
+        : kind == Databases.StorageServer.HelperKind ? Databases.StorageServer.What
+        : kind == ImageResizing.ImageResizer.FrontKind ? ImageResizing.ImageResizer.FrontWhat
+        : kind == ImageResizing.ImageResizer.ProcessorKind ? ImageResizing.ImageResizer.ProcessorWhat
         : "a Gitberth helper: it only runs for a moment.";
 
     /// <summary>What a Files tab's helper is, after "This is" or "&lt;name&gt; is".</summary>

@@ -1,0 +1,126 @@
+@using Gitberth.Previews
+@inject EnvironmentActions Environments
+
+@*
+    Add environment (the Environments tab): an environment that lasts, such as staging: its name, the branch it follows (or
+    a pattern such as release/*), what it gets for its database, and its address under the sites' domain when sites have
+    one. Its first deploy starts as soon as it's added.
+*@
+<MudDialog>
+    <TitleContent>
+        <div class="gb-dialog-title">
+            <MudIcon Icon="@Icons.Material.Outlined.Layers" />
+            <span>Add an environment to @AppName</span>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <div class="gb-stack" style="gap:14px;min-width:min(480px,80vw)">
+            <Field Label="Name" For="gb-env-name" Tip="app.environments.name" Error="@nameError" Help="Lower-case letters, digits and '-': staging, qa, uat.">
+                <input id="gb-env-name" class="gb-input gb-input--mono" value="@name" maxlength="@EnvironmentNames.MaxName" spellcheck="false" autocomplete="off"
+                       @oninput="e => SetName(e.Value?.ToString())" />
+            </Field>
+            <Field Label="Branch" For="gb-env-branch" Tip="app.environments.branch" Error="@branchError"
+                   Help="@($"A push to it deploys the environment. A pattern such as release/* follows the matching branch that got the newest commit. Not {ProductionBranch}: that's production's.")">
+                <input id="gb-env-branch" class="gb-input gb-input--mono" value="@branch" spellcheck="false" autocomplete="off" placeholder="staging"
+                       @oninput="e => { branch = e.Value?.ToString() ?? string.Empty; branchTouched = true; branchError = null; error = null; }" />
+            </Field>
+            <Field Label="Its database" Tip="app.environments.database">
+                <Seg T="PreviewDatabaseMode" Options="DatabaseOptions" Value="databases" ValueChanged="v => databases = v" Label="Its database" Class="gb-seg--wrap" />
+            </Field>
+            <p class="gb-help" style="margin-top:-6px">@DatabaseHelp</p>
+            @if (SitesDomain is { } sites)
+            {
+                <Field Label="Site name" For="gb-env-site" Tip="app.environments.site" Error="@siteError" Help="@($"It's at the-name.{sites} too, with nothing to set up in Cloudflare. Empty: none.")">
+                    <input id="gb-env-site" class="gb-input gb-input--mono" value="@site" spellcheck="false" autocomplete="off"
+                           @oninput="e => { site = e.Value?.ToString() ?? string.Empty; siteTouched = true; siteError = null; }" />
+                </Field>
+            }
+            <p class="gb-help">
+                It runs in a container of its own with @AppName's settings, on a LAN port of its own@(HasDomains ? ", with a domain of its own under the app's main one" : "").
+                Its variables are @(AppName)'s for all deploys, and the ones you give it on the Environment tab. It stays up, and never expires.
+            </p>
+            @if (error is not null)
+            {
+                <Banner Tone="critical" Title="Not added">@error</Banner>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="() => MudDialog.Cancel()" Disabled="busy">Cancel</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="AddAsync" Disabled="busy">@(busy ? "Adding…" : "Add environment")</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public int AppId { get; set; }
+    [Parameter] public string AppName { get; set; } = "";
+    [Parameter] public string AppSlug { get; set; } = "";
+    [Parameter] public string ProductionBranch { get; set; } = "main";
+    /// <summary>The sites' domain, when sites have one: the environment can get a site name under it.</summary>
+    [Parameter] public string? SitesDomain { get; set; }
+    /// <summary>Domains are on and the app has a main domain: the environment gets one of its own under it.</summary>
+    [Parameter] public bool HasDomains { get; set; }
+
+    private string name = "staging";
+    private string branch = "staging";
+    private string site = "";
+    private bool branchTouched, siteTouched, busy;
+    private PreviewDatabaseMode databases = PreviewDatabaseMode.Empty;
+    private string? nameError, branchError, siteError, error;
+
+    private static readonly IReadOnlyList<SegOption<PreviewDatabaseMode>> DatabaseOptions =
+    [
+        new(PreviewDatabaseMode.Off, "None of its own", Tip: "app.environments.database.none"),
+        new(PreviewDatabaseMode.Empty, "An empty one", Tip: "app.environments.database.empty"),
+        new(PreviewDatabaseMode.CopyOfProduction, "A copy of production's", Tip: "app.environments.database.copy"),
+    ];
+
+    private string DatabaseHelp => databases switch
+    {
+        PreviewDatabaseMode.Off => "No database of its own. A variable that would give it production's database stops its deploys, unless it has a value for this environment on the Environment tab.",
+        PreviewDatabaseMode.CopyOfProduction => $"A database of its own for each of {AppName}'s (Settings › Databases), with production's data copied in when it's made; a Redis of its own starts empty.",
+        _ => $"A database of its own for each of {AppName}'s (Settings › Databases), empty.",
+    };
+
+    protected override void OnInitialized() => site = SiteFor(name);
+
+    private string SiteFor(string environment) => $"{AppSlug}-{EnvironmentNames.Normalize(environment)}".Trim('-');
+
+    // The branch and site name follow the name until they're typed into.
+    private void SetName(string? value)
+    {
+        name = value ?? string.Empty;
+        nameError = null;
+        error = null;
+        if (!branchTouched) branch = EnvironmentNames.Normalize(name);
+        if (!siteTouched) site = SiteFor(name);
+    }
+
+    private async Task AddAsync()
+    {
+        nameError = EnvironmentNames.Problem(EnvironmentNames.Normalize(name));
+        branchError = EnvironmentNames.BranchProblem(branch.Trim());
+        if (nameError is not null || branchError is not null) return;
+        busy = true;
+        error = null;
+        try
+        {
+            var added = await Environments.AddAsync(AppId, new EnvironmentRequest(name, branch.Trim(), databases), SitesDomain is null ? null : site.Trim());
+            if (added.Problem is { } problem)
+            {
+                error = problem;
+                return;
+            }
+            MudDialog.Close(DialogResult.Ok(added));
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

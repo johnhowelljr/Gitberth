@@ -1,8 +1,8 @@
 # Gitberth's settings
 
-The **Settings** page holds the settings for Gitberth as a whole: its theme, GitHub, GitLab and registry access, notifications, image updates, domains, sites, uptime checks and the status page, keeping apps running, the engines apps run on (this host's and Proxmox servers), the network, deploys, Docker's disk, apps' databases, saving and restoring backups, the admin password, tokens for AI agents and the API, the audit log, and what this installation runs on. Open it from **Settings** at the bottom of the sidebar, or from the account menu (**A**) at the top right. Each app has its own settings on its page instead; see [App settings](app-settings.md).
+The **Settings** page holds the settings for Gitberth as a whole: the people who sign in, its theme, GitHub, GitLab and registry access, notifications, image updates, domains, sites, uptime checks and the status page, keeping apps running, the engines apps run on (this host's and Proxmox servers), the network, deploys, Docker's disk, apps' databases, saving and restoring backups, tokens for AI agents and the API, the audit log, and what this installation runs on. It's for Owners and Admins: a Developer or Viewer who opens it is told why not (see [Users and roles](../guides/users.md)). Open it from **Settings** at the bottom of the sidebar, or from the account menu at the top right. Your own password is on **Your account**, in the same menu. Each app has its own settings on its page instead; see [App settings](app-settings.md).
 
-The list on the left jumps to each section, in alphabetical order, as the page has them: **Admin password**, **AI agents and API**, **Appearance**, **Audit log**, **Automatic backups**, **Databases**, **Deploys**, **Disk**, **Domains** (the **Domains (Cloudflare)** section), **Engines**, **Git hosts**, **GitHub access**, **GitHub integration**, **GitLab**, **Guest passes**, **Health alerts**, **Keep apps running**, **Logs**, **Network**, **Notifications**, **Own LAN addresses**, **Registries**, **Save and restore**, **Shared variables**, **Sites**, **System**, **Updates** and **Uptime and status page**. Each section saves on its own, and every change is recorded in the [audit log](../guides/audit-log.md).
+The list on the left jumps to each section, in alphabetical order, as the page has them: **AI agents and API**, **Appearance**, **Audit log**, **Automatic backups**, **Databases**, **Deploys**, **Disk**, **Domains** (the **Domains (Cloudflare)** section), **Engines**, **Git hosts**, **GitHub access**, **GitHub integration**, **GitLab**, **Guest passes**, **Health alerts**, **Keep apps running**, **Logs**, **Network**, **Notifications**, **Own LAN addresses**, **Registries**, **Save and restore**, **Shared variables**, **Sites**, **System**, **Updates**, **Uptime and status page** and **Users**. Each section saves on its own, and every change is recorded in the [audit log](../guides/audit-log.md).
 
 ![The Settings page](../images/settings.webp)
 
@@ -124,7 +124,7 @@ The events are switches under **Tell me when**. With no destination the section 
 
 | Field or button | What it does | Default |
 |---|---|---|
-| **Add a destination** | Opens a dialog for one place messages go (**Send to** picks the kind; **Name** is what the list calls it): **Email** (mail server, port, **STARTTLS** or **None**, user name and password, **From**, **To**), **Discord** or **Slack** (the channel's webhook URL), **ntfy** (the topic's URL, and an access token for a topic that needs one), **Webhook** (a URL, and a bearer token if it wants one), **Telegram** (a bot's token and the chat's ID), **Gotify** (the server's address and an application token) or **Pushover** (a user key and an application's API token). **Add and send a test** saves it encrypted and sends a test. Up to 10. | None: nothing is sent |
+| **Add a destination** | Opens a dialog for one place messages go (**Send to** picks the kind; **Name** is what the list calls it): **Email** (mail server, port, **STARTTLS**, **TLS** or **None**, user name and password, **From**, **To**), **Discord** or **Slack** (the channel's webhook URL), **ntfy** (the topic's URL, and an access token for a topic that needs one), **Webhook** (a URL, and a bearer token if it wants one), **Telegram** (a bot's token and the chat's ID), **Gotify** (the server's address and an application token) or **Pushover** (a user key and an application's API token). **Add and send a test** saves it encrypted and sends a test. Up to 10. | None: nothing is sent |
 | **Send a test** | Sends a test to that destination now. | |
 | **Edit** | The same dialog. A secret field (a webhook URL, a token, a key, the password) left empty keeps the saved one; saved secrets are never shown again. A saved token is kept only while the address stays the same. | |
 | **Remove** | Asks first, then forgets the destination and its secrets. | |
@@ -143,6 +143,7 @@ The events are switches under **Tell me when**. With no destination the section 
 | **Gitberth restarts an unhealthy app** | Each restart of an app Docker says is unhealthy, and once more if Gitberth stops trying after 3 in an hour (see [Keep apps running](#keep-apps-running)). | On |
 | **A scheduled command fails** | A run of an app's scheduled command ends with an error or runs too long, and once one passes again. | On |
 | **Sending logs fails** | A destination of [Logs](#logs) hasn't taken the lines for 10 minutes, and once it works again. | On |
+| **Errors jump after a deploy** | In the 10 minutes after a deploy, at least 5% of the app's domains' answers are server errors (`5xx`), 3 times the share of the hour before, with at least 50 requests. Once per deploy; see [The alert after a deploy](../guides/analytics.md#the-alert-after-a-deploy). | On |
 | **Previews too** | Deploys of previews as well. | Off |
 
 Each destination's row shows where it goes without its secret (`https://discord.com/…`), and how its last message went: **Sent 2 min ago** or **Failed 2 min ago** with the reason. An app's own **Notifications** switch (its Settings tab, **General**) leaves it out; the line under the switches counts the apps left out.
@@ -169,7 +170,7 @@ Each saved sign-in shows its registry, user name, when it was added, and **signe
 
 Gitberth's own new versions, how often images are checked for a newer version, and when apps may update on their own. See [Updating Gitberth](../guides/updating-gitberth.md) and [Image updates](../guides/updates.md).
 
-**Gitberth** comes first: the version this Gitberth runs (and its commit), the newest release and when it came out, **What's new in …** with the release's notes, and how the last update of Gitberth ended (**Updated to 1.18.0.**, or why it went back).
+**Gitberth** comes first: the version this Gitberth runs (and its commit), the newest release and when it came out, **What's new in …** with the release's notes, and how the last update of Gitberth ended (**Updated to 1.19.0.**, or why it went back).
 
 | Field or button | What it does | Default |
 |---|---|---|
@@ -187,6 +188,7 @@ A Gitberth that can't replace itself (one you built yourself, one pinned by dige
 |---|---|---|---|
 | **Check for updates every** | How many hours apart Gitberth asks a registry about each image, 1 to 168. One request per image, however many apps use it. Apps set to **When I ask** aren't checked. | 6 hours | Shorter to hear of updates sooner; longer to send fewer requests. |
 | **Automatic updates run between** | The hours in which apps set to **Automatically** update. A window can run past midnight. The times are in Gitberth's time zone, the `TZ` in its `.env`; the help under the field names it, like **Gitberth's time zone: UTC (set with TZ). Only apps set to update on their own, and never a database.** | 03:00 and 05:00 | To update at a time when nobody uses the apps. |
+| **New apps Gitberth builds: a new build of a base image** | The **Base image updates** choice a new Git or uploaded app gets: **Rebuild** (the commit it runs is built again with the new build, in the window above), **Tell me** (its page, the dashboard and a notification say so, with a **Rebuild** button) or **Off**. It covers the images an app's Dockerfile starts from (`FROM node:22-alpine`) and Railpack's, checked on the schedule above. Apps from before have **Tell me**. | **Tell me** | Each app's own choice is in its **Settings › Source**. See [Base image updates](../guides/updates.md#base-image-updates). |
 | **New apps from an image** | The **Updates** choice a new app gets, from a registry, a local image, a pasted `docker run` or Compose service, or the blank form: **When I ask**, **Tell me** or **Automatically**. The line under it says what that means. An image pinned by digest or ID gets **When I ask**, since it can't update, and a database gets **Tell me** instead of **Automatically**. Databases, Gitberth itself and Compose containers never update by themselves. | **Tell me** | Each app's own choice is in its **Settings › Image**. |
 
 Click **Save** to save the section. It refuses an interval outside 1 to 168 hours ("Every 1 to 168 hours."), and a window that starts and ends at the same time ("Give the window some length.").
@@ -200,18 +202,22 @@ Optional: apps on their own domains through the Cloudflare Tunnel on the host. S
 | Field or button | What it does |
 |---|---|
 | **Manage app domains through Cloudflare** | Off by default. Off, Gitberth doesn't contact Cloudflare or read your tunnel's settings, and your tunnel and DNS stay exactly as you set them. Turned on with a token saved, Gitberth routes every app's domains right away. |
-| **Cloudflare API token** (**Replace the API token** once one is saved) | A custom Cloudflare API token with **Account › Cloudflare Tunnel › Edit, Zone › DNS › Edit and Zone › Zone › Read**, for your account and your domains' zones, and **Account › Access: Apps and Policies › Edit** plus **Account › Access: Organizations, Identity Providers, and Groups › Read** to protect domains. |
+| **Count visits on app domains** | On by default. Gitberth's edge counts each app's and site's requests, page views and visitors, without cookies or stored addresses. Off, it records nothing for any of them. Each app can also be left out on its Network tab. See [Analytics](../guides/analytics.md). |
+| **Cloudflare API token** (**Replace the API token** once one is saved) | A custom Cloudflare API token with **Account › Cloudflare Tunnel › Edit, Zone › DNS › Edit and Zone › Zone › Read**, for your account and your domains' zones, and **Account › Access: Apps and Policies › Edit** plus **Account › Access: Organizations, Identity Providers, and Groups › Read** to protect domains, and **Zone › Zone WAF › Edit** plus **Zone › Config Rules › Edit** for apps' firewalls. |
 | **Save token** / **Replace token** | Finds the cloudflared container on the host, checks the token against its tunnel, saves it encrypted, and routes the domains. Routes you already made in Cloudflare that go to an app become its domains. |
 | **Check the token** | Asks Cloudflare now whether it takes the saved token, and when it expires: "Cloudflare took the token, and it expires on Dec 1, 2026." (or "and it doesn't expire."), "Cloudflare refused the token: it has expired, or was disabled or deleted. Save a new one." or "Couldn't ask Cloudflare: …. Nothing changed." |
 | **Remove** | Forgets the token. Routes already in your tunnel stay as they are. |
 | **Who may sign in** (under **Protection**, once a token is saved) | The email addresses that may sign in to protected domains through Cloudflare Access, one per line. **Save** updates every protected domain's Access application. It refuses an address that isn't one, and an empty list while a domain is protected. Default: nobody. |
 | **Check again** | Asks Cloudflare again whether protection is ready. |
+| **Check the firewall** (under **Firewall**) | Reads the custom, rate limiting and configuration rules of every zone apps' domains are in, to see whether Gitberth's token may use them. When every zone answers while an app has a firewall, the firewalls go to Cloudflare within 15 minutes. |
 
 With domains on, the section shows **Token saved** or **No token**, when a token with an end date expires (**token expires Dec 1, 2026**, with **renew it soon** in its last 3 weeks), and the tunnel Gitberth uses, like **Tunnel 1a2b3c4d from the cloudflared container**, or why it can't use one. Notes under the help text say what the last sync did, and what needs attention. With domains off and a token saved, it shows **Token saved** with **Not used while domains are off.**
 
 While domains are on, Gitberth checks the token with Cloudflare every 6 hours, and at once when Cloudflare turns it away. A banner at the top of the section (and on the dashboard) says when the token expires within 3 weeks, a week or a day, when it has expired, and **Cloudflare refused Gitberth's API token** when it did: domains can't be added, moved or removed until a new token is saved, though the routes already in the tunnel keep working. See [Tokens and sign-ins](../guides/troubleshooting.md#tokens-and-sign-ins).
 
 **Protection** is tagged **Ready** (with where visitors sign in, like **Visitors sign in at homelab.cloudflareaccess.com.**, and how many domains are protected) or **Not set up**, with a **Protection isn't ready** banner saying what's missing. A domain is protected with its **Protected** switch on the app's Network tab; see [Protect a domain](../guides/domains.md#protect-a-domain).
+
+**Firewall** is tagged **Ready** when Gitberth's token can read the rules of every zone apps' domains are in, or **Not ready**, with a banner saying what the token lacks for which zone; each zone is listed under it. An app's firewall is set on its Network tab; see [Firewall](../guides/firewall.md).
 
 The domain the [sites](../guides/sites.md) live under is set in [Sites](#sites) below, and on the **Sites** page: it uses
 this section's token and tunnel, so domains have to be on first.
@@ -436,8 +442,8 @@ Every change of the switch or the days, and every cleanup that removed something
 
 ## Databases
 
-The Postgres servers apps' databases go on. Each app adds its own on its Settings tab › **Databases**: a database and a
-role of its own, or a Redis. See [Databases](../guides/databases.md).
+The Postgres servers apps' databases go on, and the file storage server. Each app adds its own on its Settings tab ›
+**Databases**: a database and a role of its own, a Redis, or file storage. See [Databases](../guides/databases.md).
 
 ![Settings, Databases with the postgres server Gitberth uses: its image, how apps reach it, who Gitberth signs in as, and Create a Postgres server](../images/settings-databases.webp)
 
@@ -446,6 +452,7 @@ role of its own, or a Redis. See [Databases](../guides/databases.md).
 | The servers | Every container of a Postgres image on the host: **Gitberth uses it**, or **Not usable** with why (it isn't running, it isn't on Gitberth's network, or Gitberth can't sign in to it as its superuser inside its container). Each shows its **Image** and version, how **Apps reach it as** (`postgres:5432` on `gitberth`), and who **Gitberth signs in as**. With none, the section says **No Postgres server yet**. | |
 | **Default** / **Make it the default** | The server new databases go on. An app can still pick another when it adds a database. With several and none chosen, a **Choose where new databases go** box asks you to. | The only server Gitberth can use, when there's one |
 | **Create a Postgres server** | Pulls `postgres:18` and makes an app of it: container `postgres` (or the first free name after it), reached by that name on Gitberth's network and published nowhere, its data on a volume of its own, a generated superuser password kept as a secret variable, updates that only tell. It becomes the default unless one was chosen. | |
+| **File storage** | The file storage server, `gitberth-storage`, once the first app has file storage: whether it's **Running**, its **Image** (Versity S3 Gateway, pinned), where **Apps reach it at** (this host's LAN address and its port, 7070 unless that was taken), **Its files** (the volume `gitberth-storage-data`, which backups save), and buckets whose app is gone (**No app**), each with **Delete**. Before that, a line says Gitberth makes it when the first app gets file storage. See [The file storage server](../guides/databases.md#the-file-storage-server). | |
 
 Choosing the default and setting up a server are recorded in the audit log.
 
@@ -493,39 +500,30 @@ Under **Restore from a file**, offered in any Gitberth (while a restore runs, it
 | **Its passphrase** and **Open the file** | Opens the file and lists what it holds, restoring nothing: where and when it was saved, by which Gitberth, and each app and container with what's under it. A wrong passphrase says **This passphrase doesn't open the file.**; a damaged file, one that isn't a backup, or one from a newer Gitberth says so in a banner. |
 | The list's boxes | One per app and container in the file: tick what comes back. Its volumes, databases and images come with it. Under one that isn't here, **Comes back as it was**; under one that's here, **Replace it** or **Restore as a copy named** with a free name you can change. A line under a row says what's worth knowing here, such as a host port that's taken. See [Bring back one app](../guides/backups-and-restore.md#bring-back-one-app). |
 | **Restore the picked items** | Asks first (type `restore` when one replaces what's here), then opens the **Restoring** page: its steps and live log. There's no restart, and nothing else here changes. |
-| **Restore everything…** | Only on a Gitberth with no apps yet, with the warnings for this host. Asks you to type `restore`, then brings back all of it and opens the **Restoring** page. Gitberth restarts on the saved data partway through; afterwards you sign in with the admin password of the machine the backup was saved on. A warning in red keeps it off until it's dealt with. |
+| **Restore everything…** | Only on a Gitberth with no apps yet, with the warnings for this host. Asks you to type `restore`, then brings back all of it and opens the **Restoring** page. Gitberth restarts on the saved data partway through; afterwards you sign in with your user name and password from the machine the backup was saved on. A warning in red keeps it off until it's dealt with. |
 | **Remove the file** | Deletes the uploaded file without restoring it. |
 | **List them** and **Use this one** | Once automatic backups have a destination: the backups there with their date, size, host and key; **Use this one** fetches one into Gitberth as an upload would, then **Its passphrase** and **Open the file** as above. |
 
 While this Gitberth has no apps, the dashboard says **Moving from another machine? Restore a backup.**, and while a
 restore runs, **A restore is running** with a link to its page.
 
-## Admin password
-
-The section says **Sign in as admin. Use at least 10 characters. Changing it signs every other browser out.**
-
-| Field | What it does |
-|---|---|
-| **Current password** | The password you sign in with now. |
-| **New password** and **New password again** | The new one, twice. |
-
-Click **Change password**. Every other browser that's signed in goes to the sign-in page: on its next request, or within a minute for a page that's left open. The browser you changed it in stays signed in and says **Password changed. Every other browser is signed out.** See [Security](../concepts/security.md#sign-in-and-the-lockout).
-
 ## AI agents and API
 
-Tokens for AI agents (over MCP, at `/mcp`) and scripts (the HTTP API, at `/api/v1`), which use them instead of signing in. See [AI agents and the API](../guides/ai-agents.md).
+Tokens for AI agents (over MCP, at `/mcp`) and scripts (the HTTP API, at `/api/v1`), which use them instead of signing in. See [AI agents and the API](../guides/ai-agents.md). Here an Owner or Admin sees everyone's tokens, each with whose it is, and can revoke any; everyone has their own on **Your account**. A token never does more than the person it belongs to may.
 
 | Field or button | What it does | Default |
 |---|---|---|
 | **Name** | What will use the token, like `Claude Code`. The audit log names the token for everything it does. Up to 50 characters, and no two tokens in use share one. | |
 | **Expires** | **30 days**, **90 days**, **1 year** or **Never**. An expired token stops working by itself, and its expiry is recorded in the audit log. | 90 days |
-| **Access** | **Read** (sees everything, changes nothing), **Operate** (Read, plus deploy, restart, start, stop, roll back, cancel, promote, updates, cron jobs and previews on or off) or **Admin** (full control of this host, like signing in: it can create apps whose containers reach the whole host, so treat it like the admin password). | Read |
+| **Access** | **Read** (sees everything, changes nothing), **Operate** (Read, plus deploy, restart, start, stop, roll back, cancel, promote, updates, cron jobs and previews on or off) or **Admin** (everything its person may do, like signing in as them: for an Owner or Admin, full control of this host, with apps whose containers reach it all, so treat it like a password). A Viewer's tokens are Read only. | Read |
 | **Create token** | Makes it and shows it once (`gbt_` and 43 characters), with a copy button and the setup for **Claude Code**, **VS Code**, **Cursor**, **Claude Desktop**, **Other MCP clients** and the **HTTP API (curl)**. Gitberth keeps only its SHA-256 and its first characters. | |
 | **Revoke** | Ends the token at once: every request with it gets 401. It stays in the list, marked **Revoked**. | |
 
-The fields are under **Create a token**. Each token in the list shows its name, access, first characters (`gbt_AbCd1234…`), when it was **Created**, when and from which address it was **Last used**, and when it **Expires** (or **Expired**), with **expires in 5 days** (or **tomorrow**, **today**) by its name in its last week. A token something used in the last 30 days is also warned about with a banner, here and on the dashboard, a week and a day before it expires and once it has (see [When a token expires](../guides/ai-agents.md#when-a-token-expires)). The section also shows the **MCP server**'s and the **HTTP API**'s addresses, with copy buttons, and where the OpenAPI description is (`/api/v1/openapi.json`).
+The fields are under **Create a token**. Each token in the list shows its name, access, first characters (`gbt_AbCd1234…`), when it was **Created**, when and from which address it was **Last used**, and when it **Expires** (or **Expired**), with **expires in 5 days** (or **tomorrow**, **today**) by its name in its last week. A token something used in the last 30 days is also warned about with a banner, here and on the dashboard, a week and a day before it expires and once it has (see [When a token expires](../guides/ai-agents.md#when-a-token-expires)). The section also shows the **MCP server**'s and the **HTTP API**'s addresses, with copy buttons, and where the OpenAPI description is (`/api/v1/openapi.json`). Its **Command line** row has the
+sign-in line for the [`gitberth` command line](../guides/cli.md) (`gitberth login --url …`, with a copy button) and a
+link to getting it.
 
-No tool makes, lists or revokes tokens, changes the admin password, or turns off the audit log's recording of changes made outside Gitberth. That's a promise about the tools: for a Read or Operate token it's the whole story, but an Admin token can create an app whose container reaches the whole host, and from there those too. Making and revoking a token, and its expiry, are recorded in the audit log, by name and access, never the token.
+No tool makes, lists or revokes tokens, manages people, changes a password, or turns off the audit log's recording of changes made outside Gitberth. That's a promise about the tools: for a Read or Operate token it's the whole story, but an Admin token can create an app whose container reaches the whole host, and from there those too. Making and revoking a token, and its expiry, are recorded in the audit log, by name and access, never the token.
 
 ## Guest passes
 
@@ -540,7 +538,7 @@ Gitberth from anywhere, for someone you give a pass's address and key. See [Gues
 
 The list has every pass alive and those that ended in the last 30 days: its address, the key's last 4 characters, until
 when it's open, and what it's doing (**Waiting**, **Signed in 2×**, **Used**) or why it ended. Three wrong keys at a
-pass's address end it. Signed in with a guest pass, this section, **Admin password** and **AI agents and API**'s
+pass's address end it. Signed in with a guest pass, this section, **Users**, **Your account** and **AI agents and API**'s
 **Create token** are for Gitberth's own address only. Each change is recorded in the [audit log](../guides/audit-log.md):
 `guest.create`, `guest.revoke`, `guest.signin`, `guest.wrongkey` and `guest.end`.
 
@@ -571,7 +569,43 @@ What this Gitberth installation is talking to. Nothing here can be changed.
 | **git** | The version of git Gitberth uses, or **Not found**. |
 | **Railpack** | The version of Railpack in this image, and the state of gitberth-buildkit, where its builds run: `0.46.1 · builds in gitberth-buildkit (running)`, `(stopped until a build needs it)` or `(made on the first Railpack build)`. **Not in this image** for an image built without it. See [Railpack builds](railpack.md#which-builder-runs-it). |
 | **Data folder** | Where Gitberth keeps its data inside its container, `/data` in the published image. |
-| **Version** | Gitberth's version, and the commit a published image was built from, like `1.18.0 (3f9c2ab)`. |
+| **Version** | Gitberth's version, and the commit a published image was built from, like `1.19.0 (3f9c2ab)`. |
+
+## Sign-in
+
+How people sign in besides their password (an Owner's to change). See
+[Users and roles](../guides/users.md#two-step-sign-in).
+
+| Field or button | What it does | Default |
+|---|---|---|
+| **Require two-step sign-in** | Everyone signs in with a code from their phone after the password; whoever hasn't set it up does so at their next sign-in. A passkey counts as both steps. | Off |
+| **Callback address to register** | The address to give GitHub or Google for this Gitberth, as you opened it. | |
+| **Client ID** and **Client secret** (GitHub, Google) | The OAuth app's or client's, from GitHub or Google. The secret is kept encrypted and never shown again; leave it empty to keep the saved one. | |
+| **Save** | Turns the provider's button on (both fields saved): people link their account on their account page, then sign in with it. | |
+| **Remove** | Takes the provider's button away. Linked accounts stay linked for when it's back. | |
+
+Changes are recorded in the audit log as `auth.twostep.required`, `auth.provider.changed` and `auth.provider.removed`,
+never a secret.
+
+## Users
+
+Everyone who signs in to this Gitberth, with their role (**Owner**, **Admin**, **Developer** or **Viewer**), user name,
+display name and email, and when they last signed in. See [Users and roles](../guides/users.md).
+
+| Field or button | What it does | Default |
+|---|---|---|
+| **Role** (in a person's row) | Their role, changed at once. An Admin can't change an Owner or make one; nobody changes their own; the last Owner stays one. | |
+| **Reset password** | A one-time link, valid 24 hours and shown once, at which they pick a new password. | |
+| **Reset two-step** | For a lost phone: turns their two-step sign-in off, so they sign in with the password alone and set it up again. An Admin can't reset an Owner's. | |
+| **Remove** | Takes them out: their sign-ins end and their API tokens go. Not yourself, and not the last Owner. | |
+| **Role** (under **Invite someone**) | The role the invitation gives. | Developer |
+| **Who it's for** | A note for the list of open links: a name or an email address. Optional. | |
+| **Create invitation link** | A one-time link, valid 24 hours and shown once, at which someone picks a user name and password and comes in. | |
+| **Take back** | Ends a link that hasn't been used. | |
+
+Every change is recorded in the audit log: `auth.user.invited`, `auth.user.joined`, `auth.user.role`,
+`auth.user.reset-link`, `auth.user.link-revoked`, `auth.user.removed`, `auth.password.reset` and `auth.twostep.reset`.
+A person with two-step sign-in on has a **Two-step** tag by their name.
 
 ## Related
 

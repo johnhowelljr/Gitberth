@@ -5,7 +5,8 @@ and run next to production, with its own address, like a preview deployment on V
 then **Promote** it, and production builds that commit.
 
 This page covers turning previews on, what a preview is, its address, the limit and how previews go, environments
-(variables for production or for previews), and Promote. The previews of an app on a
+(variables for production or for previews), and Promote. For a branch that stays up with its own address and variables,
+such as staging, see [Environments that last](environments.md). The previews of an app on a
 [Proxmox server](proxmox-servers.md) run on the same server, each in a container of its own (see
 [On a Proxmox server](#on-a-proxmox-server)).
 
@@ -44,6 +45,7 @@ flowchart TD
 | **Forks' previews get secrets** | Shown while forks are on: a fork's preview gets the app's secret variables too. See [Forks and secrets](#forks-and-secrets). | Off (on for an app that previewed forks before this switch came) |
 | **Protect previews' domains** | Visitors sign in through Cloudflare Access before they see a preview. | On |
 | **Each preview's database** | **None of its own**, **An empty one** or **A copy of production's**. See [Production's database](#productions-database). | **An empty one** |
+| **Previews and environments get extra permissions** | Shown while the app has some: its added capabilities, security options, sysctls and GPUs reach its previews and environments too. Only an Owner or Admin changes it. See [Extra permissions](#extra-permissions). | Off |
 
 ![An app's Settings tab at Previews: pull requests and branches, how many may run, when they're removed, and each preview's database](../images/settings-previews.webp)
 
@@ -81,8 +83,42 @@ it off too.
 A fork's preview builds on its own terms too: from registries' images only (pulled), without the host's network, never
 with Railpack, and always with Docker's official Dockerfile frontend, whatever a `# syntax=` line asks for (another one
 could read any image on this host). It fetches nothing from the network in its build: a Dockerfile that `ADD`s a URL or a
-git repo, or a Compose build from a context on the network, stops the deploy, as Docker's daemon would fetch it from the
-host's own network. Download such a file in a `RUN` step instead.
+git repo (`https://…`, `git@host:…`, any `user@host:path`), or a Compose build from a context on the network, stops the
+deploy, as Docker's daemon would fetch it from the host's own network. So does an `ADD` whose source has a variable in it
+(`ADD $URL /file`): Docker puts `ARG` and `ENV` values in, a Compose service's `build.args` among them, before it decides
+what a source is. A variable in the destination or a flag is fine (`ADD --chown=$UID ./app $HOME/app`). Download such a
+file in a `RUN` step instead. That goes for every Dockerfile a fork's preview builds, read as it's built: the repo's own,
+the one Gitberth makes from the repo's files, the app's custom one, and each Compose service's, which must be one Gitberth
+can read (not a link, at most 1 MB). Every line is read, a heredoc's too, so a line that only looks like such an `ADD` (a
+Python requirement named `add` with a URL) stops the deploy as well, and so does an `ONBUILD ADD` that does.
+
+> **Note**
+> What Gitberth can't read before the build isn't checked: the `ONBUILD` steps of a base image the fork's Dockerfile
+> starts `FROM`, and an image on a registry the host reaches (`FROM 127.0.0.1:5000/app`, or a registry on your LAN).
+> Docker's daemon runs and pulls those from the host's network, so a fork's build can still reach it that way. Turn on
+> previews of forks only for a repository whose pull requests you trust.
+
+### Extra permissions
+
+An app can be given more than Docker gives a container on its own, under **Settings › Advanced**: a capability beyond
+Docker's default ones (`NET_ADMIN`, say), a security option other than `no-new-privileges` (`seccomp=unconfined`), a
+sysctl, or GPUs. Each one reaches past the container into the host, and a preview or an
+[environment](environments.md) runs whatever its branch holds. So they get none of these unless an Owner or Admin turns
+on **Previews and environments get extra permissions**:
+
+- **Left out**: the capabilities beyond Docker's own, the security options but `no-new-privileges`, the sysctls and the
+  GPUs. The deploy log says which.
+- **Kept**: Docker's own capabilities that the app adds back after dropping them (`cap_drop: ALL` with
+  `NET_BIND_SERVICE`, say), `no-new-privileges`, and the rest of its settings.
+- **Never**: a pull request from a fork gets none of them, whatever the switch says.
+
+Turning the switch on or off gives the previews and environments that run their settings again at once, without a build.
+Only an Owner or Admin can change it: a Developer sees it greyed out. The switch shows while the app has any of these, or
+while it's on.
+
+> **Note**
+> With it on, whoever can push a branch to the repository decides what runs with these permissions in a preview or an
+> environment. Turn it on only if you trust everyone who can.
 
 ### Pull requests and GitHub
 
@@ -112,8 +148,11 @@ A preview is an app of its own, made from its parent's settings:
   settings. Its ports are the parent's container ports; only the web port is published.
 - **Its parent's build filters.** A new commit on the pull request or branch that changes only files the parent's
   **Watch paths** and **Ignored paths** leave out, compared with the commit the preview runs, or whose message says
-  `[skip ci]`, is skipped: the preview keeps running, and its comment on the pull request stays as it was. A preview's
-  first deploy always builds. See [Skip commits that don't need a deploy](deploys-and-rollbacks.md#skip-commits-that-dont-need-a-deploy).
+  `[skip ci]`, or that the [ignored build step](deploys-and-rollbacks.md#ignored-build-step) skips, is skipped: the
+  preview keeps running, and its comment on the pull request stays as it was. A preview's first deploy always builds.
+  See [Skip commits that don't need a deploy](deploys-and-rollbacks.md#skip-commits-that-dont-need-a-deploy).
+- **Its parent's Wait for checks**, only when it says **Previews wait too**: then a new commit's preview is built, and
+  waits for the commit's checks before it goes live. See [Previews and your CI](#previews-and-your-ci).
 - **Its own volumes.** A named volume of the parent (`data`) is the preview's own (`gb-website-pr-12-data`), so a
   preview starts with empty data and never touches production's. It keeps every volume it has until it's removed: one
   added to the parent is added to the preview with its next deploy (unless the preview has one at that path already),
@@ -130,10 +169,13 @@ A preview is an app of its own, made from its parent's settings:
 - **No host devices.** A device of the host given to production (a Zigbee or serial stick, say) isn't given to a
   preview, and neither is privileged mode, which gives a container every device of the host: production never loses
   one. The preview's deploy log says what it leaves out.
-- **Less for a fork.** A preview of a pull request from a fork also runs without added capabilities, security options
-  (except `no-new-privileges`, which only takes rights away) and GPUs, so its code can't reach the host, and without the
-  app's secrets unless the app gives them (see [Forks and secrets](#forks-and-secrets)). The deploy log says what it
-  left out. Its build starts from registries' images only (they're pulled, and an image only this host has, such as
+- **No extra permissions, unless given.** The app's capabilities beyond Docker's own, its security options (except
+  `no-new-privileges`, which only takes rights away), sysctls and GPUs aren't given to a preview either, unless an Owner
+  or Admin turns on **Previews and environments get extra permissions** (see [Extra permissions](#extra-permissions)).
+  The deploy log says what it left out.
+- **Less for a fork.** A preview of a pull request from a fork never gets those extra permissions, so its code can't
+  reach the host, and it runs without the app's secrets unless the app gives them (see
+  [Forks and secrets](#forks-and-secrets)). The deploy log says what it left out. Its build starts from registries' images only (they're pulled, and an image only this host has, such as
   Gitberth's build of another app, is never handed to it), without the host's network or the names of Gitberth's
   containers; a Compose file's build doesn't get `network: host`, and its preview joins none of the parent's networks.
   It isn't built with Railpack, whose builds run where Gitberth's containers are reachable: give the pull request a
@@ -168,7 +210,9 @@ When [domains](domains.md) are on and the parent has a domain, a preview also ge
 
 The name is one level below the zone, so Cloudflare's free certificate covers it. With **Protect previews' domains** on,
 visitors sign in with Cloudflare Access (an emailed code) before they reach the preview, once Access is set up in
-**Settings** › **Domains** (see [Domains](domains.md)).
+**Settings** › **Domains** (see [Domains](domains.md)). To ask for a password instead, with nothing to set up in
+Cloudflare, choose **Password** and **Previews only** (or **Production and previews**) on the app's **Protection** card:
+see [Password protection](protection.md).
 
 ## On a Proxmox server
 
@@ -226,6 +270,8 @@ A preview is removed, with its container, images, volumes and domain (its tunnel
 - its branch is deleted, or a pull request is opened from it (the pull request's preview takes over);
 - it has had no new commit for the days you chose;
 - previews are turned off (Gitberth asks first), or branch previews, or pull requests from forks;
+- the parent's `vercel.json` turns off automatic deploys of its branch (`git.deploymentEnabled`, as its last production
+  build found it): such a branch gets no preview at all. See [Branches that don't deploy](deploys-and-rollbacks.md#branches-that-dont-deploy);
 - its parent is removed;
 - you click **Remove…**.
 
@@ -238,12 +284,13 @@ Each of a Git app's variables on its **Environment** tab is for one environment,
 
 | Choice | Who gets it |
 |---|---|
-| **All deploys** | Production and every preview. |
+| **All deploys** | Production, every preview and every environment. |
 | **Production** | Only the app's own container. |
 | **Previews** | Only its previews. |
+| An environment's name (**staging**) | Only that [environment](environments.md#variables). |
 
-One name can have a value in each: `API_URL` for all deploys, and another `API_URL` for previews. A **Production** or
-**Previews** value wins over an **All deploys** one of the same name. The repo's variables in GitHub, Forgejo, Gitea or
+One name can have a value in each: `API_URL` for all deploys, and another `API_URL` for previews. A **Production**,
+**Previews** or environment's value wins over an **All deploys** one of the same name. The repo's variables in GitHub, Forgejo, Gitea or
 Bitbucket go to every deploy; a GitLab project's go by their environment scope (see
 [CI/CD variables](gitlab-integration.md#cicd-variables)).
 
@@ -278,7 +325,7 @@ The preview's database is made before its first build, its deploys set the same 
 URL with the preview's own role, password and database), and it's dropped with the preview. An app with a Redis of its own
 gives each preview a Redis of its own too. See [Databases](databases.md#previews).
 
-For a database Gitberth can't make (one on another host, MySQL, MongoDB…), give the variable a **Previews** value on the
+For a database Gitberth can't make (one on another host…), give the variable a **Previews** value on the
 **Environment** tab: a database for previews, or production's own value again if previews may share it. When the build
 uses it too (to run migrations, say), mark it **Build time** as well: a value set in Gitberth takes the GitHub one's place
 in the build too. The **Previews** section of the app's **Settings** says which variables would stop a preview, and which
@@ -297,6 +344,19 @@ A preview gets Vercel's variables for a preview:
 | `VERCEL_GIT_PULL_REQUEST_ID` | The pull request's number. |
 
 `AUTH_URL` and `NEXTAUTH_URL` (Auth.js) are the preview's own domain.
+
+## Previews and your CI
+
+A preview goes live as soon as it's built, even when its parent [waits for checks](deploys-and-rollbacks.md#wait-for-checks-before-going-live)
+before going live: a preview is there to be looked at, often while the checks still run. To make previews wait too, turn
+on **Previews wait too** under **Wait for checks before going live** in the parent's **Settings** › **Source**. Then each
+new commit of a pull request or branch is built, and waits for its checks (all of them, or the ones the parent names)
+before its preview takes over; one that fails ends **Failed**, and the preview keeps running the version it had. The
+pull request's comment says **Building** while it waits.
+
+A preview of a Bitbucket pull request from a fork reads its checks from the parent's repository, where Bitbucket keeps
+none for the fork's commit: it waits until the time runs out. Leave **Previews wait too** off for a repository that takes
+pull requests from forks on Bitbucket.
 
 ## Promote to production
 
@@ -319,5 +379,6 @@ When a preview is ready, open the app's **Previews** tab, click **⋯** on it, t
 - [Deploy an app from GitHub or GitLab](deploy-from-github.md)
 - [Deploys and rollbacks](deploys-and-rollbacks.md)
 - [Environment variables](environment-variables.md)
+- [Environments that last (staging)](environments.md)
 - [Databases](databases.md)
 - [GitHub integration](github-integration.md)

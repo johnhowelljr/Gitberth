@@ -271,6 +271,9 @@ internal sealed class BackupTestEngine : IBackupEngine
     /// <summary>As <see cref="Exec"/>, with the call's token: a command that runs until it's stopped.</summary>
     public Func<string, IReadOnlyList<string>, Stream?, Stream?, CancellationToken, Task<ExecResult?>>? ExecUntilStopped { get; set; }
 
+    /// <summary>As <see cref="Exec"/>, given the environment too (a database's tools read their password and names there: FakeMySql).</summary>
+    public Func<string, IReadOnlyList<string>, IReadOnlyDictionary<string, string>?, Stream?, Stream?, Task<ExecResult?>>? ExecWithEnv { get; set; }
+
     private void Call(string line)
     {
         lock (_gate)
@@ -733,6 +736,7 @@ internal sealed class BackupTestEngine : IBackupEngine
         if (env is not null && env.Values.Any(v => command.Any(c => c.Contains(v, StringComparison.Ordinal))))
             throw new InvalidOperationException("A secret went on a command line.");
         if (ExecUntilStopped is { } until && await until(container, command, stdin, stdout, ct) is { } stoppedAnswer) return stoppedAnswer;
+        if (ExecWithEnv is { } withEnv && await withEnv(container, command, env, stdin, stdout) is { } envAnswer) return envAnswer;
         if (Exec is { } exec && await exec(container, command, stdin, stdout) is { } answered) return answered;
         switch (command[0])
         {

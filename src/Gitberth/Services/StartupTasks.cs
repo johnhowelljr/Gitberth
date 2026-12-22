@@ -8,7 +8,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Gitberth.Services;
 
 /// <summary>
-/// Housekeeping after a (re)start: fail interrupted deploys, join the app network, repair half-finished swaps. Apart
+/// Housekeeping after a (re)start: fail interrupted deploys (a rolling release goes on instead), join the app network,
+/// repair half-finished swaps. Apart
 /// from those, once Docker answers: remove the helpers a restart left behind, finish or undo the port changes it cut
 /// short, then check the networks Gitberth keeps containers on. Each port forwarder an older Gitberth made is named once.
 /// </summary>
@@ -161,6 +162,18 @@ public sealed class StartupTasks(
 
         await TidyAsync(stoppingToken);
         await NameForwardersAsync(stoppingToken);
+
+        // A rolling release Gitberth stopped in the middle of goes on where it was: its new version runs next to the old one.
+        // Last: the release holds its app's lock while it runs (by hand, until it's advanced), which the steps above take.
+        try
+        {
+            foreach (var deployment in await actions.ResumeRolloutsAsync(_startedAt, stoppingToken))
+                logger.LogInformation("Deploy {DeploymentId}'s rolling release goes on where it was", deployment);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Resuming the rolling releases a restart cut short failed");
+        }
     }
 
     /// <summary>

@@ -68,6 +68,7 @@ public sealed partial class ServerMove
         AppDefinition row, moved;
         List<ManagedDatabase> rows;
         List<int> previewIds;
+        List<string> environments;
         bool busy;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
         {
@@ -76,6 +77,9 @@ public sealed partial class ServerMove
             moved = await Query().FirstAsync(a => a.Id == appId, ct);
             rows = await db.ManagedDatabases.AsNoTracking().Where(d => d.AppId == appId).OrderBy(d => d.Id).ToListAsync(ct);
             previewIds = await db.Apps.AsNoTracking().Where(a => a.ParentAppId == appId).Select(a => a.Id).ToListAsync(ct);
+            // Its environments that last aren't made again where it goes (its previews are, at their next commit).
+            environments = await db.Previews.AsNoTracking().Where(p => p.ParentAppId == appId && p.Kind == PreviewKind.Environment && p.Environment != null)
+                .Select(p => p.Environment!).ToListAsync(ct);
             busy = await db.Deployments.AnyAsync(d => d.AppId == appId && d.Id != own
                 && (d.Status == DeployStatus.Queued || d.Status == DeployStatus.Cloning || d.Status == DeployStatus.Building || d.Status == DeployStatus.Starting), ct);
         }
@@ -93,6 +97,8 @@ public sealed partial class ServerMove
             refused.Add($"{row.Name} runs on {servers.ServerName(row)}, which isn't in Settings › Engines here, so its data there can't be read: add that server back "
                 + "first, or restore it from a backup onto this host.");
         if (row.IsPreview) refused.Add($"{row.Name} is a preview: it moves with its app, which makes it again where it goes at its next commit.");
+        if (environments.Count > 0)
+            refused.Add($"{row.Name} has environments ({string.Join(", ", environments.Order(StringComparer.Ordinal))}): remove them first, then move it, and add them again after. They don't move with it.");
         if (servers.MovingTo(appId) is not null && own is null) refused.Add($"{row.Name} is moving already.");
         if (busy) refused.Add($"A deploy of {row.Name} is under way: wait for it to end, then move it.");
         if (row.DesiredState != DesiredState.Running) refused.Add($"{row.Name} is stopped: start it first, so its data can be read and the move can check that it works where it goes.");

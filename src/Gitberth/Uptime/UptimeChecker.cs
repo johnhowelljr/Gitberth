@@ -26,9 +26,11 @@ public sealed class UptimeCertificates
 /// <summary>
 /// One uptime check: a GET of the address with the "uptime" client (10 seconds, no redirects, a new connection each time,
 /// the certificate checked as a browser would and its expiry kept), and what the answer means. Up is an answer below 500
-/// that isn't Gitberth's own down page; anything else is down, with a class people understand.
+/// that isn't Gitberth's own down page; anything else is down, with a class people understand. A password-protected app's
+/// check carries Gitberth's own pass for it (<see cref="Protection.ProtectionService.UptimeSecretAsync"/>), so it reaches
+/// the app itself, not only the password page.
 /// </summary>
-public sealed class UptimeChecker(IHttpClientFactory http, TimeProvider? time = null)
+public sealed class UptimeChecker(IHttpClientFactory http, TimeProvider? time = null, Protection.ProtectionService? protection = null)
 {
     public const string ClientName = "uptime";
 
@@ -53,6 +55,8 @@ public sealed class UptimeChecker(IHttpClientFactory http, TimeProvider? time = 
             request.Headers.UserAgent.ParseAdd("Gitberth-Uptime/1.3");
             request.Headers.Accept.ParseAdd("text/html");
             request.Headers.Accept.ParseAdd("*/*");
+            if (protection is not null && await protection.UptimeSecretAsync(appId, ct) is { } pass)
+                request.Headers.Add(Protection.ProtectionService.BypassHeaders[1], pass);
             using var response = await http.CreateClient(ClientName).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
             var ms = (int)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             var downPage = response.Headers.TryGetValues(Public.PublicPages.PageHeader, out var page) && page.Contains("down", StringComparer.OrdinalIgnoreCase);

@@ -22,9 +22,9 @@ public static class BackupEndpoints
 
     public static void Map(WebApplication app)
     {
-        app.MapGet("/backup/download/{id}", DownloadAsync).RequireAuthorization();
-        // Signed in only, checked here: a page's upload is told 401, not sent to the sign-in page.
-        app.MapPost(UploadPath, UploadAsync);
+        app.MapGet("/backup/download/{id}", DownloadAsync).RequireAuthorization(Security.Rights.Policy(Security.Act.Backups));
+        // Signed in only, checked here: a page's upload is told 401 (or 403 for someone whose role may not), not sent to the sign-in page.
+        app.MapPost(UploadPath, UploadAsync).WithMetadata(new Security.ChecksActAttribute(Security.Act.Backups));
     }
 
     private static async Task DownloadAsync(HttpContext context, BackupService backup, string id)
@@ -67,6 +67,11 @@ public static class BackupEndpoints
         if (context.User.Identity?.IsAuthenticated != true)
         {
             await PlainAsync(context, StatusCodes.Status401Unauthorized, "You're signed out. Sign in again, then upload the file.");
+            return;
+        }
+        if (Security.Rights.RefusalFor(context, Security.Act.Backups) is { } refused)
+        {
+            await PlainAsync(context, StatusCodes.Status403Forbidden, refused);
             return;
         }
         // A backup is as big as what it holds: no limit on this request's body alone.

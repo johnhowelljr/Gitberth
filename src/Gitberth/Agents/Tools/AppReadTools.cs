@@ -25,13 +25,14 @@ namespace Gitberth.Agents.Tools;
 public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, AppSettingsService settings, AppService apps, Engines.IEngines engines,
     ContainerStatsCollector stats, PreviewService previews, DatabaseService databases, DeployHooks hooks, CronScheduler crons,
     UpdateService updates, UptimeMonitor uptime, UptimeSettings uptimeSettings, ComposeApps compose, AppActions actions,
-    SharedVariables.SharedVariableService? shared = null)
+    SharedVariables.SharedVariableService? shared = null, Analytics.AnalyticsQueries? analytics = null, Domains.DomainService? domains = null,
+    Analytics.AnalyticsStore? analyticsStore = null)
 {
     [McpServerTool(Name = "list_apps", Title = "List apps", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [ToolAccess(ApiAccess.Read)]
     [Description("Every app on this Gitberth host (Git apps, registry and local images, Compose apps, containers made by hand), as the Apps page lists them: " +
-        "its key (use it to name the app in other tools), name, source, state, image or commit, address, uptime and whether an update is waiting. " +
-        "Previews aren't listed here: list_previews lists an app's.")]
+        "its key (use it to name the app in other tools), name, source, state, image or commit, address, its last deploy (number, status and when), " +
+        "uptime and whether an update is waiting. Previews aren't listed here: list_previews lists an app's.")]
     public async Task<object> ListApps(
         [Description("Only apps whose name, key, image or repo contains this text (case-insensitive). Leave out for every app.")] string? filter = null,
         CancellationToken ct = default)
@@ -40,6 +41,8 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
         var shown = list.Apps.Where(a => string.IsNullOrWhiteSpace(filter)
             || a.Title.Contains(filter, StringComparison.OrdinalIgnoreCase) || a.Key.Contains(filter, StringComparison.OrdinalIgnoreCase)
             || a.Image.Contains(filter, StringComparison.OrdinalIgnoreCase) || (a.Repo?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false));
+        // The commit (or upload) each runs and its newest deploy, for `gitberth ls` and the like.
+        var (commits, latest) = await ctx.DeployFactsAsync(ct);
         return new
         {
             apps = shown.Select(a => new
@@ -53,7 +56,11 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
                 running = a.Running,
                 image = a.Source is AppSource.Git or AppSource.Upload ? null : a.Image,
                 repo = a.Repo,
+                commit = a.AppId is int cid && a.Source is AppSource.Git or AppSource.Upload or AppSource.Compose && commits.TryGetValue(cid, out var sha)
+                    ? sha.Length > 7 ? sha[..7] : sha : null,
                 address = Address(a),
+                last_deploy = a.AppId is int did && latest.TryGetValue(did, out var d)
+                    ? new { id = d.Id, status = d.Status.ToString(), at = d.FinishedAt ?? d.StartedAt ?? d.QueuedAt } : null,
                 cpu_percent = a.CpuPercent is double c ? Math.Round(c, 1) : (double?)null,
                 memory_mb = a.MemoryBytes is ulong m ? (long)(m / 1024 / 1024) : (long?)null,
                 uptime = a.AppId is int id ? UptimeText(uptime.For(id)) : null,
@@ -123,10 +130,43 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
                 compose_file = g.ComposeFile,
                 watch_paths = g.WatchPaths,
                 ignored_paths = g.IgnoredPaths,
+                // The Ignored build step (the app's setting), and what its repo's vercel.json says about when commits deploy:
+                // its ignoreCommand, which wins, and git.deploymentEnabled (as its last production build found them).
+                // Each with a secret it carries hidden, as the command is (the security review of phase A).
+                ignored_build_step = Apps.BuildSettings.FromJson(g.BuildSettings).IgnoreCommand is { } step ? Masking.Text(step, secretKeys) : null,
+                vercel_json = Detection.VercelGit.FromJson(g.VercelSwitches) is { IsEmpty: false } sw
+                    ? new
+                    {
+                        ignore_command = sw.IgnoreCommand is { } repoStep ? Masking.Text(repoStep, secretKeys) : null,
+                        doesnt_deploy = sw.Describe(g.Branch) is { Count: > 0 } off ? off : null,
+                    }
+                    : null,
+                // Wait for checks before going live: what a new commit waits for (its CI) once it's built; null when it doesn't wait.
+                wait_for_checks = Deploy.ChecksGate.FromJson(g.ChecksGate) is { Mode: not Deploy.ChecksMode.Off } gate
+                    ? new
+                    {
+                        checks = gate.Mode == Deploy.ChecksMode.All ? "all" : "named",
+                        names = gate.Mode == Deploy.ChecksMode.Named ? gate.NameList : null,
+                        previews = gate.Previews,
+                        minutes = gate.Minutes,
+                    }
+                    : null,
+                // Rolling releases: how a new version goes live (a share of the visitors first); null when off.
+                rolling_releases = Deploy.RollingRelease.FromJson(g.RollingRelease) is { } rolling
+                    ? new
+                    {
+                        mode = rolling.Manual ? "by_hand" : "automatic",
+                        stages = Deploy.RollingRelease.StagesText(rolling.Normalized().Stages),
+                        auto_rollback = rolling.AutoRollback,
+                        cant = Deploy.RolloutRules.WhyNot(g, g.Domains.Count > 0),
+                    }
+                    : null,
                 settings_pending = g.ConfigChangePending || g.RebuildPending ? true : (bool?)null,
                 // How its image is built: what Gitberth detects (Railpack for a project it doesn't know), always Railpack, or its own Dockerfile.
                 build = g.DockerfileMode switch { DockerfileMode.Railpack => "railpack", DockerfileMode.Custom => "custom", _ => "auto" },
                 detected = g.DetectedSummary,
+                // Its api/ functions, as its last deploy found them ("3 from api/ (Node, Python)").
+                functions = g.DetectedFunctions,
             } : null,
             // [builder B, B6] An uploaded app's source: its newest upload (what Deploy builds), and the one it runs.
             upload = row is { Source: AppSource.Upload } up ? new
@@ -141,6 +181,7 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
                 settings_pending = up.ConfigChangePending || up.RebuildPending ? true : (bool?)null,
                 build = up.DockerfileMode switch { DockerfileMode.Railpack => "railpack", DockerfileMode.Custom => "custom", _ => "auto" },
                 detected = up.DetectedSummary,
+                functions = up.DetectedFunctions,
             } : null,
             preview_of = row?.ParentAppId,
             web_port = loaded?.Options.WebPort,
@@ -184,6 +225,7 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
                 expiry_days = p.PreviewExpiryDays,
                 forks = p.PreviewForks,
                 fork_secrets = p.PreviewForkSecrets,
+                host_access = p.PreviewHostAccess,
                 protect = p.ProtectPreviews,
                 databases = p.PreviewDatabases.ToString(),
                 count = id is int pid ? await previews.CountAsync(pid, ct) : 0,
@@ -204,6 +246,16 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
             }).ToList()) : null,
             update = s.Source is AppSource.Git or AppSource.Compose or AppSource.Upload ? null : await Try(async () => (await updates.StatusAsync(s.Key, ct)) is var u
                 ? new { available = u.Available, text = u.Text, tracked = u.Tracked, checked_at = u.CheckedAt, error = u.Error, can_roll_back = u.CanRollBack } : null),
+            // An app Gitberth builds: the base images its running version was built from, and whether one has a new build.
+            base_images = id is int bid && row is { Built: true } && await Try<BaseImageStatus>(async () => await updates.BaseStatusAsync(bid, ct) ?? throw new InvalidOperationException()) is { } b
+                ? new
+                {
+                    policy = BaseImageWords.Policy(b.Policy).ToLowerInvariant().Replace(' ', '_'),
+                    update = b.Text,
+                    images = b.Lines.Select(l => new { image = l.Familiar, service = l.Service, digest = l.Digest, latest = l.Latest, new_build = l.Newer, error = l.Error }).ToList(),
+                    checked_at = b.CheckedAt,
+                }
+                : null,
             uptime = id is int uid ? UptimeOut(uptime.For(uid)) : null,
             down_page = id is int dpid && await uptimeSettings.OfAsync(dpid, ct) is { } dp
                 ? new { on = dp.DownPage, message = dp.Message, uptime_check = dp.Uptime, uptime_path = dp.Path } : null,
@@ -311,6 +363,75 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
         };
     }
 
+    [McpServerTool(Name = "get_app_analytics", Title = "Get an app's analytics", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [ToolAccess(ApiAccess.Read)]
+    [Description("What Gitberth's edge counted on the app's domains, as its Analytics tab shows it: requests, page views, visitors, bytes, the share of " +
+        "4xx and 5xx answers and response times (p50, p95) for the last hour, 24 hours, 7, 30 or 90 days, with a point a minute, an hour or a day; and " +
+        "the top pages, referrers, countries, browsers, operating systems and devices, the slowest pages (95th percentile) and the paths that answered 5xx (whole days, UTC); " +
+        "the totals of the period just before (for the change); and the alert after its last deploy, when its server errors jumped. " +
+        "Visitors are counted a day at a time, without cookies or stored addresses. Only requests to the app's domains are counted, not its LAN port. " +
+        "Page views a single-page app posts with Vercel's analytics (@vercel/analytics) count too.")]
+    public async Task<object> GetAppAnalytics(
+        [Description("The app: its key, name or number.")] string app,
+        [Description("1h, 24h (the default), 7d, 30d or 90d.")] string? range = null,
+        [Description("How many entries each list has (1 to 50). Default 10.")] int top = 10,
+        CancellationToken ct = default)
+    {
+        var view = await ctx.AppAsync(app, ct);
+        if (!Analytics.AnalyticsQueries.TryRange(range, out var span)) throw new ToolError("range is 1h, 24h, 7d, 30d or 90d.");
+        if (analytics is null || view.Summary.AppId is not int id)
+            return new { app = view.Summary.Title, note = "Nothing is counted for it: Gitberth counts the traffic of its apps' domains, and this one has none." };
+        var now = DateTime.UtcNow;
+        var report = await analytics.ForAppAsync(id, span, Math.Clamp(top, 1, 50), now, ct);
+        var before = await analytics.PreviousAsync($"a:{id}", span, now, ct);
+        var alert = analyticsStore is null ? null : await analyticsStore.AlertAsync(id, ct);
+        var note = domains is not null && !await domains.AnalyticsOnAsync(ct) ? "Analytics are off for the whole Gitberth (Settings › Domains), so nothing new is counted."
+            : view.Row is not { } row ? null
+            : !row.Analytics ? "Counting is off for this app (its Network tab, Count visits), so nothing new is counted."
+            : !row.ThroughEdge ? "Its domains go straight to it, not through Gitberth's edge, so nothing new is counted."
+            : row.EdgeHeld is { } held ? $"Its domains go straight to it for now, so nothing new is counted: {held}" : null;
+        static object Entries(IReadOnlyList<Analytics.AnalyticsEntry> list) => list.Select(e => new { name = e.Key, page_views = e.PageViews, visitors = e.Visitors }).ToList();
+        var t = report.Totals;
+        return new
+        {
+            app = view.Summary.Title,
+            range = Analytics.AnalyticsQueries.NameOf(span),
+            from = report.From,
+            to = report.To,
+            step_minutes = report.StepMinutes,
+            totals = new
+            {
+                requests = t.Requests, page_views = t.PageViews, visitors = t.Visitors, bytes = t.Bytes,
+                status_2xx = t.S2xx, status_3xx = t.S3xx, status_4xx = t.S4xx, status_5xx = t.S5xx,
+                error_rate = t.ErrorRate, client_error_rate = t.ClientErrorRate, p50_ms = t.P50Ms, p95_ms = t.P95Ms, average_ms = t.AverageMs,
+            },
+            series = report.Series.Select(p => new
+            {
+                at = p.At, requests = p.Requests, page_views = p.PageViews, visitors = p.Visitors,
+                client_errors = p.ClientErrors, server_errors = p.ServerErrors, p95_ms = p.P95Ms,
+            }).ToList(),
+            top_pages = Entries(report.Pages),
+            referrers = Entries(report.Referrers),
+            countries = Entries(report.Countries),
+            browsers = Entries(report.Browsers),
+            operating_systems = Entries(report.OperatingSystems),
+            devices = Entries(report.Devices),
+            slowest_pages = report.SlowestPages.Select(p => new { path = p.Path, page_views = p.PageViews, average_ms = p.AverageMs, p95_ms = p.P95Ms }).ToList(),
+            errors = report.Errors.Select(e => new { path = e.Path, count = e.Errors }).ToList(),
+            previous = new
+            {
+                requests = before.Requests, page_views = before.PageViews, visitors = before.Visitors, error_rate = before.ErrorRate, p50_ms = before.P50Ms, p95_ms = before.P95Ms,
+            },
+            errors_after_deploy = alert is null ? null : new
+            {
+                deployment_id = alert.DeploymentId, checked_at = alert.At, requests = alert.AfterRequests, server_errors = alert.AfterErrors,
+                error_rate = Math.Round(alert.AfterShare, 4), error_rate_before = Math.Round(alert.BeforeShare, 4),
+                text = Analytics.DeployErrorAlerts.Text(alert.DeploymentId, alert),
+            },
+            note,
+        };
+    }
+
     [McpServerTool(Name = "list_deployments", Title = "List an app's deploys", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [ToolAccess(ApiAccess.Read)]
     [Description("A Git or Compose app's deploys, newest first: number, status, trigger, commit, who asked, and when. " +
@@ -340,6 +461,7 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
                 hook = d.HookName,
                 error = d.Error is { } e ? FirstLine(e) : null,
                 skipped = d.SkipReason,
+                waiting_for = d.WaitingForChecks ? d.WaitingFor : null,
                 queued_at = d.QueuedAt,
                 finished_at = d.FinishedAt,
                 can_roll_back = Components.Apps.AppActivityTab.CanRollBackTo(d, row.CurrentImage, kept) ? true : (bool?)null,
@@ -364,7 +486,9 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
         var app = await apps.GetAsync(dep.AppId, ct);
         var lines = grep is null ? ctx.LogTail(dep.Id, tail) : Filter(ctx.LogTail(dep.Id, AgentContext.MaxLogLines), match, ct).TakeLast(Math.Clamp(tail, 1, AgentContext.MaxLogLines)).ToList();
         var result = AgentContext.DeployResult(dep, lines);
-        return new { app = app?.Name, app_key = app?.ContainerName, deployment = result, page = $"{await ctx.RootAsync(ct)}apps/{dep.AppId}/deployments/{dep.Id}" };
+        // A rolling release under way: both versions' counts as the edge has them now.
+        var rollout = dep.Status == DeployStatus.RollingOut && await actions.RolloutOfAsync(dep.Id, ct) is { } live ? AgentContext.RolloutResult(live.State, live.Counts) : null;
+        return new { app = app?.Name, app_key = app?.ContainerName, deployment = result, rollout_now = rollout, page = $"{await ctx.RootAsync(ct)}apps/{dep.AppId}/deployments/{dep.Id}" };
     }
 
     [McpServerTool(Name = "list_previews", Title = "List an app's previews", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
@@ -392,6 +516,40 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
         };
     }
 
+    [McpServerTool(Name = "list_environments", Title = "List an app's environments", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [ToolAccess(ApiAccess.Read)]
+    [Description("A Git app's environments that last (staging, qa: each follows a branch or a pattern such as release/*, deploys on every push to it and never " +
+        "expires), as its Environments tab lists them: key, name, the branch it follows, state, commit, address, its database, how many variables are its own, " +
+        "and whether it can be promoted to production.")]
+    public async Task<object> ListEnvironments(
+        [Description("The app: its key, name or number.")] string app,
+        CancellationToken ct = default)
+    {
+        var view = await ctx.AppAsync(app, ct);
+        var row = view.Row is { Source: AppSource.Git, ParentAppId: null } r ? r : throw ToolError.Conflict($"{view.Summary.Title} isn't a Git app with environments.");
+        var rows = await previews.ListEnvironmentsAsync(row.Id, await ctx.LanHostAsync(ct), ct);
+        return new
+        {
+            app = view.Summary.Title,
+            production = new { branch = row.Branch, commit = row.CurrentCommit is { Length: >= 7 } c ? c[..7] : null, auto_deploy = row.AutoDeploy },
+            environments = rows.Select(e => new
+            {
+                key = e.Key, id = e.AppId, name = e.Environment, branch = e.Branch.Length > 0 ? e.Branch : null, pattern = e.Pattern,
+                state = e.State.ToString(), state_text = e.StateText, commit = e.Commit, message = e.CommitMessage is { } m ? FirstLine(m) : null,
+                domain = e.Domain, lan_url = e.LanUrl, database = DatabaseName(e.Databases), variables = e.Variables,
+                deployment_id = e.DeploymentId, can_promote = e.CanPromote,
+            }).ToList(),
+        };
+    }
+
+    /// <summary>An environment's database choice as the tools name it: none, empty or copy.</summary>
+    internal static string DatabaseName(PreviewDatabaseMode mode) => mode switch
+    {
+        PreviewDatabaseMode.Off => "none",
+        PreviewDatabaseMode.CopyOfProduction => "copy",
+        _ => "empty",
+    };
+
     // ---- helpers ----
 
     internal static string? Address(AppSummary a) =>
@@ -407,6 +565,7 @@ public sealed partial class AppReadTools(AgentContext ctx, AppCatalog catalog, A
             value = secret ? null : e.Value,
             secret = secret ? true : (bool?)null,
             scope = e.Scope == EnvScope.All ? null : e.Scope.ToString(),
+            environment = e.Scope == EnvScope.Environment ? e.Environment : null,
             build_time = e.BuildTime ? true : (bool?)null,
         };
     }

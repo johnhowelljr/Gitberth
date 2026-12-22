@@ -18,8 +18,8 @@ namespace Gitberth.MoveIn.Hosts;
 /// (${{Postgres.DATABASE_URL}}, ${{Postgres.PGHOST}}) points at that database and the part it holds, one to another
 /// service's private name (api.railway.internal) at that app; a sealed one is a box to type it in. The project's shared
 /// variables become Gitberth's shared variables, for the services that reference them. Its Postgres is copied through its
-/// public address when Public Access is on (else a step says to turn it on), its Redis is a new, empty one, a MySQL or
-/// MongoDB stays on Railway. No file in the repo is read: Railway stops reading railway.json and railway.toml on
+/// public address when Public Access is on (else a step says to turn it on), and so is a MySQL or a MongoDB; its Redis
+/// is a new, empty one. No file in the repo is read: Railway stops reading railway.json and railway.toml on
 /// 1 January 2027, and the environment's config has everything. Other environments, replicas and regions, TCP proxies and
 /// storage buckets are notes.
 /// </summary>
@@ -777,8 +777,8 @@ public sealed class RailwaySource(HttpClient http) : IMoveSource
 
     /// <summary>
     /// A database service as a datastore: a Postgres copied through its public address (DATABASE_PUBLIC_URL) when Public
-    /// Access is on, else kept with a step to turn it on; a Redis a new, empty one; a MySQL, MongoDB or another kind kept
-    /// on Railway (with a step when the apps reached it only on Railway's private network).
+    /// Access is on, else kept with a step to turn it on (a MySQL and a MongoDB too, through theirs); a Redis a new, empty one;
+    /// another kind kept on Railway (with a step when the apps reached it only on Railway's private network).
     /// </summary>
     internal static RailwayStore Store(ServiceRead r, List<MoveNote> notes)
     {
@@ -806,6 +806,21 @@ public sealed class RailwaySource(HttpClient http) : IMoveSource
                 choice = DataChoice.Keep;
                 notes.Add(Step($"Turn on Public Access for {r.Name} on Railway (its Settings › Networking › TCP Proxy), then read the project again: Gitberth copies the data through that address. " +
                     "Or make an empty database here and restore a backup into it by hand."));
+                break;
+            case DatastoreKind.MySql or DatastoreKind.Mongo when publicUrl is not null:
+                url = publicUrl;
+                break;
+            case DatastoreKind.Mongo:
+                unreachable = $"{r.Name} has Public Access off on Railway, so Gitberth can't reach it to copy the data (and the apps here couldn't reach it either).";
+                choice = DataChoice.Keep;
+                notes.Add(Step($"Turn on Public Access for {r.Name} on Railway (its Settings › Networking › TCP Proxy), then read the project again: Gitberth copies the data through that address. " +
+                    "Or make an empty database here and restore a mongodump archive into it with Import data."));
+                break;
+            case DatastoreKind.MySql:
+                unreachable = $"{r.Name} has Public Access off on Railway, so Gitberth can't reach it to copy the data (and the apps here couldn't reach it either).";
+                choice = DataChoice.Keep;
+                notes.Add(Step($"Turn on Public Access for {r.Name} on Railway (its Settings › Networking › TCP Proxy), then read the project again: Gitberth copies the data through that address. " +
+                    "Or make an empty database here and load a dump into it with Import data."));
                 break;
             case DatastoreKind.Redis:
                 choice = DataChoice.Empty;

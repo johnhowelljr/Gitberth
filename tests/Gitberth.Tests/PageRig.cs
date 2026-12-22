@@ -235,6 +235,9 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton<EngineContainerActions>();
         services.AddSingleton<Gitberth.Engines.EngineFollower>();
         services.AddSingleton(rig.Domains);
+        // Password protection (D1): the Network tab's Protection card and a site's Password.
+        services.AddSingleton(new Gitberth.Protection.ProtectionService(rig.Db, new Gitberth.Protection.ProtectionKeys(rig.Settings), rig.Protector,
+            new Gitberth.Protection.ProtectionThrottle(), rig.Domains, NullLogger<Gitberth.Protection.ProtectionService>.Instance, Audit));
         services.AddSingleton(rig.Health);
         services.AddSingleton(rig.Titles);
         services.AddSingleton(rig.Restarts);
@@ -267,6 +270,11 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton<Gitberth.Audit.AuditSettings>();
         services.AddSingleton<Gitberth.Audit.ExpectedChanges>();
         services.AddSingleton<LoginThrottle>();
+        services.AddSingleton<UserAccounts>();
+        services.AddSingleton<TwoStep>();
+        services.AddSingleton<SignInSteps>();
+        services.AddSingleton<Passkeys>();
+        services.AddSingleton<OAuthSignIn>();
         services.AddSingleton<AdminAuthService>();
         services.AddSingleton<GitHubApi>();
         services.AddSingleton<CloudflareApi>();
@@ -274,6 +282,7 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton<EdgeService>();
         services.AddSingleton<GitClient>();
         services.AddSingleton(sp => ActivatorUtilities.CreateInstance<SelfContainer>(sp, sp.GetRequiredService<Gitberth.Engines.HomeEngine>().Cli));
+        services.AddSingleton<HostGuard>();
         services.AddSingleton<Gitberth.Compose.ComposeRunner>();
         services.AddSingleton<Gitberth.Compose.ComposeApps>();
         services.AddSingleton<ProjectAnalyzer>();
@@ -294,6 +303,9 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton<GitHostSettings>();
         services.AddSingleton<GitHostWebhookEndpoint>();
         services.AddSingleton<GitHubReporter>();
+        services.AddSingleton<Gitberth.Analytics.AnalyticsStore>();
+        services.AddSingleton<Gitberth.Analytics.AnalyticsCounter>();
+        services.AddSingleton<Gitberth.Analytics.AnalyticsQueries>();
         services.AddSingleton<NotificationSettings>();
         services.AddSingleton<IMailer, SmtpMailer>();
         services.AddSingleton<NotificationSender>();
@@ -372,6 +384,7 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton<RestartScheduler>();
         services.AddSingleton<GitHubPulls>();
         services.AddSingleton<Gitberth.Previews.PreviewService>();
+        services.AddSingleton<Gitberth.Previews.EnvironmentActions>();
         services.AddSingleton(sp => new Lazy<ImageService>(sp.GetRequiredService<ImageService>));
         services.AddSingleton(sp => new Lazy<AppCreator>(sp.GetRequiredService<AppCreator>));
         services.AddSingleton<Gitberth.Databases.DatabaseServers>();

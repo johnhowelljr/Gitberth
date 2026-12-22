@@ -1,7 +1,17 @@
-@* A switch with its title and one line under it: on/off settings that take effect as they're applied. With a Tip, the title shows it. *@
+@* A switch with its title and one line under it: on/off settings that take effect as they're applied. With a Tip, the title shows it.
+   Someone whose role may not change it (Security.Rights, Needs) sees it disabled, saying why, with no click at all. *@
+@using Gitberth.Security
 <div class="gb-switchrow @Class">
+    @if (Person is not null && !Rights.Allows(Person, Needs))
+    {
+        <button type="button" role="switch" aria-checked="@(Value ? "true" : "false")" aria-label="@Title" class="gb-switch @(Value ? "on" : null)"
+                disabled data-tip-text="@Rights.Refusal(Person, Needs)" data-no-rights="true"></button>
+    }
+    else
+    {
     <button type="button" role="switch" aria-checked="@(Value ? "true" : "false")" aria-label="@Title" class="gb-switch @(Value ? "on" : null)"
             disabled="@Disabled" @onclick="ToggleAsync"></button>
+    }
     <div style="min-width:0">
         <div class="gb-switchrow-t">
             @if (Tip is not null)
@@ -34,6 +44,9 @@
     /// <summary>The title's tip: its key in the catalog (Help/Tips). The title's words become its trigger.</summary>
     [Parameter] public string? Tip { get; set; }
     [Parameter] public string? Class { get; set; }
+    /// <summary>What switching it does, as Security.Rights asks it: Operate unless it says otherwise.</summary>
+    [Parameter] public Act Needs { get; set; } = Act.Operate;
+    [CascadingParameter] public Who? Person { get; set; }
 
     private async Task ToggleAsync()
     {

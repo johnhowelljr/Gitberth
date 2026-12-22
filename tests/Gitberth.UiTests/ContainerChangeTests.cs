@@ -139,6 +139,9 @@ public sealed partial class ContainerChangeTests(GitberthBrowser gitberth)
         // It runs, then says how it ended.
         var result = dialog.Locator(".gb-result");
         await result.WaitForAsync(Recreate);
+        // A change that left its old copy behind says so here; that copy keeps the port, so the next change would fail
+        // on it, far from the cause.
+        Assert.DoesNotContain("couldn't be removed", (await result.InnerTextAsync()).ReplaceLineEndings(" "));
         Assert.Equal(1, await dialog.Locator("button", new() { HasTextString = "Done" }).CountAsync());
         await dialog.Locator("button", new() { HasTextString = "Done" }).ClickAsync();
         await page.Locator(".gb-fl-lab", new() { HasTextRegex = new Regex($@":{to}\b") }).First.WaitForAsync(Slow);

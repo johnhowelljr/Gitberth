@@ -513,10 +513,10 @@ public class PreviewRulesTests
             Devices = [new DeviceSetting("/dev/ttyUSB0", "/dev/ttyUSB0")], Privileged = true, CapAdd = ["NET_ADMIN", "SYS_TIME"], CapDrop = ["MKNOD"],
             SecurityOpt = ["seccomp=unconfined", "no-new-privileges:true"], Gpus = "all", Init = true, ReadOnlyRootfs = true, PidsLimit = 200,
         };
-        var parent = new AppDefinition { Id = 1, Name = "orb", Slug = "orb", Owner = "acme", Repo = "orb", RuntimeExtras = GitExtras.Write(extras) };
+        var parent = new AppDefinition { Id = 1, Name = "orb", Slug = "orb", Owner = "acme", Repo = "orb", RuntimeExtras = GitExtras.Write(extras), PreviewHostAccess = true };
         PreviewInfo Info(bool fork) => new() { Kind = PreviewKind.PullRequest, Branch = "patch-1", PullRequest = 13, Ref = "refs/pull/13/head", FromFork = fork };
 
-        // A pull request from this repo: everything but the devices, which stay production's (a Zigbee stick is one
+        // A pull request from this repo, with the app's extra permissions given to its previews: everything but the devices, which stay production's (a Zigbee stick is one
         // container's), and privileged mode, which would give it every device of the host, the stick too.
         var own = new AppDefinition { Slug = "orb-pr-13", ParentAppId = 1 };
         PreviewCopy.Sync(own, parent, Info(fork: false));
@@ -529,12 +529,12 @@ public class PreviewRulesTests
         [
             "Not given the host's device, because a preview never takes production's: /dev/ttyUSB0.",
             "Runs without privileged mode, because it would give the preview every device of the host, and a preview never takes production's.",
-        ], PreviewCopy.ExtrasLeftOut(extras, fromFork: false));
+        ], PreviewCopy.ExtrasLeftOut(extras, fromFork: false, hostAccess: true));
         // Privileged without a device of its own: still every device of the host.
         var privileged = new GitExtras { Privileged = true, Init = true };
-        Assert.Equal(GitExtras.Write(new GitExtras { Init = true }), GitExtras.Write(PreviewCopy.Extras(privileged, fromFork: false)));
+        Assert.Equal(GitExtras.Write(new GitExtras { Init = true }), GitExtras.Write(PreviewCopy.Extras(privileged, fromFork: false, hostAccess: true)));
         Assert.Equal(["Runs without privileged mode, because it would give the preview every device of the host, and a preview never takes production's."],
-            PreviewCopy.ExtrasLeftOut(privileged, fromFork: false));
+            PreviewCopy.ExtrasLeftOut(privileged, fromFork: false, hostAccess: true));
 
         // From a fork: nothing that reaches past the container either. What only takes rights away stays.
         var fork = new AppDefinition { Slug = "orb-pr-13", ParentAppId = 1 };
@@ -551,12 +551,12 @@ public class PreviewRulesTests
             "Not given the host's device, because a preview never takes production's: /dev/ttyUSB0.",
             "Runs without privileged mode, because it would give the preview every device of the host, and a preview never takes production's.",
             "Runs without added capabilities (NET_ADMIN, SYS_TIME), security options (seccomp=unconfined) or GPUs (all), because the pull request comes from a fork and its code mustn't reach the host.",
-        ], PreviewCopy.ExtrasLeftOut(extras, fromFork: true));
+        ], PreviewCopy.ExtrasLeftOut(extras, fromFork: true, hostAccess: true));
 
         // A parent without any of them: nothing to say, and nothing changes.
-        Assert.Empty(PreviewCopy.ExtrasLeftOut(new GitExtras { Init = true }, fromFork: true));
-        Assert.Empty(PreviewCopy.ExtrasLeftOut(null, fromFork: true));
-        Assert.Null(PreviewCopy.Extras(null, fromFork: true));
+        Assert.Empty(PreviewCopy.ExtrasLeftOut(new GitExtras { Init = true }, fromFork: true, hostAccess: false));
+        Assert.Empty(PreviewCopy.ExtrasLeftOut(null, fromFork: true, hostAccess: false));
+        Assert.Null(PreviewCopy.Extras(null, fromFork: true, hostAccess: false));
     }
 
     // ---- Environments ----

@@ -5,7 +5,7 @@ files.tab:
   title: Files
   text: >-
     The app's volumes and host folders: browse them, download and upload files, rename, delete, and edit small text
-    files.
+    files. In an app that has access to the host, only an Owner or Admin opens them.
   more: guides/terminal-and-files#the-files-tab
 
 files.card:

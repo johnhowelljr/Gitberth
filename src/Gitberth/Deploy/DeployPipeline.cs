@@ -30,8 +30,17 @@ namespace Gitberth.Deploy;
 /// A move from a server to this host's deploy: what it sets from the databases the move made here for it (its rows say the
 /// server's until the switch).
 /// </param>
+/// <param name="WaitForChecks">
+/// Wait for the commit's checks before going live, as the app's Wait for checks says, though a person started it (a manual
+/// deploy goes live at once unless asked).
+/// </param>
+/// <param name="Resume">
+/// Gitberth stopped during this deploy's rolling release: it goes on where the release was (its new version still runs next
+/// to the old one), without a build or a release command. Queued again by the start-up (<see cref="Services.StartupTasks"/>).
+/// </param>
 public sealed record DeployRequest(int AppId, int DeploymentId, bool Build, string? Image = null, string? GitRef = null, string? Commit = null,
-    bool NoCache = false, int? FromDeployment = null, AppDefinition? Moving = null, IReadOnlyList<Databases.ProvidedVariable>? MovingValues = null);
+    bool NoCache = false, int? FromDeployment = null, AppDefinition? Moving = null, IReadOnlyList<Databases.ProvidedVariable>? MovingValues = null,
+    bool WaitForChecks = false, bool Resume = false);
 
 public sealed class DeployException(string message) : Exception(message);
 
@@ -80,6 +89,14 @@ public sealed record BridgeCheck(bool Ok, string? Why)
 /// <param name="servers">The apps on servers: their engines, identities and swaps; without it no app is deployed to a server.</param>
 /// <param name="agentFiles">Where Gitberth's agent is, which a server's image gets; without it, the one in Gitberth's own image.</param>
 /// <param name="registries">The sign-ins of Settings › Registries, which an image app on a server is pulled with; without it (in tests) it's pulled without one.</param>
+/// <param name="imageService">
+/// Asks a registry for a base image's digest when a build that resolves its bases there (Railpack's) didn't say which it
+/// used; without it (in tests) such a base has no digest, and isn't watched.
+/// </param>
+/// <param name="checksWaiter">
+/// Wait for checks before going live: reads a built deploy's commit's checks until the app's gate lets it go live; without it
+/// (in tests) no deploy waits.
+/// </param>
 public sealed partial class DeployPipeline(
     IDbContextFactory<GitberthDb> dbFactory,
     GitClient git,
@@ -114,8 +131,19 @@ public sealed partial class DeployPipeline(
     ServerApps? servers = null,
     IAgentFiles? agentFiles = null,
     Images.RegistryService? registries = null,
-    RewriteTargets? rewrites = null)
+    RewriteTargets? rewrites = null,
+    IgnoredBuildStep? ignoreStep = null,
+    Images.ImageService? imageService = null,
+    ImageResizing.ImageResizer? imageResizer = null,
+    ChecksWaiter? checksWaiter = null,
+    Analytics.AnalyticsStore? analytics = null,
+    Security.UserAccounts? users = null)
 {
+    // The ignored build step's runner (Vercel's Ignored Build Step); tests that don't give one get the home engine's.
+    private IgnoredBuildStep IgnoreStep => ignoreStep ?? (_ownIgnoreStep ??= new IgnoredBuildStep(engines.Home,
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<IgnoredBuildStep>.Instance));
+    private IgnoredBuildStep? _ownIgnoreStep;
+
     /// <summary>
     /// A static site's Dockerfile (Gitberth's own) with its upstreams' checked addresses built in (NginxRouting.WithProxies),
     /// each other site with none said in the deploy's log; as it was without upstreams, or without the look-ups.
@@ -314,10 +342,12 @@ public sealed partial class DeployPipeline(
             return;
         }
         // From here it runs, as the one who asked for it (the queue runs it as them), and its outcome is recorded too.
-        Started(app, dep, noCache: request.Build && (request.NoCache || dep.NoCache));
+        if (!request.Resume) Started(app, dep, noCache: request.Build && (request.NoCache || dep.NoCache));
 
         // What ran before, for the audit log's "commit: before → after".
         var previousCommit = app.CurrentCommit;
+        // The image it ran: a deploy without a build that runs another one (a rollback) takes that image's base images.
+        var previousImage = app.CurrentImage;
         // A preview is deployed with its parent's settings, copied again now, and its parent's variables for previews.
         PreviewInfo? preview = null;
         AppDefinition? parent = null;
@@ -346,7 +376,13 @@ public sealed partial class DeployPipeline(
             await db.Entry(app).Collection(a => a.Networks).LoadAsync(CancellationToken.None);
             Previews.PreviewCopy.Sync(app, parent, preview);
             await db.SaveChangesAsync(CancellationToken.None);
+            // An environment's database is its own choice (Add environment), not its parent's previews': read as the parent's
+            // here only (the parent's row isn't tracked, so nothing of it is saved).
+            if (preview.IsEnvironment) parent.PreviewDatabases = preview.Databases ?? PreviewDatabaseMode.Empty;
         }
+        // Whose variables it takes: production's, a preview's, or one environment's (staging).
+        var target = parent is null ? Apps.EnvTarget.Production : Apps.EnvTarget.Of(preview);
+        var environment = target.Scope == EnvScope.Environment ? target.Environment : null;
 
         // An app on a server: its engine, or why it can't go there yet, before anything is built.
         var (server, refused) = await ServerRefusalAsync(db, app, parent);
@@ -363,7 +399,7 @@ public sealed partial class DeployPipeline(
 
         // Empty values mean "not set", so a suggested-but-unfilled variable never overrides the app's own default. Production
         // gets the app's values for every deploy and for production; a preview its parent's for every deploy and for previews.
-        var env = Apps.EnvScopes.ForDeploy((parent ?? app).EnvVars, preview: parent is not null)
+        var env = Apps.EnvScopes.ForDeploy((parent ?? app).EnvVars, target)
             .Select(v => (Var: v, Value: protector.TryUnprotect(v.ProtectedValue)))
             .Where(x => x.Value.Length > 0)
             .ToList();
@@ -371,7 +407,7 @@ public sealed partial class DeployPipeline(
         // parent's): the app's own value of a name wins. From here they go wherever its own go (the container, the build when
         // build-time, a release command, a Compose app's file), secret as they're marked or look.
         var sharedTaken = sharedVariables is null ? SharedVariables.SharedForDeploy.None
-            : await sharedVariables.ForDeployAsync((parent ?? app).Id, preview: parent is not null, env.Select(x => x.Var.Key).ToHashSet(StringComparer.Ordinal), CancellationToken.None);
+            : await sharedVariables.ForDeployAsync((parent ?? app).Id, target, env.Select(x => x.Var.Key).ToHashSet(StringComparer.Ordinal), CancellationToken.None);
         // A preview of a pull request from a fork gets none of the app's secrets unless the app gives them (its Previews
         // settings): the fork's code reads whatever its preview gets. A secret's name isn't given at all, so no other source
         // (a shared or the repo's value of the same name) stands in for it. The repo's own secret ones go once they're read.
@@ -395,9 +431,11 @@ public sealed partial class DeployPipeline(
         var live = hub.Open(dep.Id);
         using var log = new DeployLog(DeployPaths.LogFile(options, dep.Id), live, own.Where(e => e.IsSecret).Select(e => e.Value));
         var workDir = Path.Combine(options.WorkDir, $"dep-{dep.Id}");
-        dep.StartedAt = DateTime.UtcNow;
+        // A rolling release that goes on after a restart keeps when the deploy started.
+        if (!request.Resume || dep.StartedAt is null) dep.StartedAt = DateTime.UtcNow;
+        if (dep.Trigger == DeployTrigger.BaseImage && !request.Resume) log.Step(Images.BaseImageWords.Deploying(dep.RebuiltFor, app.Name));
         // Without the cache only when it builds: a recreate has nothing to build.
-        dep.NoCache = request.Build && (request.NoCache || dep.NoCache);
+        dep.NoCache = request.Resume ? dep.NoCache : request.Build && (request.NoCache || dep.NoCache);
         SkipVerdict? skipped = null;
         // Which of the app's databases this deploy set: one added or taken off while it ran is still to be made live.
         string? databasesStamp = null;
@@ -411,7 +449,8 @@ public sealed partial class DeployPipeline(
             // ones are there at build time too: they're plain config the repo already shares. A GitLab project's CI/CD
             // variables take their place, for production or for previews by their environment scope.
             // An inline Compose app has no repo, so no GitHub variables either.
-            var repo = app.FromRepo ? await repoVariables.ForDeployAsync(app.Owner, app.Repo, CancellationToken.None, preview: parent is not null) : new RepoVariablesResult([], null);
+            var repo = app.FromRepo ? await repoVariables.ForDeployAsync(app.Owner, app.Repo, CancellationToken.None, preview: parent is not null, environment: environment)
+                : new RepoVariablesResult([], null);
             // Where they're kept, as the log says it: "the repo's GitHub variables", a GitLab project's CI/CD variables, a
             // Forgejo or Gitea repo's Actions variables, a Bitbucket repo's repository variables.
             var (vars, varsHost) = RepoVariables.Words(app.Owner);
@@ -437,9 +476,9 @@ public sealed partial class DeployPipeline(
             if (server is { } onServer && databases is not null && parent is null) await ServerDatabasesAsync(app, onServer.Deploys, dep.Id, workDir, log, ct);
             // A preview on a server: its own there, made the same way, empty (its parent's Previews settings), or none.
             var provided = databases is null ? []
-                : server is { } previewOn && parent is not null ? await ServerPreviewDatabasesAsync(app, parent, previewOn.Deploys, dep.Id, workDir, log, ct)
+                : server is { } previewOn && parent is not null ? await ServerPreviewDatabasesAsync(app, parent, previewOn.Deploys, dep.Id, workDir, log, ct, target)
                 : request.MovingValues is { } given && parent is null ? given
-                : await DatabaseValuesAsync(app, parent, forProduction, log, ct);
+                : await DatabaseValuesAsync(app, parent, forProduction, log, ct, target);
             var providedKeys = provided.Select(p => p.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             databasesStamp = databases is null || parent is not null ? null : await databases.StampAsync(app.Id, CancellationToken.None);
             if (provided.Count > 0)
@@ -452,8 +491,8 @@ public sealed partial class DeployPipeline(
                 var replaced = own.Where(e => providedKeys.Contains(e.Key) && !sharedKeys.Contains(e.Key) && !composed.Contains(e.Key)).Select(e => e.Key).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 var sharedReplaced = own.Where(e => providedKeys.Contains(e.Key) && sharedKeys.Contains(e.Key)).Select(e => e.Key).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 own = own.Where(e => !providedKeys.Contains(e.Key) || composed.Contains(e.Key))
-                    .Concat(provided.Where(p => !composed.Contains(p.Key)).Select(p => new EnvValue(p.Key, p.Value, IsSecret: true))).ToList();
-                log.Step($"Set by Gitberth from {(parent is null ? "its" : "the preview's own")} databases: {string.Join(", ", provided.Select(p => $"{p.Key} ({p.From})"))}");
+                    .Concat(provided.Where(p => !composed.Contains(p.Key)).Select(p => new EnvValue(p.Key, p.Value, IsSecret: p.Secret))).ToList();
+                log.Step($"Set by Gitberth from {(parent is null ? "its" : environment is not null ? "the environment's own" : "the preview's own")} databases: {string.Join(", ", provided.Select(p => $"{p.Key} ({p.From})"))}");
                 if (replaced.Count > 0)
                     log.Line($"In place of the value{(replaced.Count == 1 ? "" : "s")} set on the Environment tab: {string.Join(", ", replaced)}.");
                 if (sharedReplaced.Count > 0)
@@ -467,7 +506,9 @@ public sealed partial class DeployPipeline(
             var ownKeys = own.Select(e => e.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (parent is not null && preview is not null)
             {
-                log.Step($"A preview of {parent.Name} ({Previews.PreviewNames.Label(preview.Kind, preview.Branch, preview.PullRequest, RepoRef.HostOf(parent.Owner))}): its settings are {parent.Name}'s, and so are its variables for previews");
+                log.Step(environment is not null
+                    ? $"The {environment} environment of {parent.Name} ({preview.Branch}): its settings are {parent.Name}'s, and so are its variables for all deploys and for {environment}"
+                    : $"A preview of {parent.Name} ({Previews.PreviewNames.Label(preview.Kind, preview.Branch, preview.PullRequest, RepoRef.HostOf(parent.Owner))}): its settings are {parent.Name}'s, and so are its variables for previews");
                 var leftOut = Previews.PreviewCopy.LeftOut(parent.Volumes);
                 if (leftOut.Count > 0)
                     log.Line($"Not mounted, because a preview never writes into production's folders: {string.Join(", ", leftOut.Select(v => $"{v.Source} at {v.Target}"))}.");
@@ -475,7 +516,7 @@ public sealed partial class DeployPipeline(
                 // Gitberth made for it, still reaches it under that name: it's the preview's, not production's.
                 if (Previews.PreviewCopy.SecretsLeftOut(withheld.Where(k => !providedKeys.Contains(k)).ToList()) is { } notGiven) log.Line(notGiven);
                 // The host's devices, and for a fork what reaches the host, stay production's.
-                foreach (var line in Previews.PreviewCopy.ExtrasLeftOut(Apps.GitExtras.Parse(parent.RuntimeExtras), preview.FromFork)) log.Line(line);
+                foreach (var line in Previews.PreviewCopy.ExtrasLeftOut(Apps.GitExtras.Parse(parent.RuntimeExtras), preview.FromFork, parent.PreviewHostAccess)) log.Line(line);
                 foreach (var (tmpfs, volume) in Previews.PreviewCopy.TmpfsUnderVolumes(Apps.GitExtras.Parse(parent.RuntimeExtras), app.Volumes))
                     log.Line($"No tmpfs at {tmpfs.Target}: the preview keeps its volume {VolumeNames.Resolve(app.Slug, volume.Source)} there, and Docker mounts one thing at a path.");
             }
@@ -483,10 +524,10 @@ public sealed partial class DeployPipeline(
             // build can run migrations. A database of its own that Gitberth made for it takes production's place.
             // [B6] A shared variable for every deploy that names a database reaches the preview with production's value too.
             if (parent is not null && preview is not null
-                && Previews.PreviewDatabases.Find(parent.EnvVars.Where(v => !withheld.Contains(v.Key)).Select(v => (v.Key, protector.TryUnprotect(v.ProtectedValue), v.Scope))
-                        .Concat(sharedTaken.Values.Select(s => (s.Key, s.Value, s.Scope))),
-                    usable.Select(v => (v.Name, v.Value)), providedKeys) is { Count: > 0 } toPreview)
-                throw new DeployException(Previews.PreviewDatabases.Refusal(toPreview, parent.Name, vars));
+                && Previews.PreviewDatabases.Find(parent.EnvVars.Where(v => !withheld.Contains(v.Key)).Select(v => (v.Key, protector.TryUnprotect(v.ProtectedValue), v.Scope, v.Environment))
+                        .Concat(sharedTaken.Values.Select(s => (s.Key, s.Value, s.Scope, s.Environment))),
+                    usable.Select(v => (v.Name, v.Value)), providedKeys, target) is { Count: > 0 } toPreview)
+                throw new DeployException(Previews.PreviewDatabases.Refusal(toPreview, parent.Name, vars, environment));
             var overridden = usable.Where(v => ownKeys.Contains(v.Name)).Select(v => v.Name).ToList();
             var listener = usable.Where(v => !ownKeys.Contains(v.Name) && ListenerKeys.Contains(v.Name)).Select(v => v.Name).ToList();
             var fromGitHub = usable
@@ -510,7 +551,7 @@ public sealed partial class DeployPipeline(
             // A database's connection string reaches the build too (frameworks migrate there), always as a secret.
             var buildEnv = fromGitHub
                 .Concat(env.Where(x => x.Var.BuildTime && !providedKeys.Contains(x.Var.Key)).Select(x => new EnvValue(x.Var.Key, x.Value, Secret(x.Var, x.Value))))
-                .Concat(provided.Select(p => new EnvValue(p.Key, p.Value, IsSecret: true)))
+                .Concat(provided.Select(p => new EnvValue(p.Key, p.Value, IsSecret: p.Secret)))
                 .ToList();
             var gitHubKeys = fromGitHub.Select(e => e.Key).ToHashSet(StringComparer.Ordinal);
             // What Vercel's variables tell the app: its main domain, and whether its branch is the repo's production one. A
@@ -518,7 +559,7 @@ public sealed partial class DeployPipeline(
             var vercelFor = !app.VercelVariables || !app.FromRepo ? null
                 : preview is not null && parent is not null
                     ? new VercelContext(await domains.MainHostnameAsync(app.Id, CancellationToken.None), Production: false,
-                        await domains.MainHostnameAsync(parent.Id, CancellationToken.None), preview.PullRequest, Preview: true)
+                        await domains.MainHostnameAsync(parent.Id, CancellationToken.None), preview.PullRequest, Preview: true, TargetEnv: environment)
                     : new VercelContext(await domains.MainHostnameAsync(app.Id, CancellationToken.None), await IsProductionBranchAsync(app),
                         Branch: request.GitRef is null || request.GitRef == OwnBranchRef(app) ? null : await PromotedBranchAsync(db, app.Id, request.GitRef));
             // What the build fetches: one commit of the app's own branch asked for by name (deploy_app's commit, checked to be on
@@ -527,8 +568,11 @@ public sealed partial class DeployPipeline(
             var fetch = app.FromUpload ? new BuildSource(null, request.Commit, Promoted: false)
                 : request.GitRef is { } gitRef && gitRef == OwnBranchRef(app) ? new BuildSource(null, request.Commit, Promoted: false)
                 : request.GitRef is not null ? new BuildSource(request.GitRef, request.Commit, Promoted: true)
-                : preview is not null ? new BuildSource(preview.Ref, null, Promoted: false, From: Previews.PreviewNames.HeadRepoOf(app.Owner, preview))
+                // A preview's base image update builds the commit it runs (request.Commit); any other of its deploys its ref's newest.
+                : preview is not null ? new BuildSource(preview.Ref, dep.Trigger == DeployTrigger.BaseImage ? request.Commit : null, Promoted: false, From: Previews.PreviewNames.HeadRepoOf(app.Owner, preview))
                 : new BuildSource(null, null, Promoted: false);
+            // An automatic deploy of a new commit may ask the ignored build step: with the variables the build would run with.
+            if (BuildFilters.CanSkip(dep.Trigger)) fetch = fetch with { Asking = new SkipContext(runtimeEnv, vercelFor) };
 
             Prepared prepared;
             SwapOutcome outcome;
@@ -548,6 +592,8 @@ public sealed partial class DeployPipeline(
                 builtWithRailpack = request.Build && prepared.Railpack;
 
                 ct.ThrowIfCancellationRequested();
+                // Built: a new commit waits for its checks (your CI) here when the app says so, before anything that runs changes.
+                await WaitForChecksAsync(app, dep, request, log, ct, environment: preview?.IsEnvironment == true);
                 if (vercelFor is not null)
                 {
                     var facts = vercelFor.Facts(app, dep.CommitSha, dep.CommitMessage, dep.CommitAuthor, prepared.Traits);
@@ -582,9 +628,10 @@ public sealed partial class DeployPipeline(
                 else
                 {
                     // A new version's release command (B2) runs before it takes over; one that fails keeps the running version.
-                    if (ReleaseCommands.Runs(app, request.Build, prepared.Image)) await ReleaseAsync(app, prepared.Image, runtimeEnv, prepared.Railpack, log, ct);
+                    // (Not again for a rolling release that goes on after a restart: it ran before the release began.)
+                    if (!request.Resume && ReleaseCommands.Runs(app, request.Build, prepared.Image)) await ReleaseAsync(app, prepared.Image, runtimeEnv, prepared.Railpack, log, ct);
                     outcome = await SwapAsync(app, prepared.Image, runtimeEnv, PortsFor(app, prepared.Port), (dep.Id, dep.Trigger), log, ct,
-                        railpack: prepared.Railpack, mayMove: prepared.Railpack);
+                        railpack: prepared.Railpack, mayMove: prepared.Railpack, resume: request.Resume);
                     // It listens on one other port: the web port moves there, and the swap runs once more (plan D4).
                     if (outcome.ListensOn is int moved && PortRules.WebOf(PortsFor(app, prepared.Port)) is { } was)
                     {
@@ -595,7 +642,15 @@ public sealed partial class DeployPipeline(
                     }
                 }
             }
-            if (!outcome.Ok && lifetime.ApplicationStopping.IsCancellationRequested)
+            // How the deploy's rolling release ended, on its row (none when it went live for everyone at once).
+            if (!outcome.Suspended && RolloutEndOf(dep.Id, outcome) is { } rolledOut) dep.Rollout = RolloutState.ToJson(rolledOut);
+            if (outcome.Suspended)
+            {
+                // Gitberth is stopping during the rolling release: both versions and the split stay, and it goes on once it's back.
+                dep.Status = DeployStatus.RollingOut;
+                log.Step("Gitberth is stopping: the rolling release goes on where it is once Gitberth is back. Both versions keep running meanwhile.");
+            }
+            else if (!outcome.Ok && lifetime.ApplicationStopping.IsCancellationRequested)
             {
                 // Not the new version's fault: Gitberth is stopping. Counted as a failed build so it's retried.
                 dep.Status = DeployStatus.Failed;
@@ -615,6 +670,8 @@ public sealed partial class DeployPipeline(
             {
                 app.CurrentImage = prepared.Image;
                 app.CurrentCommit = dep.CommitSha ?? app.CurrentCommit;
+                // A new version: Gitberth's edge tries its domains again (a check held them straight to it before).
+                app.EdgeHeld = null;
                 // Pending is what's saved now but isn't in this container (or, after a build, its image): a save while it
                 // ran (ports for the next deploy, say) stays pending, and one that changed nothing it runs with leaves
                 // nothing pending that it made live. Written either way, over whatever a save wrote meanwhile.
@@ -657,11 +714,14 @@ public sealed partial class DeployPipeline(
                     hostPorts?.ForgetSaved();
                 }
                 if (prepared.DetectedPort is int detected) app.DetectedPort = detected;
+                // What it runs was built from these: a build's own, or (a rollback, a recreate) those of the deploy that built its image.
+                await TakeBasesAsync(db, app, dep, request.Build, prepared.Image, previousImage);
                 log.Step("Deploy succeeded");
                 // Saved before the domains are checked, so a slow Cloudflare never leaves a working deploy looking unfinished.
                 dep.FinishedAt = DateTime.UtcNow;
                 await SaveOutcomeAsync(db, dep, app);
                 await RouteDomainsAsync(app, log);
+                await ImageResizingAsync(prepared, log);
             }
             else if (outcome.Cancelled)
             {
@@ -674,7 +734,8 @@ public sealed partial class DeployPipeline(
                 dep.Status = outcome.RolledBack ? DeployStatus.RolledBack : DeployStatus.Failed;
                 // Kept with the deploy, where a Read token sees it: masked as the log is.
                 dep.Error = outcome.Error is { } swapError ? log.Mask(swapError) : null;
-                log.Step(outcome.OldKeptRunning ? $"The new version didn't pass its checks, so the current one kept running throughout. {outcome.Error}"
+                log.Step(outcome.RolloutBack ? $"{outcome.Error} Everyone is on the running version again, and the new version was removed."
+                    : outcome.OldKeptRunning ? $"The new version didn't pass its checks, so the current one kept running throughout. {outcome.Error}"
                     : outcome.RolledBack ? $"Rolled back to the previous {(app.IsCompose ? "release" : "container")}. {outcome.Error}"
                     : $"Failed: {outcome.Error}");
             }
@@ -728,12 +789,20 @@ public sealed partial class DeployPipeline(
                 dep.Status = DeployStatus.Succeeded;
                 dep.Error = null;
             }
-            dep.FinishedAt = DateTime.UtcNow;
+            // One that didn't take over leaves the tags its builds wrote as it found them: a later start from one (a settings
+            // change, a scheduled restart, a rollback) never starts the image that didn't take over.
+            // A rolling release that goes on after a restart keeps its tags and isn't over: no end is saved.
+            var suspended = dep.Status == DeployStatus.RollingOut;
+            if (dep.Status != DeployStatus.Succeeded && !suspended) await PutTagsBackAsync(dep, app, log);
+            ForgetTags(dep);
+            if (!suspended) dep.FinishedAt = DateTime.UtcNow;
             await SaveOutcomeAsync(db, dep, app);
             hub.Close(dep.Id);
             DeployPaths.TryDeleteDirectory(workDir);
         }
 
+        // Gitberth is stopping in the middle of the deploy's rolling release: it isn't over, and goes on once Gitberth is back.
+        if (dep.Status == DeployStatus.RollingOut) return;
         // A preview's commit that didn't make it to production: production follows its branch again, unless a newer
         // promote waits to run. Asked once this one's outcome is saved.
         if (dep.Trigger == DeployTrigger.Promote && dep.Status != DeployStatus.Succeeded) await ForgetPromotionAsync(db, dep);
@@ -792,13 +861,32 @@ public sealed partial class DeployPipeline(
         text.Length > 1 && char.IsUpper(text[0]) && !char.IsUpper(text[1]) ? char.ToLowerInvariant(text[0]) + text[1..] : text;
 
     /// <summary>
+    /// The base images of what the app runs now that this deploy worked: its build's; for a deploy without a build that runs
+    /// another image (a rollback), those of the newest deploy that built that image, when one kept them. What was told or
+    /// tried for a newer build of the same tag stays, so the same new build is never told twice.
+    /// </summary>
+    private static async Task TakeBasesAsync(GitberthDb db, AppDefinition app, Deployment dep, bool built, string image, string? previousImage)
+    {
+        string? used;
+        if (built) used = dep.BaseImages;
+        else if (image != previousImage)
+            used = await db.Deployments.AsNoTracking().Where(d => d.AppId == app.Id && d.ImageTag == image && d.Status == DeployStatus.Succeeded && d.BaseImages != null)
+                .OrderByDescending(d => d.Id).Select(d => d.BaseImages).FirstOrDefaultAsync(CancellationToken.None);
+        else return;
+        if (used is null && !built) return;
+        var before = Images.BaseImages.Read(app.BaseImages);
+        app.BaseImages = Images.BaseImages.Write(Images.BaseImages.Read(used).Select(b =>
+            before.FirstOrDefault(o => o.Reference == b.Reference && o.Service == b.Service) is { } had ? b with { Told = had.Told, Tried = had.Tried } : b).ToList());
+    }
+
+    /// <summary>
     /// What the deploy sets from databases: production's own (Settings › Databases), or a preview's own, made now when it has
     /// none yet (empty, or a copy of production's, as its parent's Settings › Previews says). One that should be there but
     /// can't be made stops the deploy before anything is built; the next deploy tries again.
     /// </summary>
     /// <param name="usable">The repo's GitHub variables the deploy can use.</param>
     private async Task<IReadOnlyList<Databases.ProvidedVariable>> DatabaseValuesAsync(AppDefinition app, AppDefinition? parent, IReadOnlyList<RepoVariable> usable,
-        DeployLog log, CancellationToken ct)
+        DeployLog log, CancellationToken ct, Apps.EnvTarget? target = null)
     {
         try
         {
@@ -808,7 +896,9 @@ public sealed partial class DeployPipeline(
             foreach (var v in usable) production[v.Name] = v.Value;
             foreach (var v in Apps.EnvScopes.ForDeploy(parent.EnvVars, preview: false))
                 if (protector.TryUnprotect(v.ProtectedValue) is { Length: > 0 } value) production[v.Key] = value;
-            var forPreviews = parent.EnvVars.Where(v => v.Scope == EnvScope.Preview && protector.TryUnprotect(v.ProtectedValue).Length > 0)
+            // The names the preview (or environment) has a value of its own for: never replaced by a database of its own.
+            var own = target ?? Apps.EnvTarget.Preview;
+            var forPreviews = parent.EnvVars.Where(v => own.Owns(v.Scope, v.Environment) && protector.TryUnprotect(v.ProtectedValue).Length > 0)
                 .Select(v => v.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             return await databases!.ForPreviewAsync(app, parent, production, forPreviews, log, ct);
         }
@@ -945,6 +1035,7 @@ public sealed partial class DeployPipeline(
                 .SetProperty(d => d.CommitAuthor, dep.CommitAuthor)
                 .SetProperty(d => d.ImageTag, dep.ImageTag)
                 .SetProperty(d => d.SkipReason, dep.SkipReason)
+                .SetProperty(d => d.BaseImages, dep.BaseImages)
                 .SetProperty(d => d.NoCache, dep.NoCache), CancellationToken.None).InPlainWords();
             await db.Apps.Where(a => a.Id == app.Id).ExecuteUpdateAsync(s => s
                 .SetProperty(a => a.CurrentImage, app.CurrentImage)
@@ -955,6 +1046,9 @@ public sealed partial class DeployPipeline(
                 .SetProperty(a => a.SharedApplied, app.SharedApplied)
                 .SetProperty(a => a.DetectedKind, app.DetectedKind)
                 .SetProperty(a => a.DetectedSummary, app.DetectedSummary)
+                .SetProperty(a => a.DetectedFunctions, app.DetectedFunctions)
+                .SetProperty(a => a.VercelSwitches, app.VercelSwitches)
+                .SetProperty(a => a.BaseImages, app.BaseImages)
                 .SetProperty(a => a.DetectedPort, app.DetectedPort), CancellationToken.None).InPlainWords();
         }
         catch (Exception ex)
@@ -988,7 +1082,8 @@ public sealed partial class DeployPipeline(
     /// <param name="DetectedPort">The port detection gave, saved as the app's new baseline once the deploy works.</param>
     /// <param name="Traits">What the image's build found out about the app.</param>
     /// <param name="Railpack">Railpack built the image: its container gets PORT, and a Command runs through its bash -c.</param>
-    private sealed record Prepared(string Image, int? Port, int? DetectedPort, AppTraits Traits, bool Railpack = false);
+    /// <param name="Images">Its routing has vercel.json's images: /_vercel/image needs Gitberth's image helpers.</param>
+    private sealed record Prepared(string Image, int? Port, int? DetectedPort, AppTraits Traits, bool Railpack = false, bool Images = false);
 
     /// <summary>
     /// A recreate or rollback: the image that's there, and what its build found out. One built before the app's port moved
@@ -998,7 +1093,7 @@ public sealed partial class DeployPipeline(
     {
         var image = request.Image ?? app.CurrentImage ?? throw new DeployException("There's no image yet. Deploy the app first.");
         dep.ImageTag = image;
-        log.Step($"Recreating the container from {image}");
+        if (!request.Resume) log.Step($"Recreating the container from {image}");
         if (!await _docker.ImageExistsAsync(image, CancellationToken.None))
             throw new DeployException($"Image {image} no longer exists. Deploy to rebuild it.");
         var labels = await _docker.ImageLabelsAsync(image, CancellationToken.None);
@@ -1027,8 +1122,9 @@ public sealed partial class DeployPipeline(
     /// <param name="ProductionDomain">A preview's parent's main domain.</param>
     /// <param name="PullRequest">A pull request's preview: its number.</param>
     /// <param name="Branch">The branch the commit comes from, when it isn't the app's: a promoted preview's.</param>
+    /// <param name="TargetEnv">An environment's deploy: its name, for VERCEL_TARGET_ENV (staging), as Vercel's custom environments have it.</param>
     private sealed record VercelContext(string? MainDomain, bool Production, string? ProductionDomain = null, int? PullRequest = null, bool Preview = false,
-        string? Branch = null)
+        string? Branch = null, string? TargetEnv = null)
     {
         public DeployFacts Facts(AppDefinition app, string? sha, string? message, string? author, AppTraits traits)
         {
@@ -1037,15 +1133,15 @@ public sealed partial class DeployPipeline(
             {
                 // A GitLab project: its namespace as the owner, as Vercel has it for a GitLab repo.
                 GitLabRepoRef project => new(MainDomain, project.Namespace, project.Project, branch, sha, message, author, traits, Production, ProductionDomain,
-                    PullRequest, Preview, Provider: "gitlab"),
+                    PullRequest, Preview, TargetEnv: TargetEnv, Provider: "gitlab"),
                 // (builder A) Bitbucket as Vercel has it; Forgejo, Gitea and plain Git under names of their own.
                 BitbucketRepoRef bitbucket => new(MainDomain, bitbucket.Workspace, bitbucket.Slug, branch, sha, message, author, traits, Production, ProductionDomain,
-                    PullRequest, Preview, Provider: "bitbucket"),
+                    PullRequest, Preview, TargetEnv: TargetEnv, Provider: "bitbucket"),
                 GiteaRepoRef gitea => new(MainDomain, gitea.Owner, gitea.Repo, branch, sha, message, author, traits, Production, ProductionDomain,
-                    PullRequest, Preview, Provider: GitHostWords.NameOf(app.Owner).ToLowerInvariant()),
+                    PullRequest, Preview, TargetEnv: TargetEnv, Provider: GitHostWords.NameOf(app.Owner).ToLowerInvariant()),
                 PlainGitRepoRef plain => new(MainDomain, "", plain.RepoName, branch, sha, message, author, traits, Production, ProductionDomain,
-                    PullRequest, Preview, Provider: "git"),
-                _ => new(MainDomain, app.Owner, app.Repo, branch, sha, message, author, traits, Production, ProductionDomain, PullRequest, Preview),
+                    PullRequest, Preview, TargetEnv: TargetEnv, Provider: "git"),
+                _ => new(MainDomain, app.Owner, app.Repo, branch, sha, message, author, traits, Production, ProductionDomain, PullRequest, Preview, TargetEnv: TargetEnv),
             };
         }
     }
@@ -1127,7 +1223,14 @@ public sealed partial class DeployPipeline(
     {
         /// <summary>The branch's newest commit is what's built: what the watcher knows about the branch follows it.</summary>
         public bool FollowsBranch => !Promoted && Commit is null;
+
+        /// <summary>What the ignored build step is given, when an automatic deploy asks it: the deploy's variables and Vercel's facts.</summary>
+        public SkipContext? Asking { get; init; }
     }
+
+    /// <summary>What an ignored build step gets: the deploy's variables for its environment (a fork's preview's without secrets), and what Vercel's variables say.</summary>
+    /// <param name="Vercel">Null when Vercel's variables are off for the app: the step still gets VERCEL_ENV and VERCEL_GIT_*.</param>
+    private sealed record SkipContext(IReadOnlyList<EnvValue> Env, VercelContext? Vercel);
 
     /// <summary>The app's own branch as a ref (refs/heads/main): with a commit, a deploy of one commit of it, asked for by name.</summary>
     public static string OwnBranchRef(AppDefinition app) => "refs/heads/" + app.Branch;
@@ -1232,8 +1335,12 @@ public sealed partial class DeployPipeline(
         // Saved now, so a restart during the build still knows which commit was being tried.
         await db.SaveChangesAsync(CancellationToken.None);
         log.Step($"Commit {commit.Sha[..7]} by {commit.Author}: {commit.Subject}");
+        // What its vercel.json says about when a commit deploys by itself (its ignoreCommand, git.deploymentEnabled): production
+        // keeps it for its Settings tab and its previews, whatever started the deploy.
+        var switches = Inside(srcDir, app.Subdirectory?.Trim().Trim('/') ?? "") is { } appFolder ? VercelGit.Load(appFolder) : VercelGit.None;
+        if (app.ParentAppId is null) app.VercelSwitches = switches.ToJson();
         // Before GitHub hears of a build: a skipped commit never gets a pending status, only the success its skip reports.
-        if (BuildFilters.CanSkip(dep.Trigger) && await SkipVerdictAsync(app, commit, srcDir, log, ct, fetch.From) is { } skip) throw new DeploySkippedException(skip);
+        if (BuildFilters.CanSkip(dep.Trigger) && await SkipVerdictAsync(app, commit, srcDir, switches, log, ct, fetch) is { } skip) throw new DeploySkippedException(skip);
         await ReportAsync(started: true, dep);
         return (commit, srcDir);
     }
@@ -1284,8 +1391,9 @@ public sealed partial class DeployPipeline(
             // One started from a generated Dockerfile for a sub-folder app keeps building from the repo root, as it was written to.
             context = app.CustomDockerfile.Contains(DockerfileMarkers.RepoRootContext, StringComparison.Ordinal) ? srcDir : folder;
             source = app.CustomDockerfile;
-            dockerfilePath = WriteDockerfile(buildDir, context, await OwnCachesAsync(await PinnedAsync(DockerfileMarkers.Expand(source, plainKeys, volumeTargets, secretKeys, fileMounts), log, ct), app.Id, ct),
-                null, dep.Id, log);
+            var custom = await OwnCachesAsync(await PinnedAsync(DockerfileMarkers.Expand(source, plainKeys, volumeTargets, secretKeys, fileMounts), log, ct), app.Id, ct);
+            if (fork) ForkFetches(custom, "the app's custom Dockerfile");
+            dockerfilePath = WriteDockerfile(buildDir, context, custom, null, dep.Id, log);
             // One started from a generated nginx site with routing applies it itself.
             if (!app.CustomDockerfile.Contains(NginxRouting.Marker, StringComparison.Ordinal)) routesLabel = RoutesLabel(srcDir, appDir, log, settings.Routing, settings.OutputDirectory);
         }
@@ -1324,6 +1432,7 @@ public sealed partial class DeployPipeline(
             }
             app.DetectedKind = detection.Kind.ToString();
             app.DetectedSummary = detection.Title;
+            app.DetectedFunctions = detection.Functions.Any ? detection.Functions.Label : null;
             foreach (var warning in detection.Warnings) log.Line("warning: " + warning);
             // A site Gitberth serves with nginx has vercel.json's routing in its nginx config; any other app gets it on its domains.
             if (detection.AppliesRouting)
@@ -1351,11 +1460,15 @@ public sealed partial class DeployPipeline(
                     break;
                 default:
                     log.Step($"Detected {detection.Title}");
+                    // Its api/ functions, and what was left out of them.
+                    if (detection.Functions.Any) log.Step(detection.Functions.Summary);
+                    foreach (var note in detection.Functions.Notes) log.Line(note);
                     // A sub-folder app built from the root uses Gitberth's ignore file: the repo's root one was written for its own images.
                     var ownIgnore = appDir.Length > 0 && detection.BuildContext.Length == 0;
                     source = detection.Dockerfile!;
-                    dockerfilePath = WriteDockerfile(buildDir, context, await OwnCachesAsync(await PinnedAsync(DockerfileMarkers.Expand(source, plainKeys, volumeTargets, secretKeys, fileMounts), log, ct), app.Id, ct),
-                        detection.DockerIgnore, dep.Id, log, ownIgnore);
+                    var made = await OwnCachesAsync(await PinnedAsync(DockerfileMarkers.Expand(source, plainKeys, volumeTargets, secretKeys, fileMounts), log, ct), app.Id, ct);
+                    if (fork) ForkFetches(made, "the Dockerfile Gitberth made for it");
+                    dockerfilePath = WriteDockerfile(buildDir, context, made, detection.DockerIgnore, dep.Id, log, ownIgnore);
                     break;
             }
             // What came from its build settings, where the repo said nothing.
@@ -1373,14 +1486,19 @@ public sealed partial class DeployPipeline(
             "--label", $"gitberth.app={app.Slug}", "--label", $"gitberth.commit={commit.Sha}",
         ]);
         // Every step runs again, and the base images are pulled: for a build the cache got wrong, or a base image that moved.
+        // A base image update's build pulls them too (its cache stays): the new build of a base is what it's for.
         if (dep.NoCache) args.AddRange(["--no-cache", "--pull"]);
-        else if (fork) args.Add("--pull");
+        else if (fork || PullsBases(dep)) args.Add("--pull");
         // The port the image's app listens on: its web port.
         if ((movedPort ?? PortRules.WebOf(app.Ports)?.ContainerPort) is int published)
             args.AddRange(["--label", $"{ImageLabels.Port}={published}"]);
         args.AddRange(traits.LabelArgs());
         if (cronLabel is not null) args.AddRange(["--label", $"{ImageLabels.Crons}={cronLabel}"]);
         if (routesLabel is not null) args.AddRange(["--label", $"{ImageLabels.Routes}={routesLabel}"]);
+        // Image resizing (vercel.json's images), at the edge or in the site's own nginx: the image says so, and Gitberth's image
+        // helpers are kept while a container of it is here.
+        var resizes = ImageResizing.ImageResizer.RoutesHaveImages(routesLabel) || filledIn && source.Contains(NginxRouting.ImagesMarker, StringComparison.Ordinal);
+        if (resizes) args.AddRange(["--label", $"{ImageLabels.Images}=1"]);
         // A static site's rewrites to other sites (Gitberth's Dockerfile, generated or the app's own in its settings): their
         // upstreams in its nginx, which Gitberth fills with their checked addresses once the container runs.
         if (filledIn && NginxRouting.ProxiesIn(source) is { Count: > 0 } proxies)
@@ -1403,6 +1521,8 @@ public sealed partial class DeployPipeline(
         args.AddRange(values.Args);
         var processEnv = values.Environment;
 
+        // The digests of the base images the build's output names (BuildKit's FROM …@sha256:… lines).
+        var resolved = new Images.BaseImages.Collector();
         if (_buildGate.CurrentCount == 0) log.Step(WaitLine);
         await _buildGate.WaitAsync(ct);
         // The layouts of base images only this host has, for every try of the build below.
@@ -1410,6 +1530,8 @@ public sealed partial class DeployPipeline(
         try
         {
             await SetStatusAsync(db, dep, DeployStatus.Building);
+            // The commit's image may be here already (the one the app runs, built again): the tag goes back to it unless this takes over.
+            await NoteTagAsync(dep, tag);
             log.Step(dep.NoCache ? $"Building {tag} without the build cache: every step runs again, and the base images are pulled" : $"Building {tag}");
             // A build can't join Gitberth's network, so it runs on the host's network with every container on Gitberth's
             // network added by name: the build reaches the same database or API the app uses when it runs. On an engine
@@ -1422,7 +1544,7 @@ public sealed partial class DeployPipeline(
             List<string> reach = ["--network", "host", .. hosts.SelectMany(h => new[] { "--add-host", $"{h.Host}:{h.Ip}" })];
             var bases = new List<string>();
             Task<ProcessResult> Build() => _docker.BuildAsync(reachable ? [.. args, .. bases, .. reach, context] : [.. args, .. bases, context],
-                new ProcessOptions { Environment = processEnv, OnLine = log.Line, MaxCapture = 16 * 1024 }, ct);
+                new ProcessOptions { Environment = processEnv, OnLine = line => { log.Line(line); resolved.Line(line); }, MaxCapture = 16 * 1024 }, ct);
             var result = fork ? await Build() : await WithLocalBasesAsync(can, basesDir, bases, Build, log, ct);
             // "granting entitlement network.host is not allowed": a Docker host set up to refuse it.
             if (!result.Ok && (result.StdOut + result.StdErr).Contains("entitlement network.host", StringComparison.Ordinal))
@@ -1433,7 +1555,7 @@ public sealed partial class DeployPipeline(
             }
             // --pull asks a registry for every base image, and one only this host has (built or loaded here) is in none: it's
             // built again with the host's copy, still without the cache.
-            if (!result.Ok && dep.NoCache && !fork && BasePullFailed(result.StdOut + result.StdErr))
+            if (!result.Ok && (dep.NoCache || PullsBases(dep)) && !fork && BasePullFailed(result.StdOut + result.StdErr))
             {
                 log.Step("A base image is only on this host, not in a registry, so it's built again without pulling the base images…");
                 args.Remove("--pull");
@@ -1447,24 +1569,92 @@ public sealed partial class DeployPipeline(
             _buildGate.Release();
             DropLocalBases(basesDir);
         }
-        return new Prepared(tag, movedPort, detectedPort, traits);
+        // What it was built from: its Dockerfile's FROM tags (the ARGs before the first FROM as this build was given them).
+        await RecordBasesAsync(dep, Images.BaseImages.FromDockerfile(RepoFiles.ReadBounded(dockerfilePath, RepoFiles.MaxDockerfile),
+            Images.BaseImages.BuildArgsOf(args, processEnv)), null, resolved, log);
+        return new Prepared(tag, movedPort, detectedPort, traits, Images: resizes);
+    }
+
+    /// <summary>A base image update's deploy: its build pulls the base images (its cache stays).</summary>
+    internal static bool PullsBases(Deployment dep) => dep.Trigger == DeployTrigger.BaseImage;
+
+    /// <summary>
+    /// Keeps what a build was made from with its deploy (the app takes it once the deploy works): each tag with the digest the
+    /// build's output named, else the one this host's copy of it has; one with neither has no digest, and isn't watched. A
+    /// Compose app's service replaces only its own. The log says them, and the tags pinned to a digest.
+    /// </summary>
+    /// <param name="fromRegistry">The build resolved its bases in their registries (Railpack's BuildKit always does): one its output didn't name is asked there.</param>
+    private async Task RecordBasesAsync(Deployment dep, Images.DockerfileBases bases, string? service, Images.BaseImages.Collector resolved, DeployLog log,
+        bool fromRegistry = false)
+    {
+        try
+        {
+            var digests = new Dictionary<string, string>(resolved.Digests, StringComparer.Ordinal);
+            foreach (var tag in bases.Tags.Where(t => !digests.ContainsKey(t)))
+            {
+                if (fromRegistry && imageService is not null && (await imageService.ResolveAsync(tag, null, CancellationToken.None)).Digest is { } remote) digests[tag] = remote;
+                else if (await LocalDigestAsync(tag) is { } digest) digests[tag] = digest;
+            }
+            var used = Images.BaseImages.Record(bases.Tags, digests, service);
+            dep.BaseImages = Images.BaseImages.Write([.. Images.BaseImages.Read(dep.BaseImages).Where(b => b.Service != service), .. used]);
+            var whose = service is null ? "" : $" ({service})";
+            if (used.Count > 0)
+                log.Line($"Base images{whose}: {string.Join(", ", used.Select(b => b.Digest is { } d ? $"{b.Familiar} ({Images.UpdateService.Abbrev(d)})" : b.Familiar))}.");
+            if (bases.Pinned.Count > 0)
+                log.Line($"Pinned to a digest{whose}, so never rebuilt for a new build of it: {string.Join(", ", bases.Pinned)}.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Never the deploy's problem: its base images just aren't known until its next build.
+            logger.LogWarning(ex, "Couldn't keep the base images of deploy {DeploymentId}", dep.Id);
+        }
+    }
+
+    // The digest this host's copy of a tag has in its own repository (its RepoDigests); null when there's none.
+    private async Task<string?> LocalDigestAsync(string tag)
+    {
+        if (Images.ImageReference.Parse(tag) is not { } reference) return null;
+        var inspect = await _docker.ImageInspectAsync(tag, null, CancellationToken.None);
+        if (!inspect.Ok) return null;
+        try
+        {
+            if (System.Text.Json.Nodes.JsonNode.Parse(inspect.StdOut) is not System.Text.Json.Nodes.JsonArray { Count: > 0 } images) return null;
+            return Images.ImageService.Strings(images[0]?["RepoDigests"])
+                .Where(d => Images.ImageReference.Parse(d) is { } named && named.FromImage == reference.FromImage)
+                .Select(Images.ImageService.DigestOf).OfType<string>().FirstOrDefault();
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
-    /// Whether a new commit is left alone (<see cref="BuildFilters"/>): its message asks not to be deployed, or none of the
-    /// files it changed since the commit the app runs is one the app's build filters watch. Null: it's built. When the
-    /// filters can't tell (nothing ran yet, the running commit can't be fetched, git can't compare them) or there's no
-    /// image to keep running, it's built, and the log says why. Without filters only the message is read, and nothing
-    /// more is fetched.
+    /// Whether a new commit is left alone (<see cref="BuildFilters"/>): its message asks not to be deployed, its vercel.json
+    /// turns off automatic deploys of its branch (git.deploymentEnabled), none of the files it changed since the commit the
+    /// app runs is one the app's build filters watch, or the ignored build step says so (exit 0). Null: it's built. When
+    /// the filters can't tell (nothing ran yet, the running commit can't be fetched, git can't compare them) or there's no
+    /// image to keep running, it's built, and the log says why. Without filters or an ignored build step only the message
+    /// and vercel.json are read, and nothing more is fetched.
     /// </summary>
-    /// <param name="from">A Bitbucket fork's preview's fork, which has the commit that runs; null: the app's repo.</param>
-    private async Task<SkipVerdict?> SkipVerdictAsync(AppDefinition app, CommitInfo commit, string srcDir, DeployLog log, CancellationToken ct, RepoRef? from = null)
+    /// <param name="switches">What the commit's vercel.json says about when it deploys.</param>
+    /// <param name="fetch">What was fetched: a Bitbucket fork's preview's fork (From) has the commit that runs; and what the ignored build step gets.</param>
+    private async Task<SkipVerdict?> SkipVerdictAsync(AppDefinition app, CommitInfo commit, string srcDir, VercelGit switches, DeployLog log, CancellationToken ct,
+        BuildSource fetch)
     {
+        var from = fetch.From;
         var asked = BuildFilters.ForMessage(commit.FullMessage);
+        var turnedOff = switches.OffBecause(app.Branch) is { } rule
+            ? new SkipVerdict(SkipKind.TurnedOff, $"vercel.json turns off automatic deploys of {app.Branch} ({rule} in git.deploymentEnabled)")
+            : null;
         var filtered = BuildFilters.Any(app.WatchPaths, app.IgnoredPaths);
-        if (asked is null && !filtered) return null;
+        var step = IgnoredBuildStep.CommandFor(switches, Apps.BuildSettings.FromJson(app.BuildSettings));
+        if (asked is null && turnedOff is null && !filtered && step is null) return null;
         // A skip keeps the running version: without one, the commit is built whatever it says.
-        var why = asked is not null ? $"The commit message says {BuildFilters.MarkerIn(commit.FullMessage)}, but" : "The build filters can't skip it:";
+        var why = asked is not null ? $"The commit message says {BuildFilters.MarkerIn(commit.FullMessage)}, but"
+            : turnedOff is not null ? $"vercel.json turns off automatic deploys of {app.Branch}, but"
+            : filtered ? "The build filters can't skip it:"
+            : "The ignored build step isn't run:";
         if (app.CurrentImage is not { } image)
         {
             log.Line($"{why} nothing runs yet, so it's built.");
@@ -1476,6 +1666,8 @@ public sealed partial class DeployPipeline(
             return null;
         }
         if (asked is not null) return asked;
+        if (turnedOff is not null) return turnedOff;
+        if (!filtered) return await IgnoreVerdictAsync(app, commit, srcDir, step!.Value, fetch, log, ct);
 
         // The files that changed since the commit that runs, so changes add up across skipped commits.
         if (app.CurrentCommit is not { } running)
@@ -1523,9 +1715,48 @@ public sealed partial class DeployPipeline(
         {
             var more = changed.Count - 1;
             log.Line($"The build filters let it through: {watched} changed since {Short(running)}{(more > 0 ? $", with {more} more file{(more == 1 ? "" : "s")}" : "")}.");
-            return null;
+            // The ignored build step has the last word, as Vercel's.
+            return step is { } then ? await IgnoreVerdictAsync(app, commit, srcDir, then, fetch, log, ct) : null;
         }
         return BuildFilters.ForChanges(changed, app.WatchPaths, app.IgnoredPaths);
+    }
+
+    /// <summary>
+    /// The ignored build step's verdict on a commit (<see cref="IgnoredBuildStep"/>): its history fetched first (the
+    /// commit's last commits, and the commit the app runs), then the command run in its throwaway container. Exit 0 skips
+    /// it; any other exit, a run past the time limit or one that can't run builds it, and the log says which.
+    /// </summary>
+    private async Task<SkipVerdict?> IgnoreVerdictAsync(AppDefinition app, CommitInfo commit, string srcDir, (string Command, bool FromRepo) step, BuildSource fetch,
+        DeployLog log, CancellationToken ct)
+    {
+        // As the log shows it: one line, with a secret it carries hidden (a Read token reads the log).
+        var shown = Security.Masking.Text(string.Concat(step.Command.Select(c => char.IsControl(c) ? ' ' : c)));
+        log.Step($"Running the ignored build step{(step.FromRepo ? " from vercel.json" : "")}: {shown}");
+        var repo = fetch.From ?? RepoRef.Of(app.Owner, app.Repo);
+        var running = app.CurrentCommit is { } current && !string.Equals(current, commit.Sha, StringComparison.OrdinalIgnoreCase) ? current : null;
+        try
+        {
+            // The commit's last commits, as Vercel's clone has them (git diff HEAD^ HEAD), and the commit that runs (VERCEL_GIT_PREVIOUS_SHA).
+            await git.FetchCommitAsync(repo, commit.Sha, srcDir, ct, IgnoredBuildStep.Depth);
+            if (running is not null) await git.FetchCommitAsync(repo, running, srcDir, ct);
+        }
+        catch (GitException ex)
+        {
+            log.Line($"warning: its history couldn't all be fetched ({ex.Message.TrimEnd('.')}), so a git command in it may not find the commits it asks for.");
+        }
+        var context = fetch.Asking;
+        var vercel = context?.Vercel ?? new VercelContext(null, Production: app.ParentAppId is null, Preview: app.ParentAppId is not null);
+        var env = IgnoredBuildStep.Env(vercel.Facts(app, commit.Sha, commit.Subject, commit.Author, AppTraits.None), app.CurrentCommit, context?.Env ?? []);
+        log.Mask(env.Where(e => e.IsSecret).Select(e => e.Value));
+        var result = await IgnoreStep.RunAsync(step.Command, srcDir, app.Subdirectory?.Trim().Trim('/') ?? "", env, log.Line, ct);
+        if (result.Why is { } why)
+        {
+            log.Line($"The ignored build step didn't decide: {why}. Building it.");
+            return null;
+        }
+        if (result.Skip) return new SkipVerdict(SkipKind.Ignored, IgnoredBuildStep.SkipReason);
+        log.Line($"The ignored build step said to build it (exit {result.ExitCode}).");
+        return null;
     }
 
     private static string Short(string sha) => sha.Length > 7 ? sha[..7] : sha;
@@ -1660,6 +1891,17 @@ public sealed partial class DeployPipeline(
     internal const string ForkRailpack = "A pull request from a fork isn't built with Railpack, whose builds run where Gitberth's containers are reachable: "
         + "add a Dockerfile to it, or build the app with one (its Build and start settings).";
 
+    /// <summary>
+    /// A fork's build fetches nothing from the network (<see cref="ForkBuilds.Fetch"/>), in the Dockerfile as it's built:
+    /// Gitberth's own from the repo's files, or the app's custom one, after its build args, volumes and cache mounts went in.
+    /// A value of the repo's that reached a line of it can't slip an ADD past the check (the security review of phase A).
+    /// </summary>
+    /// <exception cref="DeployException">It has an ADD from the network.</exception>
+    private static void ForkFetches(string dockerfile, string what)
+    {
+        if (ForkBuilds.Fetch(dockerfile) is { } add) throw new DeployException(ForkBuilds.FetchRefused(what, add));
+    }
+
     // A Dockerfile Gitberth writes (a generated one, the app's custom one) with cache mounts of the app's own (CacheMounts).
     private async Task<string> OwnCachesAsync(string dockerfile, int appId, CancellationToken ct) =>
         CacheMounts.Apply(dockerfile, CacheMounts.IdPrefix(await BuildSecrets.KeyAsync(dbFactory, protector, ct), appId));
@@ -1673,7 +1915,7 @@ public sealed partial class DeployPipeline(
         if (dockerIgnore is not null && (preferOwnIgnore || !File.Exists(Path.Combine(context, ".dockerignore"))))
             File.WriteAllText(path + ".dockerignore", dockerIgnore);
         File.WriteAllText(DeployPaths.DockerfileCopy(options, deploymentId), content);
-        foreach (var line in content.TrimEnd().Split('\n')) log.Line("  | " + line);
+        foreach (var line in DockerfileTemplates.ForLog(content)) log.Line("  | " + line);
         return path;
     }
 
@@ -1682,8 +1924,10 @@ public sealed partial class DeployPipeline(
     /// <param name="Networks">The app's own networks as they were saved when the swap read them, under its lock: one that's gone included.</param>
     /// <param name="ListensOn">A Railpack image's app didn't open its web port but listens on this one: the web port moves there (plan D4).</param>
     /// <param name="CancelledHow">What a cancel left, when the running container was touched (a server's release command runs after it stopped): said in place of "The running container wasn't touched."</param>
+    /// <param name="Suspended">Gitberth is stopping during the deploy's rolling release: both versions and the split stay, and it goes on once Gitberth is back.</param>
+    /// <param name="RolloutBack">A rolling release was rolled back (by hand, by itself, or its new version stopped): <see cref="Error"/> says why, with the counts.</param>
     private sealed record SwapOutcome(bool Ok, bool RolledBack, string? Error, bool OldKeptRunning = false, bool Cancelled = false,
-        IReadOnlyList<AppNetwork>? Networks = null, int? ListensOn = null, string? CancelledHow = null);
+        IReadOnlyList<AppNetwork>? Networks = null, int? ListensOn = null, string? CancelledHow = null, bool Suspended = false, bool RolloutBack = false);
 
     /// <summary>What every container one swap starts is created with besides the app's own settings.</summary>
     /// <param name="Networks">The app's own networks, read under its lock.</param>
@@ -1694,9 +1938,10 @@ public sealed partial class DeployPipeline(
     /// <param name="Railpack">The image is Railpack's: a Command runs through its bash -c, and the container has to open its web port.</param>
     /// <param name="MayMove">The web port may move to the one other port the app listens on (once a deploy).</param>
     /// <param name="ConfigMounts">The app's config files (B3), each mounted read-only at its path.</param>
+    /// <param name="Rollout">The rolling release the swap runs once the new version passed its checks (<see cref="RollOutAsync"/>); null for none.</param>
     private sealed record SwapContext(IReadOnlyList<string> LogOptions, IReadOnlyList<AppNetwork> Networks, IReadOnlyDictionary<string, string> NetworkIds,
         bool GatewayPriority, bool LanIpv4Only, (int Id, DeployTrigger Trigger) Deploy, bool Railpack = false, bool MayMove = false,
-        IReadOnlyList<VolumeMount>? ConfigMounts = null);
+        IReadOnlyList<VolumeMount>? ConfigMounts = null, RollingRelease? Rollout = null);
 
     private ContainerSpec Spec(AppDefinition app, string image, List<EnvValue> env, IReadOnlyList<PortMapping> ports, SwapContext with,
         string? name = null, string? restartPolicy = null, bool bridge = false) =>
@@ -1707,8 +1952,9 @@ public sealed partial class DeployPipeline(
     /// <param name="deploy">This deploy, recorded on the containers it starts.</param>
     /// <param name="railpack">The image is Railpack's (<see cref="SwapContext.Railpack"/>).</param>
     /// <param name="mayMove">The web port may move to the one other port a Railpack image's app listens on.</param>
+    /// <param name="resume">The deploy's rolling release goes on where it was when Gitberth stopped (<see cref="DeployRequest.Resume"/>).</param>
     private async Task<SwapOutcome> SwapAsync(AppDefinition app, string image, List<EnvValue> env, IReadOnlyList<PortMapping> ports,
-        (int Id, DeployTrigger Trigger) deploy, DeployLog log, CancellationToken ct, bool railpack = false, bool mayMove = false)
+        (int Id, DeployTrigger Trigger) deploy, DeployLog log, CancellationToken ct, bool railpack = false, bool mayMove = false, bool resume = false)
     {
         // Not cancellable once started: a half-finished swap is worse than a finished one.
         using var _ = await locks.AcquireAsync(app.Id, CancellationToken.None);
@@ -1717,6 +1963,15 @@ public sealed partial class DeployPipeline(
             if (await fresh.Apps.AsNoTracking().Where(a => a.Id == app.Id).Select(a => (DesiredState?)a.DesiredState).FirstOrDefaultAsync() == DesiredState.Stopped)
             {
                 log.Step("The app was stopped while this deploy waited, so it isn't started again.");
+                // A rolling release it would have gone on with ends: its new version goes, and the edge stops splitting.
+                if (resume && await ResumedRolloutAsync(deploy.Id) is { } left)
+                {
+                    var ended = left with { Ended = RolloutEnd.Cancelled, EndedAt = DateTime.UtcNow, Why = "Cancelled: the app was stopped" };
+                    _rolledOut[deploy.Id] = ended;
+                    await SaveRolloutAsync(deploy.Id, ended);
+                    await _docker.RemoveAsync(left.Candidate);
+                    await SplitAsync(app, log);
+                }
                 return new SwapOutcome(false, false, "Cancelled: the app was stopped.", Cancelled: true);
             }
         var name = app.ContainerName;
@@ -1730,6 +1985,19 @@ public sealed partial class DeployPipeline(
             return new SwapOutcome(false, false, ex.Message);
         }
 
+        // A rolling release Gitberth stopped in the middle of: its new version still runs next to the old one, and it goes on.
+        var resumed = resume ? await ResumedRolloutAsync(deploy.Id) : null;
+        if (resumed is not null)
+        {
+            var (gp, lan) = await HostTraitsAsync();
+            var (kept, on, keptIds) = await NetworksAsync(app, log);
+            var again = new SwapContext(await _docker.GetLogOptionsAsync(), on, keptIds, gp, lan, deploy, railpack, mayMove, await ConfigMountsAsync(app, log));
+            if (await _docker.InspectStateAsync(resumed.Candidate) is not { Running: true } || await _docker.InspectStateAsync(name) is not { Running: true })
+                return await ResumedGoneAsync(app, deploy.Id, resumed, log);
+            // Everyone went to the new version, but the domains couldn't be moved to it: the running version stays (no usual swap here).
+            return (await SwapWithBridgeAsync(app, image, env, ports, again, log, ct, resumed)
+                ?? new SwapOutcome(false, true, "The app's domains couldn't be sent to the new version, so the running version stays.", OldKeptRunning: true)) with { Networks = kept };
+        }
         // A temporary container an interrupted deploy left behind goes first, once visitors are off it.
         await TidyBridgeAsync(app, log);
         if (await _docker.ContainerExistsAsync(previous)) await _docker.RemoveAsync(previous);
@@ -1743,6 +2011,8 @@ public sealed partial class DeployPipeline(
         {
             var bridge = await CanBridgeAsync(app, ports);
             if (bridge.Why is { } why) log.Line($"The swap takes a few seconds of downtime: {why}.");
+            // A rolling release: the new version gets a share of the visitors before everyone, when the app can have one.
+            with = with with { Rollout = await RolloutForAsync(app, deploy.Trigger, bridge, log) };
             if (bridge.Ok && await SwapWithBridgeAsync(app, image, env, ports, with, log, ct) is { } bridged) return bridged with { Networks = saved };
         }
 
@@ -1975,13 +2245,58 @@ public sealed partial class DeployPipeline(
     /// hold one address), and Docker lets go of a stopped container's address, so the new one takes it when it starts, as
     /// in the usual swap and a rollback (checked on CT 101).
     /// </summary>
+    /// <param name="resumed">
+    /// A rolling release Gitberth stopped in the middle of: its new version runs already, having passed its checks, so the
+    /// release goes on where it was (<see cref="RollOutAsync"/>), and the swap after it as usual.
+    /// </param>
     private async Task<SwapOutcome?> SwapWithBridgeAsync(AppDefinition app, string image, List<EnvValue> env, IReadOnlyList<PortMapping> ports,
-        SwapContext with, DeployLog log, CancellationToken ct)
+        SwapContext with, DeployLog log, CancellationToken ct, RolloutState? resumed = null)
     {
         var name = app.ContainerName;
         var bridge = name + BridgeSuffix;
         var previous = name + PreviousSuffix;
         if (PortRules.WebOf(ports) is not { } main) return null;
+        string? failure;
+        if (resumed is null)
+        {
+            var (started, side) = await StartBridgeAsync(app, image, env, ports, with, log, main, bridge);
+            if (!started) return null;
+            failure = await VerifyAsync(app, side!, log, ct);
+            int? listensOn = null;
+            if (failure is null)
+                (failure, listensOn) = with.Railpack ? await RailpackListensAsync(bridge, side!.Ports, ports, with.MayMove, log) : (await ListeningAsync(bridge, side!.Ports, log), (int?)null);
+            if (failure is not null)
+            {
+                await ShowLastOutputAsync(bridge, log);
+                await _docker.RemoveAsync(bridge);
+                return ct.IsCancellationRequested
+                    ? new SwapOutcome(false, false, "Cancelled", Cancelled: true)
+                    : new SwapOutcome(false, true, failure, OldKeptRunning: true, ListensOn: listensOn);
+            }
+            // It passed: it comes back like the app would if it crashes.
+            await _docker.UpdateRestartPolicyAsync(bridge, app.RestartPolicy);
+        }
+        // A rolling release: a share of the visitors first, stage by stage; then everyone, or back.
+        if (with.Rollout is not null || resumed is not null)
+        {
+            var verdict = await RollOutAsync(app, bridge, with.Rollout, with.Deploy.Id, resumed, log, ct);
+            if (verdict.End is null) return new SwapOutcome(false, false, null, Suspended: true);
+            if (verdict.End != RolloutEnd.Done) return await RollBackAsync(app, with.Deploy.Id, verdict, log);
+            _rolledOut[with.Deploy.Id] = verdict.State;
+        }
+        // Other apps reach it by the app's name now too.
+        if (await _docker.AddNetworkAliasAsync(bridge, app.Slug) is { } aliasError) log.Line($"warning: other apps can't reach the new version by name yet ({aliasError}).");
+        return await BridgeTakesOverAsync(app, image, env, ports, with, log, ct, main, bridge, previous);
+    }
+
+    /// <summary>
+    /// The bridge's first step: the new version starts next to the old one, on a spare host port, only its web port published
+    /// there and without the app's names on its networks. Not started when no port is free or docker run fails (the usual
+    /// swap runs then).
+    /// </summary>
+    private async Task<(bool Started, ContainerSpec? Side)> StartBridgeAsync(AppDefinition app, string image, List<EnvValue> env, IReadOnlyList<PortMapping> ports,
+        SwapContext with, DeployLog log, PortMapping main, string bridge)
+    {
         // Ports the tunnel already sends somewhere, Gitberth's or not: the new version mustn't get anyone else's visitors.
         var routed = await domains.TunnelHostPortsAsync();
         ContainerSpec side;
@@ -1991,7 +2306,7 @@ public sealed partial class DeployPipeline(
             if (await SpareAsync(routed) is not int spare)
             {
                 log.Line("The swap takes a few seconds of downtime: no host port is free for the new version to start on first.");
-                return null;
+                return (false, null);
             }
             // Only its web port, on the host only: that's where the tunnel reaches it, and nobody else needs it yet. And
             // without the app's names on its networks for now: other apps only reach it once it has passed its checks.
@@ -2006,7 +2321,7 @@ public sealed partial class DeployPipeline(
             {
                 await _docker.RemoveAsync(bridge);
                 log.Line($"It couldn't start there ({run.ErrorText}), so the usual swap is used.");
-                return null;
+                return (false, null);
             }
             // The kept map doesn't have this port yet: another deploy reads the containers' ports again before it picks one.
             hostPorts?.ForgetSaved();
@@ -2016,22 +2331,18 @@ public sealed partial class DeployPipeline(
             _spareGate.Release();
         }
 
-        var failure = await VerifyAsync(app, side, log, ct);
-        int? listensOn = null;
-        if (failure is null)
-            (failure, listensOn) = with.Railpack ? await RailpackListensAsync(bridge, side.Ports, ports, with.MayMove, log) : (await ListeningAsync(bridge, side.Ports, log), (int?)null);
-        if (failure is not null)
-        {
-            await ShowLastOutputAsync(bridge, log);
-            await _docker.RemoveAsync(bridge);
-            return ct.IsCancellationRequested
-                ? new SwapOutcome(false, false, "Cancelled", Cancelled: true)
-                : new SwapOutcome(false, true, failure, OldKeptRunning: true, ListensOn: listensOn);
-        }
-        // It passed: other apps reach it by the app's name now too, and it comes back like the app would if it crashes.
-        if (await _docker.AddNetworkAliasAsync(bridge, app.Slug) is { } aliasError) log.Line($"warning: other apps can't reach the new version by name yet ({aliasError}).");
-        await _docker.UpdateRestartPolicyAsync(bridge, app.RestartPolicy);
+        return (true, side);
+    }
 
+    /// <summary>
+    /// The bridge's last steps, once the new version passed its checks (and its rolling release reached everyone): the app's
+    /// domains go to it, the old container stops, and the new version starts again on the app's own port; then the domains
+    /// go back to that port, and the temporary container goes.
+    /// </summary>
+    private async Task<SwapOutcome?> BridgeTakesOverAsync(AppDefinition app, string image, List<EnvValue> env, IReadOnlyList<PortMapping> ports,
+        SwapContext with, DeployLog log, CancellationToken ct, PortMapping main, string bridge, string previous)
+    {
+        var name = app.ContainerName;
         log.Step($"Sending {string.Join(", ", await domains.HostnamesAsync(app.Id))} to the new version");
         var since = DateTime.UtcNow;
         var there = await domains.RouteToAsync(app.Id, bridge);
@@ -2068,7 +2379,7 @@ public sealed partial class DeployPipeline(
         log.Line(spec.ToDisplayString());
         var (ownArgs, ownEnv) = spec.BuildRunCommand();
         var started = await _docker.RunContainerAsync(ownArgs, new ProcessOptions { Environment = ownEnv });
-        failure = started.Ok ? null : "docker run failed: " + started.ErrorText;
+        var failure = started.Ok ? null : "docker run failed: " + started.ErrorText;
         failure ??= await VerifyAsync(app, spec, log, ct);
         if (failure is not null)
         {
@@ -2216,9 +2527,14 @@ public sealed partial class DeployPipeline(
             .Select(l => l.GetValueOrDefault("gitberth.app")).OfType<string>().ToHashSet(StringComparer.Ordinal);
         if (owners.Count == 0) return;
         List<AppDefinition> all;
+        // An app whose rolling release is under way (or goes on after a restart) keeps its new version: it isn't a leftover.
+        HashSet<int> rolling;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
+        {
             all = await db.Apps.AsNoTracking().Include(a => a.Ports).ToListAsync(ct);
-        foreach (var app in all.Where(a => owners.Contains(a.Slug)))
+            rolling = (await DomainService.RollingAsync(db, ct)).Keys.ToHashSet();
+        }
+        foreach (var app in all.Where(a => owners.Contains(a.Slug) && !rolling.Contains(a.Id)))
         {
             using var held = await locks.TryAcquireAsync(app.Id);
             if (held is not null) await TidyBridgeAsync(app, log: null);

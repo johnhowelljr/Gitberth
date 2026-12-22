@@ -65,9 +65,10 @@ public static class SettingFields
 /// <param name="FromImage">The image sets it to this value: it isn't the container's own.</param>
 /// <param name="Secret">Masked wherever it's shown (the owner's marking, else Gitberth's guess).</param>
 /// <param name="BuildTime">Git apps: passed to the build too.</param>
-/// <param name="Scope">Git apps: which deploys get it (every one, production's, or previews'). Any other container's are All.</param>
+/// <param name="Scope">Git apps: which deploys get it (every one, production's, previews', or one environment's). Any other container's are All.</param>
+/// <param name="Environment">The environment it's for (staging) when <paramref name="Scope"/> is Environment; empty otherwise.</param>
 public sealed record EnvSetting(string Key, string Value, bool FromImage = false, bool Secret = false, bool BuildTime = false,
-    Data.EnvScope Scope = Data.EnvScope.All);
+    Data.EnvScope Scope = Data.EnvScope.All, string Environment = "");
 
 public enum MountKind { Volume, Bind, Tmpfs }
 
@@ -179,8 +180,18 @@ public sealed record AppOptions
 /// <param name="WatchPaths">Build filters (<see cref="Deploy.BuildFilters"/>): a new commit deploys by itself only when it changes a file these match. Null: any file.</param>
 /// <param name="IgnoredPaths">Build filters: a new commit whose changed files all match these doesn't deploy by itself.</param>
 /// <param name="Build">Its build settings (the Settings tab's Build and start), normalized; null leaves them as they are.</param>
+/// <param name="BaseImages">
+/// Its Base image updates: what a new build of a base image it was built from does (Auto: Rebuild, Notify: Tell me, Off).
+/// </param>
+/// <param name="Checks">
+/// Its Wait for checks before going live (<see cref="Deploy.ChecksGate"/>), normalized; null leaves them as they are.
+/// </param>
+/// <param name="Rolling">
+/// Its rolling releases (<see cref="Deploy.RollingRelease"/>; <see cref="Deploy.RollingRelease.Off"/> for off); null leaves them as they are.
+/// </param>
 public sealed record GitOptions(string Branch, string? Subdirectory, DockerfileMode DockerfileMode, string? CustomDockerfile, string? ProjectHint,
-    bool AutoDeploy, bool VercelVariables, string? WatchPaths = null, string? IgnoredPaths = null, BuildSettings? Build = null);
+    bool AutoDeploy, bool VercelVariables, string? WatchPaths = null, string? IgnoredPaths = null, BuildSettings? Build = null,
+    UpdatePolicy BaseImages = UpdatePolicy.Notify, Deploy.ChecksGate? Checks = null, Deploy.RollingRelease? Rolling = null);
 
 /// <summary>What an encrypted snapshot holds: enough to create the container again.</summary>
 public sealed record AppSnapshot(ContainerSettings Settings, IReadOnlyList<NetworkJoin> Networks);
@@ -366,6 +377,12 @@ public sealed record SettingsView(AppSummary App, string? ContainerId, Container
     /// container there yet, or its server couldn't be read.
     /// </summary>
     public IReadOnlyList<Engines.ServerVolume>? ServerVolumes { get; init; }
+
+    /// <summary>
+    /// What its containers reach of the host now (<see cref="Security.HostReach"/>), a line each; empty for nothing. What runs
+    /// in such an app is an Owner's or an Admin's to change (<see cref="Security.Act.Host"/>).
+    /// </summary>
+    public IReadOnlyList<string> HostReach { get; init; } = [];
 }
 
 /// <summary>A change as the form holds it: as loaded, and as wanted. Only what differs is applied.</summary>

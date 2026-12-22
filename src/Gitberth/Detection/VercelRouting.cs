@@ -75,15 +75,16 @@ public sealed record ErrorRule(RouteMatch Match, IReadOnlyList<RoutePart> Destin
 /// <param name="CleanUrls">cleanUrls: /about.html and /about/index.html redirect to /about, which serves about.html.</param>
 /// <param name="TrailingSlash">trailingSlash: true adds a slash to addresses without a file extension, false takes it off; null leaves both.</param>
 /// <param name="Errors">The older routes' error pages (handle "error"); null for none.</param>
+/// <param name="Images">vercel.json's images: /_vercel/image resizes images as Vercel's does (<see cref="ImageResizing.ImageConfig"/>); null for none.</param>
 public sealed record RoutingRules(IReadOnlyList<RedirectRule> Redirects, IReadOnlyList<RewriteRule> Rewrites, IReadOnlyList<HeaderRule> Headers,
-    bool CleanUrls, bool? TrailingSlash, IReadOnlyList<string> Skipped, IReadOnlyList<ErrorRule>? Errors = null)
+    bool CleanUrls, bool? TrailingSlash, IReadOnlyList<string> Skipped, IReadOnlyList<ErrorRule>? Errors = null, ImageResizing.ImageConfig? Images = null)
 {
     public static RoutingRules None { get; } = new([], [], [], false, null, []);
 
     public IReadOnlyList<ErrorRule> ErrorPages => Errors ?? [];
 
     /// <summary>Whether there's anything to apply.</summary>
-    public bool Any => Redirects.Count > 0 || Rewrites.Count > 0 || Headers.Count > 0 || ErrorPages.Count > 0 || CleanUrls || TrailingSlash is not null;
+    public bool Any => Redirects.Count > 0 || Rewrites.Count > 0 || Headers.Count > 0 || ErrorPages.Count > 0 || CleanUrls || TrailingSlash is not null || Images is not null;
 
     /// <summary>What the rules are, in a few words: "2 redirects, 1 rewrite, 3 header rules and clean URLs".</summary>
     public string Summary
@@ -101,6 +102,7 @@ public sealed record RoutingRules(IReadOnlyList<RedirectRule> Redirects, IReadOn
             if (ErrorPages.Count > 0) parts.Add(Count(ErrorPages.Count, "error page"));
             if (CleanUrls) parts.Add("clean URLs");
             if (TrailingSlash is bool slash) parts.Add(slash ? "trailing slashes added" : "trailing slashes taken off");
+            if (Images is not null) parts.Add(Images.Summary);
             return parts.Count <= 1 ? string.Concat(parts) : string.Join(", ", parts[..^1]) + " and " + parts[^1];
         }
     }
@@ -126,7 +128,7 @@ public static partial class VercelRouting
     public const int MaxLabelChars = 64 * 1024;
 
     /// <summary>The keys that are routing, and travel with the image.</summary>
-    internal static readonly string[] Keys = ["redirects", "rewrites", "headers", "cleanUrls", "trailingSlash", "routes"];
+    internal static readonly string[] Keys = ["redirects", "rewrites", "headers", "cleanUrls", "trailingSlash", "routes", "images"];
 
     private const int MaxConditions = 20;
 
@@ -246,7 +248,14 @@ public static partial class VercelRouting
             else LegacyRoutes(routes, redirects, rewrites, headers, errors, skipped);
         }
         StatusesFit(rewrites, skipped);
-        return new RoutingRules(redirects, rewrites, headers, cleanUrls, trailingSlash, skipped, errors.Count == 0 ? null : errors);
+        // vercel.json's images: /_vercel/image, checked into the one shape the image front takes.
+        var images = root.TryGetProperty("images", out var imagesValue) ? ImageResizing.ImageConfig.Parse(imagesValue, skipped) : null;
+        if (images is not null && images.ToJson().Length > ImageResizing.ImageConfig.MaxJson)
+        {
+            skipped.Add($"Skipped: images: it's longer than {ImageResizing.ImageConfig.MaxJson / 1024} KB once checked, more than goes with each request to Gitberth's image resizing.");
+            images = null;
+        }
+        return new RoutingRules(redirects, rewrites, headers, cleanUrls, trailingSlash, skipped, errors.Count == 0 ? null : errors, images);
     }
 
     /// <summary>The most different statuses rewrites may answer with in one vercel.json: nginx gives each a code of its own.</summary>

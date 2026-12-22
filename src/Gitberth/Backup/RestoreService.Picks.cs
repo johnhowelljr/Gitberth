@@ -50,6 +50,9 @@ internal sealed class PickPlan
     /// <summary>The app's ID here, once its rows are written.</summary>
     public int? AppId { get; set; }
 
+    /// <summary>Its file storage as it's made here (by the rows step): each saved bucket's name with its row here (a copy's own).</summary>
+    public List<(string Saved, ManagedDatabase Row)> Files { get; } = [];
+
     /// <summary>The host folders its containers mount that the backup holds.</summary>
     public List<SavedHostFolder> Folders { get; } = [];
 
@@ -128,7 +131,8 @@ public sealed partial class RestoreService
             previews = await db.Apps.AsNoTracking().Where(a => a.ParentAppId != null).Select(a => a.Slug).ToListAsync(ct);
             domains = await db.Domains.AsNoTracking().ToListAsync(ct);
             redis = await db.ManagedDatabases.AsNoTracking().Where(d => d.Kind == DatabaseKind.Redis).Select(d => d.Name).ToListAsync(ct);
-            databases = await db.ManagedDatabases.AsNoTracking().Where(d => d.Kind == DatabaseKind.Postgres).ToListAsync(ct);
+            databases = await db.ManagedDatabases.AsNoTracking().Where(d => d.Kind == DatabaseKind.Postgres || d.Kind == DatabaseKind.MySql || d.Kind == DatabaseKind.MariaDb
+                || d.Kind == DatabaseKind.MongoDb).ToListAsync(ct);
         }
         var containers = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
         foreach (var c in await _engine.ListAllAsync(ct))
@@ -219,9 +223,9 @@ public sealed partial class RestoreService
                     .Select(d => $"{d.Hostname} is another app's here: it's left off.").FirstOrDefault();
                 note ??= match is null ? volumes.Where(v => here.Volumes.Contains(v.Name)).Select(v => $"The volume {v.Name} is here already: it's kept as it is.").FirstOrDefault() : null;
                 note ??= rows.SharedVariables
-                    .Where(v => sharedHere.FirstOrDefault(h => h.Key == v.Key && h.Scope == v.Scope) is { } h
+                    .Where(v => sharedHere.FirstOrDefault(h => h.Key == v.Key && h.Scope == v.Scope && h.Environment == v.Environment) is { } h
                         && _protector?.TryUnprotect(h.ProtectedValue) != _protector?.TryUnprotect(v.ProtectedValue))
-                    .Select(v => $"The shared variable {(global::Gitberth.Apps.EnvScopes.Named(v.Key, v.Scope))} is here with another value: it keeps that one, and the app uses it.")
+                    .Select(v => $"The shared variable {(global::Gitberth.Apps.EnvScopes.Named(v.Key, v.Scope, v.Environment))} is here with another value: it keeps that one, and the app uses it.")
                     .FirstOrDefault();
                 // An app on a server comes back there; one whose server isn't in Settings › Engines here comes back on this host.
                 var server = app.EngineId is { } engineId ? ServerOf(manifest, app.Id, engineId) : null;
@@ -270,7 +274,7 @@ public sealed partial class RestoreService
         foreach (var v in volumes.Where(v => here.Volumes.Contains(v.Name)))
             if (here.VolumeUsers.TryGetValue(v.Name, out var users) && users.Count > 0)
                 return $"The volume {v.Name} is here and {users[0]} uses it: it can only come back as a copy.";
-        foreach (var d in rows?.Databases.Where(d => d.Kind == DatabaseKind.Postgres) ?? [])
+        foreach (var d in rows?.Databases.Where(d => d.Kind is DatabaseKind.Postgres or DatabaseKind.MongoDb || MySqlSql.IsMySql(d.Kind)) ?? [])
             if (here.Databases.FirstOrDefault(r => Overlaps(r, d)) is { } other)
                 return $"Its database {d.Name} on {d.Server} (or its role) is {here.Apps.FirstOrDefault(a => a.Id == other.AppId)?.Name ?? "another app"}'s here: it can only come back as a copy.";
         return null;
@@ -396,7 +400,7 @@ public sealed partial class RestoreService
                     throw new InvalidOperationException($"The volume {v} is here and {other} uses it too: replacing {title} would empty it under {other}. Restore it as a copy instead.");
 
         // An app on a server has its own Postgres there, made again by its deploy: none of this host's is asked for.
-        foreach (var d in plan.OnServer is null ? plan.Saved?.Databases.Where(d => d.Kind == DatabaseKind.Postgres) ?? [] : [])
+        foreach (var d in plan.OnServer is null ? plan.Saved?.Databases.Where(d => d.Kind is DatabaseKind.Postgres or DatabaseKind.MongoDb || MySqlSql.IsMySql(d.Kind)) ?? [] : [])
         {
             // Its server runs here (or a pick before it brings it back), and the backup has the server's dump.
             var comes = before.Any(p => p.Pick.Action == RestoreAction.Restore && p.Containers.Any(c => c.Name == d.Server));
@@ -559,9 +563,10 @@ public sealed partial class RestoreService
             if (plan.Containers.Any(c => c.How != ComesBack.Deploy) || plan.Saved?.Databases.Any(d => d.Kind == DatabaseKind.Postgres) == true) Add("images", "images");
             // Its database before its volumes: restored aside first, it's the step most likely to fail, and nothing here has
             // changed until it worked.
-            if (plan.Saved?.Databases.Any(d => d.Kind == DatabaseKind.Postgres) == true) Add("database", "database");
+            if (plan.Saved?.Databases.Any(d => d.Kind is DatabaseKind.Postgres or DatabaseKind.MongoDb || MySqlSql.IsMySql(d.Kind)) == true) Add("database", "database");
             if (plan.Volumes.Count > 0 || plan.Folders.Count > 0 || app?.IsCompose == true) Add("volumes", "volumes and files");
             if (plan.IsApp) Add("app", $"settings ({verb})");
+            if (plan.Saved?.Databases.Any(d => d.Kind == DatabaseKind.Storage) == true) Add("files", "file storage: its bucket, key and files");
             if (plan.Containers.Any(c => c.How != ComesBack.Deploy)) Add("container", "container");
             if (plan.Containers.Any(c => manifest.Databases.Any(d => d.Container == c.Name))) Add("dump", "its dump loaded");
             if (app?.Deployed == true) Add("deploy", app.CurrentCommit is { Length: >= 7 } sha && !app.IsCompose ? $"deploy at {sha[..7]}" : "deploy");
@@ -578,6 +583,10 @@ public sealed partial class RestoreService
     /// </summary>
     public async Task StartAsync(string passphrase, IReadOnlyList<RestorePick> picks, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.Backups);
+        // A picked app comes back with whatever access to the host it was saved with, and a host folder's files are written
+        // back where they were: an Owner's or an Admin's to give, never a guest pass's.
+        Security.Rights.Demand(Security.Act.Host);
         if (CantRestore() is { } why) throw new InvalidOperationException(why);
         if (!File.Exists(_paths.Upload)) throw new InvalidOperationException("No file was uploaded.");
         var key = await KeyAsync(passphrase, ct);
@@ -718,6 +727,7 @@ public sealed partial class RestoreService
         }
         await Stage("volumes", () => PickVolumesAsync(plan, key, ct));
         await Stage("app", () => PickRowsAsync(plan, ct));
+        await Stage("files", () => PickFilesAsync(plan, manifest, key, ct));
         await Stage("here", () => PickHereAsync(plan, key, ct));
         await Stage("container", () => PickContainersAsync(plan, manifest, ct));
         await Stage("dump", () => PickDumpAsync(plan, manifest, key, ct));
@@ -984,6 +994,16 @@ public sealed partial class RestoreService
         var said = new List<string>();
         foreach (var saved in plan.Saved?.Databases ?? [])
         {
+            if (MySqlSql.IsMySql(saved.Kind))
+            {
+                said.Add(await PickMySqlDatabaseAsync(plan, saved, manifest, key, ct));
+                continue;
+            }
+            if (saved.Kind == DatabaseKind.MongoDb)
+            {
+                said.Add(await PickMongoDatabaseAsync(plan, saved, manifest, key, ct));
+                continue;
+            }
             if (saved.Kind != DatabaseKind.Postgres) continue;
             said.Add(await PickDatabaseAsync(plan, saved, manifest, key, ct));
         }
@@ -1344,6 +1364,7 @@ public sealed partial class RestoreService
         }
 
         Settings(row, app);
+        row.Firewall = FirewallOf(app.Firewall, notes);
         row.Name = plan.Name;
         row.Slug = plan.Slug;
         if (plan.Current is null)
@@ -1387,7 +1408,7 @@ public sealed partial class RestoreService
             row.Ports.Add(port);
         }
         foreach (var v in app.EnvVars)
-            row.EnvVars.Add(new EnvVar { Key = v.Key, ProtectedValue = v.ProtectedValue, IsSecret = v.IsSecret, BuildTime = v.BuildTime, Scope = v.Scope });
+            row.EnvVars.Add(new EnvVar { Key = v.Key, ProtectedValue = v.ProtectedValue, IsSecret = v.IsSecret, BuildTime = v.BuildTime, Scope = v.Scope, Environment = v.Environment });
         // A named volume's short name is the app's own (gb-<slug>-<name> when it's deployed): a copy's are the copy's.
         // A host folder the backup holds is the copy's own (filled from the file).
         foreach (var v in app.Volumes) row.Volumes.Add(new VolumeMount { Source = copy ? plan.Folder(v.Source) : v.Source, Target = v.Target, ReadOnly = v.ReadOnly });
@@ -1445,10 +1466,33 @@ public sealed partial class RestoreService
                 AppId = row.Id, Kind = DatabaseKind.Redis, Server = plan.Rename(redis.Server), Variable = redis.Variable, Created = redis.Created,
                 Name = copy ? $"{plan.Slug}-redis" : redis.Name, ProtectedPassword = redis.ProtectedPassword,
             });
+        // File storage: its bucket and key again (the files step makes them on the server and puts its files back); a copy's
+        // own bucket and key, named after it, with the saved bucket's files.
+        var buckets = copy ? (await db.ManagedDatabases.AsNoTracking().Where(d => d.Kind == DatabaseKind.Storage).Select(d => d.Name).ToListAsync(ct))
+            .Concat(_storage is not null && await _storage.UsageAsync(ct) is { } kept ? kept.Keys : []).ToHashSet(StringComparer.Ordinal) : [];
+        foreach (var files in plan.OnServer is null ? saved.Databases.Where(d => d.Kind == DatabaseKind.Storage) : [])
+        {
+            var bucket = new ManagedDatabase
+            {
+                AppId = row.Id, Kind = DatabaseKind.Storage, Server = files.Server, Variable = files.Variable, Created = files.Created,
+                Name = files.Name, Role = files.Role, ProtectedPassword = files.ProtectedPassword,
+            };
+            if (copy && _protector is not null)
+            {
+                bucket.Name = Databases.StorageServer.BucketFor(plan.Slug, buckets.Contains);
+                bucket.Role = Databases.StorageServer.NewAccessKey();
+                bucket.ProtectedPassword = _protector.Protect(Databases.StorageServer.NewSecretKey());
+                bucket.Created = true;
+            }
+            buckets.Add(bucket.Name);
+            db.ManagedDatabases.Add(bucket);
+            plan.Files.Add((files.Name, bucket));
+        }
         foreach (var d in saved.Deployments)
             db.Deployments.Add(new Deployment
             {
-                AppId = row.Id, Trigger = d.Trigger, Status = d.Status is DeployStatus.Queued or DeployStatus.Cloning or DeployStatus.Building or DeployStatus.Starting ? DeployStatus.Failed : d.Status,
+                // A rolling release under way when the backup was made doesn't go on here: its new version isn't restored.
+                AppId = row.Id, Trigger = d.Trigger, Status = d.Status is DeployStatus.Queued or DeployStatus.Cloning or DeployStatus.Building or DeployStatus.Starting or DeployStatus.RollingOut ? DeployStatus.Failed : d.Status,
                 CommitSha = d.CommitSha, CommitMessage = d.CommitMessage, CommitAuthor = d.CommitAuthor, ImageTag = d.ImageTag, Error = d.Error,
                 QueuedAt = d.QueuedAt, StartedAt = d.StartedAt, FinishedAt = d.FinishedAt, GitberthBuild = d.GitberthBuild, SkipReason = d.SkipReason,
                 HookName = d.HookName, NoCache = d.NoCache, RequestedBy = d.RequestedBy, Images = d.Images,
@@ -1494,11 +1538,12 @@ public sealed partial class RestoreService
         var here = await db.SharedVariables.Include(v => v.Apps).ToListAsync(ct);
         foreach (var v in saved)
         {
-            var name = global::Gitberth.Apps.EnvScopes.Named(v.Key, v.Scope);
-            var same = here.FirstOrDefault(h => h.Key == v.Key && h.Scope == v.Scope);
+            var name = global::Gitberth.Apps.EnvScopes.Named(v.Key, v.Scope, v.Environment);
+            var same = here.FirstOrDefault(h => h.Key == v.Key && h.Scope == v.Scope && h.Environment == v.Environment);
             if (same is null)
             {
-                same = new SharedVariable { Key = v.Key, ProtectedValue = v.ProtectedValue, IsSecret = v.IsSecret, BuildTime = v.BuildTime, Scope = v.Scope, EveryApp = false };
+                same = new SharedVariable { Key = v.Key, ProtectedValue = v.ProtectedValue, IsSecret = v.IsSecret, BuildTime = v.BuildTime, Scope = v.Scope, Environment = v.Environment,
+                    EveryApp = false };
                 db.SharedVariables.Add(same);
                 await db.SaveChangesAsync(ct);
                 here.Add(same);
@@ -1515,6 +1560,24 @@ public sealed partial class RestoreService
         await db.SaveChangesAsync(ct);
     }
 
+    /// <summary>
+    /// A saved app's firewall as it comes back (its JSON), checked as Save firewall checks it (a backup made elsewhere, or edited):
+    /// what Cloudflare's rules can't take is left out, and said in <paramref name="notes"/> (the security review of 2026-12-21).
+    /// </summary>
+    internal static string? FirewallOf(string? saved, List<string> notes)
+    {
+        if (string.IsNullOrWhiteSpace(saved)) return null;
+        if (global::Gitberth.Domains.FirewallRules.Read(saved) is not { } read)
+        {
+            notes.Add("its firewall couldn't be read, so it came back without one");
+            return null;
+        }
+        var (rules, leftOut) = read.Checked();
+        if (leftOut.Count == 0) return saved;
+        notes.Add($"its firewall left out what Cloudflare's rules can't take: {string.Join("; ", leftOut)}");
+        return global::Gitberth.Domains.FirewallRules.ToJson(rules);
+    }
+
     // The saved app's settings onto the row (never its ID, name, slug or container: the caller sets those).
     private static void Settings(AppDefinition row, AppDefinition app)
     {
@@ -1529,6 +1592,8 @@ public sealed partial class RestoreService
         row.MovedFrom = app.MovedFrom;
         row.DetectedKind = app.DetectedKind;
         row.DetectedSummary = app.DetectedSummary;
+        row.DetectedFunctions = app.DetectedFunctions;
+        row.VercelSwitches = app.VercelSwitches;
         row.DetectedPort = app.DetectedPort;
         row.AutoDeploy = app.AutoDeploy;
         row.DesiredState = app.DesiredState;
@@ -1546,6 +1611,9 @@ public sealed partial class RestoreService
         row.ImageRef = app.ImageRef;
         row.RegistryId = app.RegistryId;
         row.UpdatePolicy = app.UpdatePolicy;
+        // Its Base image updates; its base images come with the build that brings it back.
+        row.BaseImagePolicy = app.BaseImagePolicy;
+        row.BaseImages = null;
         row.PreviousImage = null;
         row.SpecProtected = app.SpecProtected;
         row.RuntimeExtras = app.RuntimeExtras;
@@ -1557,9 +1625,24 @@ public sealed partial class RestoreService
         // A backup from before 1.12 gets it as the migration sets it (its database is migrated before it's read): on where
         // forks were previewed.
         row.PreviewForkSecrets = app.PreviewForkSecrets;
+        // Restoring picked apps is an Owner's or Admin's already (Act.Host): the switch comes back as it was.
+        row.PreviewHostAccess = app.PreviewHostAccess;
         row.ProtectPreviews = app.ProtectPreviews;
+        // Its password protection as it was (the password's hash, its version, the days, the bypass secret): an app that
+        // was protected never comes back open. Its share links aren't brought back.
+        row.PasswordScope = app.PasswordScope;
+        row.PasswordHash = app.PasswordHash;
+        row.PasswordVersion = app.PasswordVersion;
+        row.PasswordDays = app.PasswordDays;
+        row.BypassSecret = app.BypassSecret;
         row.WatchPaths = app.WatchPaths;
         row.IgnoredPaths = app.IgnoredPaths;
+        // Its Wait for checks: a new commit still waits for its CI before it goes live.
+        row.ChecksGate = app.ChecksGate;
+        // Its rolling releases: its next deploys still roll out.
+        row.RollingRelease = app.RollingRelease;
+        // Its firewall: the sync after the restore puts its rules back at Cloudflare.
+        row.Firewall = app.Firewall;
         row.PromotedOverCommit = null;
         row.UptimeCheck = app.UptimeCheck;
         row.UptimePath = app.UptimePath;
@@ -1655,14 +1738,16 @@ public sealed partial class RestoreService
             var name = plan.Rename(saved.Name);
             if (plan.Replaced.Contains(name) && await _engine.InspectContainerAsync(name, ct) is not null) await _engine.RemoveContainerAsync(name, force: true, ct);
             if (await _engine.InspectContainerAsync(name, ct) is not null) throw new InvalidOperationException($"A container called {name} is here already.");
-            // An app made from an image comes back through the change engine, from its saved settings.
+            // An app made from an image comes back through the change engine, from its saved settings, on the volumes the
+            // volumes step made or filled for it a moment ago (a database server's empty, for its dump): they're its data, not
+            // a volume left from an app that was here before, which the change engine refuses a database.
             if (app is not null && saved.Name == app.ContainerName && plan.AppId is { } appId && _actions is not null && app.SpecProtected is not null
                 && app.Source is AppSource.Registry or AppSource.Local or AppSource.Manual)
             {
                 AppDefinition row;
                 await using (var db = await _dbFactory.CreateDbContextAsync(ct))
                     row = await db.Apps.AsNoTracking().FirstAsync(a => a.Id == appId, ct);
-                if (await _actions.CreateAgainAsync(row, ct) is { } refused) throw new InvalidOperationException(refused);
+                if (await _actions.CreateAgainAsync(row, ct, useExistingData: true) is { } refused) throw new InvalidOperationException(refused);
                 await RunsAsync(name, ct);
                 said.Add($"{name}: made from its saved settings.");
                 continue;
@@ -1742,7 +1827,55 @@ public sealed partial class RestoreService
         await _engine.CreateContainerAsync(name, ContainerSettingsJson.NewBody(settings, joins, "", api >= new Version(1, 48)), ct);
     }
 
-    // A database server picked: its whole dump loaded into it once it runs (its data volume came back empty, or new).
+    // File storage: each bucket of the app's files put back from the saved storage volume's part (only its own buckets' files
+    // and their metadata, a copy's into its own bucket), then its key made again and given the bucket (made, when no files
+    // came). Public as it was, unless it's a copy (its own bucket starts private).
+    private async Task<string> PickFilesAsync(PickPlan plan, BackupManifest manifest, BackupKey key, CancellationToken ct)
+    {
+        if (plan.Files.Count == 0) return Skip("It has no file storage.");
+        if (_storage is null || _protector is null) throw new InvalidOperationException("Gitberth can't reach its file storage server from here.");
+        var copy = plan.Pick.Action == RestoreAction.Copy;
+        await _storage.EnsureAsync(ct);
+        var part = manifest.Volumes.FirstOrDefault(v => v.Name == Databases.StorageServer.Volume && v.Part is not null)?.Part;
+        StorageFiles.Picked? picked = null;
+        if (part is not null)
+        {
+            await using var file = OpenUpload();
+            using var reader = await BackupReader.OpenAsync(file, key, ct);
+            while (await reader.NextPartAsync(ct) is { } p)
+            {
+                if (p.Kind != BackupPartKind.Volume || p.Name != part) continue;
+                // One pass over the saved volume: each bucket's entries renamed into the server's /data, through a pipe.
+                var map = plan.Files.ToDictionary(f => f.Saved, f => f.Row.Name, StringComparer.Ordinal);
+                var pipe = new Pipe();
+                var filter = Task.Run(async () =>
+                {
+                    await using var output = pipe.Writer.AsStream();
+                    picked = await StorageFiles.FilterAsync(p.Content, map, output, ct);
+                }, ct);
+                await using (var input = pipe.Reader.AsStream())
+                    await _engine.PutArchiveAsync(Databases.StorageServer.Container, "/", input, ct);
+                await filter;
+                break;
+            }
+        }
+        var said = new List<string>();
+        foreach (var (saved, row) in plan.Files)
+        {
+            // After its files: the key made again owns the bucket (a copy's new key too), whatever the saved metadata said.
+            await _storage.OpenAsync(new Databases.StorageBucket(row.Name, row.Role ?? "", _protector.TryUnprotect(row.ProtectedPassword)), ct);
+            var open = !copy && picked?.Public.Contains(saved) == true;
+            if (await _storage.SetPublicAsync(row, open, ct) is { } problem && open) said.Add($"{row.Name} isn't public again: {problem.TrimEnd('.')}.");
+            var files = picked?.Files.GetValueOrDefault(saved) ?? 0;
+            said.Add(picked is null
+                ? $"{row.Name} is made again with its key, empty: the backup has no file storage's files (File storage wasn't ticked)."
+                : $"{row.Name}: {files.ToString(CultureInfo.InvariantCulture)} file{(files == 1 ? "" : "s")} back{(open ? ", and anyone can read them again" : "")}.");
+        }
+        return string.Join(" ", said);
+    }
+
+    // A database server picked: its dump loaded into it once it runs (its data volume came back empty, or new), as a whole
+    // restore loads it (LoadServerAsync).
     private async Task<string> PickDumpAsync(PickPlan plan, BackupManifest manifest, BackupKey key, CancellationToken ct)
     {
         var said = new List<string>();
@@ -1754,7 +1887,7 @@ public sealed partial class RestoreService
             if (!BackupInventory.Running(live)) await _engine.StartContainerAsync(name, ct);
             var server = (BackupInventory.DatabasePlanOf(live, saved.Image, []) ?? throw new InvalidOperationException($"{name} isn't a database Gitberth can load.")) with { Container = name };
             await WaitReadyAsync(server, ct);
-            said.Add($"{name}: " + (server.Engine == "postgres" ? await LoadPostgresAsync(server, dump, saved, key, ct) : await LoadDumpAsync(server, dump, key, ct)));
+            said.Add($"{name}: " + await LoadServerAsync(server, dump, saved, key, ct));
         }
         return said.Count == 0 ? Skip("It isn't a database server.") : string.Join(" ", said);
     }

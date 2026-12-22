@@ -343,8 +343,8 @@ public sealed class HerokuSourceTests
         Assert.Equal(["REDIS_URL"], redis.UsedBy.Select(u => u.Variable).Distinct());
 
         var mysql = project.Datastores[2];
-        Assert.Equal((DatastoreKind.MySql, DataChoice.Keep), (mysql.Kind, mysql.Suggested));
-        Assert.StartsWith("Gitberth doesn't make MySQL databases yet", mysql.Unreachable);
+        // A MySQL add-on (JawsDB) is copied from its URL, as a Postgres is.
+        Assert.Equal((DatastoreKind.MySql, DataChoice.Copy, (string?)null), (mysql.Kind, mysql.Suggested, mysql.Unreachable));
 
         foreach (var app in project.Services)
         {
@@ -368,7 +368,7 @@ public sealed class HerokuSourceTests
             "The add-on papertrail:choklad doesn't come over: it belongs to the Heroku app and goes when that app is deleted. Its config vars " +
             "(PAPERTRAIL_API_TOKEN) come over as they are, so it keeps working until then: to keep it for good, sign up with its provider and change them here.");
         Assert.Contains(project.Notes, n => n.Kind == NoteKind.Cant && n.Text.StartsWith("The add-on jawsdb:kitefin doesn't come over"));
-        Assert.Contains(project.Notes, n => n.Kind == NoteKind.Info && n.Text == "The MySQL database stays where it is: Gitberth doesn't make MySQL databases yet.");
+        Assert.DoesNotContain(project.Notes, n => n.Text.Contains("The MySQL database stays where it is", StringComparison.Ordinal));
         // One that's being removed isn't there any more.
         Assert.DoesNotContain(project.Notes, n => n.Text.Contains("mailgun"));
     }

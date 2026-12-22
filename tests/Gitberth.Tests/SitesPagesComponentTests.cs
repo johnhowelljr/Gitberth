@@ -497,4 +497,25 @@ public sealed class SitesPagesComponentTests
         await using var db = page.Rig.Db.CreateDbContext();
         Assert.Equal("orb-shop", (await db.Sites.AsNoTracking().SingleAsync(s => s.AppId == page.Rig.OrbId)).Name);
     }
+
+    // The security review of 2026-12-21: each row's trash deleted the site whoever pressed it, a Viewer too, and a Developer
+    // changed the sites' time to live and new sites' names, which Settings › Sites keeps for Owners and Admins.
+    [Fact]
+    public async Task A_viewer_gets_no_trash_and_a_developer_doesnt_change_the_sites_settings()
+    {
+        await using var page = new PageRig();
+        await page.Rig.Settings.SetAsync(SettingKeys.SitesDomain, "example.net");
+        await PutFromOutsideAsync(page, "a.zip", "alpha", "a");
+        var viewer = page.Show<SitesList>(p => p.AddCascadingValue(new Gitberth.Security.Who(5, "vic", UserRole.Viewer)));
+        viewer.WaitForAssertion(() => Assert.Equal(["alpha"], Names(viewer)), Wait);
+        Assert.Empty(viewer.FindAll(".gb-sites-row[data-site=alpha] .gb-sites-del button"));
+
+        var developer = page.Show<SitesList>(p => p.AddCascadingValue(new Gitberth.Security.Who(6, "dev", UserRole.Developer)));
+        developer.WaitForAssertion(() => Assert.Equal(["alpha"], Names(developer)), Wait);
+        Assert.Single(developer.FindAll(".gb-sites-row[data-site=alpha] .gb-sites-del button"));
+        Assert.Equal("true", developer.Find("#gb-sites-ttl .gb-btn").GetAttribute("data-no-rights"));
+        Assert.NotEmpty(developer.FindAll("#gb-sites-names button"));
+        Assert.All(developer.FindAll("#gb-sites-names button"), b => Assert.True(b.HasAttribute("disabled")));
+        Assert.All(developer.FindAll("#gb-sites-ttl input"), i => Assert.True(i.HasAttribute("disabled")));
+    }
 }

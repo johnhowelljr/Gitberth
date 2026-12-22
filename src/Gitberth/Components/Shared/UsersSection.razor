@@ -1,0 +1,314 @@
+@implements IDisposable
+@inject UserAccounts Users
+@inject TwoStep TwoStep
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+@inject IDialogService Dialogs
+
+@*
+    Settings › Users (an Owner's or Admin's): everyone who signs in, with their role, when they came and last signed in; a
+    role changed in place, a password reset link, a reset of their two-step sign-in (a lost phone), Remove (their tokens go,
+    their sign-ins end). Invite someone: a role and an
+    optional note make a one-time link, valid 24 hours, shown once, that lets them pick a user name and password. The links
+    still open are listed, each with Take back. An Admin manages everyone but Owners (Security.Rights decides it).
+*@
+<section class="gb-card gb-sec" id="users" aria-labelledby="users-t">
+    <div class="gb-sec-head">
+        <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.Group" /></span>
+        <div style="min-width:0">
+            <div class="gb-h3"><span id="users-t">Users</span><Tip Key="settings.users" /></div>
+            <p>Everyone who signs in to this Gitberth, and what their role lets them do. Invite someone with a one-time link; everything each person does is in the audit log under their name.</p>
+        </div>
+    </div>
+    <div class="gb-sec-body">
+        <div class="gb-users-list" role="table" aria-label="Users">
+            <div class="gb-users-row gb-users-row--head" role="row">
+                <span role="columnheader">Who</span>
+                <span role="columnheader">Role</span>
+                <span role="columnheader">Last sign-in</span>
+                <span role="columnheader"><span class="gb-sr-only">Actions</span></span>
+            </div>
+            @foreach (var u in Users.All)
+            {
+                var self = Person?.UserId == u.Id;
+                <div class="gb-users-row" role="row" @key="u.Id" data-user="@u.UserName">
+                    <span role="cell" class="gb-users-who">
+                        <span class="gb-avatar gb-avatar--sm" aria-hidden="true">@Initial(u)</span>
+                        <span style="min-width:0">
+                            <strong>@u.Shown</strong>@if (self)
+                            {
+                                <span class="gb-tag gb-tag--outline" style="margin-left:6px">You</span>
+                            }
+                            @if (u.TwoStepSince is not null)
+                            {
+                                <span class="gb-tag gb-tag--good" style="margin-left:6px" data-two-step="on" data-tip-text="Signs in with a code from their phone after the password">Two-step</span>
+                            }
+                            <span class="gb-users-sub"><span class="gb-mono">@u.UserName</span>@(u.Email is { } mail ? $" · {mail}" : "")</span>
+                        </span>
+                    </span>
+                    <span role="cell">
+                        @if (MayChange(u) && !self)
+                        {
+                            <MudSelect T="UserRole" Value="u.Role" ValueChanged="r => ChangeRoleAsync(u, r)" Dense="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                       AriaLabel="@($"{u.UserName}'s role")" Class="gb-users-role" Disabled="busy">
+                                @foreach (var role in RolesOffered)
+                                {
+                                    <MudSelectItem T="UserRole" Value="role">@role</MudSelectItem>
+                                }
+                            </MudSelect>
+                        }
+                        else
+                        {
+                            <span class="gb-tag @RoleTone(u.Role)" data-tip-text="@Rights.RoleHelp(u.Role)" data-role="@u.Role">@u.Role</span>
+                        }
+                    </span>
+                    <span role="cell" class="gb-t3">
+                        @if (u.LastSignInAt is { } at)
+                        {
+                            <span data-tip-text="@Format.Local(at)">@Format.Ago(at)</span>
+                        }
+                        else
+                        {
+                            <span>Never</span>
+                        }
+                    </span>
+                    <span role="cell" class="gb-users-act">
+                        @if (MayChange(u))
+                        {
+                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.LockReset" OnClick="() => ResetAsync(u)" Disabled="busy"
+                                 Needs="@(u.Role == UserRole.Owner ? Act.Owners : Act.Users)" Label="@($"Make a password reset link for {u.UserName}")" Tip="settings.users.reset">Reset password</Btn>
+                            @if (!self && u.TwoStepSince is not null)
+                            {
+                                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.PhonelinkErase" OnClick="() => ResetTwoStepAsync(u)" Disabled="busy"
+                                     Needs="@(u.Role == UserRole.Owner ? Act.Owners : Act.Users)" Label="@($"Reset {u.UserName}'s two-step sign-in")" Tip="settings.users.reset-two-step">Reset two-step</Btn>
+                            }
+                            @if (!self)
+                            {
+                                <Btn Size="BtnSize.Sm" Kind="BtnKind.Danger" Icon="@Icons.Material.Outlined.PersonRemove" OnClick="() => RemoveAsync(u)" Disabled="busy"
+                                     Needs="@(u.Role == UserRole.Owner ? Act.Owners : Act.Users)" Label="@($"Remove {u.UserName}")" Tip="settings.users.remove">Remove</Btn>
+                            }
+                        }
+                    </span>
+                </div>
+            }
+        </div>
+
+        @if (made is { Path: { } path, Link: { } link })
+        {
+            <div class="gb-guest-made" id="users-made" role="status">
+                <Banner Tone="good" Title="@(link.Kind == UserLinkKind.Invite ? $"An invitation as {link.Role} is ready: copy it now" : $"{link.UserName}'s reset link is ready: copy it now")" OnDismiss="() => made = null">
+                    It isn't shown again: Gitberth keeps only a hash of it. It lets one person in, once, for 24 hours.
+                </Banner>
+                <CopyText Text="@(Nav.BaseUri.TrimEnd('/') + path)" Label="the link" />
+                <p class="gb-help" style="margin:0">Send it to them yourself (Gitberth sends no email). @(link.Kind == UserLinkKind.Invite
+                    ? "At the link they pick their user name and password, and they're in."
+                    : "At the link they pick a new password; every browser of theirs signed in before is signed out.")</p>
+            </div>
+        }
+
+        <div class="gb-agent-new" id="users-invite">
+            <div class="gb-agent-new-title">Invite someone</div>
+            <div class="gb-fgrid gb-fgrid--2">
+                <Field Label="Role" Tip="settings.users.role" Help="@Rights.RoleHelp(inviteRole)">
+                    <Seg T="UserRole" Options="InviteOptions" Value="inviteRole" ValueChanged="v => inviteRole = v" Label="Role" />
+                </Field>
+                <Field Label="Who it's for" For="users-note" Tip="settings.users.note" Help="Optional: a name or email address, so the list says whose link it is.">
+                    <input id="users-note" class="gb-input" maxlength="100" placeholder="dana@example.com" value="@note" autocomplete="off"
+                           @oninput="e => note = e.Value?.ToString() ?? string.Empty" />
+                </Field>
+            </div>
+            <div class="gb-row gb-row--wrap" style="justify-content:flex-end">
+                <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.PersonAdd" OnClick="InviteAsync" Busy="busy"
+                     Needs="@(inviteRole == UserRole.Owner ? Act.Owners : Act.Users)" Tip="settings.users.invite">Create invitation link</Btn>
+            </div>
+        </div>
+
+        @if (links.Any(l => l.OpenAt(DateTime.UtcNow)))
+        {
+            <div class="gb-guest-list" role="table" aria-label="Open links" id="users-links">
+                <div class="gb-guest-row gb-guest-row--head" role="row">
+                    <span role="columnheader">Link</span>
+                    <span role="columnheader">For</span>
+                    <span role="columnheader">Made by</span>
+                    <span role="columnheader">Left</span>
+                    <span role="columnheader"><span class="gb-sr-only">Take back</span></span>
+                </div>
+                @foreach (var l in links.Where(l => l.OpenAt(DateTime.UtcNow)))
+                {
+                    <div class="gb-guest-row" role="row" @key="l.Id" data-link="@l.Id">
+                        <span role="cell">@(l.Kind == UserLinkKind.Invite ? $"Invitation as {l.Role}" : "Password reset")</span>
+                        <span role="cell" class="gb-t3">@(l.Kind == UserLinkKind.Reset ? l.UserName : l.Note ?? "anyone with the link")</span>
+                        <span role="cell" class="gb-t3">@(l.CreatedBy ?? "")</span>
+                        <span role="cell" class="gb-t3" data-tip-text="@Format.Local(l.ExpiresAt)">@UserAccounts.Left(l.ExpiresAt, DateTime.UtcNow)</span>
+                        <span role="cell" class="gb-guest-act">
+                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="() => TakeBackAsync(l)" Disabled="busy"
+                                 Needs="@(l.Role == UserRole.Owner ? Act.Owners : Act.Users)" Tip="settings.users.take-back">Take back</Btn>
+                        </span>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+</section>
+
+@code {
+    /// <summary>The signed-in person (the layout's); none in a component's own test, where they're taken as an Owner.</summary>
+    [CascadingParameter] public Who? Person { get; set; }
+
+    private IReadOnlyList<LinkView> links = [];
+    private LinkMade? made;
+    private UserRole inviteRole = UserRole.Developer;
+    private string note = "";
+    private bool busy, disposed;
+
+    // Who manages here: the person signed in (the layout's, else the one the click acts for), or an Owner in a component's own test.
+    private Who By => Person ?? Rights.Acting ?? new Who(null, "admin", UserRole.Owner);
+
+    // Whether the signed-in person may change this user at all: an Admin changes no Owner.
+    private bool MayChange(UserView u) => Rights.Allows(By, Act.Users) && (u.Role != UserRole.Owner || Rights.Allows(By, Act.Owners));
+
+    // The roles the signed-in person may give: an Admin can't make an Owner.
+    private IEnumerable<UserRole> RolesOffered => Enum.GetValues<UserRole>().Where(r => r != UserRole.Owner || Rights.Allows(By, Act.Owners));
+
+    private IReadOnlyList<SegOption<UserRole>> InviteOptions => RolesOffered
+        .Select(r => new SegOption<UserRole>(r, r.ToString(), Title: Rights.RoleHelp(r))).ToList();
+
+    private static string Initial(UserView u) => u.Shown is { Length: > 0 } s ? s[..1].ToUpperInvariant() : "?";
+
+    private static string RoleTone(UserRole role) => role switch
+    {
+        UserRole.Owner => "gb-tag--serious",
+        UserRole.Admin => "gb-tag--accent",
+        _ => "gb-tag--outline",
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        Users.Changed += OnChanged;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync() => links = await Users.LinksAsync();
+
+    private void OnChanged() => _ = InvokeAsync(async () =>
+    {
+        if (disposed) return;
+        await LoadAsync();
+        StateHasChanged();
+    });
+
+    private async Task InviteAsync()
+    {
+        busy = true;
+        try
+        {
+            var result = await Users.InviteAsync(inviteRole, note, By);
+            if (result.Error is { } error)
+            {
+                Snackbar.Add(error, Severity.Error);
+                return;
+            }
+            made = result;
+            note = "";
+            await LoadAsync();
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task ChangeRoleAsync(UserView user, UserRole role)
+    {
+        if (role == user.Role) return;
+        busy = true;
+        try
+        {
+            if (await Users.ChangeRoleAsync(user.Id, role, By) is { } problem) Snackbar.Add(problem, Severity.Error);
+            else Snackbar.Add($"{user.UserName} is {(role is UserRole.Owner or UserRole.Admin ? "an" : "a")} {role} now.", Severity.Success);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task ResetAsync(UserView user)
+    {
+        busy = true;
+        try
+        {
+            var result = await Users.ResetLinkAsync(user.Id, By);
+            if (result.Error is { } error)
+            {
+                Snackbar.Add(error, Severity.Error);
+                return;
+            }
+            made = result;
+            await LoadAsync();
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task ResetTwoStepAsync(UserView user)
+    {
+        if (await Dialogs.ShowMessageBoxAsync($"Reset {user.UserName}'s two-step sign-in?",
+                $"For a lost phone: {user.UserName} signs in with their password alone next time, then sets two-step sign-in up again on their account page (at once, when it's required of everyone). Their recovery codes stop working.",
+                yesText: "Reset", cancelText: "Cancel") != true) return;
+        busy = true;
+        try
+        {
+            if (await TwoStep.ResetAsync(user.Id, By) is { } problem) Snackbar.Add(problem, Severity.Error);
+            else Snackbar.Add($"{user.UserName}'s two-step sign-in is off.", Severity.Success);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task RemoveAsync(UserView user)
+    {
+        if (await Dialogs.ShowMessageBoxAsync($"Remove {user.UserName}?",
+                $"Their sign-ins end at once, and their API tokens go with them. The audit log keeps what they did. To let them back in, invite them again.",
+                yesText: "Remove", cancelText: "Cancel") != true) return;
+        busy = true;
+        try
+        {
+            if (await Users.RemoveAsync(user.Id, By) is { } problem) Snackbar.Add(problem, Severity.Error);
+            else Snackbar.Add($"{user.UserName} is removed.", Severity.Success);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task TakeBackAsync(LinkView link)
+    {
+        busy = true;
+        try
+        {
+            if (await Users.RevokeLinkAsync(link.Id, By) is { } problem) Snackbar.Add(problem, Severity.Error);
+            else
+            {
+                if (made?.Link?.Id == link.Id) made = null;
+                Snackbar.Add("The link lets no one in now.", Severity.Success);
+            }
+            await LoadAsync();
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        Users.Changed -= OnChanged;
+    }
+}

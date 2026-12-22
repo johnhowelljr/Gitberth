@@ -10,6 +10,12 @@ app Gitberth deployed to a [Proxmox server](proxmox-servers.md) has the terminal
 agent in its container, and no config files yet. A container on a server that Gitberth didn't deploy has none of them:
 Proxmox's own console has its terminal.
 
+They're a Developer's, an Admin's and an Owner's, never a Viewer's. In an app that has access to the host (Docker's socket,
+another host folder, a volume a container with such access uses, privileged mode, a device and the like; see
+[Access to the host](users.md#access-to-the-host)), the terminal, the Files tab and its config files are an Owner's and an
+Admin's only: a Developer is told why (**media has access to the host (the host folder /var/run/docker.sock): only an
+Owner or Admin can open its terminal.**).
+
 ## The terminal
 
 ### Open a terminal
@@ -29,7 +35,9 @@ Opening a terminal and closing it go in the [audit log](audit-log.md) and on the
 from which address, which shell and which user, and how long it was open. **What you type isn't recorded**, nor what the
 shell prints.
 
-A terminal nobody typed into for 30 minutes closes by itself. The tab opens its connection with a one-time ticket that's
+A terminal nobody typed into for 30 minutes closes by itself. A terminal also closes, saying why, the moment its person may no
+longer have it: when they're removed, their role changes to one without the terminal (or, in an app that reaches the
+host, to one without access to the host), or their password changes. The tab opens its connection with a one-time ticket that's
 good for 30 seconds, and only from Gitberth's own pages: another site can't open one, even in a browser that's signed in.
 
 ## The Files tab

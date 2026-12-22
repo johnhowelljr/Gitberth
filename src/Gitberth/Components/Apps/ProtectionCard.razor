@@ -1,0 +1,305 @@
+@using Gitberth.Protection
+@inject ProtectionService Protection
+@inject ISnackbar Snackbar
+
+@*
+    An app's protection, on its Network tab next to its domains: off, a password Gitberth's edge asks for (nothing outside
+    Gitberth needed), or Cloudflare Access (an emailed code, as the Domains card's Protected switch). Each applies to the
+    app's production domains, its previews' domains, or both. With a password: how long visitors stay signed in, share
+    links that let one person in without it, and a bypass secret for scripts and test runs. A preview follows its app's.
+*@
+@if (loaded && view is not null)
+{
+    <SectionCard Title="Protection" Icon="@Icons.Material.Outlined.Lock" Tip="network.protection" Sub="@($"Who may open {view.Name}'s domains")" Id="gb-protection">
+        @if (IsPreview)
+        {
+            <p class="gb-help" style="margin:0">A preview follows its app's protection: change it on the app's Network tab.</p>
+        }
+        else
+        {
+            <div class="gb-fgrid gb-fgrid--2">
+                <Field Label="Protection" Tip="network.protection.mode">
+                    <Seg T="ProtectionMode" Options="ModeOptions" Value="mode" ValueChanged="v => { mode = v; error = null; }" Label="Protection" Disabled="busy" />
+                </Field>
+                @if (mode != ProtectionMode.Off)
+                {
+                    <Field Label="Applies to" Tip="network.protection.applies">
+                        <Seg T="PasswordScope" Options="ScopeOptions" Value="scope" ValueChanged="v => { scope = v; error = null; }" Label="Applies to" Disabled="busy" Class="gb-seg--wrap" />
+                    </Field>
+                }
+            </div>
+            @if (mode == ProtectionMode.Password)
+            {
+                <div class="gb-fgrid gb-fgrid--2" style="margin-top:10px">
+                    <Field Label="@(view.HasPassword ? "New password" : "Password")" For="protection-password" Tip="network.protection.password"
+                           Help="@(view.HasPassword ? "Leave it empty to keep the one it has. A new one signs every visitor out." : $"At least {ProtectionService.MinLength} characters. Visitors type it once, on a page at the app's own address.")">
+                        <input id="protection-password" class="gb-input" type="password" autocomplete="new-password" maxlength="256" value="@password" disabled="@busy"
+                               @oninput="e => { password = e.Value?.ToString(); error = null; }" />
+                    </Field>
+                    <Field Label="Signed in for (days)" For="protection-days" Tip="network.protection.days" Help="How long a visitor stays signed in on one browser.">
+                        <input id="protection-days" class="gb-input" type="number" min="1" max="365" value="@days" disabled="@busy"
+                               @oninput="e => { days = int.TryParse(e.Value?.ToString(), out var d) ? d : null; error = null; }" />
+                    </Field>
+                </div>
+            }
+            else if (mode == ProtectionMode.Access)
+            {
+                <p class="gb-help" style="margin-top:10px">
+                    Visitors sign in through Cloudflare Access with a code emailed to an address allowed in
+                    <a href="settings#protection">Settings › Domains › Protection</a>, as with the Domains card's Protected switch.
+                </p>
+            }
+            @if (error is not null)
+            {
+                <p class="gb-field-error" role="alert">@error</p>
+            }
+            <div class="gb-row gb-row--wrap" style="justify-content:flex-end;gap:8px;margin-top:8px">
+                <Btn Kind="BtnKind.Primary" OnClick="SaveAsync" Busy="busy" Disabled="@(!Changed)" Tip="network.protection.save">Save protection</Btn>
+            </div>
+
+            @if (view.Mode == ProtectionMode.Password)
+            {
+                <div class="gb-protect-part" id="gb-share-links">
+                    <div class="gb-row gb-row--wrap" style="justify-content:space-between;gap:10px">
+                        <div>
+                            <strong>Share links</strong><Tip Key="network.protection.share" />
+                            <div class="gb-t3">A link that lets one person in without the password. Revoking it signs them out.</div>
+                        </div>
+                        <div class="gb-row gb-row--wrap" style="gap:8px">
+                            @if (view.Hosts.Count > 1)
+                            {
+                                <select class="gb-input gb-input--sm gb-input--mono" aria-label="Address to share" value="@shareHost" @onchange="e => shareHost = e.Value?.ToString()" disabled="@busy">
+                                    @foreach (var h in view.Hosts)
+                                    {
+                                        <option value="@h">@h</option>
+                                    }
+                                </select>
+                            }
+                            <Seg T="int" Options="LastsOptions" Value="lastsDays" ValueChanged="v => lastsDays = v" Label="Share link lasts" Disabled="busy" />
+                            <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Link" OnClick="MakeLinkAsync" Busy="busy" Disabled="@(view.Hosts.Count == 0)" Tip="network.protection.share-make">Make a share link</Btn>
+                        </div>
+                    </div>
+                    @if (view.Hosts.Count == 0)
+                    {
+                        <p class="gb-help" style="margin:8px 0 0">Give @view.Name a domain first: a share link opens one of its protected addresses.</p>
+                    }
+                    @if (madeLink is { } url)
+                    {
+                        <div class="gb-guest-made" role="status" id="gb-share-made">
+                            <div class="gb-guest-made-row">
+                                <span class="gb-label">Link</span>
+                                <code class="gb-mono gb-guest-key" id="gb-share-made-url">@url</code>
+                                <CopyButton Value="@url" Label="Copy the share link" />
+                            </div>
+                        </div>
+                    }
+                    @if (view.Links.Count > 0)
+                    {
+                        <div class="gb-guest-list" role="table" aria-label="Share links">
+                            <div class="gb-guest-row gb-guest-row--head" role="row">
+                                <span role="columnheader">Address</span>
+                                <span role="columnheader">Made</span>
+                                <span role="columnheader">Lets in until</span>
+                                <span role="columnheader">Last used</span>
+                                <span role="columnheader"><span class="gb-sr-only">Revoke</span></span>
+                            </div>
+                            @foreach (var l in view.Links)
+                            {
+                                var alive = l.AliveAt(DateTime.UtcNow);
+                                <div class="gb-guest-row @(alive ? null : "gb-guest-row--ended")" role="row" @key="l.Id" data-share="@l.Id">
+                                    <span role="cell" class="gb-guest-addr"><span class="gb-guest-host">@l.Host</span></span>
+                                    <span role="cell" class="gb-t3">@l.CreatedAt.ToString("yyyy-MM-dd HH:mm")@(l.CreatedBy is { } by ? $" · {by}" : "")</span>
+                                    <span role="cell" class="gb-t3">@(l.RevokedAt is not null ? "Revoked" : l.ExpiresAt is { } e ? (alive ? e.ToString("yyyy-MM-dd HH:mm 'UTC'") : "Ended") : "Until revoked")</span>
+                                    <span role="cell" class="gb-t3">@(l.LastUsedAt is { } u ? $"{u:yyyy-MM-dd HH:mm} · {(l.Uses == 1 ? "once" : $"{l.Uses} times")}" : "Never")</span>
+                                    <span role="cell" class="gb-guest-act" style="gap:4px">
+                                        @if (alive)
+                                        {
+                                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" IconOnly="true" Icon="@Icons.Material.Outlined.ContentCopy" OnClick="() => CopyLinkAsync(l)" Disabled="busy" Label="@($"Copy the share link for {l.Host}")" />
+                                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Danger" OnClick="() => RevokeAsync(l)" Disabled="busy" Tip="network.protection.share-revoke">Revoke</Btn>
+                                        }
+                                    </span>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+
+                <div class="gb-protect-part" id="gb-bypass">
+                    <div class="gb-row gb-row--wrap" style="justify-content:space-between;gap:10px">
+                        <div>
+                            <strong>Bypass for automation</strong><Tip Key="network.protection.bypass" />
+                            <div class="gb-t3">Scripts and test runs send it in the <code>x-vercel-protection-bypass</code> header to get past the password.</div>
+                        </div>
+                        <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Key" OnClick="MakeBypassAsync" Busy="busy" Tip="network.protection.bypass-make">@(view.HasBypass ? "Make it again" : "Make a secret")</Btn>
+                    </div>
+                    @if (view.HasBypass)
+                    {
+                        <div class="gb-guest-made-row" style="margin-top:10px">
+                            <span class="gb-label">Secret</span>
+                            <code class="gb-mono gb-guest-key" id="gb-bypass-secret">@(bypass ?? "••••••••••••••••••••••••••••••••")</code>
+                            <div class="gb-row" style="gap:4px">
+                                @if (bypass is null)
+                                {
+                                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="ShowBypassAsync" Disabled="busy">Show</Btn>
+                                }
+                                else
+                                {
+                                    <CopyButton Value="@bypass" Label="Copy the bypass secret" />
+                                }
+                            </div>
+                        </div>
+                        <p class="gb-help" style="margin:8px 0 0">Add <code>x-vercel-set-bypass-cookie: true</code> to get the visitor's cookie too, for a browser that goes on to other pages.</p>
+                    }
+                </div>
+            }
+        }
+    </SectionCard>
+}
+
+@code {
+    [Parameter, EditorRequired] public int AppId { get; set; }
+    /// <summary>A preview's card only says it follows its app's.</summary>
+    [Parameter] public bool IsPreview { get; set; }
+    [Inject] private IJSRuntime JS { get; set; } = default!;
+
+    private ProtectionView? view;
+    private bool loaded, busy;
+    private int? loadedFor;
+    private ProtectionMode mode;
+    private PasswordScope scope = PasswordScope.All;
+    private string? password, error, madeLink, bypass, shareHost;
+    private int? days = ProtectionService.DefaultDays;
+    private int lastsDays = 7;
+
+    private static readonly IReadOnlyList<SegOption<ProtectionMode>> ModeOptions =
+    [
+        new(ProtectionMode.Off, "Off", Title: "Anyone with the address may open it"),
+        new(ProtectionMode.Password, "Password", Title: "Gitberth's edge asks for a password: nothing to set up outside Gitberth"),
+        new(ProtectionMode.Access, "Cloudflare Access", Title: "Cloudflare emails a code to an address you allowed"),
+    ];
+
+    private static readonly IReadOnlyList<SegOption<int>> LastsOptions =
+    [
+        new(1, "1 day"), new(7, "7 days"), new(30, "30 days"), new(0, "Until revoked"),
+    ];
+
+    private IReadOnlyList<SegOption<PasswordScope>> ScopeOptions => view is { HasPreviews: true }
+        ? [new(PasswordScope.All, "Production and previews"), new(PasswordScope.Previews, "Previews only"), new(PasswordScope.Production, "Production only")]
+        : [new(PasswordScope.Production, "Its domains", Title: "It has no previews: only an app deployed from a repo has them")];
+
+    // Something differs from what's saved: the mode, where it applies, a password typed, or the days.
+    private bool Changed => view is not null && (mode != view.Mode || (mode != ProtectionMode.Off && scope != view.Applies)
+        || (mode == ProtectionMode.Password && (!string.IsNullOrEmpty(password) || (days ?? ProtectionService.DefaultDays) != view.Days)));
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (loaded && loadedFor == AppId) return;
+        loadedFor = AppId;
+        await LoadAsync();
+        loaded = true;
+    }
+
+    private async Task LoadAsync()
+    {
+        view = await Protection.GetAsync(AppId);
+        if (view is null) return;
+        mode = view.Mode;
+        scope = view.Applies != PasswordScope.Off ? view.Applies : view.HasPreviews ? PasswordScope.All : PasswordScope.Production;
+        days = view.Days;
+        shareHost = view.Hosts.FirstOrDefault();
+        password = null;
+    }
+
+    private async Task SaveAsync()
+    {
+        busy = true;
+        error = null;
+        try
+        {
+            var effective = view is { HasPreviews: false } ? PasswordScope.Production : scope;
+            var said = await Protection.ChooseAsync(AppId, mode, mode == ProtectionMode.Off ? PasswordScope.Off : effective, string.IsNullOrEmpty(password) ? null : password, mode == ProtectionMode.Password ? days : null);
+            await LoadAsync();
+            if (said is not null && view is not null && view.Mode != mode) error = said;
+            else if (said is not null) Snackbar.Add(said, Severity.Warning);
+            else Snackbar.Add(mode switch
+            {
+                ProtectionMode.Off => "Protection is off: anyone with the address may open it.",
+                ProtectionMode.Password => "Saved: Gitberth's edge asks visitors for the password.",
+                _ => "Saved: visitors sign in through Cloudflare Access.",
+            }, Severity.Success);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task MakeLinkAsync()
+    {
+        busy = true;
+        try
+        {
+            var (url, why) = await Protection.MakeShareLinkAsync(AppId, shareHost, lastsDays == 0 ? null : TimeSpan.FromDays(lastsDays));
+            if (why is not null) Snackbar.Add(why, Severity.Warning);
+            madeLink = url;
+            view = await Protection.GetAsync(AppId);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task CopyLinkAsync(ShareLinkView link)
+    {
+        if (await Protection.ShareUrlAsync(AppId, link.Id) is not { } url)
+        {
+            Snackbar.Add("That link can't be read any more. Make a new one.", Severity.Warning);
+            return;
+        }
+        madeLink = url;
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", url);
+            Snackbar.Add("Copied the share link.", Severity.Success);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+            // Shown above to copy by hand.
+        }
+    }
+
+    private async Task RevokeAsync(ShareLinkView link)
+    {
+        busy = true;
+        try
+        {
+            if (await Protection.RevokeShareLinkAsync(AppId, link.Id) is { } why) Snackbar.Add(why, Severity.Warning);
+            else Snackbar.Add($"Revoked: the link for {link.Host} lets nobody in any more.", Severity.Success);
+            madeLink = null;
+            view = await Protection.GetAsync(AppId);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task MakeBypassAsync()
+    {
+        busy = true;
+        try
+        {
+            var (secret, why) = await Protection.MakeBypassAsync(AppId);
+            if (why is not null) Snackbar.Add(why, Severity.Warning);
+            bypass = secret;
+            view = await Protection.GetAsync(AppId);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task ShowBypassAsync() => bypass = await Protection.BypassAsync(AppId);
+}

@@ -13,11 +13,12 @@ public static class MoveVariables
     /// a site's variables on Netlify) or its name says the build bakes it in (NEXT_PUBLIC_…, VITE_…).
     /// </summary>
     public static MoveVariable Make(string key, string? value, EnvScope scope = EnvScope.All, bool secret = false, bool unreadable = false,
-        string? pointsAt = null, string? note = null, bool buildTime = false) => new()
+        string? pointsAt = null, string? note = null, bool buildTime = false, string environment = "") => new()
     {
         Key = key,
         Value = unreadable ? null : value,
         Scope = scope,
+        Environment = scope == EnvScope.Environment ? environment : "",
         Secret = secret || unreadable || Masking.IsSecret(key, value ?? ""),
         BuildTime = buildTime || EnvRules.IsBuildTimePrefix(key),
         Unreadable = unreadable,
@@ -79,9 +80,8 @@ public static class MoveVariables
     }
 
     /// <summary>
-    /// The databases of kinds Gitberth doesn't make yet, from the variables whose values are their connection strings
-    /// (mysql://, mongodb+srv://…): one MySQL and one MongoDB at most, each kept where it is (Suggested Keep, Unreachable saying
-    /// why) and used by those variables, with a note for the project on each.
+    /// The databases a project's variables name by their connection strings alone (mysql://, mongodb+srv://…): one MySQL and
+    /// one MongoDB at most, each used by those variables, each copied here from that address (Suggested Copy).
     /// </summary>
     public static List<MoveDatastore> Kept(IEnumerable<(string ServiceKey, string Key, string? Value)> vars, List<MoveNote> notes)
     {
@@ -93,6 +93,16 @@ public static class MoveVariables
             if (users.Count == 0) continue;
             var label = kind == DatastoreKind.MySql ? "MySQL" : "MongoDB";
             var keys = users.Select(u => u.Key).Distinct().ToList();
+            if (kind is DatastoreKind.MySql or DatastoreKind.Mongo)
+            {
+                var copied = new MoveDatastore
+                {
+                    Key = kind == DatastoreKind.MySql ? "mysql" : "mongo", Kind = kind, Name = DatabaseName(users[0].Value) ?? label, Url = users[0].Value!.Trim(), Suggested = DataChoice.Copy,
+                };
+                copied.UsedBy.AddRange(users.Select(u => new DatastoreUse(u.ServiceKey, u.Key)).Distinct());
+                stores.Add(copied);
+                continue;
+            }
             var store = new MoveDatastore
             {
                 Key = kind == DatastoreKind.MySql ? "mysql" : "mongo",

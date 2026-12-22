@@ -38,9 +38,12 @@ demo server, `homelab` at `192.168.50.10`; yours show your own host's name and a
 | [Environment variables](guides/environment-variables.md) | Variables and secrets, and the ones Gitberth adds. |
 | [Deploys and rollbacks](guides/deploys-and-rollbacks.md) | Automatic deploys from Git, the deploy log, and going back to an earlier build. |
 | [Preview deployments](guides/previews.md) | A preview of every pull request or branch, variables for production or previews, and Promote. |
-| [Databases](guides/databases.md) | A Postgres database or a Redis of an app's own, its connection string set for it, and each preview's own. |
+| [Environments that last](guides/environments.md) | Staging, qa and the like: a branch with its own address, variables and database that stays up, and Promote. |
+| [Rolling releases](guides/rolling-releases.md) | A new version gets a share of the visitors first, then everyone, or rolls itself back when its errors go up. |
+| [Databases](guides/databases.md) | A Postgres, MySQL, MariaDB or MongoDB database, a Redis or file storage of an app's own, its connection string set for it, and each preview's own. |
 | [Image updates](guides/updates.md) | Checking for newer images, update policies, what happens when an update fails, and rolling one back. |
 | [Scheduled jobs and restarts](guides/scheduled-jobs-and-restarts.md) | Commands on a schedule, and restarts on a timer. |
+| [Functions in an api/ folder](guides/functions.md) | A site's `api/hello.js` answers at `/api/hello`, as on Vercel: Node.js, TypeScript and Python functions beside its files. |
 | [Deploy hooks](guides/deploy-hooks.md) | Secret URLs that deploy an app when a CMS, a scheduled job or CI calls them. |
 | [Terminal, files and config files](guides/terminal-and-files.md) | A shell in an app's container, its volumes' files, and files Gitberth mounts into it. |
 
@@ -50,6 +53,8 @@ demo server, `homelab` at `192.168.50.10`; yours show your own host's name and a
 |---|---|
 | [Networking](guides/networking.md) | Ports, who can reach them, own LAN addresses and the Network page. |
 | [Domains](guides/domains.md) | Public domains through a Cloudflare Tunnel, and protecting them with a sign-in. |
+| [Password protection](guides/protection.md) | A password in front of an app's domains, share links that let someone in without it, and a bypass for scripts and CI. |
+| [Firewall](guides/firewall.md) | Block countries and addresses, let your own through, and limit requests per visitor for an app's domains, at Cloudflare. |
 | [Sites](guides/sites.md) | Drop a folder, get an address: as many sites as you like under one domain, with nothing to set up in Cloudflare for each. Each lasts as long as its time to live: a day, to begin with. |
 
 ## Watch your apps
@@ -60,6 +65,7 @@ demo server, `homelab` at `192.168.50.10`; yours show your own host's name and a
 | [App logs](guides/logs.md) | Every app's output kept through deploys and restarts, searched and downloaded, and sent to Loki, syslog or a URL. |
 | [Uptime checks, the status page and the down page](guides/uptime-and-status-page.md) | Each app checked from outside, a public status page, and a clean page while an app can't be served. |
 | [Notifications](guides/notifications.md) | A message by email, Discord, Slack, ntfy or webhook when a deploy fails, an app crashes or goes down. |
+| [Analytics](guides/analytics.md) | Each app's and site's visitors, pages, referrers, countries, errors and response times, counted at Gitberth's edge, and an alert when errors jump after a deploy. |
 | [Audit log](guides/audit-log.md) | Every change, who made it, from where and how it ended, Docker changes made outside Gitberth too; search, export and check it. |
 
 ## Connect other tools
@@ -69,6 +75,7 @@ demo server, `homelab` at `192.168.50.10`; yours show your own host's name and a
 | [GitHub integration](guides/github-integration.md) | Deploys reported on commits and pull requests, and deploys that start the moment you push. |
 | [GitLab](guides/gitlab-integration.md) | Deploy from gitlab.com or your own GitLab: merge request previews, CI/CD variables, statuses, a comment on each merge request, and instant deploys. |
 | [Git hosts](guides/git-hosts.md) | Deploy from Forgejo, Gitea, Bitbucket or any Git server over https or ssh: webhooks, statuses, repository variables and pull request previews where the host has them. |
+| [The command line](guides/cli.md) | `gitberth` for Windows, macOS and Linux: put a folder up, pull an app's variables, read logs, promote, roll back. |
 | [AI agents and the API](guides/ai-agents.md) | Let Claude Code, VS Code, Cursor, Claude Desktop or a script see and run your apps over MCP or HTTP, each with a token of its own. |
 | [Guest passes](guides/guest-passes.md) | Gitberth from anywhere, for someone you give an address and a key: a random address under the sites' domain, open for 30 minutes to always, ended by three wrong keys. |
 
@@ -76,6 +83,7 @@ demo server, `homelab` at `192.168.50.10`; yours show your own host's name and a
 
 | | |
 |---|---|
+| [Users and roles](guides/users.md) | More than one person, each an Owner, Admin, Developer or Viewer; two-step sign-in, passkeys, and Google or GitHub sign-in. |
 | [Backups and restore](guides/backups-and-restore.md) | Everything in one compressed, encrypted file, and moving Gitberth to a new machine with it. |
 | [Updating Gitberth](guides/updating-gitberth.md) | Getting a new version, pinning one, and going back. |
 | [Troubleshooting](guides/troubleshooting.md) | What a message means and what to do about it. |

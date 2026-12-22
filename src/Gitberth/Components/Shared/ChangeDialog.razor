@@ -55,22 +55,22 @@
             else if (result is null && job is not null)
             {
                 <span class="gb-help">You can close this; it carries on.</span>
-                <Btn OnClick="Close">Close</Btn>
+                <Btn Needs="Act.See" OnClick="Close">Close</Btn>
             }
             else if (result is { Outcome: PortChangeOutcome.NeedsDecision } && original is null)
             {
-                <Btn OnClick="Close" Disabled="starting">Close</Btn>
+                <Btn Needs="Act.See" OnClick="Close" Disabled="starting">Close</Btn>
                 <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Undo" OnClick="StartOriginalAsync" Busy="starting" Tip="app.change.start-original">Start the original</Btn>
             }
             else if (result is { Ok: false } || outcome is { Ok: false })
             {
                 @if (result?.LastOutput is not null)
                 {
-                    <Btn Icon="@Icons.Material.Outlined.Terminal" OnClick="() => showOutput = !showOutput" aria-expanded="@(showOutput ? "true" : "false")" Tip="app.change.last-output">
+                    <Btn Needs="Act.See" Icon="@Icons.Material.Outlined.Terminal" OnClick="() => showOutput = !showOutput" aria-expanded="@(showOutput ? "true" : "false")" Tip="app.change.last-output">
                         @(showOutput ? "Hide its last output" : "Its last output")
                     </Btn>
                 }
-                <Btn Kind="BtnKind.Primary" OnClick="Close">Close</Btn>
+                <Btn Needs="Act.See" Kind="BtnKind.Primary" OnClick="Close">Close</Btn>
             }
             else
             {
@@ -78,7 +78,7 @@
                 {
                     <Btn Icon="@Icons.Material.Outlined.Article" OnClick="GoToLogs">Logs</Btn>
                 }
-                <Btn Kind="BtnKind.Primary" OnClick="Close">Done</Btn>
+                <Btn Needs="Act.See" Kind="BtnKind.Primary" OnClick="Close">Done</Btn>
             }
         </div>
     </DialogActions>

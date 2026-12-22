@@ -1,4 +1,5 @@
 @page "/sites/{Name}"
+@page "/sites/{Name}/{Tab}"
 @using Gitberth.Sites
 @using Gitberth.Sources
 @implements IAsyncDisposable
@@ -7,6 +8,8 @@
 @inject NavigationManager Nav
 @inject ISnackbar Snackbar
 @inject IDialogService Dialogs
+@inject Gitberth.Domains.DomainService DomainService
+@inject Gitberth.Protection.ProtectionService Protection
 
 <PageTitle>@Name · Sites · Gitberth</PageTitle>
 
@@ -47,7 +50,15 @@ else
         </Actions>
     </PageHead>
 
-    @if (s.IsApp)
+    <TabBar Tabs="@TabItems(s)" Active="@(Analytics ? "analytics" : "overview")" Label="@($"{s.Name}'s pages")" />
+
+    @if (Analytics)
+    {
+        @* What Gitberth's edge counted on its address: a site of files' own, or the app's that the name sends visitors to. *@
+        <AnalyticsView Scope="@(s.AppId is int appId ? $"a:{appId}" : $"s:{s.Id}")" Subject="@(s.AppName ?? s.Name)" Range="@Range" RangeChanged="ShowRange"
+                       NotCounting="@notCounting" NotCountingTitle="@notCountingTitle" FixHref="@notCountingHref" FixText="@notCountingAction" />
+    }
+    else if (s.IsApp)
     {
         <SectionCard Title="Goes to an app" Icon="@Icons.Material.Outlined.GridView" Tip="sites.app" Sub="This name sends its visitors to the app's web port">
             <p style="margin:0">
@@ -108,15 +119,15 @@ else
                         {
                             <div class="gb-dropzone-t">Uploading @sendingName…</div>
                             <div class="gb-progress"><i style="width:@(Math.Clamp(Percent, 3, 100))%"></i></div>
-                            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="CancelAsync">Cancel</Btn>
+                            <Btn Needs="Act.See" Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="CancelAsync">Cancel</Btn>
                         }
                         else
                         {
                             <div class="gb-dropzone-t">Upload a new version</div>
                             <div class="gb-dropzone-s">Drop a folder or an archive here. The site serves it as soon as it's unpacked; the version before stays below, to roll back to.</div>
                             <div class="gb-dropzone-btns">
-                                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.FolderOpen" OnClick="@(() => PickAsync("gb-site-folder"))" Disabled="sending" Tip="upload.choose-folder">Choose a folder</Btn>
-                                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.FolderZip" OnClick="@(() => PickAsync("gb-site-file"))" Disabled="sending" Tip="upload.choose-file">Choose a file</Btn>
+                                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.FolderOpen" OnClick="@(() => PickAsync("gb-site-folder"))" Disabled="sending" Needs="Act.ChangeApps" Tip="upload.choose-folder">Choose a folder</Btn>
+                                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.FolderZip" OnClick="@(() => PickAsync("gb-site-file"))" Disabled="sending" Needs="Act.ChangeApps" Tip="upload.choose-file">Choose a file</Btn>
                             </div>
                         }
                         <input type="file" id="gb-site-file" accept=".zip,.tar,.tgz,.gz,application/zip,application/x-tar,application/gzip" hidden />
@@ -157,7 +168,7 @@ else
                         <span role="cell" class="gb-sites-vact">
                             @if (!current)
                             {
-                                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Undo" OnClick="() => RollBackAsync(v)" Disabled="busy" Tip="sites.rollback">Roll back to this</Btn>
+                                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Undo" OnClick="() => RollBackAsync(v)" Disabled="busy" Needs="Act.ChangeApps" Tip="sites.rollback">Roll back to this</Btn>
                             }
                         </span>
                     </div>
@@ -166,45 +177,106 @@ else
         </SectionCard>
     }
 
-    <SectionCard Title="@(domains.Count > 1 ? "Name and domain" : "Name")" Icon="@Icons.Material.Outlined.DriveFileRenameOutline" Tip="sites.rename" Sub="Its address follows its name and domain: the old one stops answering at once">
-        <div class="gb-setrow">
-            <Field Label="Name" For="site-name" Error="@nameError" Help="Lowercase letters, digits and hyphens.">
-                <input id="site-name" class="gb-input gb-input--mono" value="@newName" autocomplete="off" spellcheck="false"
-                       @oninput="e => { newName = e.Value?.ToString(); nameError = null; }" />
-            </Field>
-            <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
-                <Btn Kind="BtnKind.Primary" OnClick="RenameAsync" Disabled="@(busy || string.IsNullOrWhiteSpace(newName) || newName == s.Name)" Busy="busy">Rename</Btn>
-            </div>
-        </div>
-        @if (domains.Count > 1)
-        {
-            <div class="gb-setrow" id="gb-site-move" style="margin-top:14px">
-                <Field Label="Domain" For="site-domain" Tip="sites.move"
-                       Help="@(moveTo is { } to && to != s.Domain ? $"It moves to {s.Name}.{to}, and {s.Name}.{s.Domain} stops answering at once." : $"It's at {s.Name}.{s.Domain}. Choose another to move it there, keeping its name.")">
-                    <select id="site-domain" class="gb-input gb-input--mono" value="@moveTo" @onchange="e => moveTo = e.Value?.ToString()">
-                        @foreach (var d in domains)
-                        {
-                            <option value="@d">@d</option>
-                        }
-                    </select>
+    @if (!Analytics && !s.IsApp)
+    {
+        @* A password Gitberth's edge asks for before the site's files: nothing to set up outside Gitberth. *@
+        <SectionCard Title="Password" Icon="@Icons.Material.Outlined.Lock" Tip="sites.password" Id="gb-site-password"
+                     Sub="@(hasPassword ? "Visitors enter it once, on a page at the site's address" : "Open to anyone with the address")">
+            <div class="gb-setrow">
+                <Field Label="@(hasPassword ? "New password" : "Password")" For="site-password" Error="@passwordError"
+                       Help="@(hasPassword ? "A new one signs every visitor out." : $"At least {Gitberth.Protection.ProtectionService.MinLength} characters.")">
+                    <input id="site-password" class="gb-input" type="password" autocomplete="new-password" maxlength="256" value="@sitePassword"
+                           @oninput="e => { sitePassword = e.Value?.ToString(); passwordError = null; }" />
                 </Field>
                 <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
-                    <Btn Kind="BtnKind.Primary" OnClick="MoveAsync" Disabled="@(busy || moveTo is null || moveTo == s.Domain)" Busy="busy">Move</Btn>
+                    <Btn Kind="BtnKind.Primary" OnClick="SetPasswordAsync" Disabled="@(busy || string.IsNullOrEmpty(sitePassword))" Busy="busy" Needs="Act.ChangeApps" Tip="sites.password-save">@(hasPassword ? "Change password" : "Set password")</Btn>
+                    @if (hasPassword)
+                    {
+                        <Btn Kind="BtnKind.Ghost" OnClick="RemovePasswordAsync" Disabled="busy" Needs="Act.ChangeApps" Tip="sites.password-remove">Take it off</Btn>
+                    }
                 </div>
             </div>
-        }
-    </SectionCard>
+        </SectionCard>
+    }
 
-    <SectionCard Title="@(s.IsApp ? "Take the name off" : "Delete the site")" Icon="@Icons.Material.Outlined.Delete" Tip="sites.delete">
-        <div class="gb-row gb-row--wrap" style="justify-content:space-between;gap:12px">
-            <span class="gb-t2">@(s.IsApp ? "The app keeps running; it's only reached at its other addresses." : "Its address stops answering, and every version Gitberth kept of it goes.")</span>
-            <Btn Kind="BtnKind.Danger" Icon="@Icons.Material.Outlined.Delete" OnClick="DeleteAsync" Disabled="busy">@(s.IsApp ? "Take the name off" : "Delete")</Btn>
-        </div>
-    </SectionCard>
+    @if (!Analytics)
+    {
+        <SectionCard Title="@(domains.Count > 1 ? "Name and domain" : "Name")" Icon="@Icons.Material.Outlined.DriveFileRenameOutline" Tip="sites.rename" Sub="Its address follows its name and domain: the old one stops answering at once">
+            <div class="gb-setrow">
+                <Field Label="Name" For="site-name" Error="@nameError" Help="Lowercase letters, digits and hyphens.">
+                    <input id="site-name" class="gb-input gb-input--mono" value="@newName" autocomplete="off" spellcheck="false"
+                           @oninput="e => { newName = e.Value?.ToString(); nameError = null; }" />
+                </Field>
+                <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
+                    <Btn Kind="BtnKind.Primary" OnClick="RenameAsync" Disabled="@(busy || string.IsNullOrWhiteSpace(newName) || newName == s.Name)" Busy="busy" Needs="Act.ChangeApps">Rename</Btn>
+                </div>
+            </div>
+            @if (domains.Count > 1)
+            {
+                <div class="gb-setrow" id="gb-site-move" style="margin-top:14px">
+                    <Field Label="Domain" For="site-domain" Tip="sites.move"
+                           Help="@(moveTo is { } to && to != s.Domain ? $"It moves to {s.Name}.{to}, and {s.Name}.{s.Domain} stops answering at once." : $"It's at {s.Name}.{s.Domain}. Choose another to move it there, keeping its name.")">
+                        <select id="site-domain" class="gb-input gb-input--mono" value="@moveTo" @onchange="e => moveTo = e.Value?.ToString()">
+                            @foreach (var d in domains)
+                            {
+                                <option value="@d">@d</option>
+                            }
+                        </select>
+                    </Field>
+                    <div class="gb-row gb-row--wrap" style="padding-bottom:22px">
+                        <Btn Kind="BtnKind.Primary" OnClick="MoveAsync" Disabled="@(busy || moveTo is null || moveTo == s.Domain)" Busy="busy" Needs="Act.ChangeApps">Move</Btn>
+                    </div>
+                </div>
+            }
+        </SectionCard>
+
+        <SectionCard Title="@(s.IsApp ? "Take the name off" : "Delete the site")" Icon="@Icons.Material.Outlined.Delete" Tip="sites.delete">
+            <div class="gb-row gb-row--wrap" style="justify-content:space-between;gap:12px">
+                <span class="gb-t2">@(s.IsApp ? "The app keeps running; it's only reached at its other addresses." : "Its address stops answering, and every version Gitberth kept of it goes.")</span>
+                <Btn Kind="BtnKind.Danger" Icon="@Icons.Material.Outlined.Delete" OnClick="DeleteAsync" Disabled="busy" Needs="Act.ChangeApps">@(s.IsApp ? "Take the name off" : "Delete")</Btn>
+            </div>
+        </SectionCard>
+    }
 }
 
 @code {
     [Parameter] public string Name { get; set; } = "";
+    /// <summary>The page's tab: its overview, or analytics.</summary>
+    [Parameter] public string? Tab { get; set; }
+    /// <summary>The Analytics tab's period (?range=7d).</summary>
+    [SupplyParameterFromQuery(Name = "range")] public string? Range { get; set; }
+
+    private bool Analytics => Tab == "analytics";
+
+    private static IReadOnlyList<TabItem> TabItems(SiteSummary s) =>
+    [
+        new("overview", "Overview", Icons.Material.Outlined.GridView, $"sites/{Uri.EscapeDataString(s.Name)}", Tip: "sites.tab.overview"),
+        new("analytics", "Analytics", Icons.Material.Outlined.Insights, $"sites/{Uri.EscapeDataString(s.Name)}/analytics", Tip: "sites.tab.analytics"),
+    ];
+
+    private void ShowRange(string range) => Nav.NavigateTo($"sites/{Uri.EscapeDataString(Name)}/analytics?range={Uri.EscapeDataString(range)}");
+
+    // Why nothing new is counted on its address, when the tab opens: counting off for the whole Gitberth, or no address.
+    private string? notCounting, notCountingTitle, notCountingHref, notCountingAction;
+
+    private async Task LoadCountingAsync()
+    {
+        (notCounting, notCountingTitle, notCountingHref, notCountingAction) = (null, null, null, null);
+        if (site is not { Summary: var s }) return;
+        try
+        {
+            if (!await DomainService.AnalyticsOnAsync())
+                (notCounting, notCountingTitle, notCountingHref, notCountingAction) = ("Count visits on app domains is off in Settings › Domains (Cloudflare), so the edge counts nothing for any app or site.",
+                    "Counting visits is off", "settings#domains", "Settings");
+            else if (s.Address is null)
+                (notCounting, notCountingTitle, notCountingHref, notCountingAction) = ("Only visits on its address are counted, and it has none while the sites have no domain.",
+                    "It has no address", "sites", "Sites");
+        }
+        catch (Exception)
+        {
+            notCounting = null;
+        }
+    }
 
     private SiteDetail? site;
     private bool loaded, busy, sending, disposed, listening;
@@ -229,6 +301,7 @@ else
         await LoadAsync();
         newName = site?.Summary.Name;
         loaded = true;
+        if (Analytics) await LoadCountingAsync();
     }
 
     // A change made anywhere (a version put up with the API, a roll back in another browser, the keeper): the site loads
@@ -256,9 +329,52 @@ else
         });
     }
 
+    // The site of files' password: whether it has one, and one being typed.
+    private bool hasPassword;
+    private string? sitePassword, passwordError;
+
+    private async Task SetPasswordAsync()
+    {
+        if (site is not { Summary: var s }) return;
+        busy = true;
+        try
+        {
+            var why = await Protection.SetSitePasswordAsync(s.Id, sitePassword);
+            if (why is not null && !why.StartsWith("Saved", StringComparison.Ordinal))
+            {
+                passwordError = why;
+                return;
+            }
+            sitePassword = null;
+            hasPassword = true;
+            Snackbar.Add(why ?? $"{s.Name} asks for its password now.", why is null ? Severity.Success : Severity.Warning);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task RemovePasswordAsync()
+    {
+        if (site is not { Summary: var s }) return;
+        busy = true;
+        try
+        {
+            if (await Protection.SetSitePasswordAsync(s.Id, null) is { } why) Snackbar.Add(why, Severity.Warning);
+            else Snackbar.Add($"{s.Name} is open to anyone with its address again.", Severity.Success);
+            hasPassword = await Protection.SiteHasPasswordAsync(s.Id);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
     private async Task LoadAsync()
     {
         site = await SiteList.GetAsync(Name);
+        hasPassword = site is { Summary: { IsApp: false } summary } && await Protection.SiteHasPasswordAsync(summary.Id);
         domains = await SiteList.DomainsAsync();
         if (moveTo is null || !domains.Contains(moveTo)) moveTo = site?.Summary.Domain;
     }
@@ -285,7 +401,9 @@ else
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (disposed || site is not { Summary.IsApp: false } || bound == Name) return;
+        // The drop zone is on the Overview: the Analytics tab has none, and coming back draws it anew.
+        if (Analytics) bound = null;
+        if (disposed || Analytics || site is not { Summary.IsApp: false } || bound == Name) return;
         bound = Name;
         self ??= DotNetObjectReference.Create(this);
         try

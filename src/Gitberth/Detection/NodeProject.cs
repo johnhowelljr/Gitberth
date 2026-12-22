@@ -387,7 +387,7 @@ internal static partial class NodeScripts
     [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]*=")]
     private static partial Regex EnvAssignment();
 
-    [GeneratedRegex(@"^[A-Za-z0-9._@+-]+$")]
+    [GeneratedRegex(@"^[A-Za-z0-9._@+-]+\z")]
     private static partial Regex SafeName();
 }
 

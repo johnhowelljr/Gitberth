@@ -1,0 +1,13 @@
+{
+  "rewrites": [
+    { "source": "/hello-alias", "destination": "/api/hello" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ],
+  "headers": [
+    { "source": "/api/(.*)", "headers": [{ "key": "X-Fn-Test", "value": "yes" }] }
+  ],
+  "functions": {
+    "api/slow.js": { "maxDuration": 2 }
+  },
+  "crons": [{ "path": "/api/cron", "schedule": "* * * * *" }]
+}

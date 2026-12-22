@@ -107,6 +107,13 @@ internal interface IMoveSteps
 
     Task<DatabaseDone> AddDatabaseAsync(string appKey, DatabaseRequest request, CancellationToken ct);
 
+    /// <summary>
+    /// The app's environments that last (Vercel's custom environments): each added with the branch it follows, then the
+    /// variables that are its own. Returns what couldn't be done, in the review's words.
+    /// </summary>
+    Task<IReadOnlyList<string>> AddEnvironmentsAsync(int appId, IReadOnlyList<MoveEnvironment> environments, IReadOnlyList<MoveVariable> variables, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<string>>(environments.Select(e => $"the environment {e.Name} wasn't added: add it on the app's Environments tab").ToList());
+
     /// <summary>The Postgres servers a database can move to: each one Gitberth can use, with how many of its apps' databases it has.</summary>
     Task<IReadOnlyList<MoveServer>> ServersAsync(CancellationToken ct);
 
@@ -115,6 +122,18 @@ internal interface IMoveSteps
     /// instead), then waits until Gitberth can sign in to it: its container, or why it didn't come to be.
     /// </summary>
     Task<ServerMade> NewServerAsync(CancellationToken ct);
+
+    /// <summary>The MySQL servers a MySQL database can move to: each one Gitberth can use, with how many of its apps' databases it has.</summary>
+    Task<IReadOnlyList<MoveServer>> MySqlServersAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<MoveServer>>([]);
+
+    /// <summary>Sets up a MySQL server as Settings › Databases' Create a MySQL server does, then waits until Gitberth can sign in to it.</summary>
+    Task<ServerMade> NewMySqlServerAsync(CancellationToken ct) => Task.FromResult(new ServerMade(null, "Gitberth can't set up a MySQL server from here."));
+
+    /// <summary>The MongoDB servers a MongoDB database can move to: each one Gitberth can use, with how many of its apps' databases it has.</summary>
+    Task<IReadOnlyList<MoveServer>> MongoServersAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<MoveServer>>([]);
+
+    /// <summary>Sets up a MongoDB server as Settings › Databases' Create a MongoDB server does, then waits until Gitberth can sign in to it.</summary>
+    Task<ServerMade> NewMongoServerAsync(CancellationToken ct) => Task.FromResult(new ServerMade(null, "Gitberth can't set up a MongoDB server from here."));
 
     /// <summary>The version of the Postgres a connection string names (170004), asked from a server here; null when it can't be told.</summary>
     Task<int?> SourceVersionAsync(string url, CancellationToken ct);
@@ -205,9 +224,10 @@ public sealed class MoveInService
         DatabaseService databases, DomainService domains, AppActions actions, IDbContextFactory<GitberthDb> dbFactory, SecretProtector protector,
         AppCreator creator, Images.ImageService images, Lazy<AppSettingsService> settings, GitTokens tokens, GitClient git, GitberthOptions options,
         AppService apps, Network.AddressBook book, IHttpClientFactory http, DatabaseServers servers, RepoVariables repoVariables, ILogger<MoveInService> logger,
-        Sites.SiteService? sites = null, Audit.AuditLog? audit = null, IHostDriverStandIn? standIn = null, MoveInFeatures? features = null)
+        Sites.SiteService? sites = null, Audit.AuditLog? audit = null, IHostDriverStandIn? standIn = null, MoveInFeatures? features = null, MySqlServers? mysql = null,
+        MongoServers? mongo = null, Previews.PreviewService? previews = null)
         : this(sources, new LiveSteps(factory, shared, releases, jobs, databases, domains, actions, dbFactory, protector, new MoveImages(creator, images), settings, tokens,
-            git, options, apps, book, http, servers, repoVariables, standIn ?? new NoHostDriverStandIn(), sites), logger, audit)
+            git, options, apps, book, http, servers, repoVariables, standIn ?? new NoHostDriverStandIn(), sites, mysql, mongo, previews), logger, audit)
     {
         Features = features;
     }
@@ -256,6 +276,10 @@ public sealed class MoveInService
         // One new Postgres server a move, however many of its databases go on it: set up when the first of them needs it.
         var server = new Lazy<Task<ServerMade>>(() => _steps.NewServerAsync(CancellationToken.None));
         foreach (var run in runs) run.ServerSetUp = server;
+        var mysqlServer = new Lazy<Task<ServerMade>>(() => _steps.NewMySqlServerAsync(CancellationToken.None));
+        foreach (var run in runs) run.MySqlSetUp = mysqlServer;
+        var mongoServer = new Lazy<Task<ServerMade>>(() => _steps.NewMongoServerAsync(CancellationToken.None));
+        foreach (var run in runs) run.MongoSetUp = mongoServer;
         var job = new MoveJob(Guid.NewGuid().ToString("N")[..12], access, copies, runs.SelectMany(r => r.All).ToList()) { BaseUri = baseUri };
         _jobs[job.Id] = job;
         Volatile.Write(ref _newest, job);
@@ -308,6 +332,43 @@ public sealed class MoveInService
         return new MoveStart(repos.All(r => r.Ok) ? Start(access, projects, baseUri) : null, repos);
     }
 
+    /// <summary>The key of the review's Netlify Blobs datastore, which an app's code (not a variable) tells.</summary>
+    public const string NetlifyBlobsKey = "netlify-blobs";
+
+    /// <summary>
+    /// Netlify Blobs on the review, from the apps' code as it's read (<paramref name="code"/>, by app key): no variable names
+    /// it (Netlify's runtime gives it its store), so a Netlify project whose ticked apps use @netlify/blobs gets a file store
+    /// the owner leaves on Netlify or starts empty here as file storage, used by those apps; one none uses any more goes.
+    /// Its files never come: they can't be read into S3 from here. Other hosts have nothing of the kind.
+    /// </summary>
+    public static void FileStores(MoveProject p, IReadOnlyDictionary<string, AppCode> code)
+    {
+        if (p.Host != HostKind.Netlify) return;
+        var users = p.Services.Where(s => s.Include && s.Role != ServiceRole.Cron && code.GetValueOrDefault(s.Key)?.FileStore == HostDrivers.NetlifyBlobs).ToList();
+        var store = p.Datastores.FirstOrDefault(d => d.Key == NetlifyBlobsKey);
+        if (users.Count == 0)
+        {
+            if (store is not null) p.Datastores.Remove(store);
+            return;
+        }
+        if (store is null)
+        {
+            store = new MoveDatastore
+            {
+                Key = NetlifyBlobsKey,
+                Kind = DatastoreKind.Storage,
+                Name = "Netlify Blobs",
+                Unreachable = "Left on Netlify, its files stay there; the app reaches them from here only when its code gives getStore() the site's ID and a token. " +
+                              "Started empty here instead, the app gets file storage of its own (an S3 bucket: S3_ENDPOINT, S3_BUCKET and its key), and its code " +
+                              "talks to S3 rather than @netlify/blobs. Netlify Blobs' files don't come.",
+                Suggested = DataChoice.Keep,
+            };
+            p.Datastores.Add(store);
+        }
+        store.UsedBy.Clear();
+        store.UsedBy.AddRange(users.Select(s => new DatastoreUse(s.Key, "NETLIFY_BLOBS_CONTEXT")));
+    }
+
     // ---- Each database's choice on the review: what happens to it, and where it goes ----
 
     /// <summary>
@@ -317,7 +378,11 @@ public sealed class MoveInService
     public static DataChoice? ChoiceOf(MoveDatastore d) => d.Kind switch
     {
         DatastoreKind.Postgres => d.Pick,
+        DatastoreKind.MySql => d.Pick,
+        DatastoreKind.Mongo => d.Pick,
         DatastoreKind.Redis => d.Pick == DataChoice.Copy ? DataChoice.Empty : d.Pick,
+        // File storage starts empty here: a file store's files never come (they can't be read into S3 from here).
+        DatastoreKind.Storage => d.Pick == DataChoice.Copy ? DataChoice.Empty : d.Pick,
         _ => DataChoice.Keep,
     };
 
@@ -344,7 +409,7 @@ public sealed class MoveInService
     }
 
     /// <summary>A Postgres made here (Copy it here or Start empty here): it goes on a Postgres server, picked on the review.</summary>
-    public static bool NeedsServer(MoveDatastore d) => d.Kind == DatastoreKind.Postgres && ChoiceOf(d) is DataChoice.Copy or DataChoice.Empty;
+    public static bool NeedsServer(MoveDatastore d) => d.Kind is DatastoreKind.Postgres or DatastoreKind.MySql or DatastoreKind.Mongo && ChoiceOf(d) is DataChoice.Copy or DataChoice.Empty;
 
     /// <summary>
     /// The Postgres servers the review's Where lists: each one Gitberth can use, with its version and how many of its apps'
@@ -359,6 +424,34 @@ public sealed class MoveInService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning("Listing the Postgres servers for Move in failed: {Why}", Masking.Text(ex.Message));
+            return [];
+        }
+    }
+
+    /// <summary>The MongoDB servers the review's Where lists for a MongoDB database: each one Gitberth can use. None when there's none yet.</summary>
+    public async Task<IReadOnlyList<MoveServer>> MongoServersAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            return await _steps.MongoServersAsync(ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Listing the MongoDB servers for Move in failed: {Why}", Masking.Text(ex.Message));
+            return [];
+        }
+    }
+
+    /// <summary>The MySQL servers the review's Where lists for a MySQL database: each one Gitberth can use. None when there's none yet.</summary>
+    public async Task<IReadOnlyList<MoveServer>> MySqlServersAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            return await _steps.MySqlServersAsync(ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Listing the MySQL servers for Move in failed: {Why}", Masking.Text(ex.Message));
             return [];
         }
     }
@@ -567,6 +660,14 @@ public sealed class MoveInService
         public MoveStep? NewServer { get; set; }
         /// <summary>The move's one new Postgres server, set up when the first database that goes on it needs it (shared by every project's run).</summary>
         public Lazy<Task<ServerMade>>? ServerSetUp { get; set; }
+        /// <summary>The step that sets up A new MySQL server, when a MySQL database of the project goes on one.</summary>
+        public MoveStep? NewMySqlServer { get; set; }
+        /// <summary>The move's one new MySQL server, set up when the first MySQL database that goes on it needs it.</summary>
+        public Lazy<Task<ServerMade>>? MySqlSetUp { get; set; }
+        /// <summary>The step that sets up A new MongoDB server, when a MongoDB database of the project goes on one.</summary>
+        public MoveStep? NewMongoServer { get; set; }
+        /// <summary>The move's one new MongoDB server, set up when the first MongoDB database that goes on it needs it.</summary>
+        public Lazy<Task<ServerMade>>? MongoSetUp { get; set; }
         public List<(MoveDatastore Store, MoveStep Made, MoveStep? Copy)> Databases { get; } = [];
         public MoveStep? PrivateNames { get; set; }
         public List<(MoveService Service, MoveDomain Domain, MoveStep Step)> Domains { get; } = [];
@@ -603,12 +704,16 @@ public sealed class MoveInService
         foreach (var s in apps)
             foreach (var schedule in s.Schedules)
                 run.Schedules.Add((s, schedule, run.Add($"Schedule {schedule.Name} on {s.Name}", s.Key)));
-        if (p.Datastores.Any(d => NeedsServer(d) && d.Server == MoveDatastore.NewServer && Users(p, apps, d).Count > 0))
+        if (p.Datastores.Any(d => d.Kind == DatastoreKind.Postgres && NeedsServer(d) && d.Server == MoveDatastore.NewServer && Users(p, apps, d).Count > 0))
             run.NewServer = run.Add("Set up a new Postgres server");
+        if (p.Datastores.Any(d => d.Kind == DatastoreKind.MySql && NeedsServer(d) && d.Server == MoveDatastore.NewServer && Users(p, apps, d).Count > 0))
+            run.NewMySqlServer = run.Add("Set up a new MySQL server");
+        if (p.Datastores.Any(d => d.Kind == DatastoreKind.Mongo && NeedsServer(d) && d.Server == MoveDatastore.NewServer && Users(p, apps, d).Count > 0))
+            run.NewMongoServer = run.Add("Set up a new MongoDB server");
         foreach (var store in p.Datastores)
         {
             var made = run.Add($"Database {store.Name} ({KindWord(store.Kind)})");
-            var copy = Makes(store) && store.Kind == DatastoreKind.Postgres && ChoiceOf(store) == DataChoice.Copy ? run.Add($"Copy the data of {store.Name}") : null;
+            var copy = Makes(store) && store.Kind is DatastoreKind.Postgres or DatastoreKind.MySql or DatastoreKind.Mongo && ChoiceOf(store) == DataChoice.Copy ? run.Add($"Copy the data of {store.Name}") : null;
             run.Databases.Add((store, made, copy));
         }
         if (apps.Any(s => s.PrivateHosts.Count > 0 && apps.Any(o => o.Variables.Any(v => v.Include && v.PointsAt == s.Key))))
@@ -672,7 +777,8 @@ public sealed class MoveInService
                 job.Left(p.Name, $"{p.Name}: {s.Name} wasn't made. {because}");
                 continue;
             }
-            var variables = s.Variables.Where(v => Usable(v) && !BoundToMovedStore(p, s, v)).Select(Own).ToList();
+            // An environment's own values go with it, once the app and its environments are made.
+            var variables = s.Variables.Where(v => Usable(v) && !BoundToMovedStore(p, s, v) && v.Scope != EnvScope.Environment).Select(Own).ToList();
             // A shared one that couldn't be shared, as the app's own: its own value of the name wins, as it would have.
             foreach (var v in ownCopies.Where(v => Uses(v, s) && !variables.Any(o => o.Key == v.Key && o.Scope == v.Scope))) variables.Add(Own(v));
             var from = new MovedFrom(p.Host, p.Name, s.Name == p.Name ? null : s.Name, at);
@@ -707,6 +813,14 @@ public sealed class MoveInService
                 {
                     detail.Append($" Its {(s.Volumes.Count == 1 ? "volume starts" : "volumes start")} empty.");
                     job.Left(p.Name, $"{p.Name}: {made.Name}'s {Join(s.Volumes.Select(v => v.MountPath).ToList())} start{(s.Volumes.Count == 1 ? "s" : "")} empty: copy their files in with its Files tab.");
+                }
+                // Its environments that last (staging…), each with its branch and its own variables: a Git app's only.
+                if (!made.FromImage && (s.Environments.Count > 0 || s.Variables.Any(v => v.Include && v.Scope == EnvScope.Environment)))
+                {
+                    var own = s.Variables.Where(v => Usable(v) && v.Scope == EnvScope.Environment).ToList();
+                    foreach (var left in await _steps.AddEnvironmentsAsync(made.AppId, s.Environments, own, ct)) job.Left(p.Name, $"{p.Name}: {left}.");
+                    if (s.Environments.Count > 0)
+                        detail.Append($" With its {(s.Environments.Count == 1 ? "environment" : "environments")} {Join(s.Environments.Select(e => e.Name).ToList())}.");
                 }
                 job.Set(step, MoveStepState.Done, detail.ToString(), key);
                 job.Made(new MovedApp(p.Name, made.Name, key));
@@ -1083,13 +1197,13 @@ public sealed class MoveInService
         var ct = CancellationToken.None;
         if (!Makes(store))
         {
-            job.Set(madeStep, MoveStepState.Skipped, store.Kind is DatastoreKind.Postgres or DatastoreKind.Redis
+            job.Set(madeStep, MoveStepState.Skipped, store.Kind is DatastoreKind.Postgres or DatastoreKind.Redis or DatastoreKind.Storage or DatastoreKind.MySql or DatastoreKind.Mongo
                 ? "Kept where it is: its apps' variables still point at it."
                 : $"Gitberth doesn't make {KindWord(store.Kind)} databases yet: kept where it is, and its apps' variables still point at it.");
             // A Postgres kept where Gitberth can't reach it: its data can come over later, from a dump of it.
-            if (store is { Kind: DatastoreKind.Postgres, Unreachable: { Length: > 0 } outOfReach }
+            if (store is { Kind: DatastoreKind.Postgres or DatastoreKind.MySql or DatastoreKind.Mongo, Unreachable: { Length: > 0 } outOfReach }
                 && Users(p, apps, store).Select(u => u.Service).FirstOrDefault(s => run.Made.ContainsKey(s.Key)) is { } user)
-                job.Left(p.Name, $"{p.Name}: {store.Name} stays on {MovedFrom.HostName(p.Host)}, out of Gitberth's reach ({outOfReach.TrimEnd('.')}). To bring it over, add a Postgres on {run.Made[user.Key].Name}'s Databases, then copy its data later with Import data › Upload a dump on {run.Made[user.Key].Name}'s Databases.");
+                job.Left(p.Name, $"{p.Name}: {store.Name} stays on {MovedFrom.HostName(p.Host)}, out of Gitberth's reach ({outOfReach.TrimEnd('.')}). To bring it over, add a {KindWord(store.Kind)} database on {run.Made[user.Key].Name}'s Databases, then copy its data later with Import data › Upload a dump on {run.Made[user.Key].Name}'s Databases.");
             return;
         }
         // The first app that used it gets it; the others get its address.
@@ -1103,10 +1217,12 @@ public sealed class MoveInService
             return;
         }
         var app = run.Made[owner.Key];
-        var kind = store.Kind == DatastoreKind.Redis ? DatabaseKind.Redis : DatabaseKind.Postgres;
+        var kind = DatabaseKindOf(store.Kind);
         // The variable Gitberth sets from it at every deploy, over any other value of that name: the first app's first whole
         // URL of it (DATABASE_URL stays DATABASE_URL), with what its old value asked of the connection, fixed for a server here.
-        var variable = users.FirstOrDefault(u => u.Service.Key == owner.Key && u.Part == DatastorePart.Url).Variable ?? DatabaseService.DefaultVariable(kind);
+        var variable = kind == DatabaseKind.Storage ? StorageServer.Variable
+                       : users.FirstOrDefault(u => u.Service.Key == owner.Key && u.Part == DatastorePart.Url && !SetFromRedis(store, u.Variable)).Variable
+                       ?? DatabaseService.DefaultVariable(kind);
         var options = kind == DatabaseKind.Postgres ? MovedUrls.PostgresQuery(OldValue(p, owner, variable, store)) : null;
         // Where it goes: the server picked, or the move's new one, set up first (Settings › Databases' default for none).
         string? server = null;
@@ -1123,8 +1239,36 @@ public sealed class MoveInService
             server = setUp.Container;
         }
         else if (kind == DatabaseKind.Postgres) server = Blank(store.Server);
+        else if (kind == DatabaseKind.MySql && store.Server == MoveDatastore.NewServer)
+        {
+            var setUp = await NewMySqlServerAsync(job, run);
+            if (setUp.Container is null)
+            {
+                job.Set(madeStep, MoveStepState.Failed, $"The new MySQL server it goes on wasn't set up{(setUp.Problem is { Length: > 0 } problem ? $": {problem.TrimEnd('.')}" : "")}.", app.Key);
+                if (copyStep is not null) job.Set(copyStep, MoveStepState.Skipped, "Its database wasn't made.");
+                run.Held[store.Key] = $"Not deployed: {store.Name} wasn't made. Give {app.Name} its database on its Settings › Databases, then deploy.";
+                return;
+            }
+            server = setUp.Container;
+        }
+        else if (kind == DatabaseKind.MySql) server = Blank(store.Server);
+        else if (kind == DatabaseKind.MongoDb && store.Server == MoveDatastore.NewServer)
+        {
+            var setUp = await NewMongoServerAsync(job, run);
+            if (setUp.Container is null)
+            {
+                job.Set(madeStep, MoveStepState.Failed, $"The new MongoDB server it goes on wasn't set up{(setUp.Problem is { Length: > 0 } problem ? $": {problem.TrimEnd('.')}" : "")}.", app.Key);
+                if (copyStep is not null) job.Set(copyStep, MoveStepState.Skipped, "Its database wasn't made.");
+                run.Held[store.Key] = $"Not deployed: {store.Name} wasn't made. Give {app.Name} its database on its Settings › Databases, then deploy.";
+                return;
+            }
+            server = setUp.Container;
+        }
+        else if (kind == DatabaseKind.MongoDb) server = Blank(store.Server);
         job.Set(madeStep, MoveStepState.Running);
-        var done = await Guard(() => _steps.AddDatabaseAsync(KeyOf(app), new DatabaseRequest(kind, variable, server, options), ct), why => new DatabaseDone(false, why));
+        // A MongoDB here is named as the old one was when that's free, so code that names its database itself still finds it.
+        var wanted = kind == DatabaseKind.MongoDb ? DatabaseUrls.ParseMongo(store.Url)?.Database : null;
+        var done = await Guard(() => _steps.AddDatabaseAsync(KeyOf(app), new DatabaseRequest(kind, variable, server, options, wanted), ct), why => new DatabaseDone(false, why));
         if (!done.Ok || done.DatabaseId is null)
         {
             job.Set(madeStep, MoveStepState.Failed, done.Message, app.Key);
@@ -1137,6 +1281,15 @@ public sealed class MoveInService
         // own query fixed for a server here, a part as it is. Gitberth's own variable isn't set on the app: Gitberth sets it
         // from the database at every deploy, so the app has one value of each name.
         var databaseId = done.DatabaseId.Value;
+        // File storage: its S3 variables are Gitberth's at every deploy; the file store's own (BLOB_READ_WRITE_TOKEN) isn't set,
+        // as its files stay where they were, and the app's code is to talk to S3 instead.
+        if (kind == DatabaseKind.Storage)
+        {
+            job.Set(madeStep, MoveStepState.Done, $"{done.Message.Split(". ")[0].TrimEnd('.')}, in S3's variables of {app.Name} (S3_ENDPOINT, S3_BUCKET…).", app.Key);
+            job.Left(p.Name, $"{p.Name}: {store.Name}'s files stay on {MovedFrom.HostName(p.Host)}: {app.Name} has file storage of its own here, empty, in S3_ENDPOINT, S3_BUCKET, " +
+                             $"S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY. Change its code from {store.Name}'s API to an S3 client, and copy over the files it still needs.");
+            return;
+        }
         var url = await _steps.ConnectionStringAsync(app.AppId, databaseId, ct);
         var given = new List<string>();
         foreach (var group in users.Where(u => run.Made.ContainsKey(u.Service.Key)).GroupBy(u => u.Service.Key))
@@ -1147,6 +1300,8 @@ public sealed class MoveInService
             foreach (var use in group.DistinctBy(u => (u.Variable, u.Part)))
             {
                 if (use.Service.Key == owner.Key && use.Variable == variable) continue;
+                // Upstash's REST API's address and tokens: Gitberth sets them from the Redis at every deploy (the KV stand-in).
+                if (SetFromRedis(store, use.Variable)) continue;
                 foreach (var (scope, old, buildTime) in Instances(p, service, use.Variable, store))
                     if (url is not null && MovedValue(url, old, use.Part, store.Kind) is { } value)
                         values.Add(new GitAppVariable(use.Variable, value, Secret: use.Part is DatastorePart.Url or DatastorePart.Password, BuildTime: buildTime, Scope: scope));
@@ -1179,7 +1334,7 @@ public sealed class MoveInService
         var later = $"Copy its data later with Import data › Upload a dump on {app.Name}'s Databases.";
         if (copyStep is null)
         {
-            if (store is { Kind: DatastoreKind.Postgres, Unreachable: { Length: > 0 } outOfReach })
+            if (store is { Kind: DatastoreKind.Postgres or DatastoreKind.MySql or DatastoreKind.Mongo, Unreachable: { Length: > 0 } outOfReach })
                 job.Left(p.Name, $"{p.Name}: {store.Name} starts empty ({outOfReach.TrimEnd('.')}). {later}");
             return;
         }
@@ -1201,6 +1356,54 @@ public sealed class MoveInService
         run.Held[store.Key] = $"Not deployed: the data of {store.Name} didn't all copy. Import it again with Replace, then deploy.";
         job.Set(copyStep, MoveStepState.Failed, imported.Message, app.Key);
         job.Left(p.Name, $"{p.Name}: the data of {store.Name} didn't all copy ({imported.Message.TrimEnd('.')}). On {app.Name}'s Settings › Databases, use Import data with Replace, then deploy the apps that use it.");
+    }
+
+    // The move's one new MongoDB server, as this project's step says it: set up when the first MongoDB database that goes on
+    // it needs it, and waited for by every other; its container, or why it didn't come to be.
+    private async Task<ServerMade> NewMongoServerAsync(MoveJob job, ProjectRun run)
+    {
+        var p = run.Project;
+        var step = run.NewMongoServer;
+        if (step is { State: MoveStepState.Waiting })
+            job.Set(step, MoveStepState.Running, $"Setting it up as Settings › Databases does: {MongoServers.ImageText} pulled, then started, until it takes connections.");
+        var made = run.MongoSetUp is { } setUp
+            ? await Guard(() => setUp.Value, why => new ServerMade(null, why))
+            : new ServerMade(null, "The move had no MongoDB server to set up.");
+        if (step is { State: MoveStepState.Running })
+        {
+            if (made.Container is { } container) job.Set(step, MoveStepState.Done, $"{container} is set up, and takes connections.", container);
+            else
+            {
+                var why = (made.Problem ?? "it didn't come to be").TrimEnd('.');
+                job.Set(step, MoveStepState.Failed, $"Gitberth couldn't set up a MongoDB server: {why}.");
+                job.Left(p.Name, $"{p.Name}: Gitberth couldn't set up a MongoDB server ({why}). Create one in Settings › Databases, then give each app its database on its Settings › Databases.");
+            }
+        }
+        return made;
+    }
+
+    // The move's one new MySQL server, as this project's step says it: set up when the first MySQL database that goes on it
+    // needs it, and waited for by every other; its container, or why it didn't come to be.
+    private async Task<ServerMade> NewMySqlServerAsync(MoveJob job, ProjectRun run)
+    {
+        var p = run.Project;
+        var step = run.NewMySqlServer;
+        if (step is { State: MoveStepState.Waiting })
+            job.Set(step, MoveStepState.Running, $"Setting it up as Settings › Databases does: {MySqlServers.ImageText(DatabaseKind.MySql)} pulled, then started, until it takes connections.");
+        var made = run.MySqlSetUp is { } setUp
+            ? await Guard(() => setUp.Value, why => new ServerMade(null, why))
+            : new ServerMade(null, "The move had no MySQL server to set up.");
+        if (step is { State: MoveStepState.Running })
+        {
+            if (made.Container is { } container) job.Set(step, MoveStepState.Done, $"{container} is set up, and takes connections.", container);
+            else
+            {
+                var why = (made.Problem ?? "it didn't come to be").TrimEnd('.');
+                job.Set(step, MoveStepState.Failed, $"Gitberth couldn't set up a MySQL server: {why}.");
+                job.Left(p.Name, $"{p.Name}: Gitberth couldn't set up a MySQL server ({why}). Create one in Settings › Databases, then give each app its database on its Settings › Databases.");
+            }
+        }
+        return made;
     }
 
     // The move's one new Postgres server, as this project's step says it: set up when the first database that goes on it
@@ -1410,8 +1613,9 @@ public sealed class MoveInService
     // database that moves here (each app that used it gets the new one as its own instead).
     internal static bool Shares(MoveProject p, MoveVariable v) => Usable(v) && !BoundToMovedStore(p, null, v);
 
-    // A database Gitberth makes here: a Postgres or a Redis copied or started empty.
-    private static bool Makes(MoveDatastore store) => store.Kind is DatastoreKind.Postgres or DatastoreKind.Redis && ChoiceOf(store) is DataChoice.Copy or DataChoice.Empty;
+    // A database Gitberth makes here: a Postgres or a Redis copied or started empty, or file storage started empty.
+    private static bool Makes(MoveDatastore store) => store.Kind is DatastoreKind.Postgres or DatastoreKind.Redis or DatastoreKind.Storage or DatastoreKind.MySql or DatastoreKind.Mongo
+                                                      && ChoiceOf(store) is DataChoice.Copy or DataChoice.Empty;
 
     // A variable whose value comes from a database made here: it's set once the database is (s: the app it's of; null for a
     // shared one).
@@ -1439,7 +1643,7 @@ public sealed class MoveInService
     {
         var values = new List<string?> { d.Url };
         foreach (var s in p.Services)
-            values.AddRange(s.Variables.Where(v => v.Scope != EnvScope.Preview && (v.PointsAt == d.Key || d.UsedBy.Any(u => u.ServiceKey == s.Key && u.Variable == v.Key)))
+            values.AddRange(s.Variables.Where(v => v.Scope is EnvScope.All or EnvScope.Production && (v.PointsAt == d.Key || d.UsedBy.Any(u => u.ServiceKey == s.Key && u.Variable == v.Key)))
                 .Select(v => v.Value));
         return values.Select(MoveVariables.HostIn).OfType<string>().Select(Direct).ToHashSet(StringComparer.Ordinal);
     }
@@ -1477,9 +1681,16 @@ public sealed class MoveInService
         var users = Users(p, apps, d);
         if (users.Count == 0) return null;
         var owner = users[0].Service;
-        var kind = d.Kind == DatastoreKind.Redis ? DatabaseKind.Redis : DatabaseKind.Postgres;
-        return (owner, users.FirstOrDefault(u => u.Service == owner && u.Part == DatastorePart.Url).Variable ?? DatabaseService.DefaultVariable(kind));
+        var kind = DatabaseKindOf(d.Kind);
+        if (kind == DatabaseKind.Storage) return (owner, StorageServer.Variable);
+        return (owner, users.FirstOrDefault(u => u.Service == owner && u.Part == DatastorePart.Url && !SetFromRedis(d, u.Variable)).Variable ?? DatabaseService.DefaultVariable(kind));
     }
+
+    /// <summary>
+    /// Whether a variable of a Redis made here is one Gitberth sets from it at every deploy besides its own: Upstash's REST API's
+    /// address and tokens (KV_REST_API_URL, KV_REST_API_TOKEN…), which the KV stand-in answers. They're never its variable.
+    /// </summary>
+    internal static bool SetFromRedis(MoveDatastore d, string variable) => d.Kind == DatastoreKind.Redis && KvStandIn.RestNames.Contains(variable);
 
     // Each scope an app's variable held a datastore's address (or a part of it) in, with its value then and whether its build
     // gets it: each of its own of that name that's ticked and points at it; else one for every deploy (a use the host listed
@@ -1505,6 +1716,8 @@ public sealed class MoveInService
     {
         DatastorePart.Url when kind == DatastoreKind.Postgres => MovedUrls.Postgres(url, old),
         DatastorePart.Url when kind == DatastoreKind.Redis => MovedUrls.Redis(url),
+        DatastorePart.Url when kind == DatastoreKind.MySql => MovedUrls.MySql(url, old),
+        DatastorePart.Url when kind == DatastoreKind.Mongo => MovedUrls.Mongo(url, old),
         DatastorePart.Url => url,
         _ => PartOf(MovedUrls.WithoutQuery(url), part, kind),
     };
@@ -1532,6 +1745,26 @@ public sealed class MoveInService
     internal static string? PartOf(string url, DatastorePart part, DatastoreKind kind)
     {
         if (part == DatastorePart.Url) return url;
+        if (kind == DatastoreKind.Mongo && DatabaseUrls.ParseMongo(url) is { } mongo)
+            return part switch
+            {
+                DatastorePart.Host => mongo.Host,
+                DatastorePart.Port => (mongo.Hosts[0].Port ?? MongoScripts.Port).ToString(CultureInfo.InvariantCulture),
+                DatastorePart.User => mongo.User,
+                DatastorePart.Password => mongo.Password,
+                DatastorePart.Database => mongo.Database,
+                _ => null,
+            };
+        if (kind == DatastoreKind.MySql && DatabaseUrls.ParseMySql(url) is { } my)
+            return part switch
+            {
+                DatastorePart.Host => my.Host,
+                DatastorePart.Port => (my.Port ?? MySqlSql.Port).ToString(CultureInfo.InvariantCulture),
+                DatastorePart.User => my.User,
+                DatastorePart.Password => my.Password,
+                DatastorePart.Database => my.Database,
+                _ => null,
+            };
         if (kind == DatastoreKind.Postgres && DatabaseUrls.ParsePostgres(url) is { } pg)
             return part switch
             {
@@ -1593,7 +1826,7 @@ public sealed class MoveInService
     // An image's app has no previews: its variables are production's (a production value over one for every deploy).
     private static ServiceImage ServiceImageOf(MoveService s, string image, IReadOnlyList<GitAppVariable> variables) => new(s.Name, image)
     {
-        Env = variables.Where(v => v.Scope != EnvScope.Preview).GroupBy(v => v.Key, StringComparer.Ordinal)
+        Env = variables.Where(v => v.Scope is EnvScope.All or EnvScope.Production).GroupBy(v => v.Key, StringComparer.Ordinal)
             .Select(g => g.OrderBy(v => v.Scope == EnvScope.Production ? 0 : 1).First())
             .Select(v => new EnvSetting(v.Key, v.Value, Secret: v.Secret ?? Masking.IsSecret(v.Key, v.Value))).ToList(),
         Port = s.Role == ServiceRole.Worker ? null : s.Port,
@@ -1661,12 +1894,20 @@ public sealed class MoveInService
         _ => "a web app",
     };
 
+    /// <summary>The kind of Gitberth database a datastore made here is: a Redis, file storage, else a Postgres.</summary>
+    internal static DatabaseKind DatabaseKindOf(DatastoreKind kind) => kind switch
+    {
+        DatastoreKind.Redis => DatabaseKind.Redis, DatastoreKind.Storage => DatabaseKind.Storage, DatastoreKind.MySql => DatabaseKind.MySql,
+        DatastoreKind.Mongo => DatabaseKind.MongoDb, _ => DatabaseKind.Postgres,
+    };
+
     internal static string KindWord(DatastoreKind kind) => kind switch
     {
         DatastoreKind.Postgres => "Postgres",
         DatastoreKind.Redis => "Redis",
         DatastoreKind.MySql => "MySQL",
         DatastoreKind.Mongo => "MongoDB",
+        DatastoreKind.Storage => "file storage",
         _ => "other",
     };
 
@@ -1705,8 +1946,39 @@ public sealed class MoveInService
     private sealed class LiveSteps(GitAppFactory factory, SharedVariableService shared, ReleaseCommands releases, CommandJobs jobs, DatabaseService databases,
         DomainService domains, AppActions actions, IDbContextFactory<GitberthDb> dbFactory, SecretProtector protector, MoveImages images,
         Lazy<AppSettingsService> settings, GitTokens tokens, GitClient git, GitberthOptions options, AppService apps, AddressBook book,
-        IHttpClientFactory http, DatabaseServers servers, RepoVariables repoVariables, IHostDriverStandIn standIn, Sites.SiteService? sites) : IMoveSteps
+        IHttpClientFactory http, DatabaseServers servers, RepoVariables repoVariables, IHostDriverStandIn standIn, Sites.SiteService? sites, MySqlServers? mysql = null,
+        MongoServers? mongo = null, Previews.PreviewService? previews = null) : IMoveSteps
     {
+        public async Task<IReadOnlyList<string>> AddEnvironmentsAsync(int appId, IReadOnlyList<MoveEnvironment> environments, IReadOnlyList<MoveVariable> variables,
+            CancellationToken ct)
+        {
+            var left = new List<string>();
+            if (previews is null) return [.. environments.Select(e => $"the environment {e.Name} wasn't added: add it on the app's Environments tab")];
+            foreach (var e in environments)
+            {
+                var added = await previews.AddEnvironmentAsync(appId, new Previews.EnvironmentRequest(e.Name, e.Branch), ct);
+                if (added.Problem is { } problem) left.Add($"the environment {e.Name} (following {e.Branch}) wasn't added: {problem.TrimEnd('.')}");
+            }
+            if (variables.Count == 0) return left;
+            await using var db = await dbFactory.CreateDbContextAsync(ct);
+            var app = await db.Apps.Include(a => a.EnvVars).FirstOrDefaultAsync(a => a.Id == appId, ct);
+            if (app is null) return left;
+            foreach (var v in variables.Where(v => v.Value is not null && v.Environment.Length > 0))
+            {
+                var row = app.EnvVars.FirstOrDefault(r => r.Key == v.Key && r.Scope == EnvScope.Environment && r.Environment == v.Environment);
+                if (row is null) app.EnvVars.Add(row = new EnvVar { Key = v.Key, Scope = EnvScope.Environment, Environment = v.Environment });
+                row.ProtectedValue = protector.Protect(v.Value!);
+                row.IsSecret = v.Secret || Masking.IsSecret(v.Key, v.Value!);
+                row.BuildTime = v.BuildTime || Detection.EnvRules.IsRailpackKey(v.Key);
+            }
+            app.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync(ct);
+            // A value for an environment the move didn't add stays with the app: it reaches that environment once it's added.
+            foreach (var orphan in variables.Select(v => v.Environment).Distinct(StringComparer.Ordinal).Where(n => n.Length > 0 && environments.All(e => e.Name != n)))
+                left.Add($"its values for the environment {orphan} came over, but the environment didn't (it follows no branch Gitberth can follow): add {orphan} on its Environments tab");
+            return left;
+        }
+
         public async Task<string?> SitesAddressAsync(int appId, string appName, CancellationToken ct)
         {
             if (sites is null || await sites.DomainsAsync(ct) is not { Count: > 0 } under) return null;
@@ -1727,6 +1999,64 @@ public sealed class MoveInService
                 .GroupBy(s => s, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
             return usable.Select(s => new MoveServer(s.Container, s.Version!.Value, counts.GetValueOrDefault(s.Container),
                 [.. s.Names, .. s.Addresses ?? [], .. s.Alias is { } alias ? [alias] : Array.Empty<string>()])).ToList();
+        }
+
+        public async Task<IReadOnlyList<MoveServer>> MySqlServersAsync(CancellationToken ct)
+        {
+            if (mysql is null) return [];
+            var usable = (await mysql.ListAsync(DatabaseKind.MySql, ct)).Where(s => s.Usable).ToList();
+            if (usable.Count == 0) return [];
+            await using var db = await dbFactory.CreateDbContextAsync(ct);
+            var counts = (await db.ManagedDatabases.AsNoTracking().Where(d => d.Kind == DatabaseKind.MySql).Select(d => d.Server).ToListAsync(ct))
+                .GroupBy(s => s, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+            return usable.Select(s => new MoveServer(s.Container, 0, counts.GetValueOrDefault(s.Container),
+                [.. s.Names, .. s.Addresses ?? [], .. s.Alias is { } alias ? [alias] : Array.Empty<string>()], DatabaseKind.MySql, s.VersionText)).ToList();
+        }
+
+        public async Task<IReadOnlyList<MoveServer>> MongoServersAsync(CancellationToken ct)
+        {
+            if (mongo is null) return [];
+            var usable = (await mongo.ListAsync(ct)).Where(s => s.Usable).ToList();
+            if (usable.Count == 0) return [];
+            await using var db = await dbFactory.CreateDbContextAsync(ct);
+            var counts = (await db.ManagedDatabases.AsNoTracking().Where(d => d.Kind == DatabaseKind.MongoDb).Select(d => d.Server).ToListAsync(ct))
+                .GroupBy(s => s, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+            return usable.Select(s => new MoveServer(s.Container, 0, counts.GetValueOrDefault(s.Container),
+                [.. s.Names, .. s.Addresses ?? [], .. s.Alias is { } alias ? [alias] : Array.Empty<string>()], DatabaseKind.MongoDb, s.VersionText)).ToList();
+        }
+
+        // As Settings › Databases' Create a MongoDB server (one under way is the one waited for), then until Gitberth can sign in.
+        public async Task<ServerMade> NewMongoServerAsync(CancellationToken ct)
+        {
+            if (mongo is null) return new ServerMade(null, "Gitberth can't set up a MongoDB server from here.");
+            var created = await mongo.Create().Completion;
+            if (!created.Ok || created.Key is not { Length: > 0 } container) return new ServerMade(null, created.Message);
+            var until = DateTime.UtcNow + SignInWait;
+            while (true)
+            {
+                var (server, login) = await mongo.LoginAsync(container, ct);
+                if (login is not null) return new ServerMade(container);
+                if (DateTime.UtcNow >= until)
+                    return new ServerMade(null, $"{container} was set up, but Gitberth can't use it yet: {(server?.Problem ?? "it isn't there").TrimEnd('.')}. See Settings › Databases.");
+                await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            }
+        }
+
+        // As Settings › Databases' Create a MySQL server (one under way is the one waited for), then until Gitberth can sign in.
+        public async Task<ServerMade> NewMySqlServerAsync(CancellationToken ct)
+        {
+            if (mysql is null) return new ServerMade(null, "Gitberth can't set up a MySQL server from here.");
+            var created = await mysql.Create(DatabaseKind.MySql).Completion;
+            if (!created.Ok || created.Key is not { Length: > 0 } container) return new ServerMade(null, created.Message);
+            var until = DateTime.UtcNow + SignInWait;
+            while (true)
+            {
+                var (server, login) = await mysql.LoginAsync(container, ct);
+                if (login is not null) return new ServerMade(container);
+                if (DateTime.UtcNow >= until)
+                    return new ServerMade(null, $"{container} was set up, but Gitberth can't use it yet: {(server?.Problem ?? "it isn't there").TrimEnd('.')}. See Settings › Databases.");
+                await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            }
         }
 
         // As Settings › Databases' Create a Postgres server (one under way is the one waited for), then until Gitberth can sign in.
@@ -1916,7 +2246,9 @@ public sealed class MoveInService
             try
             {
                 await git.CloneAsync(repo, chosen, dir, null, ct);
-                return new AppCode(HostDrivers.InClone(dir, folder), OwnDockerfile: HostDrivers.OwnDockerfile(dir, folder));
+                var dependencies = HostDrivers.DependenciesInClone(dir, folder);
+                return new AppCode(HostDrivers.In(dependencies), OwnDockerfile: HostDrivers.OwnDockerfile(dir, folder), FileStore: HostDrivers.FileStoreIn(dependencies),
+                    MySqlDriver: HostDrivers.MySqlDriverIn(dependencies));
             }
             finally
             {
@@ -1950,8 +2282,8 @@ internal static class MoveCopies
 
     public static MoveVariable Of(MoveVariable v, HostKind host) => new()
     {
-        Key = v.Key, Value = v.Value, Scope = v.Scope, Secret = v.Secret, BuildTime = MoveVariables.AtBuild(host, v), Unreadable = v.Unreadable, PointsAt = v.PointsAt,
-        Note = v.Note, Include = v.Include, UsedBy = v.UsedBy.ToList(),
+        Key = v.Key, Value = v.Value, Scope = v.Scope, Environment = v.Environment, Secret = v.Secret, BuildTime = MoveVariables.AtBuild(host, v), Unreadable = v.Unreadable,
+        PointsAt = v.PointsAt, Note = v.Note, Include = v.Include, UsedBy = v.UsedBy.ToList(),
     };
 
     public static MoveService Of(MoveService s, HostKind host) => new()
@@ -1961,6 +2293,6 @@ internal static class MoveCopies
         Region = s.Region, PrivateHosts = s.PrivateHosts.ToList(), Variables = s.Variables.Select(v => Of(v, host)).ToList(),
         Domains = s.Domains.Select(d => new MoveDomain { Hostname = d.Hostname, Main = d.Main, RedirectTo = d.RedirectTo, Note = d.Note, Include = d.Include }).ToList(),
         Schedules = s.Schedules.ToList(), Volumes = s.Volumes.ToList(), Notes = s.Notes.ToList(), Include = s.Include, Driver = s.Driver,
-        OwnDockerfile = s.OwnDockerfile,
+        OwnDockerfile = s.OwnDockerfile, Environments = s.Environments.ToList(),
     };
 }

@@ -408,7 +408,7 @@ public sealed class EngineSafetyTests
         [
             "Apps/AppCatalog.cs", "Apps/AppSettingsService.cs", "Backup/BackupService.cs", "Backup/RestoreService.cs", "Databases/DatabaseService.cs", "Deploy/CommandJobs.cs", "Deploy/CronScheduler.cs", "Deploy/DeployPipeline.cs", "Deploy/ServerApps.cs", "Deploy/ServerMove.From.cs", "Deploy/ServerMove.cs",
             "Disk/ServerTemplates.cs", "Domains/DomainService.cs", "Domains/DownWatcher.cs", "Keeper/AppKeeper.cs", "Keeper/ServerHealth.cs",
-            "Keeper/UnhealthyRestarts.cs", "Network/AddressBook.cs", "Previews/PreviewService.cs", "Program.cs", "Services/AppActions.cs",
+            "Keeper/UnhealthyRestarts.cs", "Network/AddressBook.cs", "Previews/PreviewService.Environments.cs", "Previews/PreviewService.cs", "Program.cs", "Services/AppActions.cs",
             "Services/RestartScheduler.cs", "Uptime/UptimeMonitor.cs",
         ], Using(@"\bServerApps\b").Where(f => !f.StartsWith("Data/Migrations/", StringComparison.Ordinal)));
         // The owner's own Start, Stop and Restart: only AppCommands, from the Apps list's rows and the app's page.

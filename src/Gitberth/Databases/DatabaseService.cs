@@ -16,12 +16,15 @@ namespace Gitberth.Databases;
 /// <param name="Server">Postgres: the server's container; Redis: the app's Redis container.</param>
 /// <param name="Name">Postgres: the database; Redis: the name apps reach it by.</param>
 /// <param name="Host">Where the app reaches it: the server's name on the shared network, or the Redis's.</param>
-/// <param name="SizeBytes">Postgres's pg_database_size, Redis's used_memory; null when it couldn't be read.</param>
+/// <param name="SizeBytes">Postgres's pg_database_size, Redis's used_memory, file storage's files; null when it couldn't be read.</param>
 /// <param name="Problem">Why it can't be reached now (its server stopped, say); null when it can.</param>
+/// <param name="Files">File storage: how many files its bucket holds; null for a database, or when it couldn't be read.</param>
+/// <param name="Public">File storage: whether anyone can read its files.</param>
+/// <param name="PublicUrl">File storage: where anyone reads its files (the bucket's address, a file's key after it).</param>
 public sealed record DatabaseView(int Id, DatabaseKind Kind, string Server, string Name, string? Role, string Variable, bool Created, DateTime CreatedAt,
-    string Host, long? SizeBytes, string? Problem)
+    string Host, long? SizeBytes, string? Problem, long? Files = null, bool Public = false, string? PublicUrl = null)
 {
-    /// <summary>Postgres or Redis.</summary>
+    /// <summary>Postgres, Redis or File storage.</summary>
     public string KindText => DatabaseService.KindText(Kind);
 }
 
@@ -31,7 +34,8 @@ public sealed record DatabaseView(int Id, DatabaseKind Kind, string Server, stri
 /// A Postgres connection string's options, as a URL query without its ? (sslmode=disable&amp;schema=shop): what an app moved in
 /// asked of its connection, kept with the database and added to its connection string wherever Gitberth gives it. Null: none.
 /// </param>
-public sealed record DatabaseRequest(DatabaseKind Kind, string Variable, string? Server = null, string? Options = null);
+/// <param name="Name">The name a MongoDB database would like (Move in: the old database's, so code that names it finds it), used when it's free.</param>
+public sealed record DatabaseRequest(DatabaseKind Kind, string Variable, string? Server = null, string? Options = null, string? Name = null);
 
 /// <summary>What adding or removing a database did.</summary>
 /// <param name="AppId">The app's row (made just now for a container that had none).</param>
@@ -42,10 +46,11 @@ public sealed record DatabaseDone(bool Ok, string Message, int? AppId = null, in
 /// <summary>A variable Gitberth sets for an app: one of its databases' connection strings.</summary>
 /// <param name="From">What it comes from, as the Environment tab and the deploy log say it ("the Postgres database shop on postgres").</param>
 /// <param name="Password">The password in it, masked on its own too wherever the value could be echoed (a log, a build's output).</param>
-public sealed record ProvidedVariable(string Key, string Value, string From, string? Password = null)
+/// <param name="Secret">Whether it's a secret (a connection string, a token); false for an address alone (KV_REST_API_URL).</param>
+public sealed record ProvidedVariable(string Key, string Value, string From, string? Password = null, bool Secret = true)
 {
     /// <summary>What must never show in a log: the value, and the password in it on its own.</summary>
-    public IEnumerable<string> Secrets => Password is { Length: > 0 } password ? [Value, password] : [Value];
+    public IEnumerable<string> Secrets => !Secret ? [] : Password is { Length: > 0 } password ? [Value, password] : [Value];
 }
 
 /// <summary>Where an app's variable of the same name was set before Gitberth set it from a database.</summary>
@@ -102,6 +107,14 @@ public interface IDatabaseLog
 /// The Neon stand-ins: a database a move marked as going through its server's stand-in (an app that uses Neon's own driver)
 /// gets the stand-in's name in its URL (<see cref="NeonStandIn.HostForAsync"/>).
 /// </param>
+/// <param name="kv">
+/// The KV stand-in: an app's Redis on this host also gives it Upstash's REST API (KV_REST_API_URL, KV_REST_API_TOKEN…,
+/// <see cref="KvStandIn.VariablesAsync"/>), so Vercel KV's code runs unchanged.
+/// </param>
+/// <param name="storage">
+/// The file storage server: an app's file storage is a bucket of its own on it, with a key that reaches only that bucket
+/// (<see cref="StorageServer"/>); the app gets S3's variables instead of a connection string.
+/// </param>
 public sealed partial class DatabaseService(
     IDbContextFactory<GitberthDb> dbFactory,
     Engines.HomeEngine home,
@@ -120,7 +133,11 @@ public sealed partial class DatabaseService(
     Workbench.AppFiles? appFiles = null,
     Deploy.ServerApps? serverApps = null,
     Deploy.AppLocks? appLocks = null,
-    NeonStandIn? neon = null)
+    NeonStandIn? neon = null,
+    KvStandIn? kv = null,
+    StorageServer? storage = null,
+    MySqlServers? mysqlServers = null,
+    MongoServers? mongoServers = null)
 {
     /// <summary>How long a change of an app's environment waits for the change engine's change of it under way.</summary>
     internal TimeSpan ChangeWait { get; init; } = TimeSpan.FromMinutes(5);
@@ -137,11 +154,18 @@ public sealed partial class DatabaseService(
     private readonly ConcurrentDictionary<int, SemaphoreSlim> _appGates = new();
     private readonly SemaphoreSlim _createGate = new(1, 1);
 
-    /// <summary>"Postgres" or "Redis".</summary>
-    public static string KindText(DatabaseKind kind) => kind == DatabaseKind.Redis ? "Redis" : "Postgres";
+    /// <summary>"Postgres", "Redis" or "File storage".</summary>
+    public static string KindText(DatabaseKind kind) => kind switch
+    {
+        DatabaseKind.Redis => "Redis", DatabaseKind.Storage => "File storage", DatabaseKind.MySql => "MySQL", DatabaseKind.MariaDb => "MariaDB",
+        DatabaseKind.MongoDb => "MongoDB", _ => "Postgres",
+    };
 
-    /// <summary>The variable a kind's connection string goes in unless chosen otherwise.</summary>
-    public static string DefaultVariable(DatabaseKind kind) => kind == DatabaseKind.Redis ? DatabaseNames.RedisVariable : DatabaseNames.PostgresVariable;
+    /// <summary>The variable a kind's connection string goes in unless chosen otherwise (file storage's is always S3_BUCKET, with the rest of S3's).</summary>
+    public static string DefaultVariable(DatabaseKind kind) => kind switch
+    {
+        DatabaseKind.Redis => DatabaseNames.RedisVariable, DatabaseKind.Storage => StorageServer.Variable, _ => DatabaseNames.PostgresVariable,
+    };
 
     /// <summary>A new password: 32 letters and digits, safe in a URL and a shell, and as SCRAM's input as it is.</summary>
     internal static string NewPassword() => RandomNumberGenerator.GetString("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789", 32);
@@ -165,6 +189,12 @@ public sealed partial class DatabaseService(
                     views.Add(View(r, login?.Alias ?? server?.Alias ?? r.Server, size is not null && size.TryGetValue(r.Name, out var bytes) ? bytes : null,
                         problem ?? (size is not null && !size.ContainsKey(r.Name) ? $"{group.Key.Server} has no database {r.Name} any more." : null)));
             }
+            else if (group.Key.Kind == DatabaseKind.Storage)
+            {
+                foreach (var r in group) views.Add(await StorageViewAsync(r, sizes, ct));
+            }
+            else if (MySqlSql.IsMySql(group.Key.Kind)) await ListMySqlAsync(group.Key.Kind, group.Key.Server, group.ToList(), sizes, views, ct);
+            else if (group.Key.Kind == DatabaseKind.MongoDb) await ListMongoAsync(group.Key.Server, group.ToList(), sizes, views, ct);
             else
             {
                 foreach (var r in group)
@@ -179,6 +209,21 @@ public sealed partial class DatabaseService(
 
     private static DatabaseView View(ManagedDatabase r, string host, long? size, string? problem) =>
         new(r.Id, r.Kind, r.Server, r.Name, r.Role, r.Variable, r.Created, r.CreatedAt, host, size, problem);
+
+    // An app's file storage as its Databases section shows it: the server's address, what its bucket holds (one docker exec
+    // with sizes), whether anyone can read its files and where.
+    private async Task<DatabaseView> StorageViewAsync(ManagedDatabase r, bool sizes, CancellationToken ct)
+    {
+        if (storage is null) return View(r, "", null, "Gitberth can't reach its file storage server from here.");
+        var endpoint = await storage.EndpointAsync(ct) ?? "";
+        var usage = sizes ? await storage.UsageAsync(ct) : null;
+        var problem = sizes && usage is null ? $"The file storage server ({StorageServer.Container}) isn't running."
+            : usage is not null && !usage.ContainsKey(r.Name) ? $"The file storage server has no bucket {r.Name} any more." : null;
+        var used = usage?.GetValueOrDefault(r.Name);
+        var open = await storage.IsPublicAsync(r.Id, ct);
+        return new DatabaseView(r.Id, r.Kind, r.Server, r.Name, r.Role, r.Variable, r.Created, r.CreatedAt, endpoint, used?.Bytes, problem, used?.Files,
+            open, endpoint.Length > 0 ? $"{endpoint}/{r.Name}/" : null);
+    }
 
     /// <summary>The app's own databases' rows (a preview's are its own too), oldest first.</summary>
     public async Task<List<ManagedDatabase>> RowsAsync(int appId, CancellationToken ct = default)
@@ -197,10 +242,57 @@ public sealed partial class DatabaseService(
         var list = new List<ProvidedVariable>();
         var rows = await RowsAsync(appId, ct);
         var onServer = rows.Count > 0 && (server ?? await ServerAppAsync(appId, ct) is not null);
-        foreach (var row in rows)
+        foreach (var row in rows.Where(r => r.Kind != DatabaseKind.Storage))
             list.Add(new ProvidedVariable(row.Variable, await UrlAsync(row, null, ct, onServer), onServer ? FromServer(row) : From(row), protector.TryUnprotect(row.ProtectedPassword)));
+        // A Redis here answers Upstash's REST API too, through the KV stand-in (an app on a server has only its REDIS_URL).
+        if (!onServer) list.AddRange(await KvValuesAsync(rows, list, ct));
+        // File storage gives S3's variables: the server's address, the bucket and its key.
+        list.AddRange(await StorageValuesAsync(rows, list, ct));
+        // The first MySQL or MariaDB database gives MySQL's parts too (MYSQL_HOST, MYSQL_USER…).
+        list.AddRange(await MySqlValuesAsync(rows, list, ct));
+        // The first MongoDB database gives its URL under MongoDB's names too (MONGODB_URI, MONGO_URL).
+        list.AddRange(await MongoValuesAsync(rows, list, ct));
         return list;
     }
+
+    /// <summary>
+    /// What the app's file storage gives it (<see cref="StorageServer.VariablesAsync"/>): S3's and the AWS SDK's variables for
+    /// its bucket, less names another of its databases' variables has.
+    /// </summary>
+    private async Task<IReadOnlyList<ProvidedVariable>> StorageValuesAsync(IReadOnlyList<ManagedDatabase> rows, IReadOnlyList<ProvidedVariable> given, CancellationToken ct)
+    {
+        if (storage is null || rows.FirstOrDefault(r => r.Kind == DatabaseKind.Storage) is not { } files) return [];
+        var taken = given.Select(v => v.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return await storage.VariablesAsync(files, taken, ct);
+    }
+
+    /// <summary>
+    /// What the app's Redis on this host gives it besides its own variable (<see cref="KvStandIn.VariablesAsync"/>): the REST
+    /// API's address and tokens, and KV_URL. None for a name one of its databases' variables has already.
+    /// </summary>
+    private async Task<IReadOnlyList<ProvidedVariable>> KvValuesAsync(IReadOnlyList<ManagedDatabase> rows, IReadOnlyList<ProvidedVariable> given, CancellationToken ct)
+    {
+        if (kv is null || rows.FirstOrDefault(r => r.Kind == DatabaseKind.Redis) is not { } redis) return [];
+        var taken = given.Select(v => v.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var url = given.FirstOrDefault(v => v.Key == redis.Variable)?.Value ?? await UrlAsync(redis, null, ct);
+        return await kv.VariablesAsync(redis, url, taken, ct);
+    }
+
+    /// <summary>
+    /// The variables a database gives its app, by name, as the Environment tab and the Databases section list them: its own,
+    /// and for a Redis on this host Upstash's REST API's (<see cref="KvStandIn.VariableNames"/>), less names another of its
+    /// databases' variables has.
+    /// </summary>
+    public static IReadOnlyList<string> VariablesOf(ManagedDatabase row, IReadOnlyCollection<ManagedDatabase> all, bool onServer) =>
+        row.Kind == DatabaseKind.Storage
+            ? [.. StorageServer.VariableNames.Where(n => n == row.Variable || !all.Any(r => r.Id != row.Id && string.Equals(r.Variable, n, StringComparison.OrdinalIgnoreCase)))]
+        : MySqlSql.IsMySql(row.Kind)
+            ? [row.Variable, .. MySqlPartNames(row, all)]
+        : row.Kind == DatabaseKind.MongoDb
+            ? [row.Variable, .. MongoPartNames(row, all)]
+        : row.Kind == DatabaseKind.Redis && !onServer
+            ? [row.Variable, .. KvStandIn.VariableNames.Where(n => !all.Any(r => string.Equals(r.Variable, n, StringComparison.OrdinalIgnoreCase)))]
+            : [row.Variable];
 
     /// <summary>
     /// A stamp of the app's databases (which, in which variables), so a deploy can tell a database added or removed while it
@@ -213,12 +305,51 @@ public sealed partial class DatabaseService(
     public async Task<string?> ConnectionStringAsync(int appId, int databaseId, CancellationToken ct = default)
     {
         var row = (await RowsAsync(appId, ct)).FirstOrDefault(r => r.Id == databaseId);
+        if (row is { Kind: DatabaseKind.Storage })
+            // File storage has no connection string: its variables, as a .env file has them.
+            return storage is null ? null : string.Join('\n', (await storage.VariablesAsync(row, new HashSet<string>(), ct)).Select(v => $"{v.Key}={v.Value}"));
         return row is null ? null : await UrlAsync(row, null, ct, await ServerAppAsync(appId, ct) is not null);
     }
 
-    /// <summary>"the Postgres database shop on postgres", "its Redis, shop-redis".</summary>
-    public static string From(ManagedDatabase row) =>
-        row.Kind == DatabaseKind.Redis ? $"its Redis, {row.Name}" : $"the Postgres database {row.Name} on {row.Server}";
+    /// <summary>
+    /// Turns "Anyone can read its files" on or off for the app's file storage: anyone can then GET its files at the server's
+    /// address on the LAN (never list or write them). Nothing about the app changes, so it isn't deployed.
+    /// </summary>
+    public async Task<DatabaseDone> SetPublicAsync(int appId, int databaseId, bool on, CancellationToken ct = default)
+    {
+        Security.Rights.Demand(Security.Act.ChangeApps);
+        AppDefinition? app;
+        ManagedDatabase? row;
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+        {
+            app = await db.Apps.AsNoTracking().FirstOrDefaultAsync(a => a.Id == appId, ct);
+            row = await db.ManagedDatabases.AsNoTracking().FirstOrDefaultAsync(d => d.Id == databaseId && d.AppId == appId, ct);
+        }
+        if (app is null || row is null) return new DatabaseDone(false, "That file storage isn't the app's any more.");
+        if (row.Kind != DatabaseKind.Storage) return new DatabaseDone(false, $"{row.Name} isn't file storage: only file storage has public files.", appId);
+        if (storage is null) return new DatabaseDone(false, "Gitberth can't reach its file storage server from here.", appId);
+        if (await storage.SetPublicAsync(row, on, ct) is { } error)
+        {
+            Audited("app.database.public", app, $"Couldn't {(on ? "open" : "close")} {app.Name}'s files ({row.Name}) to anyone: {error.TrimEnd('.')}.", row, Audit.AuditOutcome.Failed,
+                [new("Anyone can read its files", on ? "no" : "yes", on ? "yes" : "no")]);
+            return new DatabaseDone(false, error, appId, row.Id);
+        }
+        var at = await storage.PublicUrlAsync(row.Name, ct);
+        Audited("app.database.public", app, on
+                ? $"Anyone can read {app.Name}'s files now (the bucket {row.Name}), at {at}<file>."
+                : $"Only {app.Name} reads its files now (the bucket {row.Name}): anyone's reads are refused.",
+            row, Audit.AuditOutcome.Succeeded, [new("Anyone can read its files", on ? "no" : "yes", on ? "yes" : "no")]);
+        return new DatabaseDone(true, on ? $"Anyone can read its files now, at {at} and the file's name." : "Only the app reads its files now.", appId, row.Id);
+    }
+
+    /// <summary>"the Postgres database shop on postgres", "its Redis, shop-redis", "its file storage, shop-files".</summary>
+    public static string From(ManagedDatabase row) => row.Kind switch
+    {
+        DatabaseKind.Redis => $"its Redis, {row.Name}",
+        DatabaseKind.Storage => $"its file storage, {row.Name}",
+        DatabaseKind.MySql or DatabaseKind.MariaDb or DatabaseKind.MongoDb => $"the {KindText(row.Kind)} database {row.Name} on {row.Server}",
+        _ => $"the Postgres database {row.Name} on {row.Server}",
+    };
 
     // The connection string: the server's name on the shared network, or (for a preview's made from production's URL) that
     // URL with the preview's own role, password and database. On a server: its container's address on the LAN, as its app
@@ -227,6 +358,9 @@ public sealed partial class DatabaseService(
     // its parent's.
     private async Task<string> UrlAsync(ManagedDatabase row, PostgresUrl? production, CancellationToken ct, bool onServer = false, ManagedDatabase? optionsOf = null)
     {
+        // A MySQL or MariaDB database is always on a server of this host's.
+        if (MySqlSql.IsMySql(row.Kind)) return await MySqlUrlAsync(row, ct);
+        if (row.Kind == DatabaseKind.MongoDb) return await MongoUrlAsync(row, ct);
         var password = protector.TryUnprotect(row.ProtectedPassword);
         if (onServer)
         {
@@ -332,7 +466,10 @@ public sealed partial class DatabaseService(
     /// </summary>
     public async Task<DatabaseDone> AddAsync(string key, DatabaseRequest request, CancellationToken ct = default)
     {
-        var variable = request.Variable.Trim();
+        Security.Rights.Demand(Security.Act.ChangeApps);
+        var files = request.Kind == DatabaseKind.Storage;
+        // File storage's variables are always S3's (its bucket in S3_BUCKET): what's asked for is the kind alone.
+        var variable = files ? StorageServer.Variable : request.Variable.Trim();
         if (variable.Length == 0) return new DatabaseDone(false, "Give the variable its connection string goes in, like " + DefaultVariable(request.Kind) + ".");
         if (!EnvRules.IsValidKey(variable)) return new DatabaseDone(false, $"'{variable}' isn't a valid variable name (letters, digits and _; it can't start with a digit).");
         var app = await AppAsync(key, ct);
@@ -343,6 +480,11 @@ public sealed partial class DatabaseService(
         try
         {
             var rows = await RowsAsync(app.Id, ct);
+            if (files && rows.FirstOrDefault(r => r.Kind == DatabaseKind.Storage) is { } bucket)
+                return new DatabaseDone(false, $"It has file storage already, the bucket {bucket.Name}.", app.Id);
+            if (files && app.OnServer) return new DatabaseDone(false, StorageOnServerRefusal, app.Id);
+            if (MySqlSql.IsMySql(request.Kind) && app.OnServer) return new DatabaseDone(false, MySqlOnServerRefusal(request.Kind), app.Id);
+            if (request.Kind == DatabaseKind.MongoDb && app.OnServer) return new DatabaseDone(false, MongoOnServerRefusal, app.Id);
             if (rows.FirstOrDefault(r => r.Variable == variable) is { } same)
                 return new DatabaseDone(false, $"{variable} is set from {(app.OnServer ? FromServer(same) : From(same))} already. Give this one another variable.", app.Id);
             if (request.Kind == DatabaseKind.Redis && rows.FirstOrDefault(r => r.Kind == DatabaseKind.Redis) is { } redis)
@@ -351,10 +493,18 @@ public sealed partial class DatabaseService(
             // Any other app takes it through the change engine: what the engine won't change is said before anything's made.
             if (!app.Deployed && await EnvRefusalAsync(app, ct) is { } refused) return new DatabaseDone(false, refused, app.Id);
 
-            var made = request.Kind == DatabaseKind.Redis ? await MakeRedisAsync(app, variable, ct) : await MakePostgresAsync(app, variable, request.Server, ct);
+            var made = request.Kind switch
+            {
+                DatabaseKind.Redis => await MakeRedisAsync(app, variable, ct),
+                DatabaseKind.Storage => await MakeStorageAsync(app),
+                DatabaseKind.MySql or DatabaseKind.MariaDb => await MakeMySqlAsync(app, request.Kind, variable, request.Server, ct),
+                DatabaseKind.MongoDb => await MakeMongoAsync(app, variable, request.Server, ct, request.Name),
+                _ => await MakePostgresAsync(app, variable, request.Server, ct),
+            };
             if (made.Error is not null || made.Row is null)
             {
-                Audited("app.database.added", app, $"Couldn't add a {KindText(request.Kind)} database to {app.Name}: {made.Error?.TrimEnd('.')}.", made.Row, Audit.AuditOutcome.Failed,
+                Audited("app.database.added", app, files ? $"Couldn't add file storage to {app.Name}: {made.Error?.TrimEnd('.')}."
+                    : $"Couldn't add a {KindText(request.Kind)} database to {app.Name}: {made.Error?.TrimEnd('.')}.", made.Row, Audit.AuditOutcome.Failed,
                     [new("Variable", null, variable)]);
                 return new DatabaseDone(false, made.Error ?? "It couldn't be made.", app.Id);
             }
@@ -373,33 +523,89 @@ public sealed partial class DatabaseService(
             }
             await KeepAsync(row, options: row.Kind == DatabaseKind.Postgres && request.Options?.Trim().TrimStart('?') is { Length: > 0 } options ? options : null);
             Audited("app.database.added",
-                app, $"Added {(row.Kind == DatabaseKind.Redis ? $"a Redis ({row.Name})" : $"the Postgres database {row.Name} on {row.Server}")} to {app.Name}: its connection string is in {variable}.",
+                app, row.Kind switch
+                {
+                    DatabaseKind.Redis => $"Added a Redis ({row.Name}) to {app.Name}: its connection string is in {variable}.",
+                    DatabaseKind.Storage => $"Added file storage (the bucket {row.Name}) to {app.Name}: its address, bucket and key are in S3's variables ({string.Join(", ", StorageServer.VariableNames)}).",
+                    DatabaseKind.MySql or DatabaseKind.MariaDb or DatabaseKind.MongoDb => $"Added the {KindText(row.Kind)} database {row.Name} on {row.Server} to {app.Name}: its connection string is in {variable}.",
+                    _ => $"Added the Postgres database {row.Name} on {row.Server} to {app.Name}: its connection string is in {variable}.",
+                },
                 row, Audit.AuditOutcome.Succeeded,
                 [
-                    new("Kind", null, KindText(row.Kind)), new(row.Kind == DatabaseKind.Redis ? "Container" : "Server", null, row.Server),
-                    new(row.Kind == DatabaseKind.Redis ? "Name" : "Database", null, row.Name), new("Variable", null, variable),
+                    new("Kind", null, KindText(row.Kind)), new(row.Kind is DatabaseKind.Postgres or DatabaseKind.MySql or DatabaseKind.MariaDb or DatabaseKind.MongoDb ? "Server" : "Container", null, row.Server),
+                    new(row.Kind switch { DatabaseKind.Redis => "Name", DatabaseKind.Storage => "Bucket", _ => "Database" }, null, row.Name), new("Variable", null, variable),
                     .. replaces.Any ? new[] { new Audit.AuditChange("Replaces", null, replaces.Environment && replaces.GitHub ? $"the Environment tab's and {replaces.Host}'s value" : replaces.Environment ? "the Environment tab's value" : $"{replaces.Host}'s value") } : [],
                 ]);
 
             // The app takes it.
-            var what = row.Kind == DatabaseKind.Redis ? $"Added a Redis, {row.Name}" : $"Added the database {row.Name} on {row.Server}";
+            var what = row.Kind switch
+            {
+                DatabaseKind.Redis => $"Added a Redis, {row.Name}",
+                DatabaseKind.Storage => $"Added file storage, the bucket {row.Name}",
+                _ => $"Added the database {row.Name} on {row.Server}",
+            };
             if (app.Deployed)
             {
                 var deployment = await ApplyGitAsync(app, ct);
                 return new DatabaseDone(true, $"{what}. {Taking(app, deployment)}", app.Id, row.Id, deployment);
             }
-            // It reaches the server or its Redis by name on the shared network: joined to it first when it isn't there.
-            var joined = await JoinSharedAsync(app, ct);
-            var (ok, message, job) = await ApplyEnvAsync(app, variable, await UrlAsync(row, null, ct), ct);
+            Dictionary<string, string?> changes;
+            var joined = "";
+            if (files)
+            {
+                // Reached at this host's LAN address, from any network: S3's variables go in.
+                changes = (await StorageValuesAsync([row], [], ct)).ToDictionary(v => v.Key, v => (string?)v.Value, StringComparer.Ordinal);
+            }
+            else
+            {
+                // It reaches the server or its Redis by name on the shared network: joined to it first when it isn't there.
+                joined = await JoinSharedAsync(app, ct);
+                var url = await UrlAsync(row, null, ct);
+                var given = new List<ProvidedVariable> { new(variable, url, From(row)) };
+                changes = new Dictionary<string, string?>(StringComparer.Ordinal) { [variable] = url };
+                // A Redis's REST API's variables (Vercel KV's, Upstash's) go in with it; MySQL's parts with an app's first MySQL database.
+                foreach (var extra in await KvValuesAsync([row], given, ct)) changes[extra.Key] = extra.Value;
+                foreach (var extra in await MySqlValuesAsync([.. rows, row], given, ct, url)) changes[extra.Key] = extra.Value;
+                foreach (var extra in await MongoValuesAsync([.. rows, row], given, ct, url)) changes[extra.Key] = extra.Value;
+            }
+            var named = files ? "S3's variables" : variable;
+            var (ok, message, job) = await ApplyEnvAsync(app, changes, ct);
             return ok
-                ? new DatabaseDone(true, $"{what}. {(job is null ? message : $"{app.Name} is recreated with {variable}.")}{joined}", app.Id, row.Id, Job: job)
-                : new DatabaseDone(true, $"{what}, but {app.Name} didn't take {variable}: {message.TrimEnd('.')}.{joined}", app.Id, row.Id);
+                ? new DatabaseDone(true, $"{what}. {(job is null ? message : $"{app.Name} is recreated with {named}.")}{joined}", app.Id, row.Id, Job: job)
+                : new DatabaseDone(true, $"{what}, but {app.Name} didn't take {named}: {message.TrimEnd('.')}.{joined}", app.Id, row.Id);
         }
         finally
         {
             gate.Release();
         }
     }
+
+    /// <summary>Why an app on a server gets no file storage (yet).</summary>
+    public const string StorageOnServerRefusal =
+        "File storage is for apps on this host for now: an app on a server can't get it from here. Give it an S3 bucket elsewhere in its variables.";
+
+    // A bucket of the app's own and a key that reaches only it, on the file storage server (made first when it isn't there).
+    // Never cut off halfway: a bucket made and not kept would be no one's.
+    private async Task<Made> MakeStorageAsync(AppDefinition app)
+    {
+        if (storage is null) return new Made(null, "Gitberth can't make file storage here.");
+        try
+        {
+            var bucket = await storage.MakeBucketAsync(app.Slug, CancellationToken.None);
+            return new Made(StorageRow(app.Id, bucket), null);
+        }
+        catch (StorageServerException ex)
+        {
+            return new Made(null, ex.Message);
+        }
+    }
+
+    // An app's file storage as a row: its bucket in Name, its key's ID in Role and its secret protected, as a password is.
+    private ManagedDatabase StorageRow(int appId, StorageBucket bucket) => new()
+    {
+        AppId = appId, Kind = DatabaseKind.Storage, Server = StorageServer.Container, Name = bucket.Bucket, Role = bucket.AccessKey,
+        ProtectedPassword = protector.Protect(bucket.SecretKey), Variable = StorageServer.Variable, Created = true,
+    };
 
     /// <summary>
     /// Joins any other app's container to the shared network, where it reaches its database by name, when it isn't on it
@@ -600,6 +806,7 @@ public sealed partial class DatabaseService(
     /// </summary>
     public async Task<DatabaseDone> RemoveAsync(int appId, int databaseId, bool deleteData, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
         var gate = _appGates.GetOrAdd(appId, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
         try
@@ -635,22 +842,30 @@ public sealed partial class DatabaseService(
                     var neonMark = NeonStandIn.MarkKey(row.Id);
                     await db.Settings.Where(s => s.Key == options || s.Key == neonMark).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();
                 }
+                // A Redis's REST API tokens go with it: the KV stand-in stops taking them. File storage's public read choice goes too.
+                if (row.Kind == DatabaseKind.Redis && kv is not null) await kv.ForgetAsync([row.Id], CancellationToken.None);
+                if (row.Kind == DatabaseKind.Storage && storage is not null) await storage.ForgetAsync([row.Id], CancellationToken.None);
             }
+            var variables = row.Kind == DatabaseKind.Storage ? "S3's variables are" : $"{row.Variable} is";
             Audited("app.database.removed", app, deleteData
-                    ? $"Deleted {Describe(row)} of {app.Name} with its data; {row.Variable} is no longer set."
-                    : $"Took {Describe(row)} off {app.Name}: {KeptText(row)}, and {row.Variable} is no longer set.",
+                    ? $"Deleted {Describe(row)} of {app.Name} with its data; {variables} no longer set."
+                    : $"Took {Describe(row)} off {app.Name}: {KeptText(row)}, and {variables} no longer set.",
                 row, Audit.AuditOutcome.Succeeded, [new("Variable", row.Variable, null), new("Data", null, deleteData ? "deleted" : "kept")]);
 
-            var what = deleteData ? $"Deleted {Describe(row)} and its data" : $"Removed {Describe(row)}: {KeptText(row)}";
+            var what = deleteData ? $"Deleted {Describe(row)} and its {(row.Kind == DatabaseKind.Storage ? "files" : "data")}" : $"Removed {Describe(row)}: {KeptText(row)}";
+            var named = row.Kind == DatabaseKind.Storage ? "S3's variables" : row.Variable;
             if (app.Deployed)
             {
                 var deployment = await ApplyGitAsync(app, ct);
-                return new DatabaseDone(true, $"{what}. {Untaking(app, row.Variable, deployment)}", appId, row.Id, deployment);
+                return new DatabaseDone(true, $"{what}. {Untaking(app, named, deployment)}", appId, row.Id, deployment);
             }
-            var (ok, message, job) = await ApplyEnvAsync(app, row.Variable, null, ct);
+            var gone = new Dictionary<string, string?>(StringComparer.Ordinal) { [row.Variable] = null };
+            if (row.Kind == DatabaseKind.Redis && kv is not null || row.Kind == DatabaseKind.Storage || MySqlSql.IsMySql(row.Kind) || row.Kind == DatabaseKind.MongoDb)
+                foreach (var name in VariablesOf(row, await RowsAsync(appId, ct), onServer: false).Where(n => n != row.Variable)) gone[name] = null;
+            var (ok, message, job) = await ApplyEnvAsync(app, gone, ct);
             return ok
-                ? new DatabaseDone(true, $"{what}. {(job is null ? message : $"{app.Name} is recreated without {row.Variable}.")}", appId, row.Id, Job: job)
-                : new DatabaseDone(true, $"{what}, but {row.Variable} is still in {app.Name}'s container: {message.TrimEnd('.')}.", appId, row.Id);
+                ? new DatabaseDone(true, $"{what}. {(job is null ? message : $"{app.Name} is recreated without {named}.")}", appId, row.Id, Job: job)
+                : new DatabaseDone(true, $"{what}, but {named} {(row.Kind == DatabaseKind.Storage ? "are" : "is")} still in {app.Name}'s container: {message.TrimEnd('.')}.", appId, row.Id);
         }
         finally
         {
@@ -663,11 +878,20 @@ public sealed partial class DatabaseService(
         : app.CurrentImage is null ? $"Its first deploy doesn't get {variable}."
         : $"{app.Name} goes without {variable} when it starts again.";
 
-    private static string Describe(ManagedDatabase row) =>
-        row.Kind == DatabaseKind.Redis ? $"its Redis ({row.Name})" : $"the Postgres database {row.Name}";
+    private static string Describe(ManagedDatabase row) => row.Kind switch
+    {
+        DatabaseKind.Redis => $"its Redis ({row.Name})",
+        DatabaseKind.Storage => $"its file storage ({row.Name})",
+        DatabaseKind.MySql or DatabaseKind.MariaDb or DatabaseKind.MongoDb => $"the {KindText(row.Kind)} database {row.Name}",
+        _ => $"the Postgres database {row.Name}",
+    };
 
-    private static string KeptText(ManagedDatabase row) =>
-        row.Kind == DatabaseKind.Redis ? $"its data stays in the volume {RedisVolumeOf(row)}" : $"its data stays on {row.Server}";
+    private static string KeptText(ManagedDatabase row) => row.Kind switch
+    {
+        DatabaseKind.Redis => $"its data stays in the volume {RedisVolumeOf(row)}",
+        DatabaseKind.Storage => $"its files stay in the bucket {row.Name} on the file storage server (Settings › Databases), and its key no longer works",
+        _ => $"its data stays on {row.Server}",
+    };
 
     private static string RedisVolumeOf(ManagedDatabase row) =>
         row.Server.EndsWith("_redis", StringComparison.Ordinal) ? row.Server + "-data" : row.Server + "_redis-data";
@@ -790,6 +1014,13 @@ public sealed partial class DatabaseService(
     // removed, and its volume with deleteData. Null when done, else why not.
     private async Task<string?> LetGoAsync(ManagedDatabase row, bool deleteData, CancellationToken ct)
     {
+        // File storage: its key deleted (and its public read taken back); its files with deleteData, else they stay in its bucket.
+        if (row.Kind == DatabaseKind.Storage)
+            return storage is null ? "Gitberth can't reach its file storage server from here." : await storage.DeleteBucketAsync(row.Name, row.Role ?? "", deleteData && row.Created, ct);
+        // MySQL and MariaDB: the database and its user dropped (with deleteData), else left as they are.
+        if (MySqlSql.IsMySql(row.Kind)) return await LetGoMySqlAsync(row, deleteData, ct);
+        // MongoDB: the database and its user dropped (with deleteData), else left as they are.
+        if (row.Kind == DatabaseKind.MongoDb) return await LetGoMongoAsync(row, deleteData, ct);
         if (row.Kind == DatabaseKind.Redis)
         {
             var rm = await _docker.RemoveAsync(row.Server, ct);
@@ -856,6 +1087,11 @@ public sealed partial class DatabaseService(
         var marks = rows.SelectMany(r => new[] { CopyingKey(r.Id), EmptyKey(r.Id), AddressKey(r.Id), OptionsKey(r.Id), NeonStandIn.MarkKey(r.Id) }).ToList();
         await using (var db = await dbFactory.CreateDbContextAsync(CancellationToken.None))
             await db.Settings.Where(s => marks.Contains(s.Key)).ExecuteDeleteAsync(CancellationToken.None).InPlainWords();
+        // A Redis's REST API tokens go too (its row goes with the app's), and file storage's public read choice.
+        if (kv is not null && rows.Where(r => r.Kind == DatabaseKind.Redis).Select(r => r.Id).ToList() is { Count: > 0 } redis)
+            await kv.ForgetAsync(redis, CancellationToken.None);
+        if (storage is not null && rows.Where(r => r.Kind == DatabaseKind.Storage).Select(r => r.Id).ToList() is { Count: > 0 } files)
+            await storage.ForgetAsync(files, CancellationToken.None);
     }
 
     // ---- How the app takes a change ----
@@ -906,24 +1142,25 @@ public sealed partial class DatabaseService(
     /// container's environment by the change engine, which recreates it with its checks, as an edit on its Environment tab
     /// would. (ok, what it said, the engine's job when one runs).
     /// </summary>
-    private async Task<(bool Ok, string Message, PortChangeJob? Job)> ApplyEnvAsync(AppDefinition app, string variable, string? value, CancellationToken ct)
+    private async Task<(bool Ok, string Message, PortChangeJob? Job)> ApplyEnvAsync(AppDefinition app, IReadOnlyDictionary<string, string?> changes, CancellationToken ct)
     {
         if (settings is null) return (false, $"Gitberth can't change {app.Name}'s environment from here.", null);
+        var variable = changes.Keys.First();
         try
         {
             await WaitForChangeAsync(app.ContainerName, ct);
             var view = await settings.Value.LoadAsync(app.ContainerName, ct);
             if (view is null) return (false, $"There's no app called {app.ContainerName}.", null);
-            var env = view.Container.Env.Where(e => e.Key != variable).ToList();
-            if (value is not null) env.Add(new EnvSetting(variable, value, FromImage: false, Secret: true));
-            else
+            var env = view.Container.Env.Where(e => !changes.ContainsKey(e.Key)).ToList();
+            foreach (var (key, value) in changes)
             {
+                if (value is not null) env.Add(new EnvSetting(key, value, FromImage: false, Secret: true));
                 // The image's own value of that name, when it has one, is the container's again.
-                if (view.Container.Env.FirstOrDefault(e => e.Key == variable && e.FromImage) is { } image) env.Add(image);
+                else if (view.Container.Env.FirstOrDefault(e => e.Key == key && e.FromImage) is { } image) env.Add(image);
             }
             var edit = new SettingsEdit(view.ContainerId, view.Container, view.Container with { Env = env }, view.Options, view.Options);
             var plan = await settings.Value.PlanAsync(app.ContainerName, edit, ct);
-            if (plan.Lines.Count == 0) return (true, value is null ? $"{app.Name} didn't have {variable}." : $"{app.Name} has it already.", null);
+            if (plan.Lines.Count == 0) return (true, changes[variable] is null ? $"{app.Name} didn't have {variable}." : $"{app.Name} has it already.", null);
             if (plan.Blocked is { } blocked) return (false, blocked, null);
             if (plan.Problems.Count > 0) return (false, plan.Problems[0].Message, null);
             if (plan.ComposeSnippet is not null) return (false, "Compose manages its container, so the change would be its file's", null);
@@ -1287,12 +1524,20 @@ public sealed partial class DatabaseService(
         var provided = new List<ProvidedVariable>();
         // One database of the preview's own for each of production's: variables that name the same one (Prisma's
         // DATABASE_URL and DIRECT_URL) point at the same preview database, each with its own URL's query.
+        ManagedDatabase? files = null;
         foreach (var group in sources.GroupBy(s => s.Kind == DatabaseKind.Redis ? (s.Kind, Server: "", Production: s.Variable) : (s.Kind, s.Server, s.Production)))
         {
             var members = group.ToList();
+            // File storage: a bucket of the preview's own, empty, with a key of its own; its variables are S3's, added below.
+            if (members[0].Kind == DatabaseKind.Storage)
+            {
+                files = mine.FirstOrDefault(r => r.Kind == DatabaseKind.Storage) ?? await MakePreviewStorageAsync(preview, parent, log);
+                if (!mine.Contains(files)) mine.Add(files);
+                continue;
+            }
             var row = members[0].Kind == DatabaseKind.Redis
                 ? mine.FirstOrDefault(r => r.Kind == DatabaseKind.Redis && r.Variable == members[0].Variable)
-                : mine.FirstOrDefault(r => r.Kind == DatabaseKind.Postgres && r.Server == members[0].Server && members.Any(m => m.Variable == r.Variable));
+                : mine.FirstOrDefault(r => r.Kind == members[0].Kind && r.Server == members[0].Server && members.Any(m => m.Variable == r.Variable));
             if (row is null)
             {
                 row = await MakeForPreviewAsync(preview, parent, members, fork, log, ct);
@@ -1305,10 +1550,45 @@ public sealed partial class DatabaseService(
                 var value = await UrlAsync(row, row.Kind == DatabaseKind.Postgres && row.Server == source.Server ? source.Url : null, ct, optionsOf: source.Own);
                 log.Mask([value, password]);
                 provided.Add(new ProvidedVariable(source.Variable, value,
-                    row.Kind == DatabaseKind.Redis ? $"its own Redis, {row.Name}" : $"its own Postgres database {row.Name} on {row.Server}", password));
+                    row.Kind == DatabaseKind.Redis ? $"its own Redis, {row.Name}" : $"its own {KindText(row.Kind)} database {row.Name} on {row.Server}", password));
             }
         }
+        // The preview's own Redis answers Upstash's REST API too, with tokens of its own; its own MySQL gives MySQL's parts.
+        var extras = (await KvValuesAsync(mine.Where(r => r.Kind == DatabaseKind.Redis && provided.Any(p => p.Key == r.Variable)).ToList(), provided, ct))
+            .Concat(await MySqlValuesAsync(mine.Where(r => MySqlSql.IsMySql(r.Kind) && provided.Any(p => p.Key == r.Variable)).ToList(), provided, ct))
+            .Concat(await MongoValuesAsync(mine.Where(r => r.Kind == DatabaseKind.MongoDb && provided.Any(p => p.Key == r.Variable)).ToList(), provided, ct)).ToList();
+        log.Mask(extras.SelectMany(e => e.Secrets));
+        provided.AddRange(extras);
+        if (files is not null)
+        {
+            var s3 = await StorageValuesAsync([files], provided, ct);
+            log.Mask(s3.SelectMany(e => e.Secrets));
+            provided.AddRange(s3);
+        }
         return provided;
+    }
+
+    // A preview's own file storage: an empty bucket and a key of its own on the file storage server, kept at once (it goes
+    // with the preview).
+    private async Task<ManagedDatabase> MakePreviewStorageAsync(AppDefinition preview, AppDefinition parent, IDatabaseLog log)
+    {
+        if (storage is null) throw new InvalidOperationException("The preview's own file storage couldn't be made: Gitberth can't reach its file storage server from here.");
+        log.Step("Making the preview's own file storage, an empty bucket");
+        StorageBucket bucket;
+        try
+        {
+            bucket = await storage.MakeBucketAsync(preview.Slug, CancellationToken.None);
+        }
+        catch (StorageServerException ex)
+        {
+            throw new InvalidOperationException($"The preview's own file storage couldn't be made: {ex.Message}");
+        }
+        log.Mask([bucket.SecretKey]);
+        var row = StorageRow(preview.Id, bucket);
+        await KeepAsync(row);
+        Audited("preview.database.created", parent, $"Made the preview {preview.Name}'s own file storage, the bucket {row.Name}, empty.", row, Audit.AuditOutcome.Succeeded,
+            [new("Bucket", null, row.Name), new("Data", null, "empty")], target: preview.Name);
+        return row;
     }
 
     // A preview's databases, less those whose copy of production's data never finished (its mark is still there): each is
@@ -1330,8 +1610,7 @@ public sealed partial class DatabaseService(
                 continue;
             }
             log.Line($"The copy of production's data into {row.Name} didn't finish (Gitberth stopped meanwhile): it's made again.");
-            var (_, login) = await servers.LoginAsync(row.Server, CancellationToken.None);
-            if (login is null || await _admin.DropAsync(login, row.Name, row.Role, CancellationToken.None) is not null)
+            if (await DropForPreviewAsync(row) is not null)
                 throw new InvalidOperationException($"The preview's database {row.Name}, whose copy of production's data didn't finish, couldn't be dropped to be made again.");
             await UnkeepAsync(row);
         }
@@ -1350,7 +1629,7 @@ public sealed partial class DatabaseService(
     // makes it again, empty. One Gitberth made empty (marked so) stays, and so does a Redis, which always starts empty.
     private async Task<List<ManagedDatabase>> TakeBackCopiesAsync(List<ManagedDatabase> rows, AppDefinition preview, AppDefinition parent, IDatabaseLog log)
     {
-        var postgres = rows.Where(r => r.Kind == DatabaseKind.Postgres && r.Created).ToList();
+        var postgres = rows.Where(r => (r.Kind == DatabaseKind.Postgres || MySqlSql.IsMySql(r.Kind) || r.Kind == DatabaseKind.MongoDb) && r.Created).ToList();
         if (postgres.Count == 0) return rows;
         var marks = postgres.Select(r => EmptyKey(r.Id)).ToList();
         HashSet<string> empty;
@@ -1365,8 +1644,7 @@ public sealed partial class DatabaseService(
                 continue;
             }
             log.Line($"{row.Name} may hold production's data, and a preview of a pull request from a fork gets none of it: it's made again, empty.");
-            var (_, login) = await servers.LoginAsync(row.Server, CancellationToken.None);
-            if (login is null || await _admin.DropAsync(login, row.Name, row.Role, CancellationToken.None) is not null)
+            if (await DropForPreviewAsync(row) is not null)
                 throw new InvalidOperationException($"The preview's database {row.Name} may hold production's data, and it couldn't be dropped to be made again empty, so the preview isn't deployed.");
             await UnkeepAsync(row);
             Audited("preview.database.removed", parent,
@@ -1423,6 +1701,8 @@ public sealed partial class DatabaseService(
         var password = NewPassword();
         log.Mask([password]);
         if (source.Kind == DatabaseKind.Redis) return await MakePreviewRedisAsync(preview, parent, source, password, log, ct);
+        if (MySqlSql.IsMySql(source.Kind)) return await MakePreviewMySqlAsync(preview, parent, source, members, fork, password, log, ct);
+        if (source.Kind == DatabaseKind.MongoDb) return await MakePreviewMongoAsync(preview, parent, source, members, fork, password, log, ct);
 
         var (server, login) = await servers.LoginAsync(source.Server, ct);
         if (login is null)
@@ -1624,7 +1904,7 @@ public sealed partial class DatabaseService(
         audit?.Record(new Audit.AuditEntry(action, summary)
         {
             Outcome = outcome, AppId = app.Id, AppName = app.Name, Container = app.ContainerName,
-            Target = target ?? (row is null ? "Databases" : row.Kind == DatabaseKind.Redis ? row.Name : $"{row.Name} on {row.Server}"),
+            Target = target ?? (row is null ? "Databases" : row.Kind is DatabaseKind.Redis or DatabaseKind.Storage ? row.Name : $"{row.Name} on {row.Server}"),
             Changes = changes,
         });
 }

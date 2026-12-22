@@ -73,7 +73,8 @@ public sealed class DetectionResult
 
     /// <summary>
     /// Why the repo can't be built as the app's build settings say (a Procfile without the process they name, a Dockerfile
-    /// that isn't there), in plain words: the deploy stops with it, and New app shows it. Null when nothing's wrong.
+    /// that isn't there), or as a file of the repo's says (a command or folder with a line break, which a Dockerfile's line
+    /// can't hold), in plain words: the deploy stops with it, and New app shows it. Null when nothing's wrong.
     /// </summary>
     public string? SettingsProblem { get; set; }
 
@@ -82,6 +83,15 @@ public sealed class DetectionResult
     /// wins over them): the deploy log says them too.
     /// </summary>
     public List<string> SettingsUsed { get; } = [];
+
+    /// <summary>
+    /// The functions of its api/ folder that run beside its files, as on Vercel (a site Gitberth serves with nginx); none
+    /// for any other app.
+    /// </summary>
+    public FunctionSet Functions { get; set; } = FunctionSet.None;
+
+    /// <summary>How its functions would be built, for a site whose api/ folder may have some: set where the site is detected.</summary>
+    internal FunctionsBuild? FunctionsBuild { get; set; }
 
     /// <summary>Something can be built, as the app's build settings say (none of them names what isn't there).</summary>
     public bool CanBuild => Kind != ProjectKind.Unknown && SettingsProblem is null;

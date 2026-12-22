@@ -1,0 +1,82 @@
+@using Gitberth.Analytics
+@implements IDisposable
+@inject AnalyticsQueries Queries
+
+@*
+    The Overview's last hour on the app's domains, as Gitberth's edge counted it: requests a minute and its server errors,
+    and the hour's totals. Shown for an app with a domain (or traffic in the hour); its Analytics tab has the rest.
+*@
+@if (report is { } r && (HasDomain || r.Totals.Requests > 0))
+{
+    var t = r.Totals;
+    <SectionCard Title="Requests" Icon="@Icons.Material.Outlined.Insights" Tip="app.overview.traffic" Sub="The last hour on its domains">
+        <Actions><a class="gb-card-link" href="@($"{Href}/analytics")">Analytics<SvgIcon Icon="@Icons.Material.Outlined.ChevronRight" /></a></Actions>
+        <ChildContent>
+            <div class="gb-an-hour" id="gb-traffic-hour">
+                <span><strong>@AnalyticsView.Count(t.Requests)</strong> @(t.Requests == 1 ? "request" : "requests")</span>
+                <span><strong>@AnalyticsView.Share(t.ErrorRate)</strong> server errors (5xx)</span>
+                <span><strong>@AnalyticsView.Share(t.ClientErrorRate)</strong> 4xx</span>
+                <span><strong>@AnalyticsView.Count(t.PageViews)</strong> page @(t.PageViews == 1 ? "view" : "views")</span>
+            </div>
+            <TimeChart Title="Requests a minute" Tip="app.overview.traffic.chart" Subject="@Name" Times="@(r.Series.Select(p => p.At).ToList())" End="r.To" Window="TimeSpan.FromHours(1)"
+                       MaxGap="TimeSpan.FromSeconds(90)" ValueFormat="v => AnalyticsView.Count((long)Math.Round(v))" Floor="2" EmptyText="No requests in the last hour"
+                       Series="@([new ChartSeries("Requests", 1, r.Series.Select(p => (double?)p.Requests).ToArray()), new ChartSeries("5xx", 4, r.Series.Select(p => (double?)p.ServerErrors).ToArray())])"
+                       Current="[t.Requests, t.S5xx]" />
+        </ChildContent>
+    </SectionCard>
+}
+
+@code {
+    [Parameter, EditorRequired] public int AppId { get; set; }
+    /// <summary>Its page (apps/website), for the Analytics link.</summary>
+    [Parameter, EditorRequired] public string Href { get; set; } = "";
+    [Parameter, EditorRequired] public string Name { get; set; } = "";
+    /// <summary>It has a domain: the card shows even before its first request.</summary>
+    [Parameter] public bool HasDomain { get; set; }
+
+    /// <summary>How often the card reads the counts again.</summary>
+    public static readonly TimeSpan Every = TimeSpan.FromSeconds(30);
+
+    private AnalyticsReport? report;
+    private int? loadedFor;
+    private Timer? timer;
+    private bool disposed;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (loadedFor == AppId) return;
+        loadedFor = AppId;
+        await LoadAsync();
+        timer ??= new Timer(_ => _ = InvokeAsync(async () =>
+        {
+            if (disposed) return;
+            try
+            {
+                await LoadAsync();
+                StateHasChanged();
+            }
+            catch (Exception)
+            {
+                // The last figures stay until the next read.
+            }
+        }), null, Every, Every);
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            report = await Queries.ForAppAsync(AppId, AnalyticsRange.Hour, 1);
+        }
+        catch (Exception)
+        {
+            // analytics.db can't be read now: the card stays as it was (none at first).
+        }
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        timer?.Dispose();
+    }
+}

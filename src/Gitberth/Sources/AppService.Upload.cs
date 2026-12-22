@@ -38,6 +38,8 @@ public sealed partial class AppService
             // Vercel's variables describe a repo's deploy (its commit, branch, owner): an upload has none of them.
             VercelVariables = false,
             EngineId = engineId,
+            // What a new build of a base image does, as Settings › Updates says for new apps.
+            BaseImagePolicy = await Images.UpdateWatcher.DefaultBasePolicyAsync(settings, ct),
         };
         // An upload has no branch: the row keeps the default one, which nothing of an upload's reads (the settings' checks
         // ask every deployed app for one).

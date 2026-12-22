@@ -62,6 +62,21 @@ public sealed class TestTimings
             {
                 if (sp.GetService<Health.ResourceAlerts>() is { } alerts) alerts.MinuteLength = v;
             }),
+        // The alert after a deploy: its 10 minutes last 10 of these (in whole minutes of counts), and deploys are looked at once each.
+        ["deployAlertMinute"] = new("how long a minute of the alert after a deploy lasts",
+            sp => sp.GetService<Analytics.DeployErrorAlerts>()?.MinuteLength ?? TimeSpan.FromMinutes(1),
+            (sp, v) =>
+            {
+                if (sp.GetService<Analytics.DeployErrorAlerts>() is { } alerts) alerts.MinuteLength = v;
+            }),
+        // Rolling releases: a stage's minutes last this long each (the release looks at its clock every 2 seconds); what it says stays minutes.
+        ["rolloutMinute"] = new("how long a minute of a rolling release's stage lasts",
+            sp => sp.GetRequiredService<DeployPipeline>().RolloutMinute,
+            (sp, v) => sp.GetRequiredService<DeployPipeline>().RolloutMinute = v),
+        // Wait for checks: how often a built deploy reads its commit's checks (25 s, give or take a fifth); its minutes stay.
+        ["checksEvery"] = new("how often a deploy that waits for checks reads its commit's checks",
+            sp => sp.GetRequiredService<ChecksWaiter>().Every,
+            (sp, v) => sp.GetRequiredService<ChecksWaiter>().Every = v),
         // Answers are still kept as long as ever (10 minutes; 2 for a basic search or a missing repository).
         ["hubWait"] = new("how long Docker Hub or a registry that couldn't be reached is left alone, and the longest one that asked Gitberth to wait is held",
             sp => sp.GetRequiredService<Images.ImageService>().HostWaitCap ?? Images.HostGates.DownFor,

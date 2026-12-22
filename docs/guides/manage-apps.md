@@ -123,18 +123,19 @@ The buttons are:
 
 | Tab | What's on it |
 |---|---|
-| **Overview** | **Addresses**, with copy buttons and **Connect** for a database; a Compose app's **Services**, each with its **Log** and **Restart**; **Resources**, its CPU and memory over the last hour or 6 hours (**1 h**, **6 h**); **Container** (a Compose app's **Web service's container**): image, command, restart policy, health check, limits, environment, volumes, networks and ID; **Recent activity**; **Uptime**, its checks from outside (see [Uptime checks](uptime-and-status-page.md)); **Databases**, when it has any; **Updates** for an app that runs an image, with **Check now** and, after an update, **Roll back to …**; **Scheduled jobs** for a Git app that has any; and **Scheduled commands** (see [Scheduled commands](scheduled-jobs-and-restarts.md#scheduled-commands)). When the image's tag names another image on the host than the one the container runs (after a new pull or build, or a rollback), the **Container** card still shows the image by its tag, and adds **the tag has moved on**. |
+| **Overview** | **Addresses**, with copy buttons and **Connect** for a database; a Compose app's **Services**, each with its **Log** and **Restart**; **Resources**, its CPU and memory over the last hour or 6 hours (**1 h**, **6 h**); **Container** (a Compose app's **Web service's container**): image, command, restart policy, health check, limits, environment, volumes, networks and ID; **Requests**, the last hour on its domains, for an app with a domain (see [Analytics](analytics.md#the-analytics-tab)); **Recent activity**; **Uptime**, its checks from outside (see [Uptime checks](uptime-and-status-page.md)); **Databases**, when it has any; **Updates** for an app that runs an image, with **Check now** and, after an update, **Roll back to …**; **Scheduled jobs** for a Git app that has any; and **Scheduled commands** (see [Scheduled commands](scheduled-jobs-and-restarts.md#scheduled-commands)). When the image's tag names another image on the host than the one the container runs (after a new pull or build, or a rollback), the **Container** card still shows the image by its tag, and adds **the tag has moved on**. |
 | **Environment** | Its variables. See [Environment variables](environment-variables.md). |
 | **Network** | How it's reached, its ports, domains, networks and own LAN address. See [Networking](networking.md) and [Domains](domains.md). |
 | **Previews** | A Git app's previews of its pull requests and branches. See [Preview deployments](previews.md#the-previews-tab). |
 | **Settings** | Every other setting, in sections. See [Change settings](#change-settings) and [App settings](../reference/app-settings.md). |
+| **Analytics** | What Gitberth's edge counted on its domains over 24 hours, 7, 30 or 90 days: visitors, page views, requests and errors, its top pages, referrers, countries and devices, and its slowest pages. See [Analytics](analytics.md#the-analytics-tab). |
 | **Logs** | **Live**, its output as it comes, with timestamps: the menu chooses how much to show first (**Last 100 lines**, **Last 500 lines** or **Last 2000 lines**); the button next to it reconnects. **History**, everything Gitberth kept of it across deploys and restarts, searchable (see [App logs](logs.md)). A Compose app's **Service** picker shows another service's log. See [Read an app's logs](#read-an-apps-logs). |
 | **Terminal** | A shell in its running container, in the browser. See [The terminal](terminal-and-files.md#the-terminal). |
 | **Files** | Its volumes and host folders: browse, download, upload, rename, delete, and edit small text files. See [The Files tab](terminal-and-files.md#the-files-tab). |
 | **Activity** | What happened to it, newest first: deploys, settings changes, updates, starts, stops and crashes. See [Deploys and rollbacks](deploys-and-rollbacks.md#the-activity-tab). |
 
-A [preview](previews.md)'s own page has no **Environment**, **Previews** or **Settings** tab: its settings are its
-parent's.
+A [preview](previews.md)'s own page has no **Environment**, **Previews**, **Settings** or **Analytics** tab: its
+settings are its parent's.
 
 An app Gitberth deployed to a Proxmox server has every tab, and its header says **Runs on** and the
 server, with its own LAN address and **Open in Proxmox** in **⋯**. A container on a server that Gitberth didn't deploy has

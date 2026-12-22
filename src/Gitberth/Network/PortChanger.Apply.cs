@@ -476,7 +476,7 @@ public sealed partial class PortChanger
         c.Steps.Begin(StepKind.RemoveOld);
         // It passed: now it may have its restart policy, the new one when the change sets one, else the original's.
         var policyError = await TryAsync(() => _engine.UpdateRestartPolicyAsync(c.NewId!, NewPolicyOf(c.Row), none));
-        var removeError = await TryAsync(() => _engine.RemoveAsync(c.OldId, false, none), goneIsFine: true);
+        var removeError = await RemoveOldAsync(c.OldId);
         if (removeError is null) c.Steps.Done(StepKind.RemoveOld);
         else c.Steps.Fail(StepKind.RemoveOld);
 
@@ -817,6 +817,26 @@ public sealed partial class PortChanger
     /// </summary>
     private static Func<string, string> ScrubberFor(IEnumerable<string> env, IReadOnlyCollection<string> secretKeys) =>
         Security.Masking.Scrubber(env.Select(s => s.Split('=', 2)).Where(kv => kv.Length == 2).Select(kv => KeyValuePair.Create(kv[0], kv[1])), secretKeys);
+
+    /// <summary>
+    /// The old copy removed, its volumes kept: null when it's gone, else Docker's last message. Docker refuses a removal now
+    /// and then while it's busy with the container ("removal of container … is already in progress", an answer lost under
+    /// load), and a copy left behind keeps its host ports, so the next change to them is refused. So it's tried three
+    /// times, 1 s and then 3 s apart.
+    /// </summary>
+    private async Task<string?> RemoveOldAsync(string id)
+    {
+        string? error = null;
+        foreach (var wait in RemoveWaits)
+        {
+            if (wait > TimeSpan.Zero) await Task.Delay(wait, _time, CancellationToken.None);
+            error = await TryAsync(() => _engine.RemoveAsync(id, false, CancellationToken.None), goneIsFine: true);
+            if (error is null) return null;
+        }
+        return error;
+    }
+
+    private static readonly TimeSpan[] RemoveWaits = [TimeSpan.Zero, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3)];
 
     /// <summary>
     /// Null when the call worked; else Docker's message, or why no answer came. With <paramref name="goneIsFine"/>, Docker's

@@ -52,7 +52,7 @@ def test_an_agent_installs_a_template_with_its_database_and_deletes_it(page, git
         made_server = not error
         assert not error, made
         assert made["created"] is True and made["server"] == SERVER, made
-        until(lambda: audit.since(first, "action = 'settings.databases.server.created' AND actor_kind = 'ApiToken' AND actor = ?", name), 30,
+        until(lambda: audit.since(first, "action = 'settings.databases.server.created' AND actor_kind = 'ApiToken' AND actor = ?", f"{name} (admin)"), 30,
               "the server's setup in the audit log, against the token")
     try:
         error, again = call("create_postgres_server")
@@ -63,7 +63,7 @@ def test_an_agent_installs_a_template_with_its_database_and_deletes_it(page, git
                                 timeout=900)
         assert not error, installed
         assert installed["template"] == "miniflux" and installed["deploy"]["status"] == "Succeeded", installed
-        assert installed["deploy"]["requested_by"] == f"the token {name}", installed
+        assert installed["deploy"]["requested_by"] == f"the token {name} (admin)", installed
         assert any("ADMIN_PASSWORD" in n for n in installed["notes"]), installed
         row = gitberth.db.app_by_id(installed["id"])
         app = apps.track(TemplateApp(row["Id"], row["Slug"], row["Name"], row["WebService"]))
@@ -85,7 +85,7 @@ def test_an_agent_installs_a_template_with_its_database_and_deletes_it(page, git
         leaked = [s for s in (password, db_password) if s and any(s in a for a in answers)]
         assert leaked == [], f"{len(leaked)} secret(s) in a tool's answer"
         created = until(lambda: audit.since(first, "action = 'app.created' AND app_id = ?", app.id), 30, "the app's creation in the audit log")
-        assert (created[0]["actor_kind"], created[0]["actor"], created[0]["via"]) == ("ApiToken", name, "Mcp"), created
+        assert (created[0]["actor_kind"], created[0]["actor"], created[0]["via"]) == ("ApiToken", f"{name} (admin)", "Mcp"), created
         assert "from the template miniflux" in created[0]["summary"], created
 
         # ---- Delete, with its name to confirm: nothing is left, its database and role neither.

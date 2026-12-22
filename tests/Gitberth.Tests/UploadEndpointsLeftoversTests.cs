@@ -75,7 +75,7 @@ public sealed class UploadEndpointsLeftoversTests : IAsyncLifetime
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddAntiforgery();
         builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestSignIn>("Test", null);
-        builder.Services.AddAuthorization();
+        Gitberth.Security.Rights.AddGitberthRights(builder.Services);
         builder.Services.AddGitberthAgents();
         builder.Services.AddSingleton(_tokens);
         builder.Services.AddSingleton(_store);

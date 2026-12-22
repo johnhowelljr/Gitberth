@@ -6,7 +6,31 @@ namespace Gitberth.Detection;
 /// <summary>A site Gitberth's edge serves: a host name, and either a redirect of the whole host or an app with its rules.</summary>
 /// <param name="RedirectTo">The host this one answers 308 to, on https with the path and query kept; null for an app.</param>
 /// <param name="Upstream">Where the app is, as the edge reaches it: http://name:port.</param>
-public sealed record EdgeSite(string Host, string? RedirectTo, string? Upstream = null, RoutingRules? Rules = null);
+/// <param name="AppId">
+/// The app it's for, written into its access log lines (set in its server block, never taken from the request); with
+/// <paramref name="Logged"/> off, or none, the site logs nothing.
+/// </param>
+/// <param name="Logged">Its requests are written to the edge's access log (stdout), for the app's analytics.</param>
+/// <param name="Guard">
+/// The password that guards it (a12 for app 12's, <see cref="Protection.ProtectionCookie.AppGuard"/>): a visitor gets past
+/// Gitberth's check first (<see cref="NginxRouting.GateServer"/>); null for none.
+/// </param>
+/// <param name="Rollout">
+/// A rolling release under way for the app: its visitors are split between <paramref name="Upstream"/> (the running version)
+/// and the new one (<see cref="EdgeRollout"/>); null for none.
+/// </param>
+public sealed record EdgeSite(string Host, string? RedirectTo, string? Upstream = null, RoutingRules? Rules = null, int? AppId = null, bool Logged = false,
+    string? Guard = null, EdgeRollout? Rollout = null);
+
+/// <summary>
+/// A rolling release at the edge (<see cref="Deploy.RolloutState"/>): the new version, where the edge reaches it
+/// (http://name:port), the share of visitors it gets (1 to 99), and the deploy it's for, which each request's log line names
+/// with the version that answered it ("n:57", "o:57"), so each version's answers are counted apart.
+/// </summary>
+public sealed record EdgeRollout(string Candidate, int Percent, int DeploymentId);
+
+/// <summary>Password protection at the edge: where it reaches Gitberth (its container's name and port on Gitberth's network), and the key its checks carry.</summary>
+public sealed record EdgeGuard(string Gitberth, string Key);
 
 /// <summary>
 /// The other site a rewrite proxies to, as nginx reaches it (the edge, and a static site's own): its scheme, host (lower
@@ -89,7 +113,11 @@ public static class NginxRouting
 
     /// <summary>A static or single-page site's whole default.conf, with its routing.</summary>
     /// <param name="spaFallback">Addresses that are neither files nor rewritten get index.html (client-side routing), as without routing.</param>
-    public static string StaticConfig(RoutingRules rules, bool spaFallback)
+    /// <param name="functions">
+    /// The site's api/ functions: their addresses go to the functions server in its container, as files do, so the redirects
+    /// and header values come first and the rewrites after, as on Vercel (<see cref="FunctionsLocation"/>).
+    /// </param>
+    public static string StaticConfig(RoutingRules rules, bool spaFallback, FunctionSet? functions = null)
     {
         // Its rewrites' upstreams are in their own file (ProxiesFile), which Gitberth writes again in its container.
         var w = new Writer { UpstreamsApart = true };
@@ -99,6 +127,7 @@ public static class NginxRouting
         body.Append(i).Append("root ").Append(Root).Append(";\n");
         body.Append(i).Append("index index.html;\n");
         Common(body, i);
+        if (rules.Images is { } images) ImageLocation(body, i, images, edge: false);
         var site = w.Rules(body, i, rules, site: 0, edge: false);
         var fallback = spaFallback ? "rewrite ^ /index.html last;" : "return 404;";
         if (rules.TrailingSlash == true)
@@ -120,6 +149,7 @@ public static class NginxRouting
         // An error page, and a rule's own status: the answer goes on to the location that serves it.
         foreach (var status in site.ErrorStatuses) body.Append(i).Append("error_page ").Append(status).Append(" @gb_e").Append(status).Append(";\n");
         foreach (var (status, code) in site.Inner) body.Append(i).Append("error_page ").Append(code).Append(" =").Append(status).Append(" @gb_go;\n");
+        if (functions is { Any: true }) FunctionsLocation(body, i, w, site, functions);
 
         if (site.ContentTypes.Count == 0)
         {
@@ -188,8 +218,74 @@ public static class NginxRouting
             body.Append(i).Append(i).Append("return ").Append(status).Append(";\n");
             body.Append(i).Append("}\n");
         }
-        return w.Http() + "server {\n" + body + "}\n";
+        return w.Http() + (functions is { Any: true } ? FunctionMaps : "") + "server {\n" + body + "}\n";
     }
+
+    /// <summary>
+    /// What a function is told of its visitor, as Vercel tells it: the address (Cloudflare's CF-Connecting-IP when the
+    /// request came through Cloudflare, else the connection's), the scheme and the host the visitor used.
+    /// </summary>
+    private const string FunctionMaps = """
+        map $http_cf_connecting_ip $gb_fn_ip {
+            "" $remote_addr;
+            default $http_cf_connecting_ip;
+        }
+        map $http_x_forwarded_proto $gb_fn_proto {
+            "" $scheme;
+            default $http_x_forwarded_proto;
+        }
+        map $http_x_forwarded_host $gb_fn_host {
+            "" $host;
+            default $http_x_forwarded_host;
+        }
+
+        """;
+
+    /// <summary>
+    /// The site's functions: every address one of them answers (<see cref="FunctionSet.NginxPattern"/>) goes to the functions
+    /// server in the container. A location of its own, which nginx picks before the files' and which a rewrite to a
+    /// function's address reaches too. Bodies up to 4.5 MB (else 413), and up to an hour for an answer (the functions server
+    /// stops a function at its maxDuration). A header vercel.json sets takes the place of the function's own, which comes
+    /// through when no rule sets it, as at the edge; Cloudflare's visitor location goes on in Vercel's headers.
+    /// </summary>
+    private static void FunctionsLocation(StringBuilder sb, string i, Writer w, SitePlan site, FunctionSet functions)
+    {
+        var ii = i + i;
+        sb.Append(i).Append("location ~ \"").Append((RegexLimits + functions.NginxPattern).Replace("\\", "\\\\").Replace("\"", "\\\"")).Append("\" {\n");
+        sb.Append(ii).Append("proxy_pass http://127.0.0.1:").Append(ApiFunctions.ServerPort.ToString(CultureInfo.InvariantCulture)).Append(";\n");
+        sb.Append(ii).Append("proxy_http_version 1.1;\n");
+        sb.Append(ii).Append("proxy_set_header Connection \"\";\n");
+        sb.Append(ii).Append("proxy_set_header Host $host;\n");
+        sb.Append(ii).Append("proxy_set_header X-Forwarded-Host $gb_fn_host;\n");
+        sb.Append(ii).Append("proxy_set_header X-Forwarded-Proto $gb_fn_proto;\n");
+        sb.Append(ii).Append("proxy_set_header X-Forwarded-For $gb_fn_ip;\n");
+        sb.Append(ii).Append("proxy_set_header X-Real-IP $gb_fn_ip;\n");
+        foreach (var (vercel, cloudflare) in VisitorHeaders)
+            sb.Append(ii).Append("proxy_set_header ").Append(vercel).Append(" $http_").Append(cloudflare).Append(";\n");
+        sb.Append(ii).Append("proxy_buffering off;\n");
+        sb.Append(ii).Append("proxy_read_timeout ").Append(ApiFunctions.MaxMaxDuration + 30).Append("s;\n");
+        sb.Append(ii).Append("proxy_send_timeout ").Append(ApiFunctions.MaxMaxDuration + 30).Append("s;\n");
+        sb.Append(ii).Append("client_max_body_size ").Append(ApiFunctions.BodyLimitKb).Append("k;\n");
+        foreach (var (key, shown) in site.HeaderVars)
+        {
+            if (Additive.Contains(key))
+            {
+                sb.Append(ii).Append("add_header ").Append(key).Append(" $").Append(shown).Append(" always;\n");
+                continue;
+            }
+            sb.Append(ii).Append("proxy_hide_header ").Append(key).Append(";\n");
+            sb.Append(ii).Append("add_header ").Append(key).Append(" $").Append(w.FunctionHeader(key, shown)).Append(" always;\n");
+        }
+        sb.Append(i).Append("}\n");
+    }
+
+    /// <summary>Cloudflare's visitor location headers (its managed transform adds them), under Vercel's names.</summary>
+    private static readonly (string Vercel, string Cloudflare)[] VisitorHeaders =
+    [
+        ("X-Vercel-IP-Country", "cf_ipcountry"), ("X-Vercel-IP-Country-Region", "cf_region_code"), ("X-Vercel-IP-City", "cf_ipcity"),
+        ("X-Vercel-IP-Latitude", "cf_iplatitude"), ("X-Vercel-IP-Longitude", "cf_iplongitude"), ("X-Vercel-IP-Postal-Code", "cf_postal_code"),
+        ("X-Vercel-IP-Timezone", "cf_timezone"),
+    ];
 
     /// <summary>
     /// The edge's whole configuration: each site's server, by host name (the first of two with one name wins), and a
@@ -201,29 +297,67 @@ public static class NginxRouting
     /// </param>
     /// <param name="filesDomains">
     /// The sites' domains (example.net), when sites are on: any name under one that no site above has is a site of files,
-    /// served from the edge's own copy of them (<see cref="SitesServer(IReadOnlyList{string})"/>).
+    /// served from the edge's own copy of them (<see cref="SitesServer(IReadOnlyList{string}, bool)"/>).
     /// </param>
     /// <param name="proxies">
     /// The public addresses Gitberth checked of each host a rewrite proxies to (<see cref="Domains.RewriteTargets"/>): a
     /// host with none, or none here, reaches nothing.
     /// </param>
+    /// <param name="guard">
+    /// Password protection's settings: with them, each site with a <see cref="EdgeSite.Guard"/> (and each of
+    /// <paramref name="guardedFiles"/>) gets the gate in front of it (<see cref="GateServer"/>). Without them a guard isn't
+    /// written, so a guarded site must not be given then (DomainService keeps such a domain out of the tunnel).
+    /// </param>
+    /// <param name="guardedFiles">Sites of files with a password: their host name (my-site.example.net) and guard (s5).</param>
     public static string EdgeConfig(IReadOnlyList<EdgeSite> sites, string dns = DockerDns, IReadOnlyList<string>? filesDomains = null,
-        IReadOnlyDictionary<string, IReadOnlyList<System.Net.IPAddress>>? proxies = null)
+        IReadOnlyDictionary<string, IReadOnlyList<System.Net.IPAddress>>? proxies = null, bool sitesLogged = false, EdgeGuard? guard = null,
+        IReadOnlyList<(string Host, string Guard)>? guardedFiles = null)
     {
         var w = new Writer { Dns = dns, Proxies = proxies ?? new Dictionary<string, IReadOnlyList<System.Net.IPAddress>>() };
         var servers = new StringBuilder();
-        if (filesDomains is { Count: > 0 }) servers.Append(SitesServer(filesDomains));
+        var gates = 0;
+        var files = filesDomains is { Count: > 0 } && guard is not null ? (guardedFiles ?? []) : [];
+        if (filesDomains is { Count: > 0 }) servers.Append(SitesServer(filesDomains, sitesLogged, inner: files.Count > 0));
+        // Without the gate's settings a site with a password is never served open: it answers 503 until it can be guarded.
+        if (filesDomains is { Count: > 0 } && guard is null)
+            foreach (var (host, _) in (guardedFiles ?? []).DistinctBy(f => f.Host, StringComparer.OrdinalIgnoreCase).OrderBy(f => f.Host, StringComparer.Ordinal))
+                servers.Append(ClosedServer(host));
+        foreach (var (host, fileGuard) in files.DistinctBy(f => f.Host, StringComparer.OrdinalIgnoreCase).OrderBy(f => f.Host, StringComparer.Ordinal))
+        {
+            servers.Append(GateServer(host, fileGuard, guard!));
+            gates++;
+        }
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Each app's upstream, by where it is: one group with keep-alive connections, shared by its domains.
+        var upstreams = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        // The apps whose visitors are split between two versions (a rolling release): both upstreams, the share and the deploy.
+        var rollouts = new SortedDictionary<int, (string Old, string New, int Percent, int Deployment)>();
         var s = 0;
         foreach (var site in sites.OrderBy(x => x.Host, StringComparer.Ordinal))
         {
             if (!seen.Add(site.Host)) continue;
             s++;
             const string i = "    ";
+            // A rolling release only where both versions have an upstream: else the site goes to the running one, as before.
+            var rolling = site is { Rollout: { Percent: >= 1 and <= 99 } r, AppId: int, RedirectTo: null, Upstream: { } current }
+                && UpstreamOf(current) is not null && UpstreamOf(r.Candidate) is not null ? site.Rollout : null;
+            // Behind a password: the gate answers on port 80, and this server, as it would be without one, behind it. Without
+            // the gate's settings it's never served open.
+            if (site is { Guard: not null, RedirectTo: null } && guard is null)
+            {
+                servers.Append(ClosedServer(site.Host));
+                continue;
+            }
+            var gated = site is { Guard: not null, RedirectTo: null };
+            if (gated)
+            {
+                servers.Append(GateServer(site.Host, site.Guard!, guard!));
+                gates++;
+            }
             servers.Append("server {\n");
-            servers.Append(i).Append("listen 80;\n");
+            servers.Append(i).Append(gated ? "listen 127.0.0.1:" + GateInnerPort.ToString(CultureInfo.InvariantCulture) + ";\n" : "listen 80;\n");
             servers.Append(i).Append("server_name ").Append(site.Host).Append(";\n");
-            servers.Append(i).Append("access_log off;\n");
+            AccessLog(servers, i, site, rolling is not null);
             if (site.RedirectTo is { } target)
             {
                 servers.Append(i).Append("return 308 ").Append(w.Value([new RoutePart($"https://{target}"), RoutePart.Of("request_uri")])).Append(";\n");
@@ -231,30 +365,578 @@ public static class NginxRouting
                 continue;
             }
             Common(servers, i);
+            // Its share of the edge: behind a password, its gate counts it.
+            if (!gated) Shares(servers, i, "gb_domain");
             servers.Append(i).Append("client_max_body_size 0;\n");
             servers.Append(i).Append("proxy_http_version 1.1;\n");
             servers.Append(i).Append("proxy_set_header Host $host;\n");
             servers.Append(i).Append("proxy_set_header Upgrade $http_upgrade;\n");
             servers.Append(i).Append("proxy_set_header Connection $gb_connection;\n");
+            // What cloudflared said of the visitor goes on as it came (Cloudflare's own CF-* headers too, as nginx passes
+            // every header it isn't told to change); a request that came without them gets the edge's own view.
+            servers.Append(i).Append("proxy_set_header X-Forwarded-For $gb_xff;\n");
+            servers.Append(i).Append("proxy_set_header X-Forwarded-Proto $gb_xfp;\n");
+            servers.Append(i).Append("proxy_set_header X-Forwarded-Host $gb_xfh;\n");
             servers.Append(i).Append("proxy_buffering off;\n");
-            servers.Append(i).Append("proxy_read_timeout 3600s;\n");
-            servers.Append(i).Append("proxy_send_timeout 3600s;\n");
+            // An app's big headers (long cookies) fit, as they did straight from the tunnel.
+            servers.Append(i).Append("proxy_buffer_size 64k;\n");
+            servers.Append(i).Append("proxy_buffers 8 64k;\n");
+            servers.Append(i).Append("proxy_busy_buffers_size 128k;\n");
+            // How long the app may be silent: a WebSocket and an event stream may be for an hour (LongWait), every other
+            // request for ShortWait (the security review of 2026-12-21).
+            servers.Append(i).Append("proxy_read_timeout ").Append(ShortWait.ToString(CultureInfo.InvariantCulture)).Append("s;\n");
+            servers.Append(i).Append("proxy_send_timeout ").Append(ShortWait.ToString(CultureInfo.InvariantCulture)).Append("s;\n");
             servers.Append(i).Append("proxy_redirect off;\n");
-            servers.Append(i).Append("set $gb_up ").Append(w.Literal(site.Upstream ?? "http://127.0.0.1:9")).Append(";\n");
+            Insights(servers, i, site is { Logged: true, AppId: not null } ? "gb_app_view" : null);
+            if (site.Rules?.Images is { } images) ImageLocation(servers, i, images, edge: true);
+            var up = site.Upstream is { } upstream ? UpstreamOf(upstream) : null;
+            if (up is not null) upstreams[up.Value.Name] = up.Value.Server;
+            if (rolling is not null && up is { } old && UpstreamOf(rolling.Candidate) is { } next)
+            {
+                // A rolling release: the visitor's bucket picks the version ($gb_rup<app>), and one who had no bucket of the
+                // edge's yet gets its cookie, so they stay on the same version for the release (RolloutHttp).
+                upstreams[next.Name] = next.Server;
+                rollouts[site.AppId!.Value] = (old.Name, next.Name, rolling.Percent, rolling.DeploymentId);
+                servers.Append(i).Append("set $gb_up $gb_rup").Append(site.AppId.Value.ToString(CultureInfo.InvariantCulture)).Append(";\n");
+                servers.Append(i).Append("add_header Set-Cookie $gb_rrset always;\n");
+            }
+            else
+            {
+                servers.Append(i).Append("set $gb_up ").Append(w.Literal(up is { } u ? "http://" + u.Name : site.Upstream ?? "http://127.0.0.1:9")).Append(";\n");
+            }
             var rules = site.Rules ?? RoutingRules.None;
             var plan = w.Rules(servers, i, rules, s, edge: true);
             Edge(servers, i, w, rules, plan);
             servers.Append("}\n");
         }
-        var longest = seen.Count == 0 ? 0 : seen.Max(h => h.Length);
+        // The sites of files with a password have names of their own too (their gates, or their closed servers).
+        var named = seen.Concat((guardedFiles ?? []).Select(f => f.Host)).ToList();
+        var longest = named.Count == 0 ? 0 : named.Max(h => h.Length);
         var http = new StringBuilder();
         http.Append("# Gitberth's edge: written by Gitberth, and reloaded on every change. Don't edit it here.\n");
         http.Append(Resolver(dns)).Append('\n');
         if (longest > 40) http.Append("server_names_hash_bucket_size ").Append(longest > 200 ? 512 : longest > 100 ? 256 : 128).Append(";\n");
-        http.Append("map $http_upgrade $gb_connection {\n    default upgrade;\n    \"\" close;\n}\n");
+        // Headers as big as Cloudflare lets through, so the edge adds no limit of its own.
+        http.Append("large_client_header_buffers 4 32k;\n");
+        // A WebSocket's upgrade goes on; any other request keeps its connection to the app open for the next.
+        http.Append("map $http_upgrade $gb_connection {\n    default upgrade;\n    \"\" \"\";\n}\n");
+        http.Append(EdgeMaps);
+        http.Append(Limits);
+        if (filesDomains is { Count: > 0 }) http.Append(SitesLimit);
+        var appsLogged = sites.Any(x => x.Logged && x.AppId is not null && x.RedirectTo is null);
+        var filesLogged = sitesLogged && filesDomains is { Count: > 0 };
+        // With a rolling release under way, an app's lines say which version answered ("rv").
+        if (sites.Any(x => x.Logged && x.AppId is not null)) http.Append(rollouts.Count > 0 ? RollingAppLogFormat : AppLogFormat);
+        if (rollouts.Count > 0) http.Append(RolloutHttp(rollouts));
+        if (appsLogged) http.Append(AppViewLogFormat);
+        if (filesLogged) http.Append(SiteLogFormat).Append(SiteViewLogFormat);
+        if (appsLogged || filesLogged) http.Append(InsightsLoop);
+        foreach (var (name, server) in upstreams)
+            http.Append("upstream ").Append(name).Append(" {\n    zone ").Append(name).Append(" 64k;\n    server ").Append(server).Append(";\n    keepalive 16;\n}\n");
+        if (gates > 0) http.Append(GateHttp(guard!));
         http.Append(w.Http());
         http.Append("server {\n    listen 80 default_server;\n    access_log off;\n    return 404;\n}\n");
         return http.ToString() + servers;
+    }
+
+    /// <summary>
+    /// An app's upstream group at the edge, for where it is (http://name:port): its name (gbup- and a hash of the address, a
+    /// name no DNS answers) and its server line. A name is looked up again as Docker's DNS changes (resolve), so a container
+    /// made again, or one that isn't there yet, is found once it is; an address is used as it is. Null for anything else.
+    /// </summary>
+    internal static (string Name, string Server)? UpstreamOf(string upstream)
+    {
+        if (!Uri.TryCreate(upstream, UriKind.Absolute, out var uri) || uri.Scheme != "http" || uri.PathAndQuery != "/" || uri.UserInfo.Length > 0) return null;
+        var name = "gbup-" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(upstream)))[..12];
+        var port = uri.Port.ToString(CultureInfo.InvariantCulture);
+        return uri.HostNameType switch
+        {
+            UriHostNameType.IPv4 => (name, $"{uri.Host}:{port}"),
+            UriHostNameType.IPv6 => (name, $"{uri.Host}:{port}"),
+            UriHostNameType.Dns when Uri.CheckHostName(uri.Host) == UriHostNameType.Dns => (name, $"{uri.Host}:{port} resolve"),
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// What every app's server at the edge reads of the request: the path without its query (for the access log), the
+    /// referrer's address without its query or fragment, the visitor's address (Cloudflare's CF-Connecting-IP when the
+    /// tunnel sent it, else the connection's) and, for the log, only its network ($gb_lnet: an IPv4 address's first three
+    /// parts, an IPv6 address's first three groups, its /48), a posted view's body as only the page it names ($gb_lvb:
+    /// without its query, up to a backslash, 2,048 characters at most; Gitberth's script sends a URL's own escaping, %, so
+    /// a page never has a backslash, and a group repeated as often would be too big for PCRE2), who the visitor is for
+    /// <see cref="Limits"/> ($gb_lvis: the address, an IPv6 one's /64, of a request that came to port 80; nobody on the
+    /// edge's own inner ports, where the gate and the views' loop send what was counted already), whether the request is a
+    /// WebSocket or an event stream ($gb_long), and the X-Forwarded headers as the tunnel sent them, or the edge's own.
+    /// </summary>
+    internal const string EdgeMaps = """
+        map $request_uri $gb_lpath {
+            "~^(?<gb_lp>[^?]*)" $gb_lp;
+            default "";
+        }
+        map $http_referer $gb_lref {
+            "~^(?<gb_lr>[A-Za-z][A-Za-z0-9+.-]*://[^?#]*)" $gb_lr;
+            default "";
+        }
+        map $http_cf_connecting_ip $gb_lip {
+            "" $remote_addr;
+            default $http_cf_connecting_ip;
+        }
+        map $gb_lip $gb_lnet {
+            "~^(?<gb_n4>[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})\.[0-9]{1,3}$" "${gb_n4}.0";
+            "~*^::ffff:(?<gb_m4>[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})\.[0-9]{1,3}$" "${gb_m4}.0";
+            "~^(?<gb_n6>[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}):" "${gb_n6}::";
+            "~^(?<gb_n6s>(?:[0-9A-Fa-f]{1,4}:){0,2}[0-9A-Fa-f]{0,4})::" "${gb_n6s}::";
+            default "";
+        }
+        map $request_body $gb_lvb {
+            "~^\\s*\\{\\s*\"o\"\\s*:\\s*\"(?<gb_vo>[^\"\\\\?#]{1,2048})" "{\"o\":\"$gb_vo\"}";
+            default "";
+        }
+        map "$server_port|$gb_lip" $gb_lvis {
+            "~^80\\|(?<gb_v4>[0-9]{1,3}(?:\\.[0-9]{1,3}){3})$" $gb_v4;
+            "~^80\\|(?<gb_v6>(?:[0-9A-Fa-f]{1,4}:){4})" $gb_v6;
+            "~^80\\|(?<gb_v6c>(?:[0-9A-Fa-f]{1,4}:){0,3}[0-9A-Fa-f]{0,4}::)" $gb_v6c;
+            "~^80\\|(?<gb_vx>.+)$" $gb_vx;
+            default "";
+        }
+        map "$http_upgrade|$http_accept" $gb_long {
+            "~^[^|]+\\|" 1;
+            "~*\\|.*text/event-stream" 1;
+            default "";
+        }
+        map $http_x_forwarded_for $gb_xff {
+            "" $remote_addr;
+            default $http_x_forwarded_for;
+        }
+        map $http_x_forwarded_proto $gb_xfp {
+            "" $scheme;
+            default $http_x_forwarded_proto;
+        }
+        map $http_x_forwarded_host $gb_xfh {
+            "" $host;
+            default $http_x_forwarded_host;
+        }
+
+        """;
+
+    // One JSON line a request (Analytics.EdgeLogLine reads it): its time, the app (or the site) it's for, the request as
+    // the access log keeps it, the answer, and what the visitor sent of themselves: never their address, only its network
+    // (the security review of 2026-12-21).
+    private const string LogFields =
+        "\"host\":\"$host\",\"m\":\"$request_method\",\"p\":\"$gb_lpath\",\"s\":$status,\"b\":$bytes_sent,\"rt\":$request_time,"
+        + "\"ut\":\"$upstream_response_time\",\"ref\":\"$gb_lref\",\"ua\":\"$http_user_agent\",\"cc\":\"$http_cf_ipcountry\",\"ip\":\"$gb_lnet\","
+        + "\"ct\":\"$sent_http_content_type\",\"pu\":\"$http_purpose\",\"sp\":\"$http_sec_purpose\"}';\n";
+
+    /// <summary>The access log's format for an app's servers: its id is the server block's own ($gb_app).</summary>
+    internal const string AppLogFormat = "log_format gb_app escape=json '{\"t\":$msec,\"app\":\"$gb_app\"," + LogFields;
+
+    /// <summary>The access log's format for the sites of files: the site is the name the server matched ($gb_site).</summary>
+    internal const string SiteLogFormat = "log_format gb_site escape=json '{\"t\":$msec,\"site\":\"$gb_site\"," + LogFields;
+
+    /// <summary>
+    /// The access log's format for a page view posted to an app's /_vercel/insights/view: an app's line, and the view's body
+    /// ("vb") as only the page it names, {"o": its address without the query, 2,048 characters at most}
+    /// (Analytics.Traffic.PostedView); anything else the body holds isn't logged. Only that address logs a body.
+    /// </summary>
+    internal const string AppViewLogFormat = "log_format gb_app_view escape=json '{\"t\":$msec,\"app\":\"$gb_app\",\"vb\":\"$gb_lvb\"," + LogFields;
+
+    /// <summary>A page view posted to a site of files' /_vercel/insights/view, as <see cref="AppViewLogFormat"/>.</summary>
+    internal const string SiteViewLogFormat = "log_format gb_site_view escape=json '{\"t\":$msec,\"site\":\"$gb_site\",\"vb\":\"$gb_lvb\"," + LogFields;
+
+    /// <summary>How many requests one of an app's domains (or one site of files) has at the edge at once: past it, 503.</summary>
+    public const int PerSiteAtOnce = 2048;
+
+    /// <summary>How many requests one visitor (an address, an IPv6 /64) has at the edge at once, over every domain: past it, 503.</summary>
+    public const int PerVisitorAtOnce = 512;
+
+    /// <summary>How long, in seconds, the edge waits for an app between two reads of its answer (or two writes of a request to it).</summary>
+    public const int ShortWait = 120;
+
+    /// <summary>The same for a WebSocket and an event stream (a request with Upgrade, or one that accepts text/event-stream).</summary>
+    public const int LongWait = 3600;
+
+    /// <summary>
+    /// The edge's shares (the security review of 2026-12-21): so many requests at once for one of an app's domains
+    /// (<see cref="PerSiteAtOnce"/>, by the server's name: each app's server and gate say limit_conn gb_domain) and for one
+    /// visitor over every domain (<see cref="PerVisitorAtOnce"/>, every server: who it is is $gb_lvis), so no one app's
+    /// slow answers, and no one visitor, holds every connection the edge has. Past either, 503; each one refused is a
+    /// warning in the edge's error log.
+    /// </summary>
+    internal static readonly string Limits =
+        "limit_conn_zone $gb_lvis zone=gb_person:16m;\n"
+        + "limit_conn_zone $server_name zone=gb_domain:16m;\n"
+        + "limit_conn_status 503;\n"
+        + "limit_conn_log_level warn;\n"
+        + "limit_conn gb_person " + PerVisitorAtOnce.ToString(CultureInfo.InvariantCulture) + ";\n";
+
+    /// <summary>
+    /// A server's shares of the edge: its own (<paramref name="zone"/>, <see cref="PerSiteAtOnce"/>) and the visitor's again,
+    /// since a server with a limit_conn of its own doesn't take the http level's.
+    /// </summary>
+    private static void Shares(StringBuilder sb, string i, string zone)
+    {
+        sb.Append(i).Append("limit_conn ").Append(zone).Append(' ').Append(PerSiteAtOnce.ToString(CultureInfo.InvariantCulture)).Append(";\n");
+        sb.Append(i).Append("limit_conn gb_person ").Append(PerVisitorAtOnce.ToString(CultureInfo.InvariantCulture)).Append(";\n");
+    }
+
+    /// <summary>
+    /// The sites of files' share, each site by the name asked for (their one server has a pattern for a name): counted on
+    /// port 80 alone, so never again behind a gate.
+    /// </summary>
+    internal const string SitesLimit = """
+        map "$server_port|$host" $gb_lfiles {
+            "~^80\\|(?<gb_lfk>.+)$" $gb_lfk;
+            default "";
+        }
+        limit_conn_zone $gb_lfiles zone=gb_files:16m;
+
+        """;
+
+    /// <summary>The edge's own port (in its container) that takes a posted view's body, so nginx reads it for the log.</summary>
+    internal const int InsightsLoopPort = 8189;
+
+    /// <summary>
+    /// The server a posted view goes on to: nginx reads a request's body (for <c>$request_body</c>) only to pass it on, so a
+    /// view goes on to this server inside the edge, which answers 204 and keeps nothing.
+    /// </summary>
+    internal static readonly string InsightsLoop =
+        "server {\n    listen 127.0.0.1:" + InsightsLoopPort.ToString(CultureInfo.InvariantCulture) + ";\n    access_log off;\n    return 204;\n}\n";
+
+    /// <summary>The first line of the analytics addresses Gitberth's edge answers for every app and site (/_vercel/insights).</summary>
+    public const string InsightsMarker = "# Vercel's analytics addresses (/_vercel/insights, /_vercel/speed-insights), answered by Gitberth's edge.";
+
+    /// <summary>
+    /// The script the edge serves at /_vercel/insights/script.js, in place of Vercel's: what @vercel/analytics loads. It takes
+    /// the package's calls (window.va: page views, beforeSend; custom events are left out) and, unless it's told not to
+    /// (data-disable-auto-track), follows the page's own navigations (history.pushState, replaceState and the back button).
+    /// Each page after the first is posted to /_vercel/insights/view (or data-view-endpoint, or data-endpoint's /view) as
+    /// {"o": the page's address without its query, "ts"}; the first isn't, as its own request was counted already. No
+    /// referrer (a navigation's is the app's own page, which isn't one), no cookie, no storage. Written for nginx's return:
+    /// no $ and no single quote in it.
+    /// </summary>
+    internal const string InsightsScript =
+        "(function(){var w=window,d=document,s=d.currentScript,o=(s&&s.dataset)||{};if(w.vaGitberth)return;w.vaGitberth=1;"
+        + "var ep=o.viewEndpoint||((o.endpoint||\"/_vercel/insights\")+\"/view\"),bs=null,first=location.pathname,seen=0,last=null;"
+        + "function send(path){if(!seen){seen=1;if(path===first){last=path;return;}}if(path===last)return;last=path;"
+        + "var e={type:\"pageview\",url:location.origin+path};if(bs){try{e=bs(e);}catch(x){}if(!e)return;}"
+        + "var u;try{u=new URL(e.url,location.href);}catch(x){return;}"
+        + "var b=JSON.stringify({o:u.origin+u.pathname,ts:Date.now()});"
+        + "try{fetch(ep,{method:\"POST\",body:b,keepalive:true,headers:{\"Content-Type\":\"application/json\"}}).catch(function(){});}catch(x){}}"
+        + "function run(a){var n=a[0],p=a[1]||{};if(n===\"beforeSend\"&&typeof p===\"function\")bs=p;else if(n===\"pageview\")send(p.path||location.pathname);}"
+        + "var q=w.vaq||[];w.va=function(){run(arguments);};for(var i=0;i<q.length;i++)run(q[i]);w.vaq=[];"
+        + "if(o.disableAutoTrack!==\"1\"){var h=history,wrap=function(f){return function(){var r=f.apply(this,arguments);send(location.pathname);return r;};};"
+        + "h.pushState=wrap(h.pushState);h.replaceState=wrap(h.replaceState);w.addEventListener(\"popstate\",function(){send(location.pathname);});"
+        + "send(location.pathname);}})();";
+
+    /// <summary>
+    /// What the edge serves at /_vercel/speed-insights/script.js, for @vercel/speed-insights: nothing to run, so its Web
+    /// Vitals are never sent (they're not recorded).
+    /// </summary>
+    internal const string SpeedInsightsScript = "/* Speed Insights: Web Vitals are not recorded by Gitberth. */";
+
+    /// <summary>
+    /// Vercel's analytics addresses, in an app's or a site's server at the edge, before anything else of the server's (as
+    /// Vercel answers them before the app; the first rewrites, like /_vercel/image's, so none of vercel.json's rules takes
+    /// them): /_vercel/insights/script.js is Gitberth's own script (<see cref="InsightsScript"/>); a view posted to
+    /// /_vercel/insights/view is logged with its body (<paramref name="viewFormat"/>, null when the app or site isn't
+    /// counted: then it's only answered) and answered 204; /_vercel/speed-insights/script.js is a script that does nothing;
+    /// anything else under them (custom events, Web Vitals) is answered 204 and kept nowhere. None of it is in the access
+    /// log but the views, so none counts as the app's own requests.
+    /// </summary>
+    internal static void Insights(StringBuilder sb, string i, string? viewFormat)
+    {
+        var ii = i + i;
+        sb.Append(i).Append(InsightsMarker).Append('\n');
+        sb.Append(i).Append("if ($request_uri ~ \"^/_vercel/insights/script\\.js(?:\\\\?|$)\") { rewrite ^ /.gitberth-va-script last; }\n");
+        sb.Append(i).Append("if ($request_uri ~ \"^/_vercel/insights/view(?:\\\\?|$)\") { rewrite ^ /.gitberth-va-view last; }\n");
+        sb.Append(i).Append("if ($request_uri ~ \"^/_vercel/speed-insights/script\\.js(?:\\\\?|$)\") { rewrite ^ /.gitberth-si-script last; }\n");
+        sb.Append(i).Append("if ($request_uri ~ \"^/_vercel/(?:speed-)?insights/\") { rewrite ^ /.gitberth-va-drop last; }\n");
+        void Script(string location, string body)
+        {
+            sb.Append(i).Append("location = ").Append(location).Append(" {\n");
+            sb.Append(ii).Append("internal;\n");
+            sb.Append(ii).Append("access_log off;\n");
+            sb.Append(ii).Append("default_type application/javascript;\n");
+            sb.Append(ii).Append("add_header Cache-Control \"public, max-age=3600\" always;\n");
+            sb.Append(ii).Append("add_header X-Content-Type-Options nosniff always;\n");
+            sb.Append(ii).Append("return 200 '").Append(body).Append("';\n");
+            sb.Append(i).Append("}\n");
+        }
+        Script("/.gitberth-va-script", InsightsScript);
+        Script("/.gitberth-si-script", SpeedInsightsScript);
+        sb.Append(i).Append("location = /.gitberth-va-view {\n");
+        sb.Append(ii).Append("internal;\n");
+        if (viewFormat is null)
+        {
+            sb.Append(ii).Append("access_log off;\n");
+            sb.Append(ii).Append("return 204;\n");
+        }
+        else
+        {
+            sb.Append(ii).Append("access_log ").Append(AccessLogTarget).Append(' ').Append(viewFormat).Append(";\n");
+            // Small, and kept in memory: nginx only logs a body it holds there.
+            sb.Append(ii).Append("client_max_body_size 16k;\n");
+            sb.Append(ii).Append("client_body_buffer_size 16k;\n");
+            sb.Append(ii).Append("proxy_request_buffering on;\n");
+            sb.Append(ii).Append("proxy_set_header Cookie \"\";\n");
+            sb.Append(ii).Append("proxy_set_header Authorization \"\";\n");
+            sb.Append(ii).Append("proxy_pass http://127.0.0.1:").Append(InsightsLoopPort.ToString(CultureInfo.InvariantCulture)).Append(";\n");
+        }
+        sb.Append(i).Append("}\n");
+        sb.Append(i).Append("location = /.gitberth-va-drop {\n").Append(ii).Append("internal;\n").Append(ii).Append("access_log off;\n").Append(ii).Append("return 204;\n").Append(i).Append("}\n");
+    }
+
+    // ---- Password protection: the gate in front of a protected address ----
+
+    /// <summary>A protected address the edge can't guard: 503 and nothing else, so it's never served open.</summary>
+    internal static string ClosedServer(string host) =>
+        "server {\n    listen 80;\n    server_name " + host + ";\n    access_log off;\n    add_header Cache-Control \"no-store\" always;\n    return 503;\n}\n";
+
+    /// <summary>The edge's own port (in its container) where a protected address's own server answers, behind its gate.</summary>
+    public const int GateInnerPort = 8190;
+
+    /// <summary>The first line of a gate's server: password protection, by Gitberth.</summary>
+    public const string GateMarker = "# Password protection, by Gitberth: a visitor without its cookie gets the password page.";
+
+    /// <summary>Where the gate keeps Gitberth's answers to its checks, for a few seconds.</summary>
+    internal const string GateCache = "/var/cache/nginx/gitberth-protection";
+
+    /// <summary>
+    /// The http-level pieces the gates need: Gitberth, as the edge reaches it on Gitberth's network (its name looked up again
+    /// as Docker's DNS changes, so a Gitberth made again is found), the servers behind the gates, and the cache of
+    /// Gitberth's answers.
+    /// </summary>
+    internal static string GateHttp(EdgeGuard guard)
+    {
+        var sb = new StringBuilder();
+        var resolve = Uri.CheckHostName(guard.Gitberth.Split(':')[0]) == UriHostNameType.Dns ? " resolve" : "";
+        sb.Append("upstream gb_gitberth {\n    zone gb_gitberth 64k;\n    server ").Append(guard.Gitberth).Append(resolve).Append(";\n    keepalive 8;\n}\n");
+        sb.Append("upstream gb_gated {\n    server 127.0.0.1:").Append(GateInnerPort.ToString(CultureInfo.InvariantCulture)).Append(";\n    keepalive 32;\n}\n");
+        sb.Append("proxy_cache_path ").Append(GateCache).Append(" levels=1:2 keys_zone=gb_protect:4m max_size=32m inactive=10m use_temp_path=off;\n");
+        sb.Append(GateCookieMaps);
+        return sb.ToString();
+    }
+
+    /// <summary>The visitor's Cookie header without the password's cookie: what the gate sends on to the app.</summary>
+    internal const string GateCookieVariable = "gb_app_cookie";
+
+    /// <summary>
+    /// The visitor's cookies without <see cref="Protection.ProtectionCookie.Name"/>, wherever it is among them: three passes
+    /// take it out (a browser sends one, or one more per Domain or Path another site set); past those, the app gets no
+    /// cookies at all rather than that one.
+    /// </summary>
+    internal static string GateCookieMaps
+    {
+        get
+        {
+            var name = Protection.ProtectionCookie.Name;
+            var sb = new StringBuilder();
+            var from = "http_cookie";
+            for (var n = 1; n <= 3; n++)
+            {
+                var to = $"gb_ck{n.ToString(CultureInfo.InvariantCulture)}";
+                sb.Append("map $").Append(from).Append(" $").Append(to).Append(" {\n");
+                sb.Append("    \"~^\\s*").Append(name).Append("=[^;]*;?\\s*(?<").Append(to).Append("b>.*)\" $").Append(to).Append("b;\n");
+                sb.Append("    \"~^(?<").Append(to).Append("a>.*?)\\s*;\\s*").Append(name).Append("=[^;]*(?<").Append(to).Append("c>.*)\" \"${").Append(to).Append("a}${").Append(to).Append("c}\";\n");
+                sb.Append("    default $").Append(from).Append(";\n}\n");
+                from = to;
+            }
+            sb.Append("map $").Append(from).Append(" $").Append(GateCookieVariable).Append(" {\n");
+            sb.Append("    \"~(?:^|;)\\s*").Append(name).Append("=\" \"\";\n");
+            sb.Append("    default $").Append(from).Append(";\n}\n");
+            return sb.ToString();
+        }
+    }
+
+    /// <summary>
+    /// The gate in front of a protected address, on port 80: every request is checked with Gitberth first (nginx's
+    /// auth_request, its answer kept 10 seconds when it lets the visitor through and 5 when it doesn't, and used while
+    /// Gitberth can't be reached, as when it restarts). Let through, the request goes on, as it came but for the password's
+    /// cookie and the bypass headers (<see cref="GateCookieMaps"/>), to the address's own server on
+    /// <see cref="GateInnerPort"/> (the one it would have without a password: its rules, its count, its app);
+    /// otherwise the visitor gets the password page (401), at this address. The page's form
+    /// (<see cref="Protection.ProtectionPage.FormPath"/>) and a share link (?_vercel_share= or ?_gitberth_share=) go to
+    /// Gitberth, which sets the cookie. The bypass headers go along with every check. Nothing else of the address is open
+    /// without the password: the page needs nothing more. When Gitberth can't be reached and has no answer kept, a short
+    /// "one moment" page (503).
+    /// </summary>
+    public static string GateServer(string host, string guardName, EdgeGuard guard)
+    {
+        const string i = "    ";
+        const string ii = i + i;
+        var sb = new StringBuilder();
+        void Gitberth(string path, bool body)
+        {
+            sb.Append(ii).Append("proxy_pass http://gb_gitberth").Append(path).Append(";\n");
+            sb.Append(ii).Append("proxy_http_version 1.1;\n");
+            sb.Append(ii).Append("proxy_set_header Connection \"\";\n");
+            sb.Append(ii).Append("proxy_set_header Host ").Append(Public.MarkerHosts.Protect).Append(";\n");
+            sb.Append(ii).Append("proxy_set_header ").Append(Protection.ProtectionGate.EdgeHeader).Append(" \"").Append(guard.Key).Append("\";\n");
+            sb.Append(ii).Append("proxy_set_header ").Append(Protection.ProtectionGate.GuardHeader).Append(" $gb_guard;\n");
+            sb.Append(ii).Append("proxy_set_header ").Append(Protection.ProtectionGate.HostHeader).Append(" $host;\n");
+            sb.Append(ii).Append("proxy_set_header ").Append(Protection.ProtectionGate.ProtoHeader).Append(" $gb_xfp;\n");
+            sb.Append(ii).Append("proxy_set_header ").Append(Protection.ProtectionGate.IpHeader).Append(" $gb_lip;\n");
+            sb.Append(ii).Append("proxy_set_header ").Append(Protection.ProtectionGate.PeerHeader).Append(" $remote_addr;\n");
+            sb.Append(ii).Append("proxy_set_header ").Append(Protection.ProtectionGate.UriHeader).Append(" $request_uri;\n");
+            if (!body)
+            {
+                sb.Append(ii).Append("proxy_pass_request_body off;\n");
+                sb.Append(ii).Append("proxy_set_header Content-Length \"\";\n");
+            }
+        }
+        sb.Append("server {\n");
+        sb.Append(i).Append(GateMarker).Append('\n');
+        sb.Append(i).Append("listen 80;\n");
+        sb.Append(i).Append("server_name ").Append(host).Append(";\n");
+        // The address's own server logs the request, as it would without a password.
+        sb.Append(i).Append("access_log off;\n");
+        sb.Append(i).Append("server_tokens off;\n");
+        sb.Append(i).Append("absolute_redirect off;\n");
+        sb.Append(i).Append("client_max_body_size 0;\n");
+        sb.Append(i).Append("set $gb_guard \"").Append(guardName).Append("\";\n");
+        // The address's share of the edge is counted here, at its front (a site of files' too, by its name).
+        Shares(sb, i, "gb_domain");
+        foreach (var name in Protection.ProtectionService.ShareParameters)
+            sb.Append(i).Append("if ($arg_").Append(name).Append(" != \"\") { rewrite ^ /.gitberth-share last; }\n");
+        sb.Append(i).Append("location = ").Append(Protection.ProtectionPage.FormPath).Append(" {\n");
+        sb.Append(ii).Append("client_max_body_size 16k;\n");
+        Gitberth("/form", body: true);
+        sb.Append(i).Append("}\n");
+        sb.Append(i).Append("location = /.gitberth-share {\n").Append(ii).Append("internal;\n");
+        Gitberth("/share", body: false);
+        sb.Append(i).Append("}\n");
+        sb.Append(i).Append("location = /.gitberth-check {\n").Append(ii).Append("internal;\n");
+        Gitberth("/check", body: false);
+        sb.Append(ii).Append("proxy_cache gb_protect;\n");
+        sb.Append(ii).Append("proxy_cache_key \"$gb_guard|$host|$cookie_").Append(Protection.ProtectionCookie.Name)
+            .Append("|$http_x_vercel_protection_bypass|$http_x_gitberth_protection_bypass|$http_x_vercel_set_bypass_cookie\";\n");
+        sb.Append(ii).Append("proxy_cache_valid 200 10s;\n");
+        sb.Append(ii).Append("proxy_cache_valid 401 5s;\n");
+        sb.Append(ii).Append("proxy_cache_lock on;\n");
+        sb.Append(ii).Append("proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;\n");
+        // Gitberth's own headers say nothing about keeping its answer; a cookie it sets (the bypass's) is never kept.
+        sb.Append(ii).Append("proxy_ignore_headers Cache-Control Expires;\n");
+        sb.Append(i).Append("}\n");
+        sb.Append(i).Append("location = /.gitberth-locked {\n").Append(ii).Append("internal;\n");
+        Gitberth("/page", body: false);
+        sb.Append(i).Append("}\n");
+        sb.Append(i).Append("location = /.gitberth-wait {\n").Append(ii).Append("internal;\n");
+        sb.Append(ii).Append("default_type text/html;\n");
+        sb.Append(ii).Append("add_header Cache-Control \"no-store\" always;\n");
+        sb.Append(ii).Append("add_header Retry-After \"5\" always;\n");
+        sb.Append(ii).Append("return 503 '").Append(Protection.ProtectionPage.WaitHtml).Append("';\n");
+        sb.Append(i).Append("}\n");
+        sb.Append(i).Append("location / {\n");
+        sb.Append(ii).Append("auth_request /.gitberth-check;\n");
+        sb.Append(ii).Append("auth_request_set $gb_cookie $upstream_http_set_cookie;\n");
+        sb.Append(ii).Append("add_header Set-Cookie $gb_cookie always;\n");
+        sb.Append(ii).Append("error_page 401 /.gitberth-locked;\n");
+        sb.Append(ii).Append("error_page 500 /.gitberth-wait;\n");
+        sb.Append(ii).Append("proxy_pass http://gb_gated;\n");
+        sb.Append(ii).Append("proxy_http_version 1.1;\n");
+        sb.Append(ii).Append("proxy_set_header Host $host;\n");
+        // What lets a visitor past the password stays here: the app's code never sees the cookie or a bypass secret, so it
+        // can't send them on (the security review of 2026-12-21).
+        sb.Append(ii).Append("proxy_set_header Cookie $").Append(GateCookieVariable).Append(";\n");
+        foreach (var header in Protection.ProtectionService.BypassHeaders) sb.Append(ii).Append("proxy_set_header ").Append(header).Append(" \"\";\n");
+        sb.Append(ii).Append("proxy_set_header Upgrade $http_upgrade;\n");
+        sb.Append(ii).Append("proxy_set_header Connection $gb_connection;\n");
+        sb.Append(ii).Append("proxy_set_header X-Forwarded-For $gb_xff;\n");
+        sb.Append(ii).Append("proxy_set_header X-Forwarded-Proto $gb_xfp;\n");
+        sb.Append(ii).Append("proxy_set_header X-Forwarded-Host $gb_xfh;\n");
+        sb.Append(ii).Append("proxy_buffering off;\n");
+        sb.Append(ii).Append("proxy_request_buffering off;\n");
+        sb.Append(ii).Append("proxy_buffer_size 64k;\n");
+        sb.Append(ii).Append("proxy_buffers 8 64k;\n");
+        sb.Append(ii).Append("proxy_busy_buffers_size 128k;\n");
+        sb.Append(ii).Append("proxy_read_timeout 3600s;\n");
+        sb.Append(ii).Append("proxy_send_timeout 3600s;\n");
+        sb.Append(ii).Append("proxy_redirect off;\n");
+        sb.Append(i).Append("}\n");
+        sb.Append("}\n");
+        return sb.ToString();
+    }
+
+    /// <summary>Where the edge writes its access log: its own output, which Gitberth follows (Analytics.EdgeLogFollower).</summary>
+    public const string AccessLogTarget = "/dev/stdout";
+
+    // A server's access log: the app's lines, with its id, or none. During a rolling release an app whose analytics are off
+    // still logs each request's version and status (gb_roll), for the release's own counts.
+    private static void AccessLog(StringBuilder sb, string i, EdgeSite site, bool rolling = false)
+    {
+        if (site is { Logged: true, AppId: int id })
+        {
+            sb.Append(i).Append("access_log ").Append(AccessLogTarget).Append(" gb_app;\n");
+            sb.Append(i).Append("set $gb_app \"").Append(id.ToString(CultureInfo.InvariantCulture)).Append("\";\n");
+        }
+        else if (rolling && site.AppId is int rid)
+        {
+            sb.Append(i).Append("access_log ").Append(AccessLogTarget).Append(" gb_roll;\n");
+            sb.Append(i).Append("set $gb_app \"").Append(rid.ToString(CultureInfo.InvariantCulture)).Append("\";\n");
+        }
+        else
+        {
+            sb.Append(i).Append("access_log off;\n");
+        }
+    }
+
+    /// <summary>The edge's own cookie during a rolling release: the visitor's bucket (0 to 99), so they stay on one version.</summary>
+    public const string RolloutCookie = "gb_rollout";
+
+    /// <summary>How long the rolling release's cookie lasts, in seconds: a day.</summary>
+    public const int RolloutCookieSeconds = 86400;
+
+    /// <summary>
+    /// An app's line while a rolling release is under way: <see cref="AppLogFormat"/> with the version that answered
+    /// ("rv": "n:57" for the new one of deploy 57, "o:57" for the running one; empty for an app without a release).
+    /// </summary>
+    internal const string RollingAppLogFormat = "log_format gb_app escape=json '{\"t\":$msec,\"app\":\"$gb_app\",\"rv\":\"$gb_rv\"," + LogFields;
+
+    /// <summary>
+    /// The line of a request to an app whose analytics are off, during its rolling release: only its time, the app, the
+    /// version that answered and the status, which the release counts (Analytics.EdgeLogLine.RolloutOnly).
+    /// </summary>
+    internal const string RollLogFormat = "log_format gb_roll escape=json '{\"t\":$msec,\"app\":\"$gb_app\",\"rv\":\"$gb_rv\",\"s\":$status}';\n";
+
+    /// <summary>
+    /// The rolling releases at the edge: each visitor's bucket, 0 to 99 ($gb_rrb): the edge's cookie when they came with one
+    /// (<see cref="RolloutCookie"/>), else a hash of their address and browser (split_clients), which the cookie then keeps
+    /// ($gb_rrset, sent once). A visitor whose bucket is below the release's share goes to the new version: as the share
+    /// grows, the ones on the new version stay there, and only some of the others move. Each app in a release has its
+    /// upstream by bucket ($gb_rup&lt;app&gt;) and its version for the log ($gb_rv&lt;app&gt;, read by $gb_app).
+    /// </summary>
+    internal static string RolloutHttp(IReadOnlyDictionary<int, (string Old, string New, int Percent, int Deployment)> rollouts)
+    {
+        var sb = new StringBuilder();
+        sb.Append("map $cookie_").Append(RolloutCookie).Append(" $gb_rrc {\n    \"~^(?<gb_rrv>[0-9]{1,2})$\" $gb_rrv;\n    default \"\";\n}\n");
+        sb.Append("split_clients \"${gb_lip}${http_user_agent}\" $gb_rrh {\n");
+        for (var b = 0; b < 99; b++) sb.Append("    1% ").Append(b.ToString(CultureInfo.InvariantCulture)).Append(";\n");
+        sb.Append("    * 99;\n}\n");
+        sb.Append("map $gb_rrc $gb_rrb {\n    \"\" $gb_rrh;\n    default $gb_rrc;\n}\n");
+        sb.Append("map $gb_rrc $gb_rrset {\n    \"\" \"").Append(RolloutCookie).Append("=$gb_rrh; Path=/; Max-Age=")
+            .Append(RolloutCookieSeconds.ToString(CultureInfo.InvariantCulture)).Append("; SameSite=Lax; HttpOnly\";\n    default \"\";\n}\n");
+        foreach (var (app, r) in rollouts)
+        {
+            var id = app.ToString(CultureInfo.InvariantCulture);
+            var dep = r.Deployment.ToString(CultureInfo.InvariantCulture);
+            var buckets = Deploy.Rollouts.Buckets(r.Percent).Select(b => b.ToString(CultureInfo.InvariantCulture)).ToList();
+            sb.Append("map $gb_rrb $gb_rup").Append(id).Append(" {\n");
+            foreach (var b in buckets) sb.Append("    ").Append(b).Append(" \"http://").Append(r.New).Append("\";\n");
+            sb.Append("    default \"http://").Append(r.Old).Append("\";\n}\n");
+            sb.Append("map $gb_rrb $gb_rv").Append(id).Append(" {\n");
+            foreach (var b in buckets) sb.Append("    ").Append(b).Append(" \"n:").Append(dep).Append("\";\n");
+            sb.Append("    default \"o:").Append(dep).Append("\";\n}\n");
+        }
+        sb.Append("map $gb_app $gb_rv {\n");
+        foreach (var app in rollouts.Keys)
+        {
+            var id = app.ToString(CultureInfo.InvariantCulture);
+            sb.Append("    \"").Append(id).Append("\" $gb_rv").Append(id).Append(";\n");
+        }
+        sb.Append("    default \"\";\n}\n");
+        sb.Append(RollLogFormat);
+        return sb.ToString();
     }
 
     /// <summary>Where the edge keeps the sites' files: a folder per site, its "current" link naming the version it serves.</summary>
@@ -294,7 +976,12 @@ public static class NginxRouting
     /// With more than one, a site is served only under the domain its folder's mark names (<see cref="SitesMark"/>); under
     /// another, its name finds nothing ("Nothing here"), and no visit is noted. With one, there's no mark to look for.
     /// </summary>
-    public static string SitesServer(IReadOnlyList<string> domains)
+    /// <param name="logged">Each request is also written to the edge's access log (<see cref="SiteLogFormat"/>), its 404s too.</param>
+    /// <param name="inner">
+    /// Some sites have a password: the server also answers behind their gates (<see cref="GateServer"/>), on
+    /// <see cref="GateInnerPort"/>, where the gate sends a visitor it let through.
+    /// </param>
+    public static string SitesServer(IReadOnlyList<string> domains, bool logged = false, bool inner = false)
     {
         const string i = "    ";
         var names = domains.Select(d => System.Text.RegularExpressions.Regex.Escape(d.ToLowerInvariant()).Replace("\"", "")).Distinct(StringComparer.Ordinal).ToList();
@@ -303,9 +990,13 @@ public static class NginxRouting
         sb.Append("log_format gb_visit '';\n");
         sb.Append("server {\n");
         sb.Append(i).Append("listen 80;\n");
+        if (inner) sb.Append(i).Append("listen 127.0.0.1:").Append(GateInnerPort.ToString(CultureInfo.InvariantCulture)).Append(";\n");
         sb.Append(i).Append("server_name \"~^(?<gb_site>[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\\.")
             .Append(marked ? "(?<gb_dom>" + string.Join('|', names) + ")" : names[0]).Append("$\";\n");
         sb.Append(i).Append("access_log ").Append(SitesVisits).Append("/$gb_site gb_visit;\n");
+        if (logged) sb.Append(i).Append("access_log ").Append(AccessLogTarget).Append(" gb_site;\n");
+        // Each site's share of the edge, by the name asked for (SitesLimit).
+        Shares(sb, i, "gb_files");
         sb.Append(i).Append("absolute_redirect off;\n");
         sb.Append(i).Append("server_tokens off;\n");
         if (marked)
@@ -324,12 +1015,14 @@ public static class NginxRouting
         sb.Append(i).Append("add_header Cache-Control \"public, max-age=0, must-revalidate\" always;\n");
         sb.Append(i).Append("add_header X-Content-Type-Options nosniff always;\n");
         sb.Append(i).Append("error_page 404 @gb_sites_404;\n");
+        Insights(sb, i, logged ? "gb_site_view" : null);
         sb.Append(i).Append("location ~ \"(^|/)\\.(?!well-known(/|$))\" {\n").Append(i).Append(i).Append("return 404;\n").Append(i).Append("}\n");
         sb.Append(i).Append("location / {\n").Append(i).Append(i).Append("try_files $uri $uri.html $uri/ =404;\n").Append(i).Append("}\n");
-        sb.Append(i).Append("location @gb_sites_404 {\n").Append(i).Append(i).Append("access_log off;\n")
+        var quiet = logged ? "access_log " + AccessLogTarget + " gb_site;\n" : "access_log off;\n";
+        sb.Append(i).Append("location @gb_sites_404 {\n").Append(i).Append(i).Append(quiet)
             .Append(i).Append(i).Append("try_files /404.html @gb_sites_none;\n").Append(i).Append("}\n");
         sb.Append(i).Append("location @gb_sites_none {\n");
-        sb.Append(i).Append(i).Append("access_log off;\n");
+        sb.Append(i).Append(i).Append(quiet);
         sb.Append(i).Append(i).Append("default_type text/html;\n");
         sb.Append(i).Append(i).Append("add_header Cache-Control \"no-store\" always;\n");
         sb.Append(i).Append(i).Append("return 404 '").Append(NothingHere).Append("';\n");
@@ -379,7 +1072,14 @@ public static class NginxRouting
         }
         // An upload goes on to the app as it comes, as it does without the edge: the app can turn a big one away early,
         // and the edge never keeps it on disk. (A try keeps nginx's buffer: on a 404 the body goes on to what applies.)
-        sb.Append(i).Append("location / {\n").Append(i).Append(i).Append("proxy_request_buffering off;\n")
+        // A WebSocket or an event stream goes on from a location of its own, where the app may be silent for LongWait
+        // ($gb_long picks it; the file looked for is never there); any other request waits ShortWait.
+        sb.Append(i).Append("location / {\n").Append(i).Append(i).Append("try_files /.gitberth-none @gb_pass$gb_long;\n").Append(i).Append("}\n");
+        sb.Append(i).Append("location @gb_pass {\n").Append(i).Append(i).Append("proxy_request_buffering off;\n")
+            .Append(i).Append(i).Append("proxy_pass $gb_up;\n").Append(i).Append("}\n");
+        sb.Append(i).Append("location @gb_pass1 {\n").Append(i).Append(i).Append("proxy_request_buffering off;\n")
+            .Append(i).Append(i).Append("proxy_read_timeout ").Append(LongWait.ToString(CultureInfo.InvariantCulture)).Append("s;\n")
+            .Append(i).Append(i).Append("proxy_send_timeout ").Append(LongWait.ToString(CultureInfo.InvariantCulture)).Append("s;\n")
             .Append(i).Append(i).Append("proxy_pass $gb_up;\n").Append(i).Append("}\n");
         if (!plan.Tries) return;
 
@@ -481,6 +1181,61 @@ public static class NginxRouting
         sb.Append(i).Append(Marker).Append('\n');
         sb.Append(i).Append("absolute_redirect off;\n");
         sb.Append(i).Append("uninitialized_variable_warn off;\n");
+    }
+
+    /// <summary>The first line of the image resizing Gitberth writes into a site's nginx: a Dockerfile with it serves /_vercel/image.</summary>
+    public const string ImagesMarker = "# Image resizing at /_vercel/image (vercel.json's images), written by Gitberth.";
+
+    /// <summary>
+    /// The resolver line of a static site's nginx for Gitberth's image front: the container's own DNS, which nginx's entrypoint
+    /// (or the functions' start script) writes from /etc/resolv.conf as the container starts; Docker's until then.
+    /// </summary>
+    public const string ResolverFile = "/etc/nginx/conf.d/gitberth-resolver.inc";
+
+    /// <summary>What a site's nginx answers at /_vercel/image while Gitberth's image front can't be reached.</summary>
+    internal const string ImagesDown = "Image resizing isn't running yet. Gitberth starts it with the deploy of an app whose vercel.json has images, on its own host.";
+
+    /// <summary>
+    /// /_vercel/image (vercel.json's images): the request goes to Gitberth's image front (<see cref="ImageResizing.ImageResizer"/>)
+    /// before any of vercel.json's rules apply (the first of the server's rewrite directives sends it to a location of its
+    /// own, so no redirect, rewrite or try of the app's takes it), with the checked config in a header and the port it came
+    /// to, so the front fetches the site's own images back from whoever called it (this nginx, or at the edge the edge,
+    /// which hands them on to the app). The visitor's cookies and Authorization don't go. The front's name is looked up at
+    /// request time: while it isn't running the site answers 503, and nginx starts whatever.
+    /// </summary>
+    private static void ImageLocation(StringBuilder sb, string i, ImageResizing.ImageConfig images, bool edge)
+    {
+        var ii = i + i;
+        sb.Append(i).Append(ImagesMarker).Append('\n');
+        sb.Append(i).Append("if ($request_uri ~ \"^/_vercel/image(?:\\\\?|$)\") { rewrite ^ /.gitberth-image last; }\n");
+        sb.Append(i).Append("location = /.gitberth-image {\n");
+        sb.Append(ii).Append("internal;\n");
+        if (!edge) sb.Append(ii).Append("include ").Append(ResolverFile).Append(";\n");
+        sb.Append(ii).Append("set $gb_img \"").Append(ImageResizing.ImageResizer.FrontUrl).Append("\";\n");
+        sb.Append(ii).Append("proxy_pass $gb_img/_vercel/image$is_args$args;\n");
+        sb.Append(ii).Append("proxy_http_version 1.1;\n");
+        sb.Append(ii).Append("proxy_set_header Connection \"\";\n");
+        sb.Append(ii).Append("proxy_set_header Host $host;\n");
+        var parts = images.HeaderParts;
+        for (var n = 0; n < parts.Count; n++)
+            sb.Append(ii).Append("proxy_set_header ").Append(ImageResizing.ImageFrontServer.ConfigHeader).Append(n == 0 ? "" : "-" + (n + 1).ToString(CultureInfo.InvariantCulture))
+                .Append(" \"").Append(parts[n]).Append("\";\n");
+        sb.Append(ii).Append("proxy_set_header ").Append(ImageResizing.ImageFrontServer.PortHeader).Append(" $server_port;\n");
+        sb.Append(ii).Append("proxy_set_header Cookie \"\";\n");
+        sb.Append(ii).Append("proxy_set_header Authorization \"\";\n");
+        sb.Append(ii).Append("proxy_pass_request_body off;\n");
+        sb.Append(ii).Append("proxy_set_header Content-Length \"\";\n");
+        sb.Append(ii).Append("proxy_buffering on;\n");
+        sb.Append(ii).Append("proxy_connect_timeout 5s;\n");
+        sb.Append(ii).Append("proxy_read_timeout 60s;\n");
+        sb.Append(ii).Append("proxy_intercept_errors off;\n");
+        sb.Append(ii).Append("error_page 502 504 = @gb_img_down;\n");
+        sb.Append(i).Append("}\n");
+        sb.Append(i).Append("location @gb_img_down {\n");
+        sb.Append(ii).Append("default_type text/plain;\n");
+        sb.Append(ii).Append("add_header Cache-Control \"no-store\" always;\n");
+        sb.Append(ii).Append("return 503 \"").Append(ImagesDown).Append("\\n\";\n");
+        sb.Append(i).Append("}\n");
     }
 
     private static void ProxyLocation(StringBuilder sb, string i)
@@ -599,8 +1354,9 @@ public static class NginxRouting
     /// <param name="Inner">The statuses rewrites answer with, each with the code nginx returns to itself for it.</param>
     /// <param name="ContentTypes">A static site's Content-Type values ($gb_ct is the number of the one that applies).</param>
     /// <param name="TryVariables">At the edge: what's set when the app's answer is to be intercepted.</param>
+    /// <param name="HeaderVars">Each header a rule sets, with the variable add_header gives it (a static site's functions set them again).</param>
     private sealed record SitePlan(bool AfterFiles, IReadOnlyList<int> ErrorStatuses, IReadOnlyList<(int Status, int Code)> Inner, IReadOnlyList<string> ContentTypes,
-        string TryVariables)
+        string TryVariables, IReadOnlyList<(string Key, string Var)> HeaderVars)
     {
         public bool Tries => TryVariables.Length > 0;
 
@@ -769,6 +1525,7 @@ public static class NginxRouting
                 sb.Append(i).Append("if ($request_method !~ \"^(?:GET|HEAD)$\") { set $gb_cl \"\"; }\n");
             }
 
+            var headerVars = new List<(string Key, string Var)>();
             foreach (var key in keys)
             {
                 var hit = Phased(key, HeaderWhen.Hit);
@@ -784,6 +1541,7 @@ public static class NginxRouting
                         .Append(hitValue).Append(";\n}\n");
                     shown = chosen;
                 }
+                headerVars.Add((key, shown));
                 if (!edge || Additive.Contains(key))
                 {
                     // In a static site, and for a header an app sends more than once, Gitberth's is added.
@@ -804,7 +1562,21 @@ public static class NginxRouting
             var inner = statuses.Select((status, n) => (status, first - n)).ToList();
             var tries = !edge ? "" : (rules.Rewrites.Count > 0 ? "${gb_rw}" : "") + (rules.CleanUrls ? "${gb_cl}" : "")
                 + string.Concat(errorStatuses.Select(x => $"${{gb_e{x}}}"));
-            return new SitePlan(rules.Rewrites.Count > 0, errorStatuses, inner, contentTypes, tries);
+            return new SitePlan(rules.Rewrites.Count > 0, errorStatuses, inner, contentTypes, tries, headerVars);
+        }
+
+        private int _functionHeaders;
+
+        /// <summary>
+        /// A header a rule sets, for a function's answer: the rule's value when it applies, else the function's own (a map
+        /// from <paramref name="shown"/>, the rule's variable, to the upstream's header). Returns the map's variable.
+        /// </summary>
+        public string FunctionHeader(string key, string shown)
+        {
+            var name = "gb_fnh" + (++_functionHeaders).ToString(CultureInfo.InvariantCulture);
+            _maps.Append("map $").Append(shown).Append(" $").Append(name).Append(" {\n    volatile;\n    \"\" $upstream_http_")
+                .Append(key.ToLowerInvariant().Replace('-', '_')).Append(";\n    default $").Append(shown).Append(";\n}\n");
+            return name;
         }
 
         // A value that's another's when it's empty: map from to fallback.

@@ -95,8 +95,21 @@ public static class BackupFormat
     /// </summary>
     public const int DatabasesApart = 4;
 
+    /// <summary>
+    /// The manifest's format when it holds a MySQL or MariaDB server saved a database at a time
+    /// (<see cref="SavedDatabase.MySqlApart"/>): above every format a Gitberth before it reads, so it refuses the file rather
+    /// than load such a server's accounts alone as if they were its whole dump.
+    /// </summary>
+    public const int MySqlApart = 5;
+
+    /// <summary>
+    /// The manifest's format when it holds a MongoDB server saved a database at a time (<see cref="SavedDatabase.MongoApart"/>):
+    /// above every format a Gitberth before it reads, so it refuses the file rather than load its users' list as a dump.
+    /// </summary>
+    public const int MongoApart = 6;
+
     /// <summary>The newest manifest format this Gitberth reads (it reads every one up to it).</summary>
-    public const int NewestManifest = DatabasesApart;
+    public const int NewestManifest = MongoApart;
 
     /// <summary>A format whose file key is sealed to a key pair: 2, or 3.</summary>
     public static bool IsSealed(ushort version) => version is Sealed or Marked;

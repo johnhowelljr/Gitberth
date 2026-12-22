@@ -1,0 +1,131 @@
+@page "/invite/{Token}"
+@layout EmptyLayout
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@using Microsoft.AspNetCore.Authentication
+@using Microsoft.AspNetCore.Authentication.Cookies
+@inject UserAccounts Users
+@inject AdminAuthService Auth
+@inject SignInSteps Steps
+@inject NavigationManager Nav
+
+@* A one-time link from Settings › Users: an invitation lets someone new pick a user name and password, and come in with its
+   role; a reset lets one user pick a new password. Used once, valid 24 hours. Signed in at once, as the sign-in page does
+   it (the sign-in's key handed to this address's storage first); or, for a user with two-step sign-in, or when an Owner
+   requires it of everyone, on the sign-in page after its second step. *@
+<PageTitle>@(link?.Kind == UserLinkKind.Reset ? "Pick a new password" : "Join") · Gitberth</PageTitle>
+
+<div class="gb-auth-wrap">
+    <div class="gb-auth-card">
+        <div class="gb-auth-brand"><Logo Size="36" /><span>Gitberth</span></div>
+        @if (handOff is { } h)
+        {
+            <h1>Signing in…</h1>
+            <div id="gb-signed-in" data-key="@h.Key" data-id="@h.Id" data-next="/" hidden></div>
+            <noscript><div class="gb-auth-error" role="alert">Gitberth's pages need JavaScript.</div></noscript>
+        }
+        else if (link is null)
+        {
+            <h1>This link doesn't work</h1>
+            <p class="gb-auth-sub" id="invite-gone">It was used already, taken back, or its 24 hours are up. Ask whoever sent it for a new one.</p>
+            <p class="gb-auth-sub"><a href="login">Sign in</a></p>
+        }
+        else
+        {
+            <h1>@(link.Kind == UserLinkKind.Reset ? $"A new password for {link.UserName}" : "Join Gitberth")</h1>
+            <p class="gb-invite-role" id="invite-role">@(link.Kind == UserLinkKind.Reset
+                ? "Pick a new password. Every browser of yours signed in before is signed out, and your passkeys and linked Google and GitHub accounts go with the old password: add them again on your account page."
+                : $"{link.CreatedBy ?? "Someone"} invited you as {(link.Role is UserRole.Owner or UserRole.Admin ? "an" : "a")} {link.Role}: {Rights.RoleHelp(link.Role)}")</p>
+            @if (error is not null)
+            {
+                <div class="gb-auth-error" role="alert">@error</div>
+            }
+            <EditForm Model="Input" method="post" OnValidSubmit="UseAsync" FormName="invite" class="gb-auth-form">
+                @if (link.Kind == UserLinkKind.Invite)
+                {
+                    <div class="gb-field">
+                        <label for="invite-user">User name</label>
+                        <InputText id="invite-user" class="gb-input" @bind-Value="Input.UserName" autocomplete="username" autofocus maxlength="40" />
+                    </div>
+                    <div class="gb-field">
+                        <label for="invite-display">Display name (optional)</label>
+                        <InputText id="invite-display" class="gb-input" @bind-Value="Input.DisplayName" autocomplete="name" maxlength="40" />
+                    </div>
+                    <div class="gb-field">
+                        <label for="invite-email">Email (optional)</label>
+                        <InputText id="invite-email" type="email" class="gb-input" @bind-Value="Input.Email" autocomplete="email" />
+                    </div>
+                }
+                <div class="gb-field">
+                    <label for="invite-password">Password</label>
+                    <InputText id="invite-password" type="password" class="gb-input" @bind-Value="Input.Password" autocomplete="new-password" />
+                </div>
+                <div class="gb-field">
+                    <label for="invite-again">Password again</label>
+                    <InputText id="invite-again" type="password" class="gb-input" @bind-Value="Input.Again" autocomplete="new-password" />
+                </div>
+                <button type="submit" class="gb-btn-primary" id="invite-go">@(link.Kind == UserLinkKind.Reset ? "Save the password and sign in" : "Join and sign in")</button>
+            </EditForm>
+        }
+        <div id="gb-storage-blocked" class="gb-auth-note" role="alert" hidden>@AdminAuthService.StorageBlocked(HttpContext.Request.Host.Host)</div>
+    </div>
+    <p class="gb-auth-foot">Self-hosted · git → Docker</p>
+</div>
+
+@code {
+    [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
+    [Parameter] public string Token { get; set; } = "";
+    [SupplyParameterFromForm] private InviteInput Input { get; set; } = default!;
+
+    private LinkView? link;
+    private string? error;
+    private (string Key, string Id)? handOff;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Input ??= new InviteInput();
+        HttpContext.Response.Headers.CacheControl = "no-store";
+        // The link is its own secret: it's never sent on to another site.
+        HttpContext.Response.Headers["Referrer-Policy"] = "no-referrer";
+        link = await Users.OpenLinkAsync(Token);
+    }
+
+    private async Task UseAsync()
+    {
+        if (link is null) return;
+        if (Input.Password != Input.Again)
+        {
+            error = "The passwords don't match.";
+            return;
+        }
+        var from = HttpContext.Connection.RemoteIpAddress?.ToString();
+        var (user, problem) = await Users.UseLinkAsync(Token, Input.UserName, Input.DisplayName, Input.Email, Input.Password, from);
+        if (user is null)
+        {
+            error = problem;
+            link = await Users.OpenLinkAsync(Token);
+            return;
+        }
+        // A user who signs in in two steps gives the second one first, on the sign-in page: a link alone never stands in for it.
+        var next = await Auth.NextAsync(user, SignInWay.Link);
+        if (next != NextStep.None)
+        {
+            var token = Steps.Start(user, SignInWay.Link, "/", next, next == NextStep.Setup ? TwoStep.NewSetup(user.UserName) : null);
+            SignInSteps.Give(HttpContext, token);
+            Nav.NavigateTo("login", forceLoad: true);
+            return;
+        }
+        // Signed in as the user, under their stamp, tied to this address and keyed, as the sign-in page does it.
+        var (key, id) = await AdminAuthService.SignInAsync(HttpContext, user);
+        handOff = (key, id);
+    }
+
+    public sealed class InviteInput
+    {
+        public string UserName { get; set; } = "";
+        public string? DisplayName { get; set; }
+        public string? Email { get; set; }
+        public string Password { get; set; } = "";
+        public string Again { get; set; } = "";
+    }
+}

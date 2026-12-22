@@ -11,13 +11,26 @@ public interface IMailer
     Task SendAsync(Destination channel, MailNotice mail, CancellationToken ct);
 }
 
-/// <summary>.NET's mail client: plain, or STARTTLS (port 587); the certificate is checked like any other.</summary>
+/// <summary>
+/// .NET's mail client for plain and STARTTLS (port 587), and <see cref="ImplicitTlsSmtp"/> for TLS from the first byte
+/// (port 465); the certificate is checked like any other.
+/// </summary>
 public sealed class SmtpMailer : IMailer
 {
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
 
+    /// <summary>Tests only: how a port-465 server's certificate is checked (null: like any other).</summary>
+    internal System.Net.Security.RemoteCertificateValidationCallback? CheckTls { get; init; }
+
     public async Task SendAsync(Destination channel, MailNotice mail, CancellationToken ct)
     {
+        if (channel.Security == SmtpSecurity.Tls)
+        {
+            var to = DestinationText.Addresses(channel.To).Select(a => new MailAddress(a)).ToList();
+            await new ImplicitTlsSmtp(channel.SmtpHost!, channel.SmtpPort, Timeout, CheckTls)
+                .SendAsync(new MailAddress(channel.From!), to, mail.Subject, mail.Body, channel.SmtpUser, channel.SmtpPassword, ct);
+            return;
+        }
         // SmtpClient is what .NET has without another dependency; it does STARTTLS and sign-in, which is all this needs.
         using var client = new SmtpClient(channel.SmtpHost, channel.SmtpPort)
         {

@@ -61,6 +61,24 @@ public sealed class PublicPages(IDbContextFactory<GitberthDb> dbFactory, DownSta
             if (goOn) await next(context);
             return;
         }
+        // Password protection: the edge's checks, the password page and its form, and share links.
+        if (MarkerHosts.Parse(context.Request.Host.Value) is { Kind: MarkerKind.Protect })
+        {
+            try
+            {
+                await Protection.ProtectionGate.AnswerAsync(context);
+            }
+            catch (Exception ex) when (!context.RequestAborted.IsCancellationRequested)
+            {
+                context.RequestServices.GetRequiredService<ILogger<PublicPages>>().LogWarning(ex, "A password protection check failed");
+                if (!context.Response.HasStarted)
+                {
+                    context.Response.Clear();
+                    Bare(context, StatusCodes.Status503ServiceUnavailable);
+                }
+            }
+            return;
+        }
         var pages = context.RequestServices.GetRequiredService<PublicPages>();
         try
         {
@@ -146,9 +164,18 @@ public sealed class PublicPages(IDbContextFactory<GitberthDb> dbFactory, DownSta
     {
         var reason = downStates.For(app.Id) ?? (domains.HeldHosts.Contains(domain.Hostname) ? DownReason.Held : null);
         if (domain.Protected) return new DownView(domain.Hostname, reason, null, null, Minimal: true);
+        // Behind a password too: it says nothing beyond the domain's name either.
+        var parent = app.ParentAppId is int parentId ? await LoadAppAsync(parentId, ct) : null;
+        if (Protection.ProtectionService.GuardOf(app, parent) is not null) return new DownView(domain.Hostname, reason, null, null, Minimal: true);
         var settings = await uptimeSettings.StatusAsync(ct);
         var statusUrl = settings.Enabled && settings.Host is { } host && settings.Lists(app) ? $"https://{host}/" : null;
         return new DownView(domain.Hostname, reason, app.DownPageMessage, statusUrl, Minimal: false);
+    }
+
+    private async Task<AppDefinition?> LoadAppAsync(int appId, CancellationToken ct)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        return await db.Apps.AsNoTracking().FirstOrDefaultAsync(a => a.Id == appId, ct);
     }
 
     /// <summary>A preview of a domain's down page for its owner (signed in, on the LAN): exactly what visitors see, answered 200.</summary>

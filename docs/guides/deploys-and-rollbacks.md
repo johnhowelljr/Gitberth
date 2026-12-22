@@ -2,8 +2,9 @@
 
 A deploy builds a Git app's image from its repository and swaps the running container for a new one. Gitberth deploys by
 itself when the branch gets a new commit, and you can deploy by hand. This page covers when deploys happen, which commits
-are skipped, how to read the deploy log, what Gitberth checks before a new version takes over, a release command that
-runs before it does, how failed builds are retried, and how to roll back to an earlier version.
+are skipped, how to read the deploy log, what Gitberth checks before a new version takes over, waiting for your CI's
+checks before going live, a release command that runs before it does, how failed builds are retried, and how to roll back
+to an earlier version.
 
 Deploys are for Git apps and [Compose apps](compose-apps.md). An app that runs an image is updated, and rolled back, from
 its **Updates** card instead; see [Image updates](updates.md).
@@ -27,6 +28,9 @@ flowchart TD
     checks -->|"yes"| live["Succeeded: live,<br/>domains point at it"]
 ```
 
+When the app waits for checks, a new commit's deploy waits between the build and the start for the commit's checks (your
+CI) to pass: see [Wait for checks before going live](#wait-for-checks-before-going-live).
+
 The commit gets a status on GitHub or GitLab as it goes: pending once it builds, then success (a skipped commit gets
 success too) or failure. See [Commit statuses](github-integration.md#commit-statuses). A failed deploy can also send a
 [notification](notifications.md). [How deploys work](../concepts/how-deploys-work.md) goes through each step in detail.
@@ -49,6 +53,7 @@ Each deploy records what started it:
 | **Brought back** | Gitberth made the app's container again because it was gone, from its last image without a build, or built it again from the commit it ran when its image was gone too. See [When an app stops by itself](health-and-monitoring.md#when-an-app-stops-by-itself). |
 | **Promoted** | You promoted one of the app's [previews](previews.md#promote-to-production): production builds its commit. |
 | **Deploy hook "Contentful"** | Something called one of the app's [deploy hooks](deploy-hooks.md), named in quotes. |
+| **Base image update** | An image its Dockerfile starts from got a new build: the commit it runs is built again with its base images pulled (see [Base image updates](updates.md#base-image-updates)). |
 
 When a person or an [API token](ai-agents.md) asked for the deploy, its page and the **Activity** tab say who, next to the
 trigger: **by admin**, or **by the token Claude Code**. A deploy Gitberth started on its own (a new commit, a schedule)
@@ -79,7 +84,8 @@ only every 10 minutes, in case a delivery was lost ([how often Gitberth still ch
 
 A commit that only changes the docs doesn't need a new build. Like Vercel's Ignored Build Step and Railway's watch
 paths, Gitberth leaves such a commit alone: its deploy ends **Skipped**, nothing is built, and the app keeps running the
-version it runs.
+version it runs. A commit is asked, in this order: its message, its `vercel.json`'s branches that don't deploy, the
+build filters, then the ignored build step.
 
 ### Build filters
 
@@ -108,8 +114,12 @@ Patterns work like the lines of a `.gitignore`, from the repo's root:
   the repo's root; a leading `/` only anchors.
 - A trailing `/` means a folder and everything in it.
 - Blank lines and lines that start with `#` are left out. `\` takes the next character as it is, as in `\#notes.md`.
-- `!` patterns, which bring files back in a `.gitignore`, aren't supported: Gitberth refuses them when you save. A field
-  takes at most 50 patterns of at most 200 characters each.
+- `!` gives back what an earlier pattern in the same field took: the last pattern that matches a file decides, as in a
+  `.gitignore`. So **Watch paths** `src/**` then `!src/**/*.md` watches everything in `src` except Markdown, and
+  **Ignored paths** `docs/**` then `!docs/api.md` leaves out `docs` but still deploys for `docs/api.md`. Unlike git, a
+  file comes back even when an earlier pattern took its whole folder. A field of only `!` lines would do nothing, so
+  Gitberth refuses it when you save. `\!` starts a pattern with a real `!`.
+- A field takes at most 50 patterns of at most 200 characters each.
 
 For an app in a subfolder, **Watch website/** under **Watch paths** fills in its folder with one click. It isn't the
 default, because an app in a subfolder can build from the repo's root and use the rest of it, like a shared package:
@@ -122,6 +132,66 @@ commits add up: when a later commit changes a watched file, it's built with all 
 
 A commit whose message says `[skip deploy]`, `[deploy skip]`, `[skip gitberth]`, `[skip ci]`, `[ci skip]` or `[no ci]`
 isn't deployed by itself, in any case and anywhere in its subject or body. It needs no build filter.
+
+### Ignored build step
+
+A command that decides, as Vercel's Ignored Build Step does: before a new commit deploys by itself, Gitberth runs it,
+and **exit 0 skips the commit**. Any other exit builds it. Set it in the app's **Settings** › **Source**, under the
+build filters, or in the repository's `vercel.json`:
+
+```json
+{ "ignoreCommand": "git diff --quiet HEAD^ HEAD -- ." }
+```
+
+When both are set, `vercel.json`'s is used, as on Vercel, and the setting says so. The deploy log, and the API's
+`get_app`, show the command with a secret it carries hidden (a `--token`, a `KEY=value` with a secret name, a header
+like `Authorization: Bearer …`), as they show the app's command. Common commands:
+
+| Command | Builds when |
+|---|---|
+| `git diff --quiet HEAD^ HEAD -- .` | The newest commit changed a file in the app's folder. |
+| `git diff --quiet HEAD^ HEAD -- . ../../packages/ui` | It changed the app's folder or a shared package (an app in `apps/web`). |
+| `git diff --quiet $VERCEL_GIT_PREVIOUS_SHA HEAD -- .` | Anything in the app's folder changed since the commit the app runs. |
+| `npx turbo-ignore` | Turborepo says the app is affected. |
+| `bash ignore.sh` | Your script in the app's folder exits with 1. |
+| `[ "$VERCEL_ENV" = production ] && exit 1 \|\| exit 0` | It's production: previews never build by themselves. |
+
+What it runs with:
+
+- **A throwaway container** of `node:24-bookworm` (pinned), which has git, bash, curl and Node. The first run pulls it;
+  that time isn't counted. The command runs with `bash -c`, in the app's folder of the repository (`/vercel/path0`, its
+  subfolder for an app in one), sandboxed like a build's steps: the internet, but none of Gitberth's containers by
+  name, no privileges to gain, 1 GiB of memory.
+- **The commit's last 10 commits**, as Vercel's clone has them, so `git diff HEAD^ HEAD` works, and the commit the app
+  runs, so `$VERCEL_GIT_PREVIOUS_SHA` does too.
+- **Vercel's variables**: `VERCEL=1`, `CI=1`, `VERCEL_ENV` (`production` or `preview`), `VERCEL_GIT_COMMIT_REF`,
+  `VERCEL_GIT_COMMIT_SHA`, `VERCEL_GIT_PREVIOUS_SHA`, `VERCEL_GIT_REPO_OWNER`, `VERCEL_GIT_REPO_SLUG`,
+  `VERCEL_GIT_PULL_REQUEST_ID` and the rest, and the app's own variables for that environment. A preview of a pull
+  request from a fork gets none of the app's secrets, as its build doesn't.
+- **60 seconds.** A command still running then is stopped, and the commit is built. So is one that can't run at all
+  (the image can't be pulled, Docker refuses the container). The log says which.
+
+What it printed goes into the deploy's log, with secret values hidden. It's asked only after the build filters let a
+commit through, and only for new commits: **Deploy** by hand always builds. A change to it needs no new build.
+
+### Branches that don't deploy
+
+`vercel.json`'s `git.deploymentEnabled` turns off automatic deploys, as on Vercel:
+
+```json
+{ "git": { "deploymentEnabled": { "dev": false, "internal-*": false } } }
+```
+
+- `false` for a branch, or for a pattern like `internal-*` (`*` is any characters but `/`, `**` any at all), and its
+  new commits don't deploy by themselves: the production branch's deploy ends **Skipped**, and the other branches get
+  no previews (a preview it has is removed). A branch that several rules match deploys when any of them says `true`.
+- `"deploymentEnabled": false` turns them all off: no commit deploys by itself, and there are no previews. The older
+  `"github": { "enabled": false }` counts the same.
+- **Deploy** by hand still builds.
+
+Each new commit is checked against its own `vercel.json`, so a commit that turns deploys back on deploys. The app's
+**Settings** › **Source** shows what its last production build's `vercel.json` turns off, such as **vercel.json: main
+doesn't deploy by itself**, and its previews follow that until the next production build.
 
 ### What a skipped commit does
 
@@ -137,16 +207,21 @@ isn't deployed by itself, in any case and anywhere in its subject or body. It ne
 - **The deploy says why.** Its page shows **Skipped: the running version stays** with the reason, such as **Only files
   the build filters leave out changed: README.md, docs/guide.md** or **The commit message says [skip ci]**, and its log
   says the same.
-- **GitHub or GitLab gets a success.** The commit's status is **Skipped: nothing the app builds from changed** or **Skipped: the
-  commit asked not to be deployed**, linking to the deploy's log, so branch protection that requires Gitberth's status
-  still passes. See [Commit statuses](github-integration.md#commit-statuses).
+- **GitHub or GitLab gets a success.** The commit's status is **Skipped: nothing the app builds from changed**, **Skipped: the
+  commit asked not to be deployed**, **Skipped: the ignored build step said to skip it** or **Skipped: vercel.json turns
+  off automatic deploys of the branch**, linking to the deploy's log, so branch protection that requires Gitberth's
+  status still passes. See [Commit statuses](github-integration.md#commit-statuses).
 
-A preview's new commits go through its parent's build filters, compared with the commit the preview runs. See
+A preview's new commits go through its parent's build filters and ignored build step, compared with the commit the
+preview runs. Like every skip, the ignored build step only skips a commit when there's a version to keep running: a
+preview's first commit, and any commit while nothing runs, is built without asking it. See
 [Preview deployments](previews.md).
 
 ## Deploy by hand
 
 Click **Deploy** on the app's page. Gitberth clones the branch's latest commit, builds it and opens the deploy's page.
+It goes live as soon as it's built, even when the app [waits for checks](#wait-for-checks-before-going-live): to wait for
+them, click **⋯** › **Deploy after its checks pass** instead.
 
 ### Without the build cache
 
@@ -156,9 +231,17 @@ a newer image under the same tag (`node:24`) is used; a base image that's only o
 is. Use it when a build gives a result the cache got wrong. It takes
 longer than a usual build. The deploy's page and the app's **Activity** tab say **Without the build cache**.
 
+The new image takes the commit's tag (`gitberth/<app>:<commit>`), which the image the app runs has when it runs the same
+commit. When the new version doesn't pass its checks, the tag goes back to the image the app runs, and the log says
+**… names the image the app runs again.**: a settings change or a restart afterwards starts that image, not the one that
+failed.
+
 For an app [Railpack](../reference/railpack.md) builds, every step runs again too, and the tools' versions are looked up
 again instead of kept from the running image, so Node.js 22 can move to its newest release. The log says **… with
 Railpack without the build cache: every step runs again, and the tools' versions are looked up again**.
+
+When only a base image moved, **Rebuild** on the app's **Base images** card (or its **Base image updates** set to
+**Rebuild**) pulls the base images and keeps the cache: see [Base image updates](updates.md#base-image-updates).
 
 To clear the whole build cache, see [Settings › Disk](../reference/gitberth-settings.md#disk). Gitberth also removes the
 build cache no build used for a week by itself, and more of it when Docker's disk gets low.
@@ -171,13 +254,17 @@ follows the deploy live.
 
 ![A deploy's page with its build and deploy log](../images/deploy-log.webp)
 
-The state is one of **Queued**, **Cloning**, **Building**, **Starting**, **Succeeded**, **Failed**, **Rolled back**,
-**Cancelled** or **Skipped**.
+The state is one of **Queued**, **Cloning**, **Building**, **Waiting for checks** (built, and waiting for the commit's
+checks: see [Wait for checks before going live](#wait-for-checks-before-going-live)), **Starting**, **Rolling out** (a
+[rolling release](rolling-releases.md): the new version has a share of the visitors), **Succeeded**,
+**Failed**, **Rolled back**, **Cancelled** or **Skipped**.
 
 - While it runs, **Cancel** stops it. The running container isn't touched.
 - When it succeeds, a **Live** box shows where the app answers, and **Open** opens it.
 - When it fails, **The deploy failed** says why. **Rolled back: the old version kept running** means the build worked
   but the new container didn't pass its checks.
+- During a [rolling release](rolling-releases.md), **Rolling release** above the log shows its stage, each version's share
+  and errors, **Advance** and **Roll back**, and how it ended once it's over.
 - When it was skipped, **Skipped: the running version stays** says why. See
   [Skip commits that don't need a deploy](#skip-commits-that-dont-need-a-deploy).
 - **Without the build cache** next to the trigger means every step was built again.
@@ -223,6 +310,83 @@ host's network. The log says when it can't, and why.
 Every other deploy swaps the containers with a few seconds offline: the old one stops, then the new one starts on the
 same host port. Visitors who use the host port rather than the domain always see that gap.
 [How deploys work](../concepts/how-deploys-work.md) describes both, step by step.
+
+### Rolling releases
+
+With **Rolling releases** on (**Settings** › **Source**), a new version that passed its checks gets a share of the domains'
+visitors first, 10% for 5 minutes unless you set other stages, while the running version keeps the rest; then everyone,
+or it's rolled back, by you or by itself when its server errors go up. Its deploy is **Rolling out** meanwhile, and its
+page shows the stage, both versions' numbers, **Advance** and **Roll back**. [Rolling releases](rolling-releases.md) has
+the stages, the rule and the limits.
+
+## Wait for checks before going live
+
+Gitberth can hold a new commit back until your CI says it's good, as Vercel's deployment checks do: the deploy builds the
+new version as usual, then waits for the commit's checks on its Git host before it takes over. The running version keeps
+serving the whole time, and nothing of it changes until the checks pass.
+
+1. Open the app's **Settings** › **Source**.
+2. Under **Wait for checks before going live**, pick **All checks**, or **These checks** and write the checks' names, one
+   per line.
+3. If you like, turn on **Previews wait too**, and change **Give up after** (60 minutes unless you change it, up to 720).
+4. Click **Review and apply**. Nothing restarts: the next new commit waits.
+
+With the API or an agent, it's `update_app_settings` with `wait_for_checks` (`off`, `all` or `named`), `check_names`,
+`checks_for_previews` and `checks_minutes`; `get_app` shows it. See [the API reference](../reference/api.md#update_app_settings).
+
+Gitberth reads the checks with the credentials it already has for the repository:
+
+| Host | What counts as a check |
+|---|---|
+| GitHub | The commit's check runs (each GitHub Actions job, and other apps' checks) and its commit statuses. A fine-grained token needs **Checks: Read-only** and **Commit statuses: Read-only** on the repo; a classic one the `repo` scope. Without a token, a public repo is read within GitHub's limit of 60 calls an hour. |
+| GitLab | The commit's pipeline jobs and the statuses others set on it. When it lists no job, its pipeline counts as one check named `pipeline`, so one that failed before it had any jobs (an error in `.gitlab-ci.yml`) fails the deploy. The token needs `read_api` (or `api`). |
+| Forgejo, Gitea | The commit's statuses (Forgejo and Gitea Actions set one for each job). |
+| Bitbucket | The commit's build statuses (Bitbucket Pipelines sets them). |
+| A plain Git server | Nothing: it has no API to read them from, so the setting isn't there. |
+
+Every 20 to 30 seconds, Gitberth reads them again and decides:
+
+- **All of them passed: it goes live.** A check passes on success, and also when it was skipped or ended neutral (as a
+  GitLab job allowed to fail, or a Forgejo **warning**). The log says **Checks passed: build, test**, then the new
+  container starts and is checked as usual.
+- **One failed or was cancelled: it ends Failed.** The page says **CI didn't pass: build (failure)**, the running version
+  stays, and a [notification](notifications.md) for a failed deploy goes out when that's on.
+- **Not all done in time: it ends Failed.** After **Give up after**, the page says **CI didn't finish in 60 minutes:
+  test (in progress)**.
+- **A check that hasn't appeared counts as not finished.** Under **These checks**, a name the commit doesn't have keeps it
+  waiting (**build (not there yet)**). Under **All checks**, a commit with no checks at all waits too, until the time runs
+  out: when your CI skips some commits (a workflow's `paths`), leave those out of Gitberth's deploys too with
+  [build filters](#build-filters), or name the checks.
+- **Gitberth's own status never counts**, any app's (**Gitberth: website**), so two apps of one repository never wait on
+  each other.
+- **When the host can't be read** (it's down, or the token lacks a permission), Gitberth asks again at the next look, and
+  the page says why. When its rate limit is used up, Gitberth leaves it alone as long as it asks. When the time runs out,
+  the error names what stood in the way.
+
+While it waits, the deploy's state is **Waiting for checks**, and its page says where the checks are: **Waiting for
+checks: build (in progress), test (queued)**. **Cancel** ends the wait, and the running version stays. Commits pushed
+meanwhile wait for it, as for any deploy under way: when this one ends, the newest of them builds and waits for its own
+checks. So does an update of Gitberth itself. A [Compose app](compose-apps.md) waits once its services are built, before
+any of them is brought up. With the API, `get_deployment` says `waiting_for` while it waits.
+
+Which deploys wait:
+
+- **A new commit that deploys by itself** (Gitberth saw it, or a webhook said so), and Gitberth's [retry](#retries) of
+  one whose deploy failed. A commit whose checks failed is read again at its retry 15 minutes later, so re-running a
+  failed job in your CI can still bring it live.
+- **Not a manual deploy.** **Deploy** goes live as soon as it's built. To wait anyway, click **⋯** › **Deploy after its
+  checks pass** (`deploy_app` with `wait_for_checks`, with the API). A promote, a rollback, a restart, a settings change,
+  a [deploy hook](deploy-hooks.md)'s deploy and a base image rebuild don't wait either.
+- **Previews** only when **Previews wait too** is on. See [Previews and your CI](previews.md#previews-and-your-ci).
+
+Write each name under **These checks** as your Git host names the check. Names compare without regard to case; up to 20
+names, each up to 100 characters.
+
+- **GitHub**: a workflow job's name (`build`), or the way GitHub's pages show it, `CI / build (push)`; a matrix job by its
+  whole name (`test (ubuntu-latest, 22)`); a commit status by its context (`ci/circleci: build`).
+- **GitLab**: the job's name (`test`), or `pipeline` for the pipeline of a commit that lists no jobs.
+- **Forgejo and Gitea**: the status's context, as the commit's page shows it.
+- **Bitbucket**: the build status's name, or its key.
 
 ## Release command
 
@@ -274,7 +438,9 @@ A commit whose build failed is retried by itself, but only twice:
 - **Once after each update of Gitberth**, which may have fixed how the repository builds.
 
 It never loops. A deploy that built but was rolled back isn't retried, because that would take the running app down again.
-A build cut short because Gitberth restarted is retried. A skipped commit isn't: nothing failed.
+A build cut short because Gitberth restarted is retried. A skipped commit isn't: nothing failed. A deploy that ended
+**Failed** because its commit's checks failed, or didn't finish, is retried too, and the retry waits for the checks again
+(see [Wait for checks before going live](#wait-for-checks-before-going-live)).
 
 ## The Activity tab
 
@@ -323,6 +489,7 @@ doesn't count it.
 ## Related
 
 - [Deploy an app from GitHub](deploy-from-github.md)
+- [Rolling releases](rolling-releases.md)
 - [How deploys work](../concepts/how-deploys-work.md)
 - [Domains](domains.md)
 - [Troubleshooting](troubleshooting.md)

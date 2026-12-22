@@ -451,7 +451,7 @@ public sealed partial class HelpTests
         builder.Services.AddSingleton(docs ?? Docs);
         builder.Services.AddSingleton(TipCatalog.Bundled);
         builder.Services.AddAuthentication(SignedIn.Name).AddScheme<AuthenticationSchemeOptions, SignedIn>(SignedIn.Name, null);
-        builder.Services.AddAuthorization();
+        Gitberth.Security.Rights.AddGitberthRights(builder.Services);
         var app = builder.Build();
         app.UseAuthentication();
         app.UseAuthorization();

@@ -112,6 +112,24 @@ public sealed class S3Client(HttpClient http, S3Target target, string accessKey,
         return all;
     }
 
+    // ---- the bucket's policy (file storage's "Anyone can read its files") ----
+
+    /// <summary>The bucket's policy (PutBucketPolicy): a JSON document.</summary>
+    public async Task PutBucketPolicyAsync(string policy, CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Put, null, new SortedDictionary<string, string>(StringComparer.Ordinal) { ["policy"] = "" },
+            Encoding.UTF8.GetBytes(policy), ct);
+        await EnsureAsync(response, ct);
+    }
+
+    /// <summary>The bucket's policy deleted (DeleteBucketPolicy); one it doesn't have is no error.</summary>
+    public async Task DeleteBucketPolicyAsync(CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Delete, null, new SortedDictionary<string, string>(StringComparer.Ordinal) { ["policy"] = "" }, null, ct);
+        if (response.StatusCode == HttpStatusCode.NotFound) return;
+        await EnsureAsync(response, ct);
+    }
+
     // ---- multipart ----
 
     public async Task<string> StartUploadAsync(string key, CancellationToken ct)

@@ -26,12 +26,12 @@
                     <Field Label="Mail server" For="nd-host" Tip="settings.notifications.destination.mail-server" Help="Like smtp.gmail.com or smtp.fastmail.com.">
                         <input id="nd-host" class="gb-input gb-input--mono" placeholder="smtp.example.com" @bind="smtpHost" @bind:event="oninput" spellcheck="false" autocomplete="off" />
                     </Field>
-                    <Field Label="Port" For="nd-port" Tip="settings.notifications.destination.port" Help="587 with STARTTLS is what every big provider has.">
+                    <Field Label="Port" For="nd-port" Tip="settings.notifications.destination.port" Help="587 with STARTTLS, or 465 with TLS.">
                         <input id="nd-port" type="number" min="1" max="65535" class="gb-input gb-input--mono" @bind="smtpPort" />
                     </Field>
                 </div>
                 <Field Label="Security" Tip="settings.notifications.destination.security">
-                    <Seg T="SmtpSecurity" Options="SecurityOptions" Value="security" ValueChanged="v => security = v" Label="Connection security" />
+                    <Seg T="SmtpSecurity" Options="SecurityOptions" Value="security" ValueChanged="SecurityChanged" Label="Connection security" />
                 </Field>
                 <div class="gb-fgrid">
                     <Field Label="User name" For="nd-user" Tip="settings.notifications.destination.user" Help="Often your mail address. Leave empty for a server that needs no sign-in.">
@@ -126,6 +126,7 @@
     private static readonly List<SegOption<SmtpSecurity>> SecurityOptions =
     [
         new(SmtpSecurity.StartTls, "STARTTLS", Icons.Material.Outlined.Lock, Tip: "settings.notifications.destination.security.starttls"),
+        new(SmtpSecurity.Tls, "TLS", Icons.Material.Outlined.Lock, Tip: "settings.notifications.destination.security.tls"),
         new(SmtpSecurity.None, "None", Icons.Material.Outlined.LockOpen, Tip: "settings.notifications.destination.security.none"),
     ];
 
@@ -168,6 +169,14 @@
     private string name = "", url = "", token = "", smtpHost = "", smtpUser = "", smtpPassword = "", from = "", to = "", chatId = "", userKey = "";
     private int smtpPort = 587;
     private SmtpSecurity security = SmtpSecurity.StartTls;
+
+    // Each security's usual port comes with it when the port is the other's usual one: TLS 465, STARTTLS 587.
+    private void SecurityChanged(SmtpSecurity value)
+    {
+        if (value == SmtpSecurity.Tls && smtpPort == 587) smtpPort = 465;
+        else if (value == SmtpSecurity.StartTls && smtpPort == 465) smtpPort = 587;
+        security = value;
+    }
     private string? error;
 
     protected override void OnInitialized()

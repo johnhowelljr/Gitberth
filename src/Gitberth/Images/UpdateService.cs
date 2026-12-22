@@ -225,6 +225,15 @@ public sealed partial class UpdateService : IHookUpdates
                 _logger.LogDebug(ex, "No update badge for {Container}", s.Key);
             }
         });
+        // A built app's badge is a new build of one of its base images (Base image updates).
+        try
+        {
+            foreach (var (key, badge) in await BaseBadgesAsync(subjects.Where(s => s.Git).Select(s => s.Key).ToHashSet(StringComparer.Ordinal), ct)) badges[key] = badge;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogDebug(ex, "No base image badges");
+        }
         return badges;
     }
 
@@ -621,10 +630,20 @@ public sealed partial class UpdateService : IHookUpdates
             else
             {
                 check.Error = remote.Unauthorized ? "Can't check: sign-in failed." : $"Can't check: {remote.Error}";
-                check.RetryAfter = remote.Unauthorized ? now.AddHours(24) : null;
+                // A registry that asked Gitberth to slow down (Docker Hub's pull limit) is left alone for an hour.
+                check.RetryAfter = remote.Unauthorized ? now.AddHours(24) : RateLimited(remote.Error) ? now + RateLimitWait : null;
             }
         }, ct);
     }
+
+    /// <summary>How long a registry that answered "too many requests" is left alone before its tags are checked again.</summary>
+    internal static readonly TimeSpan RateLimitWait = TimeSpan.FromHours(1);
+
+    /// <summary>Whether a registry's answer says it's limiting Gitberth's requests (429, Docker Hub's toomanyrequests).</summary>
+    internal static bool RateLimited(string? error) =>
+        error is not null && (error.Contains("toomanyrequests", StringComparison.OrdinalIgnoreCase) || error.Contains("too many requests", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("rate limit", StringComparison.OrdinalIgnoreCase) || error.Contains("limit on pulls", StringComparison.OrdinalIgnoreCase)
+            || error.Contains(" 429", StringComparison.Ordinal));
 
     // What the registry said of its saved sign-in, for the token watch: turned away (a sign-in was sent and refused), which
     // the watch confirms by signing in again, or taken (the image was found with it). The watch ignores a registry it has

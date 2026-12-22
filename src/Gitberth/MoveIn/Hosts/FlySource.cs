@@ -757,7 +757,7 @@ public sealed class FlySource(HttpClient http) : IMoveSource
                 $"the ones in {secretUrl}: fly ssh console -a {app} -C \"printenv {secretUrl}\" shows it")));
         }
 
-        // MySQL and MongoDB stay where they are.
+        // A MySQL or MongoDB its variables name is copied from that address.
         stores.AddRange(MoveVariables.Kept(plain.Select(v => (v.Service, v.Key, v.Value)), project.Notes));
 
         // Each app's variables: plain values pointing at what they name, then the secrets (read ones the same way).

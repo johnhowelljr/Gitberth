@@ -1,0 +1,324 @@
+@using Gitberth.Analytics
+@implements IDisposable
+@inject AnalyticsQueries Queries
+
+@*
+    The Analytics tab of an app (and of a site of files): what Gitberth's edge counted on its domains over 24 hours, 7, 30
+    or 90 days (the period is the page's ?range=, so a link keeps it). Tiles with the change from the period before, a
+    chart of visitors and page views and one of requests by status, and the lists: pages, referrers, countries, browsers,
+    operating systems, devices, the slowest pages and the pages that answered 5xx. Read again every minute.
+*@
+<div class="gb-an" id="gb-analytics">
+    <div class="gb-an-head">
+        <Seg T="AnalyticsRange" Options="Ranges" Value="range" ValueChanged="PickAsync" Label="Period" />
+        <span class="gb-an-head-note"><Tip Key="analytics.how">Counted at Gitberth's edge</Tip> · no script to add, no cookies</span>
+    </div>
+
+    @if (report is null)
+    {
+        <div class="gb-skel" style="height:96px;border-radius:12px"></div>
+        <div class="gb-skel" style="height:280px;border-radius:12px"></div>
+    }
+    else if (!HasData)
+    {
+        <div class="gb-card">
+            @if (NotCounting is { } why)
+            {
+                <EmptyState Icon="@Icons.Material.Outlined.Insights" Title="@(NotCountingTitle ?? "Nothing is counted")">
+                    <ChildContent>@why</ChildContent>
+                    <Actions>
+                        @if (FixHref is { } href)
+                        {
+                            <Btn Href="@href" Icon="@Icons.Material.Outlined.Tune">@(FixText ?? "Change it")</Btn>
+                        }
+                    </Actions>
+                </EmptyState>
+            }
+            else
+            {
+                <EmptyState Icon="@Icons.Material.Outlined.Insights" Title="Nothing counted yet">
+                    No requests reached @Subject's domains in the @InWords(range). Visits show here within a minute of the first request.
+                </EmptyState>
+            }
+        </div>
+    }
+    else
+    {
+        var t = report.Totals;
+        @if (NotCounting is { } why)
+        {
+            <Banner Tone="info" Icon="@Icons.Material.Outlined.Insights" Title="@(NotCountingTitle ?? "Nothing new is counted")">
+                <ChildContent>@why What's below was counted before.</ChildContent>
+                <Actions>
+                    @if (FixHref is { } href)
+                    {
+                        <Btn Size="BtnSize.Sm" Href="@href">@(FixText ?? "Change it")</Btn>
+                    }
+                </Actions>
+            </Banner>
+        }
+
+        <div class="gb-an-tiles" role="group" aria-label="Totals">
+            @Tile("Visitors", Count(t.Visitors), Change(t.Visitors, previous?.Visitors), Tip: "analytics.tile.visitors")
+            @Tile("Page views", Count(t.PageViews), Change(t.PageViews, previous?.PageViews), Tip: "analytics.tile.page-views")
+            @Tile("Requests", Count(t.Requests), Change(t.Requests, previous?.Requests), Tip: "analytics.tile.requests")
+            @Tile("Error rate", Share(t.ErrorRate), Points(t.ErrorRate, previous is { Requests: > 0 } p ? p.ErrorRate : null), Tip: "analytics.tile.error-rate")
+            @Tile("Median response", Ms(t.P50Ms), Change(t.P50Ms, previous?.P50Ms), Tip: "analytics.tile.median")
+            @Tile("95th percentile", Ms(t.P95Ms), Change(t.P95Ms, previous?.P95Ms), Tip: "analytics.tile.p95")
+        </div>
+
+        var times = report.Series.Select(p => p.At).ToList();
+        var window = report.To - report.From;
+        var gap = TimeSpan.FromMinutes(report.StepMinutes * 1.5);
+        <div class="gb-grid-2">
+            <TimeChart @key="@($"views-{range}")" Title="Visitors and page views" Tip="analytics.chart.views" Subject="@Subject" Times="times" End="report.To" Window="window" MaxGap="gap"
+                       Series="@([new ChartSeries("Visitors", 1, report.Series.Select(p => (double?)p.Visitors).ToArray()), new ChartSeries("Page views", 2, report.Series.Select(p => (double?)p.PageViews).ToArray())])"
+                       Current="[t.Visitors, t.PageViews]" ValueFormat="CountOf" Floor="4" />
+            <TimeChart @key="@($"status-{range}")" Title="Requests by status" Tip="analytics.chart.status" Subject="@Subject" Times="times" End="report.To" Window="window" MaxGap="gap"
+                       Series="@([new ChartSeries("2xx and 3xx", 1, report.Series.Select(p => (double?)(p.Requests - p.ClientErrors - p.ServerErrors)).ToArray()),
+                                 new ChartSeries("4xx", 3, report.Series.Select(p => (double?)p.ClientErrors).ToArray()),
+                                 new ChartSeries("5xx", 4, report.Series.Select(p => (double?)p.ServerErrors).ToArray())])"
+                       Current="[t.Requests - t.S4xx - t.S5xx, t.S4xx, t.S5xx]" ValueFormat="CountOf" Floor="4" />
+        </div>
+
+        <SectionCard Title="Where they went and came from" Icon="@Icons.Material.Outlined.Insights" Tip="analytics.lists" Sub="@ListsSub">
+            <div class="gb-an-lists">
+                @List("Top pages", "Page views", Folded(report.Pages, e => e.PageViews), "No page views yet.", page: true)
+                @List("Referrers", "Page views", Folded(report.Referrers, e => e.PageViews), "None: visitors came straight, or from its own pages.")
+                @List("Countries", "Visitors", Folded(report.Countries, e => e.Visitors).Select(r => r with { Key = CountryName(r.Key) }).ToList(), "None yet.")
+                @List("Browsers", "Visitors", Folded(report.Browsers, e => e.Visitors), "None yet.")
+                @List("Operating systems", "Visitors", Folded(report.OperatingSystems, e => e.Visitors), "None yet.")
+                @List("Devices", "Visitors", Folded(report.Devices, e => e.Visitors), "None yet.")
+            </div>
+        </SectionCard>
+
+        <SectionCard Title="Slow pages and errors" Icon="@Icons.Material.Outlined.Speed" Tip="analytics.slow" Sub="@ListsSub">
+            <div class="gb-an-lists">
+                @List("Slowest pages", "95th percentile", report.SlowestPages.Take(Shown).Select(p => new Row(p.Path, p.P95Ms ?? p.AverageMs, Ms(p.P95Ms ?? p.AverageMs), $"avg {Ms(p.AverageMs)}")).ToList(),
+                    "No page views timed yet.", page: true)
+                @List("Most 5xx answers", "5xx", report.Errors.Take(Shown).Select(e => new Row(e.Path, e.Errors, Count(e.Errors))).ToList(), "No server errors (5xx) in this period.", page: true)
+            </div>
+        </SectionCard>
+    }
+</div>
+
+@code {
+    /// <summary>The app's ("a:12") or site's ("s:5") counts.</summary>
+    [Parameter, EditorRequired] public string Scope { get; set; } = "";
+    /// <summary>Its name, for the words and screen readers.</summary>
+    [Parameter, EditorRequired] public string Subject { get; set; } = "";
+    /// <summary>The period, as the page's address has it (?range=7d): 24h, 7d, 30d or 90d; 24 hours for anything else.</summary>
+    [Parameter] public string? Range { get; set; }
+    /// <summary>Another period was picked (its short name): the page puts it in its address.</summary>
+    [Parameter] public EventCallback<string> RangeChanged { get; set; }
+    /// <summary>Why nothing new is counted (counting off, no domain, its domains straight to it); null while it's counted.</summary>
+    [Parameter] public string? NotCounting { get; set; }
+    [Parameter] public string? NotCountingTitle { get; set; }
+    /// <summary>Where that's changed, and the button's words.</summary>
+    [Parameter] public string? FixHref { get; set; }
+    [Parameter] public string? FixText { get; set; }
+
+    /// <summary>How many entries a list shows; the rest are added up as Other.</summary>
+    public const int Shown = 8;
+
+    private static readonly IReadOnlyList<SegOption<AnalyticsRange>> Ranges =
+    [
+        new(AnalyticsRange.Day, "24 hours", Tip: "analytics.range.day"),
+        new(AnalyticsRange.Week, "7 days", Tip: "analytics.range.longer"),
+        new(AnalyticsRange.Month, "30 days", Tip: "analytics.range.longer"),
+        new(AnalyticsRange.Quarter, "90 days", Tip: "analytics.range.longer"),
+    ];
+
+    private AnalyticsRange range = AnalyticsRange.Day;
+    private AnalyticsReport? report;
+    private AnalyticsTotals? previous;
+    private string? loadedFor;
+    private DateTime loadedAt;
+    private Timer? timer;
+    private bool disposed;
+
+    /// <summary>A row of a list: its words, its number (for the bar) and how that's said.</summary>
+    public sealed record Row(string Key, double Value, string Text, string? Note = null, bool Other = false);
+
+    private bool HasData => report is { Totals: var t } && (t.Requests > 0 || t.PageViews > 0);
+
+    private string ListsSub => report is null ? "" : report.StepMinutes == AnalyticsStore.Day || range != AnalyticsRange.Day
+        ? $"The {InWords(range)}, in whole days (UTC)" : "Today and yesterday (UTC)";
+
+    /// <summary>The period an address names: 24h, 7d, 30d or 90d; the last hour isn't one of the tab's, so it's 24 hours.</summary>
+    public static AnalyticsRange RangeOf(string? text) =>
+        AnalyticsQueries.TryRange(text, out var r) && r != AnalyticsRange.Hour ? r : AnalyticsRange.Day;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        range = RangeOf(Range);
+        var key = $"{Scope}|{range}";
+        if (key == loadedFor && DateTime.UtcNow - loadedAt < TimeSpan.FromSeconds(55)) return;
+        await LoadAsync();
+        timer ??= new Timer(_ => _ = InvokeAsync(async () =>
+        {
+            if (disposed) return;
+            try
+            {
+                await LoadAsync();
+                StateHasChanged();
+            }
+            catch (Exception)
+            {
+                // The last figures stay until the next read.
+            }
+        }), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+    }
+
+    private async Task LoadAsync()
+    {
+        var wanted = (Scope, range);
+        var now = DateTime.UtcNow;
+        var next = await Queries.ReportAsync(Scope, range, 50, now);
+        var before = await Queries.PreviousAsync(Scope, range, now);
+        if (wanted != (Scope, range)) return;
+        (report, previous, loadedFor, loadedAt) = (next, before, $"{Scope}|{range}", now);
+    }
+
+    private async Task PickAsync(AnalyticsRange next)
+    {
+        range = next;
+        report = null;
+        await RangeChanged.InvokeAsync(AnalyticsQueries.NameOf(next));
+        // A page that doesn't take it into its address shows it anyway.
+        if (report is null) await LoadAsync();
+    }
+
+    /// <summary>A list's first entries, the rest (and what the store added up already) as one Other row at the end.</summary>
+    public static List<Row> Folded(IReadOnlyList<AnalyticsEntry> entries, Func<AnalyticsEntry, long> value)
+    {
+        var named = entries.Where(e => e.Key != AnalyticsStore.Other).ToList();
+        var rows = named.Take(Shown).Select(e => new Row(e.Key, value(e), Count(value(e)))).ToList();
+        var rest = named.Skip(Shown).Sum(value) + entries.Where(e => e.Key == AnalyticsStore.Other).Sum(value);
+        if (rest > 0) rows.Add(new Row(AnalyticsStore.Other, rest, Count(rest), Other: true));
+        return rows;
+    }
+
+    /// <summary>A country's name from its code (Cloudflare's CF-IPCountry); XX (unknown) and T1 (Tor) by what they mean.</summary>
+    public static string CountryName(string code)
+    {
+        if (code == AnalyticsStore.Other) return code;
+        if (code is "XX" or "") return "Unknown";
+        if (code == "T1") return "Tor";
+        try
+        {
+            return new System.Globalization.RegionInfo(code).EnglishName;
+        }
+        catch (ArgumentException)
+        {
+            return code;
+        }
+    }
+
+    // Tip is named at each call (Tip: "analytics.tile.visitors"), so the tips' tests find the keys.
+    private RenderFragment Tile(string title, string value, string? change, string Tip) => @<div class="gb-an-tile" data-tip="@Tip">
+        <span class="gb-an-tile-k">@title</span>
+        <span class="gb-an-tile-v">@value</span>
+        <span class="gb-an-tile-d">
+            @if (change is not null)
+            {
+                <SvgIcon Icon="@(change.StartsWith('+') ? Icons.Material.Outlined.ArrowUpward : change.StartsWith('-') ? Icons.Material.Outlined.ArrowDownward : Icons.Material.Outlined.Remove)" Size="xs" />
+                <span>@change @Versus</span>
+            }
+            else
+            {
+                <span>Nothing the @Before</span>
+            }
+        </span>
+    </div>;
+
+    private RenderFragment List(string title, string column, List<Row> rows, string none, bool page = false)
+    {
+        var top = rows.Where(r => !r.Other).Select(r => r.Value).DefaultIfEmpty(0).Max();
+        return @<div class="gb-an-list" role="table" aria-label="@title">
+            <div class="gb-an-list-head" role="row"><span role="columnheader">@title</span><span role="columnheader">@column</span></div>
+            @if (rows.Count == 0)
+            {
+                <div class="gb-an-none">@none</div>
+            }
+            @foreach (var r in rows)
+            {
+                <div class="gb-an-row" role="row" @key="r.Key">
+                    <span class="gb-an-bar" style="@($"width:{(top <= 0 ? 0 : Math.Clamp(r.Value / top, 0, 1) * 100).ToString("0.#", CultureInfo.InvariantCulture)}%")"></span>
+                    <span role="cell" class="gb-an-key @(r.Other ? "gb-an-other" : null) @(page && !r.Other ? "gb-mono" : null)" title="@r.Key">@r.Key</span>
+                    <span role="cell" class="gb-an-val">
+                        @r.Text
+                        @if (r.Note is not null)
+                        {
+                            <small>@r.Note</small>
+                        }
+                    </span>
+                </div>
+            }
+        </div>;
+    }
+
+    private string Before => range switch
+    {
+        AnalyticsRange.Week => "7 days before",
+        AnalyticsRange.Month => "30 days before",
+        AnalyticsRange.Quarter => "90 days before",
+        _ => "24 hours before",
+    };
+
+    private string Versus => $"vs the {Before}";
+
+    /// <summary>A period in words: "last 24 hours", "last 7 days".</summary>
+    public static string InWords(AnalyticsRange range) => range switch
+    {
+        AnalyticsRange.Week => "last 7 days",
+        AnalyticsRange.Month => "last 30 days",
+        AnalyticsRange.Quarter => "last 90 days",
+        AnalyticsRange.Hour => "last hour",
+        _ => "last 24 hours",
+    };
+
+    /// <summary>The change from before, with its sign: "+12%", "-3%", "0%"; null when there's nothing before to compare with.</summary>
+    public static string? Change(double? now, double? before)
+    {
+        if (now is not double n || before is not double b || b <= 0) return null;
+        var pct = Math.Round((n - b) / b * 100);
+        return pct > 0 ? $"+{pct.ToString("0", CultureInfo.InvariantCulture)}%" : pct < 0 ? $"-{(-pct).ToString("0", CultureInfo.InvariantCulture)}%" : "0%";
+    }
+
+    /// <summary>A share's change in percentage points: "+1.2 points".</summary>
+    public static string? Points(double now, double? before)
+    {
+        if (before is not double b) return null;
+        var d = Math.Round((now - b) * 100, 1);
+        var text = Math.Abs(d).ToString("0.#", CultureInfo.InvariantCulture) + (Math.Abs(d) == 1 ? " point" : " points");
+        return d > 0 ? "+" + text : d < 0 ? "-" + text : "0 points";
+    }
+
+    private static string CountOf(double v) => Count((long)Math.Round(v));
+
+    /// <summary>A count as the tab says it: 1,204; 12.5k; 3.1M.</summary>
+    public static string Count(long n) => n switch
+    {
+        >= 10_000_000 => (n / 1_000_000d).ToString("0", CultureInfo.InvariantCulture) + "M",
+        >= 1_000_000 => (n / 1_000_000d).ToString("0.#", CultureInfo.InvariantCulture) + "M",
+        >= 100_000 => (n / 1_000d).ToString("0", CultureInfo.InvariantCulture) + "k",
+        _ => n.ToString("N0", CultureInfo.InvariantCulture),
+    };
+
+    /// <summary>A share as a percentage: 0.04%, 0.4%, 8.3%, 12.5%.</summary>
+    public static string Share(double share) => share == 0 ? "0%" : share < 0.01
+        ? (share * 100).ToString("0.##", CultureInfo.InvariantCulture) + "%"
+        : (share * 100).ToString("0.#", CultureInfo.InvariantCulture) + "%";
+
+    /// <summary>A time: 84 ms, 1.2 s; a dash for none.</summary>
+    public static string Ms(double? ms) => ms is not double v ? "–" : v >= 1000
+        ? (v / 1000).ToString("0.0", CultureInfo.InvariantCulture) + " s"
+        : v.ToString(v < 10 ? "0.#" : "0", CultureInfo.InvariantCulture) + " ms";
+
+    public void Dispose()
+    {
+        disposed = true;
+        timer?.Dispose();
+    }
+}

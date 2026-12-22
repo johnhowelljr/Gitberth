@@ -90,6 +90,7 @@ public sealed class DeployHooks(IDbContextFactory<GitberthDb> dbFactory, SecretP
     /// </summary>
     public async Task<HookCreated> CreateAsync(string key, string name, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
         if (NameProblem(name) is { } problem) return new HookCreated(null, problem);
         name = name.Trim();
         // Asked of the app as its page shows it: where its image comes from decides whether a hook can do anything.
@@ -123,6 +124,7 @@ public sealed class DeployHooks(IDbContextFactory<GitberthDb> dbFactory, SecretP
     /// <summary>Deletes the app's hook: its URL answers 404 from then on. False when it had none by that ID.</summary>
     public async Task<bool> DeleteAsync(int appId, int hookId, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var hook = await db.DeployHooks.AsNoTracking().FirstOrDefaultAsync(h => h.Id == hookId && h.AppId == appId, ct);
         var deleted = await db.DeployHooks.Where(h => h.Id == hookId && h.AppId == appId).ExecuteDeleteAsync(ct).InPlainWords() > 0;

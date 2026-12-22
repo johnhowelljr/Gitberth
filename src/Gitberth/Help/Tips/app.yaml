@@ -31,6 +31,13 @@ app.tab.previews:
     before it reaches production. Turn them on in **Settings › Previews**.
   more: guides/previews#the-previews-tab
 
+app.tab.environments:
+  title: Environments
+  text: >-
+    Production and the environments that last, such as staging: each follows a branch, deploys on every push to it, and
+    stays up with its own address, variables and database. **Promote** takes its commit to production.
+  more: guides/environments
+
 app.tab.settings:
   title: Settings
   text: >-
@@ -44,6 +51,13 @@ app.tab.logs:
     Its live output as it comes, with each line's time. Choose how many earlier lines to show; a Compose app picks the
     service whose log it shows.
   more: guides/manage-apps#read-an-apps-logs
+
+app.tab.analytics:
+  title: Analytics
+  text: >-
+    What Gitberth's edge counted on its domains: visitors, page views, requests and errors, its top pages, referrers,
+    countries and devices, its slowest pages, over 24 hours to 90 days.
+  more: guides/analytics#the-analytics-tab
 
 app.tab.activity:
   title: Activity
@@ -195,6 +209,13 @@ app.menu.deploy-no-cache:
     looked up again too.
   more: guides/deploys-and-rollbacks#without-the-build-cache
 
+app.menu.deploy-after-checks:
+  title: Deploy after its checks pass
+  text: >-
+    Builds the newest commit, then waits for its checks before it goes live, as a new commit's deploy does under **Wait
+    for checks before going live**. **Deploy** goes live as soon as it's built.
+  more: guides/deploys-and-rollbacks#wait-for-checks-before-going-live
+
 app.menu.pin:
   title: Pin to the menu
   text: >-
@@ -296,6 +317,14 @@ app.banner.preview:
     This app is a preview: a copy of its parent built from a pull request or a branch, with its own address. Its
     settings and its variables for previews are the parent's, so it has no Settings or Environment tab.
   more: guides/previews#what-a-preview-is
+
+app.banner.environment:
+  title: Environment
+  text: >-
+    This app is one of its parent's environments that last, such as staging: built from the branch it follows on every
+    push, with its own address. Its settings are the parent's, and so are its variables: the ones for all deploys, and
+    its own on the parent's **Environment** tab.
+  more: guides/environments
 
 app.banner.change:
   title: A change is waiting for you
@@ -469,6 +498,34 @@ app.compose-change:
 
 # ---- Overview ----
 
+app.overview.traffic:
+  title: Requests
+  text: >-
+    The last hour on its domains, as Gitberth's edge counted it: requests, the share of server errors (5xx) and of 4xx,
+    and page views. Its Analytics tab has the rest.
+  more: guides/analytics#the-analytics-tab
+
+app.overview.traffic.chart:
+  title: Requests a minute
+  text: >-
+    Its requests each minute of the last hour, and the server errors (5xx) among them (the dashed line).
+  more: guides/analytics#the-analytics-tab
+
+app.banner.errors-after-deploy:
+  title: Errors jumped after a deploy
+  text: >-
+    In the 10 minutes after its last deploy, at least 5% of its domains' answers were server errors (5xx), 3 times the
+    share of the hour before, with at least 50 requests. It's said once per deploy, and goes once another deploy
+    succeeds.
+  more: guides/analytics#the-alert-after-a-deploy
+
+app.banner.errors-rollback:
+  title: Roll back
+  text: >-
+    Goes back to the deploy before the one whose errors jumped: its image runs again, as Roll back to this does on the
+    Activity tab. It asks first.
+  more: guides/deploys-and-rollbacks#roll-back-to-an-earlier-deploy
+
 app.overview.addresses:
   title: Addresses
   text: >-
@@ -630,6 +687,42 @@ app.overview.updates:
     Whether its image has a newer version, from the last check: in its registry, or as a newer build of its tag on this
     host. Whether it's checked, and whether it updates by itself, is its **Updates** setting in **Settings › Image**.
   more: guides/updates#see-which-apps-have-an-update
+
+app.overview.base-images:
+  title: Base images
+  text: >-
+    The images this app's image was built from: the tags in its Dockerfile's FROM lines (Railpack's own for a Railpack
+    build), each with the build of it that was used and, when its registry has a newer one, both. What a new build does
+    is its **Base image updates** setting in **Settings › Source**, named at the top right.
+  more: guides/updates#base-image-updates
+
+app.overview.base-image-update:
+  title: Base image update
+  text: >-
+    An image this app was built from has a new build in its registry: **Rebuild** builds the commit it runs again with
+    it. A build that fails keeps the running version.
+  more: guides/updates#base-image-updates
+
+app.overview.base-image.unknown:
+  title: Not known
+  text: >-
+    Its build didn't say which build of this image it used, so a new one can't be told apart. The next build that says
+    it (a **Rebuild**, or a new commit) fills it in.
+  more: guides/updates#base-image-updates
+
+app.overview.base-images.check:
+  title: Check now
+  text: >-
+    Asks each base image's registry for its newest build right away, once per image, with the sign-in in **Settings ›
+    Registries** for a private one.
+  more: guides/updates#base-image-updates
+
+app.overview.base-images.rebuild:
+  title: Rebuild
+  text: >-
+    Deploys the commit it runs again, with its base images pulled and its build cache kept. The deploy's trigger is
+    **Base image update**, and its log says which image has a new build.
+  more: guides/updates#base-image-updates
 
 app.overview.update.follows:
   title: Follows
@@ -993,6 +1086,14 @@ app.settings.build-start.output:
   default: Detected
   more: reference/app-settings#build-and-start
 
+app.settings.build-start.functions:
+  title: Functions
+  text: >-
+    The functions its last deploy found in its api/ folder, and what runs them. Each answers at its own address
+    (api/hello.js at /api/hello), beside the site's files, as on Vercel. They come from the repository, so there's
+    nothing to set here.
+  more: guides/functions
+
 app.settings.build-start.more:
   title: More build settings
   text: >-
@@ -1038,7 +1139,8 @@ app.settings.watch-paths:
   title: Watch paths
   text: >-
     A new commit deploys by itself only when it changes a file one of these patterns matches, one per line, like a
-    `.gitignore`. Empty: any file. **Deploy** by hand always builds.
+    `.gitignore`: a line written `!pattern` gives back what an earlier one took. Empty: any file. **Deploy** by hand
+    always builds.
   example: website/
   more: guides/deploys-and-rollbacks#build-filters
 
@@ -1053,9 +1155,110 @@ app.settings.ignored-paths:
   title: Ignored paths
   text: >-
     A new commit whose changed files all match these patterns doesn't deploy by itself, such as `*.md` and `docs/`.
-    It ends **Skipped**, and the running version stays.
+    It ends **Skipped**, and the running version stays. A line written `!pattern` gives back what an earlier one took.
   example: "*.md"
   more: guides/deploys-and-rollbacks#build-filters
+
+app.settings.ignored-build-step:
+  title: Ignored build step
+  text: >-
+    A command run before a new commit deploys by itself, as Vercel's Ignored Build Step: exit 0 skips the commit (it
+    ends **Skipped**, and the running version stays), any other exit builds it. It runs in a throwaway container in
+    the app's folder, with git, bash, curl and Node, the commit's last 10 commits and Vercel's variables. A
+    vercel.json's `ignoreCommand` wins. **Deploy** by hand always builds.
+  example: git diff --quiet HEAD^ HEAD -- .
+  default: none
+  more: guides/deploys-and-rollbacks#ignored-build-step
+
+app.settings.ignored-build-step.vercel:
+  title: From vercel.json
+  text: >-
+    The repository's vercel.json has an `ignoreCommand`, as its last production build found it. It's used in place
+    of the setting above, as on Vercel. Change it in the repository.
+  more: guides/deploys-and-rollbacks#ignored-build-step
+
+app.settings.base-images:
+  title: Base image updates
+  text: >-
+    What a new build of an image its Dockerfile starts from (`FROM node:22-alpine`, Railpack's own) does. Checked on
+    **Settings › Updates**' schedule, one request per image. A preview follows its app's choice.
+  more: guides/updates#base-image-updates
+
+app.settings.base-images.rebuild:
+  title: Rebuild
+  text: >-
+    Gitberth builds the commit it runs again with the new build, once per new build, in the automatic updates' hours
+    (**Settings › Updates**). A build that fails keeps the running version.
+  more: guides/updates#base-image-updates
+
+app.settings.base-images.notify:
+  title: Tell me
+  text: >-
+    Its page and the dashboard show **Base image update: …** with a **Rebuild** button, its **Activity** says it, and a
+    notification goes out once per new build.
+  more: guides/updates#base-image-updates
+
+app.settings.base-images.off:
+  title: "Off"
+  text: >-
+    Its base images aren't checked: its **Base images** card's **Check now** still asks, and **Rebuild** still works.
+  more: guides/updates#base-image-updates
+
+app.settings.deployment-enabled:
+  title: Branches that don't deploy
+  text: >-
+    The repository's vercel.json turns off automatic deploys with `git.deploymentEnabled`: for every branch, or for
+    the branches it names (a name, or a pattern like `internal-*`). Their new commits don't deploy by themselves and
+    get no previews. **Deploy** by hand still builds. Change it in the repository.
+  more: guides/deploys-and-rollbacks#branches-that-dont-deploy
+
+app.settings.wait-for-checks:
+  title: Wait for checks before going live
+  text: >-
+    A new commit that deploys by itself is built, then waits for its checks on its Git host (your CI) before it takes
+    over: all passed, it goes live; one failed or was cancelled, it ends **Failed** and the running version stays; not
+    done in time, it ends **Failed** too. Gitberth's own status never counts. **Deploy** by hand goes live at once,
+    unless you pick **Deploy after its checks pass**.
+  default: "Off"
+  more: guides/deploys-and-rollbacks#wait-for-checks-before-going-live
+
+app.settings.wait-for-checks.off:
+  title: "Off"
+  text: >-
+    A new commit goes live as soon as it's built and its new container passes Gitberth's own checks, as before.
+  more: guides/deploys-and-rollbacks#wait-for-checks-before-going-live
+
+app.settings.wait-for-checks.all:
+  title: All checks
+  text: >-
+    Every check the commit has must pass first: GitHub's check runs and commit statuses, GitLab's jobs, a Forgejo or
+    Gitea repo's commit statuses, Bitbucket's build statuses. A commit with no checks at all waits too, until the time
+    runs out: leave such commits out with the build filters, or name the checks.
+  more: guides/deploys-and-rollbacks#wait-for-checks-before-going-live
+
+app.settings.wait-for-checks.named:
+  title: These checks
+  text: >-
+    Only the checks you name must pass first, one per line, as your Git host names them; others may run on or fail. A
+    named check that never appears counts as not finished.
+  example: build
+  more: guides/deploys-and-rollbacks#wait-for-checks-before-going-live
+
+app.settings.wait-for-checks.previews:
+  title: Previews wait too
+  text: >-
+    A preview's new commit waits for its checks as well, before its preview goes live. Off: previews go live as soon as
+    they're built, which is usually what a preview is for.
+  default: "Off"
+  more: guides/previews#previews-and-your-ci
+
+app.settings.wait-for-checks.minutes:
+  title: Give up after
+  text: >-
+    How long a deploy waits for its checks. Not all done by then: the deploy ends **Failed** with the ones that weren't,
+    and the running version stays.
+  default: 60 minutes
+  more: guides/deploys-and-rollbacks#wait-for-checks-before-going-live
 
 # ---- Settings: Image ----
 
@@ -1213,6 +1416,16 @@ app.settings.previews.fork-secrets:
   default: "Off; on for an app that previewed forks before this switch came"
   more: guides/previews#forks-and-secrets
 
+app.settings.previews.host-access:
+  title: Previews and environments get extra permissions
+  text: >-
+    The app's capabilities beyond Docker's own, security options (but no-new-privileges), sysctls and GPUs reach its
+    previews and environments too. Each reaches past the container into the host, and a preview or an environment runs
+    whatever its branch holds, so they're left out unless an Owner or Admin turns this on. A fork's pull request never
+    gets them. Changed, the previews and environments that run get their settings again without a build.
+  default: "Off"
+  more: guides/previews#extra-permissions
+
 app.settings.previews.protect:
   title: Protect previews' domains
   text: >-
@@ -1323,6 +1536,13 @@ app.settings.databases.reached:
     Where the app reaches it from inside Docker: the server's name and port, and the role it signs in as.
   more: guides/databases#what-you-see
 
+app.settings.databases.rest:
+  title: REST API
+  text: >-
+    Upstash's REST API in front of this Redis, as Vercel KV gave it: @vercel/kv and @upstash/redis work unchanged with
+    the variables Gitberth sets (KV_REST_API_URL, KV_REST_API_TOKEN and the rest), whose tokens reach this Redis alone.
+  more: guides/databases#vercel-kv-and-upstash-code-on-a-redis
+
 app.settings.databases.made:
   title: Made
   text: >-
@@ -1333,8 +1553,8 @@ app.settings.databases.made:
 app.settings.databases.kind:
   title: Add
   text: >-
-    The kind of database to make for the app: a Postgres database and role on a Postgres server of this host, or a
-    Redis container of its own.
+    The kind of database to make for the app: a Postgres, MySQL, MariaDB or MongoDB database and its login on a server of
+    this host, a Redis container of its own, or file storage.
   default: Postgres
   more: guides/databases#add-a-database-to-an-app
 
@@ -1350,6 +1570,58 @@ app.settings.databases.redis:
   text: >-
     A Redis container of the app's own, with a password, and its data on a volume of its own.
   more: guides/databases#add-a-database-to-an-app
+
+app.settings.databases.storage:
+  title: File storage
+  text: >-
+    An S3 bucket of the app's own on Gitberth's file storage server, with a key that reaches only it. The app gets
+    `S3_ENDPOINT`, `S3_BUCKET`, its key and the AWS SDK's names, so S3 clients work as they are.
+  more: guides/databases#file-storage
+
+app.settings.databases.bucket:
+  title: Bucket
+  text: >-
+    The bucket's name: the app's, with `-files` added (and a number when that's taken). It can't be changed.
+  example: shop-files
+  more: guides/databases#file-storage
+
+app.settings.databases.storage-variables:
+  title: Variables
+  text: >-
+    What Gitberth sets on every deploy, over the Environment tab's and GitHub's: the server's address, the region, the
+    bucket, the key (the secret masked in the log) and path-style addressing, under S3's names and the AWS SDK's.
+  more: guides/databases#file-storage
+
+app.settings.databases.storage-address:
+  title: Address
+  text: >-
+    The file storage server's address on your LAN, in `S3_ENDPOINT`: the app reaches it there, and so do the browsers
+    its presigned URLs and public files go to.
+  example: http://10.1.1.80:7070
+  more: guides/databases#file-storage
+
+app.settings.databases.storage-key:
+  title: Key
+  text: >-
+    The ID of the app's key, in `S3_ACCESS_KEY_ID`: it reaches this bucket and no other, and can't make buckets. Its
+    secret is in `S3_SECRET_ACCESS_KEY`, which the page never shows.
+  more: guides/databases#file-storage
+
+app.settings.databases.copy-variables:
+  title: Copy variables
+  text: >-
+    Copies its variables as a `.env` file has them, the secret key included, to use the bucket from your computer or
+    another tool. The page never shows them.
+  more: guides/databases#what-you-see
+
+app.settings.databases.public:
+  title: Anyone can read its files
+  text: >-
+    On, anyone on your LAN reads a file without a key, at the bucket's address and the file's name: never a list of
+    them, never a write. Off, only the app's key and the presigned URLs it makes read them. Changes at once; the app
+    isn't deployed.
+  default: Off
+  more: guides/databases#anyone-can-read-its-files
 
 app.settings.databases.server:
   title: Server
@@ -2289,6 +2561,139 @@ app.previews.remove:
     request or branch makes it again.
   more: guides/previews#the-limit-and-how-previews-go
 
+# ---- Environments ----
+
+app.environments:
+  title: Environments
+  text: >-
+    Production, and environments that last, such as staging or qa. Each follows a branch (or the newest of the branches
+    a pattern such as release/* matches), deploys on every push to it with the app's settings, and never expires.
+  more: guides/environments
+
+app.environments.add:
+  title: Add environment
+  text: >-
+    A new environment: its name, the branch it follows, and what it gets for its database. It runs in a container of its
+    own on a LAN port of its own, and its first deploy starts at once.
+  more: guides/environments#add-an-environment
+
+app.environments.production:
+  title: Production's branch
+  text: >-
+    The branch production follows: the app itself. An environment follows another one.
+  more: guides/environments
+
+app.environments.follows:
+  title: The branch it follows
+  text: >-
+    A push to this branch deploys the environment. A pattern such as release/* follows the matching branch that got the
+    newest commit.
+  more: guides/environments#branches-and-patterns
+
+app.environments.variables:
+  title: Its variables
+  text: >-
+    Its variables are the app's for all deploys and its own, set on the app's **Environment** tab with its name as the
+    scope. Its own value of a name wins over the one for all deploys. It takes a change with its next deploy.
+  more: guides/environments#variables
+
+app.environments.database:
+  title: Its database
+  text: >-
+    None of its own, an empty one, or a copy of production's, for each of the app's databases (Settings › Databases).
+    A variable that would still give it production's database stops its deploys until it has a value of its own.
+  more: guides/environments#databases
+
+app.environments.database.none:
+  title: None of its own
+  text: >-
+    It gets no database of its own. A variable that would give it production's database stops its deploys, unless it
+    has a value for this environment on the Environment tab.
+  more: guides/environments#databases
+
+app.environments.database.empty:
+  title: An empty one
+  text: >-
+    It gets an empty database of its own for each of the app's (Settings › Databases), kept while it lasts.
+  more: guides/environments#databases
+
+app.environments.database.copy:
+  title: A copy of production's
+  text: >-
+    It gets a database of its own with production's data copied in when it's made, for each of the app's Postgres
+    databases; a Redis of its own starts empty.
+  more: guides/environments#databases
+
+app.environments.name:
+  title: Name
+  text: >-
+    How it's called: lower-case letters, digits and '-', such as staging or qa. Its variables' scope, its container and
+    its address use it. It can't be production or preview.
+  more: guides/environments#add-an-environment
+
+app.environments.branch:
+  title: Branch
+  text: >-
+    The branch it follows, as Git names it (staging), or a pattern (release/*). Not production's branch.
+  more: guides/environments#branches-and-patterns
+
+app.environments.site:
+  title: Site name
+  text: >-
+    Its address under the sites' domain (inkwell-staging.example.net), with nothing to set up in Cloudflare. Empty: none.
+  more: guides/environments#its-address
+
+app.environments.state.building:
+  title: Building
+  text: >-
+    A deploy of it runs now: its commit is fetched, built and started.
+  more: guides/environments
+
+app.environments.state.ready:
+  title: Ready
+  text: >-
+    It runs. When its newest commit didn't deploy, the one before keeps running and **Log** says why.
+  more: guides/environments
+
+app.environments.state.failed:
+  title: Failed
+  text: >-
+    Its last deploy failed, or was cancelled, and nothing runs. **Log** shows why; a new commit tries again.
+  more: guides/environments
+
+app.environments.state.waiting:
+  title: Waiting
+  text: >-
+    It hasn't been deployed yet: it waits for its first deploy, or for a push to a branch its pattern matches.
+  more: guides/environments
+
+app.environments.state.stopped:
+  title: Stopped
+  text: >-
+    Someone stopped it, or its container isn't running now. **Its page** starts it again; a stopped environment isn't
+    deployed on a push.
+  more: guides/environments
+
+app.environments.redeploy:
+  title: Redeploy
+  text: >-
+    Builds the newest commit of its branch again and deploys it.
+  more: guides/environments
+
+app.environments.promote:
+  title: Promote to production
+  text: >-
+    Builds the commit it runs again with production's variables and runs it as the app itself, on its address. The app
+    stays on that commit until its branch gets a new one or you deploy by hand; the environment keeps running.
+  more: guides/environments#promote-to-production
+
+app.environments.remove:
+  title: Remove
+  text: >-
+    Removes it now: its container, images and volumes, its own databases with their data, its domain, and the variables
+    you gave it. Production isn't touched.
+  more: guides/environments#remove-an-environment
+
 # ---- Activity ----
 
 app.activity:
@@ -2610,3 +3015,101 @@ app.settings.server-alerts:
     The same rules as for this host's apps. Its CPU and memory are read from its server, against its own CPUs and memory
     or the server's. Its health check runs in Gitberth's agent in its container, which Gitberth asks every 30 seconds, and
     a restart is a clean shutdown and a start of its container there.
+
+app.settings.databases.mysql:
+  title: MySQL
+  text: >-
+    A database and a user of the app's own on one of this host's MySQL servers, named after the app; the user reaches only
+    that database. The app gets `mysql://` in its variable, and MySQL's parts (`MYSQL_HOST`, `MYSQL_USER`…) beside it.
+  more: guides/databases#mysql-and-mariadb
+
+app.settings.databases.mariadb:
+  title: MariaDB
+  text: >-
+    A database and a user of the app's own on one of this host's MariaDB servers, named after the app; the user reaches
+    only that database. Its connection string is a `mysql://` URL, as MariaDB's clients read it.
+  more: guides/databases#mysql-and-mariadb
+
+app.settings.databases.mysql-parts:
+  title: Its parts
+  text: >-
+    The app's first MySQL or MariaDB database sets these too, from the same connection: its URL again, the server's name
+    and port, the user, its password and the database, for code that reads them one by one.
+  more: guides/databases#mysql-and-mariadb
+
+app.settings.databases.mongodb:
+  title: MongoDB
+  text: >-
+    A database and a user of the app's own on one of this host's MongoDB servers, named after the app; the user is kept in
+    that database and may read and write it alone. The app gets `mongodb://` in its variable, its database and
+    `authSource` in it.
+  more: guides/databases#mongodb
+
+app.settings.databases.mongodb-parts:
+  title: Also in
+  text: >-
+    The app's first MongoDB database puts the same connection string in these too, the names MongoDB's drivers, Mongoose
+    and Prisma read (`MONGODB_URI`, `MONGO_URL`, `DATABASE_URL`), unless another of its databases' variables has the name.
+  more: guides/databases#mongodb
+
+app.settings.rolling-releases:
+  title: Rolling releases
+  text: >-
+    A new version gets a share of the app's visitors for each stage, then everyone; or it's rolled back. Each visitor stays
+    on one version. Production only, for an app without a volume whose domain goes through Gitberth's edge.
+  default: Off
+  more: guides/rolling-releases
+
+app.settings.rolling-releases.off:
+  title: Off
+  text: >-
+    A new version goes live for everyone at once, once it passes its checks.
+  more: guides/rolling-releases#turn-it-on
+
+app.settings.rolling-releases.auto:
+  title: Automatic
+  text: >-
+    Each stage gives the new version its share of the visitors for its minutes, then the next stage, then everyone.
+  more: guides/rolling-releases#turn-it-on
+
+app.settings.rolling-releases.manual:
+  title: By hand
+  text: >-
+    Each stage waits for **Advance** on the deploy's page, however long it lasts; then the next, then everyone.
+  more: guides/rolling-releases#turn-it-on
+
+app.settings.rolling-releases.stages:
+  title: Stages
+  text: >-
+    Each stage as percent:minutes, with a comma between them: `10:5, 50:10` is 10% of the visitors for 5 minutes, then
+    50% for 10 minutes. Up to 4, each with a bigger share; after the last, everyone.
+  default: "10:5"
+  more: guides/rolling-releases#turn-it-on
+
+app.settings.rolling-releases.rollback:
+  title: Roll back by itself
+  text: >-
+    Rolls the release back once the new version has had 20 requests and 5 server errors, at least 5% of its requests and
+    3 times the running version's share. Off: only **Roll back** does.
+  default: On
+  more: guides/rolling-releases#roll-back-by-itself
+
+app.settings.rolling-releases.cant:
+  title: Goes live at once for now
+  text: >-
+    The new version can't run next to the old one with the edge splitting the visitors, so each deploy goes live for
+    everyone at once until this changes.
+  more: guides/rolling-releases#which-apps-can-roll-out
+
+app.banner.rolling-release:
+  title: A rolling release is under way
+  text: >-
+    The app's last deploy has a share of its domains' visitors while the running version keeps the rest. Its page has the
+    stage, both versions' numbers, **Advance** and **Roll back**.
+  more: guides/rolling-releases#watch-a-release-and-step-in
+
+app.banner.rolling-release.open:
+  title: Open the deploy
+  text: >-
+    The deploy's page, with the rolling release above its log.
+  more: guides/rolling-releases#watch-a-release-and-step-in

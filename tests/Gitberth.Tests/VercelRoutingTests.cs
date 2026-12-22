@@ -142,7 +142,7 @@ public sealed class VercelRoutingTests
         var conf = NginxRouting.EdgeConfig([new EdgeSite("app.example.com", null, "http://gb-web:3000", rules)]);
         Assert.DoesNotContain("(?'", conf);
         Assert.DoesNotContain("<gb_up>", conf);
-        Assert.Contains("set $gb_up \"http://gb-web:3000\";", conf);
+        Assert.Contains($"set $gb_up \"http://{NginxRouting.UpstreamOf("http://gb-web:3000")!.Value.Name}\";", conf);
     }
 
     // ---- rewrites ----
@@ -614,7 +614,7 @@ public sealed class VercelRoutingTests
         Assert.Contains("server {\n    listen 80 default_server;\n    access_log off;\n    return 404;\n}", conf);
         Assert.Contains("server_name www.example.com;\n    access_log off;\n    return 308 \"https://example.com${request_uri}\";", conf);
         Assert.DoesNotContain("other.example.com", conf);
-        Assert.Contains("set $gb_up \"http://gb-web:3000\";", conf);
+        Assert.Contains($"set $gb_up \"http://{NginxRouting.UpstreamOf("http://gb-web:3000")!.Value.Name}\";", conf);
         Assert.Contains("proxy_set_header Host $host;", conf);
         Assert.Contains("set $gb_try \"${gb_rw}\";", conf);
         Assert.Contains("if ($gb_try != \"\") { rewrite ^ /.gitberth-try last; }", conf);
@@ -638,8 +638,10 @@ public sealed class VercelRoutingTests
     {
         var conf = NginxRouting.EdgeConfig([new EdgeSite("app.example.com", null, "http://gb-web:3000", Rules("""{ "redirects": [{ "source": "/a", "destination": "/b" }] }"""))]);
         Assert.DoesNotContain(".gitberth-try", conf);
-        // An upload goes on to the app as it comes (the app can turn a big one away), never kept on the edge's disk.
-        Assert.Contains("location / {\n        proxy_request_buffering off;\n        proxy_pass $gb_up;\n    }", conf);
+        // An upload goes on to the app as it comes (the app can turn a big one away), never kept on the edge's disk, from the
+        // location a request takes (a WebSocket's and an event stream's has longer waits).
+        Assert.Contains("location / {\n        try_files /.gitberth-none @gb_pass$gb_long;\n    }", conf);
+        Assert.Contains("location @gb_pass {\n        proxy_request_buffering off;\n        proxy_pass $gb_up;\n    }", conf);
     }
 
     [Fact]
@@ -650,7 +652,8 @@ public sealed class VercelRoutingTests
         tryBlock = tryBlock[..(tryBlock.IndexOf("    }\n", StringComparison.Ordinal) + 6)];
         Assert.Contains("proxy_intercept_errors on;", tryBlock);
         Assert.DoesNotContain("proxy_request_buffering", tryBlock);
-        Assert.Single(Regex.Matches(conf, "proxy_request_buffering off;"));
+        // Only the app's own locations (a request's, and a WebSocket's or an event stream's) pass a body on as it comes.
+        Assert.Equal(2, Regex.Matches(conf, "proxy_request_buffering off;").Count);
     }
 
     [Fact]
@@ -1135,7 +1138,7 @@ public sealed class VercelRoutingTests
         Assert.Equal("example.com", plan.Twins.Single().Hostname);
         Assert.Contains("server_name a.example.com;", running);
         Assert.Contains("server_name example.com;", running);
-        Assert.Contains("server_name www.example.com;\n    access_log off;\n    return 308 \"https://example.com${request_uri}\";", running);
+        Assert.Contains("server_name www.example.com;\n    access_log /dev/stdout gb_app;\n    set $gb_app \"3\";\n    return 308 \"https://example.com${request_uri}\";", running);
         Assert.DoesNotContain("b.example.com", running);
         // b's note is b's own (its main domain's): its deploy log and Domains card say it, the others' don't.
         var note = Assert.Single(notes);

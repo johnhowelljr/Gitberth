@@ -12,9 +12,10 @@ namespace Gitberth.Previews;
 /// the networks. Some are never copied, so a preview can't take anything production holds: bind mounts (host folders
 /// production writes into), host devices and privileged mode, which gives a container every device (a serial stick is
 /// one container's at a time), fixed addresses on networks and own LAN addresses (two containers can't hold one), the
-/// names production answers to on its networks (Docker would split their traffic), and the parent's domains. A pull
-/// request from a fork doesn't get what reaches past the container into the host either: added capabilities, security
-/// options (but no-new-privileges) and GPUs. Its web port gets a host port of its own; the parent's other ports stay
+/// names production answers to on its networks (Docker would split their traffic), and the parent's domains. Nor what
+/// reaches past the container into the host (capabilities beyond Docker's own, security options but no-new-privileges,
+/// sysctls and GPUs), unless an Owner or Admin gave those to the app's previews and environments, and never to a pull
+/// request from a fork (<see cref="Extras"/>). Its web port gets a host port of its own; the parent's other ports stay
 /// inside Docker. Its named volumes are its own already: they're named after its slug, and it keeps each one it has
 /// (<see cref="SyncVolumes"/>), even where the parent has a tmpfs now (<see cref="TmpfsUnderVolumes"/>).
 /// </summary>
@@ -27,7 +28,8 @@ public static class PreviewCopy
         preview.ComposeFile = parent.ComposeFile;
         preview.WebService = parent.ComposeFile is null ? null : parent.WebService;
         preview.Container = parent.ComposeFile is not null && parent.WebService is { Length: > 0 } web ? Compose.ComposeNames.Member(preview.Slug, web) : null;
-        preview.AutoDeploy = false;
+        // An environment deploys on every push to its branch, as production does (the watcher's); a preview is deployed by its parent's previews.
+        preview.AutoDeploy = info.IsEnvironment;
         preview.PreviewMode = PreviewMode.Off;
         preview.Owner = parent.Owner;
         preview.Repo = parent.Repo;
@@ -46,6 +48,8 @@ public static class PreviewCopy
         // A preview's new commits go through its parent's build filters: copied before each deploy, which reads them.
         preview.WatchPaths = parent.WatchPaths;
         preview.IgnoredPaths = parent.IgnoredPaths;
+        // So do its parent's Wait for checks: a preview waits for its commit's checks when the parent's say previews wait too.
+        preview.ChecksGate = parent.ChecksGate;
         // [builder B, B2] The parent's release command runs before each of the preview's versions takes over too (with the
         // preview's own variables and databases), as the parent's start-time migrations run in it.
         preview.ReleaseCommand = parent.ReleaseCommand;
@@ -60,7 +64,7 @@ public static class PreviewCopy
         }
         SyncVolumes(preview.Volumes, parent.Volumes);
         // After the volumes: a tmpfs the parent has where the preview keeps a volume isn't copied (Docker mounts one thing at a path).
-        preview.RuntimeExtras = GitExtras.Write(WithoutTmpfsUnder(Extras(GitExtras.Parse(parent.RuntimeExtras), info.FromFork), preview.Volumes));
+        preview.RuntimeExtras = GitExtras.Write(WithoutTmpfsUnder(Extras(GitExtras.Parse(parent.RuntimeExtras), info.FromFork, parent.PreviewHostAccess), preview.Volumes));
         // A fork's code joins none of the parent's networks, where its other services (a database that trusts its network)
         // wait: only Gitberth's own, which every app is on.
         var networks = info.FromFork ? [] : Networks(parent.Networks);
@@ -157,22 +161,48 @@ public static class PreviewCopy
     public static List<VolumeMount> LeftOut(IEnumerable<VolumeMount> parentVolumes) => parentVolumes.Where(v => VolumeNames.IsBind(v.Source)).OrderBy(v => v.Id).ToList();
 
     /// <summary>
-    /// The parent's settings beyond the classic ones as a preview gets them: never its host devices, nor privileged mode,
-    /// which gives a container every device of the host; for a pull request from a fork, also no added capabilities,
-    /// GPUs, or security options but no-new-privileges (the one that only takes rights away). The rest (dropped
-    /// capabilities, a read-only root, limits and the like) stays.
+    /// The parent's settings beyond the classic ones as a preview or an environment gets them: never its host devices, nor
+    /// privileged mode, which gives a container every device of the host; and its extra permissions (capabilities beyond
+    /// Docker's own, security options but no-new-privileges, sysctls and GPUs) only when an Owner or Admin gave them to its
+    /// previews and environments (<paramref name="hostAccess"/>, <see cref="AppDefinition.PreviewHostAccess"/>), never to a
+    /// pull request from a fork. Docker's own capabilities stay (an app that drops ALL adds back what it needs), and so does
+    /// the rest (dropped capabilities, no-new-privileges, a read-only root, limits and the like).
     /// </summary>
-    public static GitExtras? Extras(GitExtras? parent, bool fromFork) => parent is null ? null : parent with
+    public static GitExtras? Extras(GitExtras? parent, bool fromFork, bool hostAccess) => parent is null ? null
+        : hostAccess && !fromFork ? parent with { Devices = null, Privileged = null }
+        : parent with
+        {
+            Devices = null,
+            Privileged = null,
+            CapAdd = NoneIfEmpty(parent.CapAdd?.Where(c => !Security.HostReach.BeyondDefault(c)).ToList()),
+            Gpus = null,
+            SecurityOpt = NoneIfEmpty(parent.SecurityOpt?.Where(NoNewPrivileges).ToList()),
+            Sysctls = null,
+        };
+
+    private static IReadOnlyList<string>? NoneIfEmpty(List<string>? list) => list is { Count: > 0 } ? list : null;
+
+    /// <summary>
+    /// The parent's extra permissions, which its previews and environments get only when an Owner or Admin gives them, a
+    /// phrase each ("added capabilities (NET_ADMIN)", "sysctls (net.core.somaxconn)"); empty when it has none.
+    /// </summary>
+    public static List<string> ExtraPermissions(GitExtras? parent)
     {
-        Devices = null,
-        Privileged = null,
-        CapAdd = fromFork ? null : parent.CapAdd,
-        Gpus = fromFork ? null : parent.Gpus,
-        SecurityOpt = fromFork ? parent.SecurityOpt?.Where(NoNewPrivileges).ToList() : parent.SecurityOpt,
-    };
+        var parts = new List<string>();
+        if (parent is null) return parts;
+        if (parent.CapAdd?.Where(Security.HostReach.BeyondDefault).ToList() is { Count: > 0 } caps) parts.Add($"added capabilities ({string.Join(", ", caps)})");
+        if (parent.SecurityOpt?.Where(o => !NoNewPrivileges(o)).ToList() is { Count: > 0 } options) parts.Add($"security options ({string.Join(", ", options)})");
+        if (parent.Sysctls is { Count: > 0 } sysctls) parts.Add($"sysctls ({string.Join(", ", sysctls.Keys)})");
+        if (!string.IsNullOrWhiteSpace(parent.Gpus)) parts.Add($"GPUs ({parent.Gpus.Trim()})");
+        return parts;
+    }
+
+    /// <summary>Phrases as one: "a", "a and b", "a, b and c" (or "or").</summary>
+    public static string Said(IReadOnlyList<string> parts, string last = "and") =>
+        parts.Count <= 1 ? string.Join("", parts) : string.Join(", ", parts.Take(parts.Count - 1)) + $" {last} " + parts[^1];
 
     /// <summary>What <see cref="Extras"/> leaves out of the parent's settings, as the preview's deploy log says it; empty when nothing.</summary>
-    public static List<string> ExtrasLeftOut(GitExtras? parent, bool fromFork)
+    public static List<string> ExtrasLeftOut(GitExtras? parent, bool fromFork, bool hostAccess)
     {
         var lines = new List<string>();
         if (parent is null) return lines;
@@ -180,13 +210,11 @@ public static class PreviewCopy
             lines.Add($"Not given the host's {(devices.Count == 1 ? "device" : "devices")}, because a preview never takes production's: {string.Join(", ", devices.Select(d => d.HostPath))}.");
         if (parent.Privileged == true)
             lines.Add("Runs without privileged mode, because it would give the preview every device of the host, and a preview never takes production's.");
-        if (!fromFork) return lines;
-        var parts = new List<string>();
-        if (parent.CapAdd is { Count: > 0 } caps) parts.Add($"added capabilities ({string.Join(", ", caps)})");
-        if (parent.SecurityOpt?.Where(o => !NoNewPrivileges(o)).ToList() is { Count: > 0 } options) parts.Add($"security options ({string.Join(", ", options)})");
-        if (!string.IsNullOrWhiteSpace(parent.Gpus)) parts.Add($"GPUs ({parent.Gpus.Trim()})");
-        if (parts.Count > 0)
-            lines.Add($"Runs without {(parts.Count == 1 ? parts[0] : string.Join(", ", parts.Take(parts.Count - 1)) + " or " + parts[^1])}, because the pull request comes from a fork and its code mustn't reach the host.");
+        if (hostAccess && !fromFork) return lines;
+        if (ExtraPermissions(parent) is { Count: > 0 } parts)
+            lines.Add($"Runs without {Said(parts, "or")}, " + (fromFork
+                ? "because the pull request comes from a fork and its code mustn't reach the host."
+                : "because previews and environments get them only when an Owner or Admin turns on Previews and environments get extra permissions in the app's Previews settings."));
         return lines;
     }
 

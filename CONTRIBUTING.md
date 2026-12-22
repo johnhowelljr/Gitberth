@@ -13,7 +13,8 @@ Questions about licensing go to business@objectstate.com.
 ## Testing a change
 
 - The tests run on your own machines, not on GitHub: run them before you push. `dotnet test tests/Gitberth.Tests` runs
-  the unit tests.
+  the unit tests, and `dotnet test tests/Gitberth.Cli.Tests` the `gitberth` command line's (`src/Gitberth.Cli`), each
+  command against an in-process stand-in of the API.
 - A unit test never reaches a real host. The test run sends git and .NET's HTTP clients through a trap that refuses
   every request (`NetworkGuard`; git over ssh is refused outright), and `NetworkGuardTests`, which runs after the rest,
   fails when a test tried, saying where it was going. A test that needs a host's answers gets a stand-in: a

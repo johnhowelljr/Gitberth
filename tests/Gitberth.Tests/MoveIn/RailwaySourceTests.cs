@@ -462,7 +462,7 @@ public sealed class RailwaySourceTests
     }
 
     [Fact]
-    public async Task The_postgres_is_copied_through_its_public_address_redis_starts_empty_and_mysql_stays()
+    public async Task The_postgres_and_mysql_are_copied_through_their_public_addresses_and_redis_starts_empty()
     {
         var project = await ReadShop();
 
@@ -483,8 +483,8 @@ public sealed class RailwaySourceTests
         Assert.Equal([new DatastoreUse("svc-web", "REDIS_URL"), new DatastoreUse("svc-worker", "QUEUE_URL")], redis.UsedBy);
 
         var mysql = project.Datastores[2];
-        Assert.Equal((DatastoreKind.MySql, "9", DataChoice.Keep, null), (mysql.Kind, mysql.Version, mysql.Suggested, mysql.Url));
-        Assert.Equal("Gitberth doesn't make MySQL databases yet: MySQL stays on Railway.", mysql.Unreachable);
+        Assert.Equal((DatastoreKind.MySql, "9", DataChoice.Copy, MySqlPublic), (mysql.Kind, mysql.Version, mysql.Suggested, mysql.Url));
+        Assert.Null(mysql.Unreachable);
         Assert.Equal([new DatastoreUse("svc-web", "MYSQL_URL")], mysql.UsedBy);
     }
 
@@ -516,7 +516,6 @@ public sealed class RailwaySourceTests
             new MoveNote(NoteKind.Info, "Railway made an environment for each pull request: the apps' previews here can take their place."),
             new MoveNote(NoteKind.Info, "old-admin isn't in Railway's production environment: it doesn't come over."),
             new MoveNote(NoteKind.Info, "Redis comes over as a new, empty Redis: its data stays on Railway."),
-            new MoveNote(NoteKind.Info, "MySQL stays on Railway: Gitberth doesn't make MySQL databases yet."),
             new MoveNote(NoteKind.Info, "Railway's shared variables come over as Gitberth's shared variables, for the apps that referenced them."),
             new MoveNote(NoteKind.Info, "Railway's own variables (RAILWAY_ENVIRONMENT_NAME, RAILWAY_PRIVATE_DOMAIN, RAILWAY_PROJECT_NAME, RAILWAY_PUBLIC_DOMAIN…) don't come over: " +
                 "Gitberth doesn't set them. If an app reads one, add it here with the value it should have now."),

@@ -13,7 +13,7 @@
 *@
 <SectionCard Title="Uptime" Icon="@Icons.Material.Outlined.MonitorHeart" Id="uptime" Class="gb-upcard" Tip="app.uptime">
     <Actions>
-        <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Refresh" OnClick="CheckNowAsync" Busy="checking" Disabled="@(checking || !checkOn)" Tip="app.uptime.check-now">Check now</Btn>
+        <Btn Needs="Act.See" Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Refresh" OnClick="CheckNowAsync" Busy="checking" Disabled="@(checking || !checkOn)" Tip="app.uptime.check-now">Check now</Btn>
     </Actions>
     <ChildContent>
         <div class="gb-up-head">

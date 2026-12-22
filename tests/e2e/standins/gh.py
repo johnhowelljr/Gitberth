@@ -2,9 +2,10 @@
 
 - git over smart HTTP: git http-backend over bare repos, as https://github.com/<owner>/<repo>.git. Pull requests' heads are
   real refs (refs/pull/<n>/head), the fork's commits fetched in for a fork's pull request.
-- REST, as api.github.com answers what Gitberth calls (GitHubApi.cs, GitHubWrites.cs, GitHubPulls.cs, RepoVariables.cs):
-  /user, repo variables, pulls, commit statuses, issue comments, repo hooks; with fine-grained tokens' permissions
-  (read or write per permission, the repos they select, and every public repo's public data readable by any token).
+- REST, as api.github.com answers what Gitberth calls (GitHubApi.cs, GitHubWrites.cs, GitHubPulls.cs, RepoVariables.cs,
+  CommitChecks.cs): /user, repo variables, pulls, commit statuses, a commit's check runs, issue comments, repo hooks; with
+  fine-grained tokens' permissions (read or write per permission, the repos they select, and every public repo's public
+  data readable by any token).
 - Webhooks: a push, a branch created or deleted, or a pull request change made through the control API sends GitHub's
   delivery (headers, HMAC signatures, JSON payload) to each matching hook. Each delivery goes where its hook's URL
   leads in the rig, through the Cloudflare stand-in's edge and the fake cloudflared (DNS record, Access, the tunnel's
@@ -36,7 +37,7 @@ WEB = "https://github.com"
 API = "https://api.github.com"
 DOCS = "https://docs.github.com/rest"
 ZERO = "0" * 40
-PERMISSIONS = ("contents", "metadata", "variables", "statuses", "pull_requests", "issues", "webhooks")
+PERMISSIONS = ("contents", "metadata", "variables", "statuses", "pull_requests", "issues", "webhooks", "checks")
 # GitHub's hook deliveries come from its "hooks" ranges; behind Cloudflare, Gitberth sees that as CF-Connecting-IP.
 HOOK_SENDER = "140.82.115.{}"
 # GitHub waits this long for a delivery's answer, all told; then it hangs up and counts the delivery as failed.
@@ -205,6 +206,8 @@ class Repo:
         self.variables = {}
         self.hooks = {}
         self.statuses = []
+        # A commit's check runs (a CI's jobs), as the control API sets them: the newest of each name per commit.
+        self.check_runs = []
         self.comments = {}
         self.pulls = {}
         self.next_number = 1
@@ -239,8 +242,13 @@ class GitHub:
             self.limits = RateLimits()
             # builder A: each repo's newest release, by owner/repo in lower case (set through the control API).
             self.releases = {}
+            # Sign in with GitHub (G3): the OAuth apps registered through the control API (client ID: secret and callback),
+            # the codes given at /login/oauth/authorize, and who the browser is signed in to github.com as.
+            self.oauth_apps = {}
+            self.oauth_codes = {}
+            self.oauth_browser = None
             # Comment and status IDs are past 2**31, as GitHub's are now: a 32-bit ID would break on them.
-            self._ids = {"repo": 700000000, "pull": 900000000, "hook": 400000000, "comment": 2600000000, "status": 3000000000}
+            self._ids = {"repo": 700000000, "pull": 900000000, "hook": 400000000, "comment": 2600000000, "status": 3000000000, "check_run": 5000000000}
             shutil.rmtree(self.root, ignore_errors=True)
             os.makedirs(self.root, exist_ok=True)
 
@@ -352,6 +360,61 @@ class GitHub:
         call["unrouted"] = True
         log(f"no stand-in route: {req.method} {req.host}{req.path}")
 
+    # ---- Sign in with GitHub: an OAuth app's flow (G3) ----
+
+    def oauth_app(self, client_id, client_secret, callback):
+        with self.lock:
+            self.oauth_apps[client_id] = {"secret": client_secret, "callback": callback}
+        return {"client_id": client_id, "callback": callback}
+
+    @staticmethod
+    def _oauth_callback_ok(registered, redirect_uri):
+        """GitHub's rule: the redirect URI's host and port are the callback's, and its path is the callback's or under it."""
+        a, b = urllib.parse.urlsplit(registered), urllib.parse.urlsplit(redirect_uri)
+        return (a.scheme, a.hostname, a.port) == (b.scheme, b.hostname, b.port) and (b.path == a.path or b.path.startswith(a.path.rstrip("/") + "/"))
+
+    def oauth(self, req, call):
+        """github.com/login/oauth/authorize (the browser) and /login/oauth/access_token (Gitberth), as GitHub answers an
+        OAuth app's: the browser signed in to github.com (oauth_browser) is sent straight back with a code, as when it
+        authorized the app before; the code is exchanged once, within ten minutes, for a token of that user, checking the
+        client's secret, the redirect URI and PKCE (S256). Errors come back as GitHub's: 200 with {"error": ...}."""
+        call["kind"] = "github-oauth"
+        if req.method == "GET" and req.path == "/login/oauth/authorize":
+            q = req.query
+            app = self.oauth_apps.get(q.get("client_id", ""))
+            if app is None:
+                return Response.text(404, "Not Found")
+            redirect = q.get("redirect_uri") or app["callback"]
+            if not self._oauth_callback_ok(app["callback"], redirect):
+                return Response.text(400, "The redirect_uri is not associated with this application.")
+            if self.oauth_browser is None:
+                return Response.text(200, "Sign in to GitHub to continue to the app (the rig's browser isn't signed in: oauth_browser).")
+            sep = "&" if "?" in redirect else "?"
+            if q.get("code_challenge_method", "S256") != "S256" and q.get("code_challenge"):
+                return Response(302, b"", {"Location": f"{redirect}{sep}error=invalid_request&state={urllib.parse.quote(q.get('state', ''))}"})
+            code = uuid.uuid4().hex[:20]
+            with self.lock:
+                self.oauth_codes[code] = {"client_id": q["client_id"], "login": self.oauth_browser, "redirect_uri": redirect,
+                                          "challenge": q.get("code_challenge"), "until": time.time() + 600}
+            return Response(302, b"", {"Location": f"{redirect}{sep}code={code}&state={urllib.parse.quote(q.get('state', ''))}"})
+        if req.method == "POST" and req.path == "/login/oauth/access_token":
+            form = {k: v[-1] for k, v in urllib.parse.parse_qs(req.body.decode("utf-8", "replace")).items()}
+            app = self.oauth_apps.get(form.get("client_id", ""))
+            if app is None or app["secret"] != form.get("client_secret"):
+                return Response.json(200, {"error": "incorrect_client_credentials", "error_description": "The client_id and/or client_secret passed are incorrect."})
+            with self.lock:
+                issued = self.oauth_codes.pop(form.get("code", ""), None)
+            verifier = form.get("code_verifier", "")
+            pkce = issued is not None and (issued["challenge"] is None or base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=") == issued["challenge"])
+            if issued is None or issued["until"] < time.time() or issued["client_id"] != form.get("client_id") or not pkce \
+                    or (form.get("redirect_uri") and form["redirect_uri"] != issued["redirect_uri"]):
+                return Response.json(200, {"error": "bad_verification_code", "error_description": "The code passed is incorrect or expired."})
+            t = self.add_token({"login": issued["login"], "kind": "oauth"})
+            call["login"] = issued["login"]
+            return Response.json(200, {"access_token": t.value, "token_type": "bearer", "scope": ""})
+        self.unrouted(req, call)
+        return Response.text(404, "Not Found")
+
     # ---- git over smart HTTP ----
 
     def git_http(self, req, call):
@@ -423,6 +486,7 @@ class GitHub:
         ("POST", r"^/repos/(?P<o>[^/]+)/(?P<r>[^/]+)/statuses/(?P<sha>[^/]+)$", "create_status"),
         ("GET", r"^/repos/(?P<o>[^/]+)/(?P<r>[^/]+)/commits/(?P<ref>.+)/statuses$", "list_statuses"),
         ("GET", r"^/repos/(?P<o>[^/]+)/(?P<r>[^/]+)/commits/(?P<ref>.+)/status$", "combined_status"),
+        ("GET", r"^/repos/(?P<o>[^/]+)/(?P<r>[^/]+)/commits/(?P<ref>.+)/check-runs$", "list_check_runs"),
         ("GET", r"^/repos/(?P<o>[^/]+)/(?P<r>[^/]+)/issues/(?P<n>\d+)/comments$", "list_comments"),
         ("POST", r"^/repos/(?P<o>[^/]+)/(?P<r>[^/]+)/issues/(?P<n>\d+)/comments$", "create_comment"),
         ("GET", r"^/repos/(?P<o>[^/]+)/(?P<r>[^/]+)/issues/comments/(?P<id>\d+)$", "get_comment"),
@@ -725,6 +789,19 @@ class GitHub:
         repo.statuses.append(s)
         return 201, self.status_json(repo, s), None
 
+    def set_foreign_status(self, repo, sha, context, state, description=None, target_url=None):
+        """A commit status another service sets (a CI that reports with statuses, not check runs), as ci-bot."""
+        if state not in ("error", "failure", "pending", "success"):
+            raise ApiError(422, "state is error, failure, pending or success")
+        with self.lock:
+            full_sha = self._resolve(repo, sha)
+            sid = self.next_id("status")
+            s = {"url": f"{API}/repos/{repo.full_name}/statuses/{full_sha}", "avatar_url": None, "id": sid, "node_id": node_id("SC_", sid),
+                 "state": state, "description": description, "target_url": target_url, "context": context, "created_at": iso(), "updated_at": iso(),
+                 "creator": self.user_json("ci-bot"), "sha": full_sha, "token": None}
+            repo.statuses.append(s)
+            return self.status_json(repo, s)
+
     def _resolve(self, repo, ref):
         b = self.branch_sha(repo, ref)
         if b:
@@ -751,6 +828,46 @@ class GitHub:
         state = "failure" if any(x in ("failure", "error") for x in states) else "pending" if (not states or "pending" in states) else "success"
         return 200, {"state": state, "statuses": [self.status_json(repo, s) for s in latest.values()], "sha": sha,
                      "total_count": len(latest), "repository": self.repo_json(repo)}, None
+
+    # a commit's check runs (GET /repos/{o}/{r}/commits/{ref}/check-runs: the latest run of each name, as filter=latest has it)
+    def check_run_json(self, repo, c):
+        return {
+            "id": c["id"], "node_id": node_id("CR_", c["id"]), "head_sha": c["sha"], "name": c["name"], "status": c["status"],
+            "conclusion": c["conclusion"], "started_at": c["started_at"], "completed_at": c["completed_at"],
+            "url": f"{API}/repos/{repo.full_name}/check-runs/{c['id']}", "html_url": f"{WEB}/{repo.full_name}/runs/{c['id']}",
+            "details_url": f"{WEB}/{repo.full_name}/actions/runs/{c['id']}",
+            "app": {"id": 15368, "slug": c["app"], "name": "GitHub Actions" if c["app"] == "github-actions" else c["app"]},
+            "check_suite": {"id": c["suite"]},
+        }
+
+    def list_check_runs(self, req, tok, o, r, ref):
+        repo = self._repo_for(tok, o, r, "checks", public=True)
+        sha = self._resolve(repo, ref)
+        runs = [c for c in repo.check_runs if c["sha"] == sha]
+        name = req.query.get("check_name")
+        if name:
+            runs = [c for c in runs if c["name"] == name]
+        status = req.query.get("status")
+        if status:
+            runs = [c for c in runs if c["status"] == status]
+        chunk, headers = self._page(req, [self.check_run_json(repo, c) for c in runs])
+        return 200, {"total_count": len(runs), "check_runs": chunk}, headers
+
+    def set_check_run(self, repo, sha, name, status, conclusion=None, app="github-actions"):
+        """A CI's job on the commit, as its check run says it: queued, in_progress or completed (with a conclusion). One
+        of the same name on the same commit is replaced, as a new run of it is the latest."""
+        if status not in ("queued", "in_progress", "completed", "waiting", "requested", "pending"):
+            raise ApiError(422, f"status {status} isn't one of GitHub's")
+        if (status == "completed") != (conclusion is not None):
+            raise ApiError(422, "conclusion goes with status completed, and only with it")
+        full_sha = self._resolve(repo, sha)
+        with self.lock:
+            repo.check_runs = [c for c in repo.check_runs if not (c["sha"] == full_sha and c["name"] == name)]
+            cid = self.next_id("check_run")
+            run = {"id": cid, "sha": full_sha, "name": name, "status": status, "conclusion": conclusion, "app": app, "suite": 1000 + cid,
+                   "started_at": iso(), "completed_at": iso() if status == "completed" else None}
+            repo.check_runs.append(run)
+            return self.check_run_json(repo, run)
 
     # issue comments (a pull request is an issue)
     def comment_json(self, repo, c):
@@ -1309,6 +1426,7 @@ class GitHub:
             "pulls": [self.pull_json(repo, p, full=True) for p in sorted(repo.pulls.values(), key=lambda p: p.number)],
             "hooks": [dict(self.hook_json(repo, h, reveal=reveal), made_by=h.get("made_by"), token=h.get("token")) for h in repo.hooks.values()],
             "statuses": [dict(s) for s in repo.statuses],
+            "check_runs": [dict(c) for c in repo.check_runs],
             "comments": [dict(self.comment_json(repo, c), issue=c["issue"], edits=c["edits"], token=c.get("token")) for c in repo.comments.values()],
             "variables": sorted(repo.variables.values(), key=lambda v: v["name"]),
         }

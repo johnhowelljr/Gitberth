@@ -87,6 +87,8 @@ public sealed class MoveVariable
     /// <summary>Its value; null when <see cref="Unreadable"/> (the owner types it, or it's left out).</summary>
     public string? Value { get; set; }
     public EnvScope Scope { get; init; } = EnvScope.All;
+    /// <summary>The environment it's for (staging), when <see cref="Scope"/> is Environment: one of the service's <see cref="MoveService.Environments"/>.</summary>
+    public string Environment { get; init; } = "";
     public bool Secret { get; init; }
     /// <summary>Passed to the build as well (NEXT_PUBLIC_*, VITE_*…), when the host says so or the name says so.</summary>
     public bool BuildTime { get; init; }
@@ -172,6 +174,11 @@ public sealed class MoveService
     /// </summary>
     public List<string> PrivateHosts { get; init; } = [];
     public List<MoveVariable> Variables { get; init; } = [];
+    /// <summary>
+    /// The host's environments that last (Vercel's custom environments): each becomes an environment of the app here, with
+    /// the branch it follows and its variables (<see cref="MoveVariable.Environment"/>).
+    /// </summary>
+    public List<MoveEnvironment> Environments { get; init; } = [];
     public List<MoveDomain> Domains { get; init; } = [];
     /// <summary>Its scheduled commands; the review can change each one, or take it out.</summary>
     public List<MoveSchedule> Schedules { get; init; } = [];
@@ -192,7 +199,11 @@ public sealed class MoveService
     public bool OwnDockerfile { get; set; }
 }
 
-public enum DatastoreKind { Postgres, Redis, MySql, Mongo, Other }
+/// <summary>An environment that lasts on the host (a Vercel custom environment): its name here, and the branch (or glob) it follows.</summary>
+public sealed record MoveEnvironment(string Name, string Branch);
+
+/// <summary>A datastore's kind: Storage is a file store (Vercel Blob), which Gitberth's file storage can stand for, empty.</summary>
+public enum DatastoreKind { Postgres, Redis, MySql, Mongo, Other, Storage }
 
 /// <summary>What happens to a database on the move.</summary>
 public enum DataChoice
@@ -251,20 +262,22 @@ public sealed class MoveDatastore
 /// A Postgres server a database can move to (the review's Where): its container, its version (180001), how many of
 /// Gitberth's apps' databases it has, and every name and address it's reached by (its aliases on its networks).
 /// </summary>
-public sealed record MoveServer(string Container, int Version, int Databases, IReadOnlyList<string>? Names = null)
+/// <param name="Kind">Postgres, or MySQL for a MySQL server (whose version is <paramref name="Text"/>).</param>
+public sealed record MoveServer(string Container, int Version, int Databases, IReadOnlyList<string>? Names = null,
+    Gitberth.Data.DatabaseKind Kind = Gitberth.Data.DatabaseKind.Postgres, string? Text = null)
 {
-    /// <summary>"18.1".</summary>
-    public string VersionText => Gitberth.Databases.PostgresSql.VersionText(Version);
+    /// <summary>"18.1", or a MySQL's "8.4.7".</summary>
+    public string VersionText => Text ?? Gitberth.Databases.PostgresSql.VersionText(Version);
 
     /// <summary>"postgres · Postgres 18.1, 3 databases".</summary>
-    public string Label => $"{Container} · Postgres {VersionText}, {MoveInService.Count(Databases, "database")}";
+    public string Label => $"{Container} · {Gitberth.Databases.DatabaseService.KindText(Kind)} {VersionText}, {MoveInService.Count(Databases, "database")}";
 
     /// <summary>
     /// The database is on this server now (a Postgres Gitberth can use, on its network, holds the old one: its address
     /// names this server): it isn't a place to move it to, and a copy into it is refused (it would be the server itself).
     /// </summary>
     public bool Holds(MoveDatastore d) =>
-        Gitberth.Databases.DatabaseUrls.ParsePostgres(d.Url)?.Host is { Length: > 0 } host
+        ((Gitberth.Databases.DatabaseUrls.ParsePostgres(d.Url) ?? Gitberth.Databases.DatabaseUrls.ParseMySql(d.Url))?.Host ?? Gitberth.Databases.DatabaseUrls.ParseMongo(d.Url)?.Host) is { Length: > 0 } host
         && (string.Equals(host, Container, StringComparison.OrdinalIgnoreCase) || (Names ?? []).Contains(host, StringComparer.OrdinalIgnoreCase));
 }
 

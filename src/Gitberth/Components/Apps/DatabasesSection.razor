@@ -1,5 +1,6 @@
 @inject DatabaseService Databases
 @inject DatabaseServers Servers
+@inject IServiceProvider MySqlProvider
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
 @inject IDialogService Dialogs
@@ -33,16 +34,36 @@
                             {
                                 <span class="gb-tag gb-tag--warn" data-tip="app.settings.databases.redis">@d.KindText</span>
                             }
+                            else if (d.Kind == DatabaseKind.MongoDb)
+                            {
+                                <span class="gb-tag gb-tag--good" data-tip="app.settings.databases.mongodb">@d.KindText</span>
+                            }
+                            else if (MySqlSql.IsMySql(d.Kind))
+                            {
+                                <span class="gb-tag gb-tag--accent" data-tip="@(d.Kind == DatabaseKind.MariaDb ? "app.settings.databases.mariadb" : "app.settings.databases.mysql")">@d.KindText</span>
+                            }
+                            else if (d.Kind == DatabaseKind.Storage)
+                            {
+                                <span class="gb-tag gb-tag--good" data-tip="app.settings.databases.storage">@d.KindText</span>
+                            }
                             else
                             {
                                 <span class="gb-tag gb-tag--accent" data-tip="app.settings.databases.postgres">@d.KindText</span>
                             }
                             <strong>@d.Name</strong>
-                            <span class="gb-t3">@(Server is { } on ? $"its own container on {on}" : d.Kind == DatabaseKind.Redis ? "its own container" : $"on {d.Server}")@(d.SizeBytes is long size ? $" · {AppFacts.Bytes(size)}" : "")</span>
+                            <span class="gb-t3">@Where(d)@(d.SizeBytes is long size ? $" · {AppFacts.Bytes(size)}" : "")@(d.Files is long files ? $" · {files.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)} file{(files == 1 ? "" : "s")}" : "")</span>
                             <span class="gb-db-actions">
-                                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ContentCopy" OnClick="() => CopyAsync(d)" Disabled="@(busy || d.Host.Length == 0)"
-                                     Label="@($"Copy {d.Variable}'s connection string")" Tip="app.settings.databases.copy">Copy connection string</Btn>
-                                @if (Server is null && d.Kind == DatabaseKind.Postgres)
+                                @if (d.Kind == DatabaseKind.Storage)
+                                {
+                                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ContentCopy" OnClick="() => CopyAsync(d)" Disabled="@(busy || d.Host.Length == 0)"
+                                         Label="@($"Copy {d.Name}'s variables")" Tip="app.settings.databases.copy-variables">Copy variables</Btn>
+                                }
+                                else
+                                {
+                                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ContentCopy" OnClick="() => CopyAsync(d)" Disabled="@(busy || d.Host.Length == 0)"
+                                         Label="@($"Copy {d.Variable}'s connection string")" Tip="app.settings.databases.copy">Copy connection string</Btn>
+                                }
+                                @if (Server is null && (d.Kind is DatabaseKind.Postgres or DatabaseKind.MongoDb || MySqlSql.IsMySql(d.Kind)))
                                 {
                                     <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Download" OnClick="() => ImportAsync(d)" Disabled="@(busy || d.Problem is not null)"
                                          Label="@($"Import data into {d.Name}")" Tip="app.settings.databases.import">Import data</Btn>
@@ -53,20 +74,53 @@
                             </span>
                         </div>
                         <dl class="gb-kv">
-                            <dt><Tip Key="app.settings.databases.variable">Variable</Tip></dt>
-                            <dd><code>@d.Variable</code> <span class="gb-t3">set by Gitberth@(replaces.GetValueOrDefault(d.Variable) is { Any: true } r ? ". " + r.Text(d.Variable) : "")</span></dd>
-                            <dt><Tip Key="app.settings.databases.reached">Reached at</Tip></dt>
-                            @if (d.Host.Length == 0)
+                            @if (d.Kind == DatabaseKind.Storage)
                             {
-                                <dd>Its address on the LAN, once its container is made</dd>
+                                <dt><Tip Key="app.settings.databases.storage-variables">Variables</Tip></dt>
+                                <dd><span class="gb-mono">@string.Join(", ", StorageServer.VariableNames)</span> <span class="gb-t3">set by Gitberth</span></dd>
+                                <dt><Tip Key="app.settings.databases.storage-address">Address</Tip></dt>
+                                <dd>@if (d.Host.Length > 0) { <span class="gb-mono">@d.Host</span> } else { <span>Once the file storage server is made</span> } <span class="gb-t3">S3_ENDPOINT, on the LAN: the app and browsers (presigned URLs) reach it there</span></dd>
+                                <dt><Tip Key="app.settings.databases.storage-key">Key</Tip></dt>
+                                <dd><span class="gb-mono">@d.Role</span> <span class="gb-t3">reaches this bucket alone; its secret is in S3_SECRET_ACCESS_KEY</span></dd>
                             }
                             else
                             {
-                                <dd><span class="gb-mono">@d.Host:@(d.Kind == DatabaseKind.Redis ? DatabaseService.RedisPort : 5432)</span>@(d.Role is { } role ? $" as {role}" : "")</dd>
+                                <dt><Tip Key="app.settings.databases.variable">Variable</Tip></dt>
+                                <dd><code>@d.Variable</code> <span class="gb-t3">set by Gitberth@(replaces.GetValueOrDefault(d.Variable) is { Any: true } r ? ". " + r.Text(d.Variable) : "")</span></dd>
+                                <dt><Tip Key="app.settings.databases.reached">Reached at</Tip></dt>
+                                @if (d.Host.Length == 0)
+                                {
+                                    <dd>Its address on the LAN, once its container is made</dd>
+                                }
+                                else
+                                {
+                                    <dd><span class="gb-mono">@d.Host:@(d.Kind == DatabaseKind.Redis ? DatabaseService.RedisPort : MySqlSql.IsMySql(d.Kind) ? MySqlSql.Port : d.Kind == DatabaseKind.MongoDb ? MongoScripts.Port : 5432)</span>@(d.Role is { } role ? $" as {role}" : "")</dd>
+                                }
+                            }
+                            @if (d.Kind == DatabaseKind.MongoDb && MongoParts(d) is { Count: > 0 } also)
+                            {
+                                <dt><Tip Key="app.settings.databases.mongodb-parts">Also in</Tip></dt>
+                                <dd><span class="gb-mono">@string.Join(", ", also)</span> <span class="gb-t3">the same connection string, under the names MongoDB's drivers read</span></dd>
+                            }
+                            @if (MySqlSql.IsMySql(d.Kind) && MySqlParts(d) is { Count: > 0 } parts)
+                            {
+                                <dt><Tip Key="app.settings.databases.mysql-parts">Its parts</Tip></dt>
+                                <dd><span class="gb-mono">@string.Join(", ", parts)</span> <span class="gb-t3">set by Gitberth too, for code that reads them one by one</span></dd>
+                            }
+                            @if (d.Kind == DatabaseKind.Redis && Server is null)
+                            {
+                                <dt><Tip Key="app.settings.databases.rest">REST API</Tip></dt>
+                                <dd><span class="gb-mono">@KvStandIn.Url</span> <span class="gb-t3">Upstash's, as Vercel KV gives it: @string.Join(", ", KvStandIn.VariableNames.Where(n => n != d.Variable)) set by Gitberth</span></dd>
                             }
                             <dt><Tip Key="app.settings.databases.made">Made</Tip></dt>
                             <dd data-tip-text="@Format.Local(d.CreatedAt)">@(d.Created ? $"By Gitberth {Format.Ago(d.CreatedAt)}" : $"Taken over {Format.Ago(d.CreatedAt)}: Gitberth never deletes its data")</dd>
                         </dl>
+                        @if (d.Kind == DatabaseKind.Storage)
+                        {
+                            <SwitchRow Title="Anyone can read its files" Tip="app.settings.databases.public" Value="d.Public" Disabled="@(busy || d.Host.Length == 0)"
+                                       ValueChanged="v => SetPublicAsync(d, v)"
+                                       Sub="@(d.Public && d.PublicUrl is { } at ? $"Anyone on the LAN reads a file at {at} and its name, without a key: never a list of them, and never a write." : "Off: only the app's key and the presigned URLs it makes read its files.")" />
+                        }
                         @if (d.Problem is { } problem)
                         {
                             <div class="gb-db-problem"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" /><span>@problem</span></div>
@@ -80,11 +134,51 @@
             <Field Label="Add" Tip="app.settings.databases.kind">
                 <Seg T="DatabaseKind" Options="KindOptions" Value="kind" ValueChanged="SetKindAsync" Label="Kind of database" />
             </Field>
-            @if (Server is { } onServer)
+            @if (kind == DatabaseKind.Storage)
+            {
+                <Field Label="Bucket" Tip="app.settings.databases.bucket"
+                       Help="An S3 bucket of its own on Gitberth's file storage server, with a key that reaches only it. Gitberth makes the server when the first app gets file storage.">
+                    <input class="gb-input gb-input--mono" value="@StorageServer.BucketFor(View.Row?.Slug ?? View.Summary.Container, _ => false)" readonly aria-label="Bucket" />
+                </Field>
+                <Field Label="Variables" Tip="app.settings.databases.storage-variables" Help="Set by Gitberth, over the Environment tab's and GitHub's: the AWS SDK and other S3 clients read them as they are.">
+                    <input class="gb-input gb-input--mono" value="@string.Join(", ", StorageServer.VariableNames)" readonly aria-label="Variables" />
+                </Field>
+            }
+            else if (Server is { } onServer)
             {
                 <Field Label="Container" Tip="app.settings.databases.container"
                        Help="@($"{(kind == DatabaseKind.Redis ? "Redis 8" : "Postgres 18")} in a container of its own on {onServer}, at its own address on the LAN, with a password and its data on a volume of its own.")">
                     <input class="gb-input gb-input--mono" value="@Gitberth.Engines.ServerNames.Member(View.Row!.Slug, DatabaseService.MemberOf(kind))" readonly aria-label="@($"{(kind == DatabaseKind.Redis ? "Redis" : "Postgres")} container")" />
+                </Field>
+            }
+            else if (kind == DatabaseKind.MongoDb)
+            {
+                <Field Label="Server" For="db-mongo-server" Tip="app.settings.databases.server" Help="@(mongoUsable.Count == 0 ? null : "A database and a user of its own, which reads and writes only that database, on this server.")">
+                    <select id="db-mongo-server" class="gb-input" value="@mongoServer" @onchange="e => mongoServer = e.Value?.ToString()" disabled="@(mongoUsable.Count == 0)">
+                        @if (mongoUsable.Count == 0)
+                        {
+                            <option value="">No server yet</option>
+                        }
+                        @foreach (var s in mongoUsable)
+                        {
+                            <option value="@s.Container">@s.Container (MongoDB @s.VersionText)@(s.Container == mongoDefault ? " · default" : "")</option>
+                        }
+                    </select>
+                </Field>
+            }
+            else if (MySqlSql.IsMySql(kind))
+            {
+                <Field Label="Server" For="db-mysql-server" Tip="app.settings.databases.server" Help="@(mysqlUsable.Count == 0 ? null : "A database and a user of its own, which reaches only that database, on this server.")">
+                    <select id="db-mysql-server" class="gb-input" value="@mysqlServer" @onchange="e => mysqlServer = e.Value?.ToString()" disabled="@(mysqlUsable.Count == 0)">
+                        @if (mysqlUsable.Count == 0)
+                        {
+                            <option value="">No server yet</option>
+                        }
+                        @foreach (var s in mysqlUsable)
+                        {
+                            <option value="@s.Container">@s.Container (@s.KindText @s.VersionText)@(s.Container == mysqlDefault ? " · default" : "")</option>
+                        }
+                    </select>
                 </Field>
             }
             else if (kind == DatabaseKind.Postgres)
@@ -108,15 +202,53 @@
                     <input class="gb-input gb-input--mono" value="@DatabaseNames.RedisContainer(View.Summary.Container)" readonly aria-label="Redis container" />
                 </Field>
             }
-            <Field Label="Variable" For="db-variable" Tip="app.settings.databases.variable" Error="@variableProblem" Help="@VariableHelp">
-                <input id="db-variable" class="gb-input gb-input--mono" value="@variable" autocomplete="off" spellcheck="false" maxlength="100"
-                       @oninput="e => { variable = e.Value?.ToString() ?? string.Empty; variableProblem = null; }" @onchange="CheckVariableAsync" />
-            </Field>
+            @if (kind != DatabaseKind.Storage)
+            {
+                <Field Label="Variable" For="db-variable" Tip="app.settings.databases.variable" Error="@variableProblem" Help="@VariableHelp">
+                    <input id="db-variable" class="gb-input gb-input--mono" value="@variable" autocomplete="off" spellcheck="false" maxlength="100"
+                           @oninput="e => { variable = e.Value?.ToString() ?? string.Empty; variableProblem = null; }" @onchange="CheckVariableAsync" />
+                </Field>
+            }
             <div class="gb-row">
                 <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Add" OnClick="AddAsync" Busy="busy"
-                     Disabled="@(variable.Trim().Length == 0 || Server is null && kind == DatabaseKind.Postgres && usable.Count == 0)" Tip="app.settings.databases.add">Add database</Btn>
+                     Disabled="@(kind == DatabaseKind.Storage ? Server is not null || rows.Any(r => r.Kind == DatabaseKind.Storage) : variable.Trim().Length == 0 || Server is null && kind == DatabaseKind.Postgres && usable.Count == 0 || MySqlSql.IsMySql(kind) && (Server is not null || mysqlUsable.Count == 0) || kind == DatabaseKind.MongoDb && (Server is not null || mongoUsable.Count == 0))"
+                     Tip="app.settings.databases.add">@(kind == DatabaseKind.Storage ? "Add file storage" : "Add database")</Btn>
             </div>
         </div>
+        @if (kind == DatabaseKind.Storage && Server is not null)
+        {
+            <Banner Tone="info" Title="File storage is for apps on this host">
+                An app on a server can't get file storage from here yet: give it an S3 bucket elsewhere in its variables.
+            </Banner>
+        }
+        else if (kind == DatabaseKind.Storage && rows.FirstOrDefault(r => r.Kind == DatabaseKind.Storage) is { } bucket)
+        {
+            <p class="gb-help" style="margin:0">It has file storage already, the bucket @bucket.Name: an app has one.</p>
+        }
+        @if (kind == DatabaseKind.MongoDb && Server is not null)
+        {
+            <Banner Tone="info" Title="MongoDB is for apps on this host">
+                An app on a server can't get a MongoDB database from here yet: give it one elsewhere in its variables.
+            </Banner>
+        }
+        else if (kind == DatabaseKind.MongoDb && mongoUsable.Count == 0)
+        {
+            <Banner Tone="info" Title="No MongoDB server for it yet">
+                Gitberth puts each app's MongoDB database on a MongoDB server of this host. <a href="settings#databases">Settings › Databases</a> sets one up in a click, or lists the ones Gitberth found and why it can't use them.
+            </Banner>
+        }
+        @if (MySqlSql.IsMySql(kind) && Server is not null)
+        {
+            <Banner Tone="info" Title="@($"{MySqlSql.Word(kind)} is for apps on this host")">
+                An app on a server can't get a @MySqlSql.Word(kind) database from here yet: give it one elsewhere in its variables.
+            </Banner>
+        }
+        else if (MySqlSql.IsMySql(kind) && mysqlUsable.Count == 0)
+        {
+            <Banner Tone="info" Title="@($"No {MySqlSql.Word(kind)} server for it yet")">
+                Gitberth puts each app's @MySqlSql.Word(kind) database on a @MySqlSql.Word(kind) server of this host. <a href="settings#databases">Settings › Databases</a> sets one up in a click, or lists the ones Gitberth found and why it can't use them.
+            </Banner>
+        }
         @if (Server is null && kind == DatabaseKind.Postgres && usable.Count == 0)
         {
             <Banner Tone="info" Title="No Postgres server for it yet">
@@ -137,6 +269,14 @@
     private IReadOnlyList<DatabaseView>? rows;
     private IReadOnlyList<PostgresServer> usable = [];
     private string? defaultServer, server, variableProblem;
+    private IReadOnlyList<MySqlServer> mysqlUsable = [];
+    private string? mysqlDefault, mysqlServer;
+    // The MySQL and MariaDB servers, when this Gitberth has them (a page rig without them offers none).
+    private MySqlServers? MySqlServerList => MySqlProvider.GetService(typeof(MySqlServers)) as MySqlServers;
+    private IReadOnlyList<MongoServer> mongoUsable = [];
+    private string? mongoDefault, mongoServer;
+    // The MongoDB servers, when this Gitberth has them (a page rig without them offers none).
+    private MongoServers? MongoServerList => MySqlProvider.GetService(typeof(MongoServers)) as MongoServers;
     private DatabaseKind kind = DatabaseKind.Postgres;
     private string variable = DatabaseNames.PostgresVariable;
     private bool busy;
@@ -146,11 +286,31 @@
     private VariableReplaces? typedReplaces;
 
     private static readonly IReadOnlyList<SegOption<DatabaseKind>> KindOptions =
-        [new(DatabaseKind.Postgres, "Postgres", Tip: "app.settings.databases.postgres"), new(DatabaseKind.Redis, "Redis", Tip: "app.settings.databases.redis")];
+        [
+            new(DatabaseKind.Postgres, "Postgres", Tip: "app.settings.databases.postgres"), new(DatabaseKind.Redis, "Redis", Tip: "app.settings.databases.redis"),
+            new(DatabaseKind.MySql, "MySQL", Tip: "app.settings.databases.mysql"), new(DatabaseKind.MariaDb, "MariaDB", Tip: "app.settings.databases.mariadb"),
+            new(DatabaseKind.MongoDb, "MongoDB", Tip: "app.settings.databases.mongodb"),
+            new(DatabaseKind.Storage, "File storage", Tip: "app.settings.databases.storage"),
+        ];
 
     private bool IsGit => View.Summary.Source is AppSource.Git or AppSource.Upload;
 
-    private string Description => "A Postgres database or a Redis of the app's own, made by Gitberth, with its connection string in a variable it sets.";
+    private string Description => "A Postgres, MySQL or MariaDB database, a Redis or file storage of the app's own, made by Gitberth, with its connection string (or S3's variables) in variables it sets.";
+
+    // MySQL's parts the app's first MySQL or MariaDB database sets besides its variable (none for another, or a name another's variable has).
+    // The names the app's first MongoDB database also sets (none for another, or a name another's variable has).
+    private IReadOnlyList<string> MongoParts(DatabaseView d) =>
+        rows?.Where(r => r.Kind == DatabaseKind.MongoDb).OrderBy(r => r.Id).FirstOrDefault()?.Id != d.Id ? []
+            : DatabaseService.MongoVariableNames.Where(n => !string.Equals(n, d.Variable, StringComparison.OrdinalIgnoreCase)
+                && rows.All(r => r.Id == d.Id || !string.Equals(r.Variable, n, StringComparison.OrdinalIgnoreCase))).ToList();
+
+    private IReadOnlyList<string> MySqlParts(DatabaseView d) =>
+        rows?.Where(r => MySqlSql.IsMySql(r.Kind)).OrderBy(r => r.Id).FirstOrDefault()?.Id != d.Id ? []
+            : DatabaseService.MySqlVariableNames.Where(n => n != d.Variable && rows.All(r => r.Id == d.Id || !string.Equals(r.Variable, n, StringComparison.OrdinalIgnoreCase))).ToList();
+
+    // Where it is, after its name: its server, its own container, or the file storage server.
+    private string Where(DatabaseView d) => Server is { } on ? $"its own container on {on}"
+        : d.Kind switch { DatabaseKind.Redis => "its own container", DatabaseKind.Storage => $"on {StorageServer.Container}", _ => $"on {d.Server}" };
 
     private string? ServerHelp => usable.Count == 0 ? null : "A database and a role of its own, on this server.";
 
@@ -205,11 +365,55 @@
 
     private async Task SetKindAsync(DatabaseKind value)
     {
+        if (MySqlSql.IsMySql(value) && Server is null) await LoadMySqlServersAsync(value);
+        if (value == DatabaseKind.MongoDb && Server is null) await LoadMongoServersAsync();
         // The variable follows the kind while it's still the other kind's usual one.
         if (variable.Trim().Length == 0 || variable.Trim() == DatabaseService.DefaultVariable(kind)) variable = DatabaseService.DefaultVariable(value);
         kind = value;
         variableProblem = null;
         await CheckVariableAsync();
+    }
+
+    // A kind's usable MySQL or MariaDB servers, and the one its new databases go on.
+    // The usable MongoDB servers, and the one new MongoDB databases go on.
+    private async Task LoadMongoServersAsync()
+    {
+        try
+        {
+            if (MongoServerList is not { } list)
+            {
+                mongoUsable = [];
+                return;
+            }
+            var all = await list.ListAsync();
+            mongoUsable = all.Where(s => s.Usable).ToList();
+            mongoDefault = (await list.DefaultAsync(all))?.Container;
+            mongoServer = mongoUsable.Any(s => s.Container == mongoServer) ? mongoServer : mongoDefault ?? mongoUsable.FirstOrDefault()?.Container;
+        }
+        catch (Exception)
+        {
+            mongoUsable = [];
+        }
+    }
+
+    private async Task LoadMySqlServersAsync(DatabaseKind of)
+    {
+        try
+        {
+            if (MySqlServerList is not { } list)
+            {
+                mysqlUsable = [];
+                return;
+            }
+            var all = await list.ListAsync(of);
+            mysqlUsable = all.Where(s => s.Usable).ToList();
+            mysqlDefault = (await list.DefaultAsync(of, all))?.Container;
+            mysqlServer = mysqlUsable.Any(s => s.Container == mysqlServer) ? mysqlServer : mysqlDefault ?? mysqlUsable.FirstOrDefault()?.Container;
+        }
+        catch (Exception)
+        {
+            mysqlUsable = [];
+        }
     }
 
     private async Task CheckVariableAsync()
@@ -232,10 +436,11 @@
         busy = true;
         try
         {
-            var done = await Databases.AddAsync(View.Summary.Key, new DatabaseRequest(kind, variable.Trim(), kind == DatabaseKind.Postgres ? server : null));
+            var done = await Databases.AddAsync(View.Summary.Key, new DatabaseRequest(kind, kind == DatabaseKind.Storage ? StorageServer.Variable : variable.Trim(),
+                kind == DatabaseKind.Postgres ? server : MySqlSql.IsMySql(kind) ? mysqlServer : kind == DatabaseKind.MongoDb ? mongoServer : null));
             if (!done.Ok)
             {
-                variableProblem = done.Message.Contains(variable.Trim(), StringComparison.Ordinal) && done.Message.Contains("variable", StringComparison.OrdinalIgnoreCase) ? done.Message : null;
+                variableProblem = kind != DatabaseKind.Storage && done.Message.Contains(variable.Trim(), StringComparison.Ordinal) && done.Message.Contains("variable", StringComparison.OrdinalIgnoreCase) ? done.Message : null;
                 if (variableProblem is null) Snackbar.Add(done.Message, Severity.Error);
                 return;
             }
@@ -267,11 +472,32 @@
                 return;
             }
             var copied = await JS.InvokeAsync<bool>("gitberth.copy", url);
-            Snackbar.Add(copied ? $"Copied {d.Variable}'s connection string." : "Your browser blocked copying.", copied ? Severity.Success : Severity.Warning);
+            Snackbar.Add(copied ? (d.Kind == DatabaseKind.Storage ? $"Copied {d.Name}'s variables, its secret key included." : $"Copied {d.Variable}'s connection string.") : "Your browser blocked copying.", copied ? Severity.Success : Severity.Warning);
         }
         catch (Exception ex)
         {
             Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
+
+    // "Anyone can read its files": the bucket's policy changes at once; the app isn't deployed for it.
+    private async Task SetPublicAsync(DatabaseView d, bool on)
+    {
+        if (View.Summary.AppId is not int appId) return;
+        busy = true;
+        try
+        {
+            var done = await Databases.SetPublicAsync(appId, d.Id, on);
+            Snackbar.Add(done.Message, done.Ok ? Severity.Success : Severity.Error);
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
         }
     }
 

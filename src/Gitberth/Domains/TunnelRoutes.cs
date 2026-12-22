@@ -412,6 +412,24 @@ public static class TunnelRoutes
     public static string? HostHeaderOf(JsonObject rule) => rule["originRequest"] is JsonObject origin ? Text(origin, "httpHostHeader") : null;
 
     /// <summary>
+    /// Why a domain's routes can't go through Gitberth's edge, or null when they can: one of its rules asks cloudflared for
+    /// what the edge can't carry on to the app. HTTP/2 to it (originRequest.http2Origin, as gRPC needs), or a Host header of
+    /// the owner's (the edge would find no server for that name and answer 404). The down page's marker isn't the owner's.
+    /// </summary>
+    public static string? EdgeBlocker(JsonArray ingress, string hostname)
+    {
+        foreach (var rule in Rules(ingress).Where(r => SameHost(r, hostname)))
+        {
+            if (rule["originRequest"] is not JsonObject origin) continue;
+            if (origin["http2Origin"] is JsonValue h2 && h2.TryGetValue<bool>(out var on) && on)
+                return $"the tunnel's route for {hostname} sends HTTP/2 to the app (http2Origin), which the edge doesn't carry.";
+            if (HostHeaderOf(rule) is { Length: > 0 } header && !MarkerHosts.IsMarker(header))
+                return $"the tunnel's route for {hostname} sets a Host header of its own ({header}), which the edge can't pass on.";
+        }
+        return null;
+    }
+
+    /// <summary>
     /// Whether a rule sends its visitors to one of Gitberth's public pages: it carries a marker host
     /// (<see cref="MarkerHosts"/>), so whatever it goes to only ever answers with that page. Such a rule serves
     /// nothing of an app, so it never counts as an app's domain served without Cloudflare Access.

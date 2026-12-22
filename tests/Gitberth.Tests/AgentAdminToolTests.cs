@@ -184,8 +184,10 @@ public sealed class AgentAdminToolTests
         await ComposeShop.AddAsync(page);
         Assert.Equal((400, "shop is a Compose app: its images are its Compose file's, so image is an image app's."),
             await page.RefusedAsync("update_app_settings", new { app = "shop", image = "nginx:1.27" }));
-        Assert.Equal((400, "postgres isn't deployed from a repo: auto_deploy and build filters are a Git app's."),
+        Assert.Equal((400, "postgres isn't deployed from a repo: auto_deploy, build filters and the ignored build step are a Git app's."),
             await page.RefusedAsync("update_app_settings", new { app = "postgres", auto_deploy = true }));
+        Assert.Equal((400, "postgres isn't deployed from a repo: auto_deploy, build filters and the ignored build step are a Git app's."),
+            await page.RefusedAsync("update_app_settings", new { app = "postgres", ignored_build_step = "exit 0" }));
         Assert.Equal(409, (await page.RefusedAsync("update_app_settings", new { app = "gitberth", image = "gitberth:next" })).Status);
     }
 
@@ -203,12 +205,90 @@ public sealed class AgentAdminToolTests
         Assert.Equal((400, "build is auto or railpack."), await page.RefusedAsync("update_app_settings", new { app = "orb", build = "docker" }));
         Assert.Equal((400, "A port's access is lan, host_only or internal."),
             await page.RefusedAsync("update_app_settings", new { app = "orb", ports = new[] { new { container_port = 80, access = "public" } } }));
-        Assert.Equal((400, "A variable's scope is all, production or preview."),
+        Assert.Equal((400, "A variable's scope is all, production or preview (or an environment's name, once the app has one: add_environment)."),
             await page.RefusedAsync("set_env_vars", new { app = "orb", set = new[] { new { name = "X", value = "1", scope = "staging" } } }));
+        // Once the app has the environment, its name is a scope; another name still isn't.
+        Assert.Equal(200, (await page.CallAsync("add_environment", new { app = "orb", name = "staging", branch = "staging" })).Status);
+        Assert.NotEqual(400, (await page.CallAsync("set_env_vars", new { app = "orb", set = new[] { new { name = "X", value = "1", scope = "staging" } }, next_deploy = true })).Status);
+        Assert.Equal((400, "A variable's scope is all, production, preview, or one of the app's environments: staging."),
+            await page.RefusedAsync("set_env_vars", new { app = "orb", set = new[] { new { name = "X", value = "1", scope = "qa" } } }));
+        Assert.Equal((400, "database is none, empty or copy."), await page.RefusedAsync("add_environment", new { app = "orb", name = "qa", branch = "qa", database = "all" }));
         foreach (var scope in new[] { "prod", "previews" })
             Assert.NotEqual(400, (await page.CallAsync("set_env_vars", new { app = "orb", set = new[] { new { name = "X", value = "1", scope } }, next_deploy = true })).Status);
         foreach (var databases in new[] { "none", "empty" })
             Assert.Equal(200, (await page.CallAsync("set_preview_settings", new { app = "orb", databases })).Status);
+    }
+
+    [Fact]
+    public async Task The_ignored_build_step_is_set_and_read_as_the_settings_tab_does()
+    {
+        await using var page = new PageRig();
+
+        var (status, body) = await page.CallAsync("update_app_settings", new { app = "orb", ignored_build_step = "bash ignore.sh" });
+
+        Assert.Equal(200, status);
+        Assert.Contains("Ignored build step", body.ToJsonString());
+        var git = (await page.OkAsync("get_app", new { app = "orb" }))["git"]!;
+        Assert.Equal("bash ignore.sh", git.Str("ignored_build_step"));
+        // Saved at once, and nothing waits for a deploy: only the next commits are asked it.
+        Assert.Null(git["settings_pending"]);
+        Assert.Equal((400, "The ignored build step must be one line: put a longer script in a file of the repo, like bash ignore.sh."),
+            await page.RefusedAsync("update_app_settings", new { app = "orb", ignored_build_step = "echo a\nexit 0" }));
+        // Empty takes it away.
+        Assert.Equal(200, (await page.CallAsync("update_app_settings", new { app = "orb", ignored_build_step = "" })).Status);
+        Assert.Null((await page.OkAsync("get_app", new { app = "orb" }))["git"]!["ignored_build_step"]);
+    }
+
+    [Fact]
+    public async Task Wait_for_checks_is_set_and_read_as_the_settings_tab_does_and_refused_where_it_cant_be()
+    {
+        await using var page = new PageRig();
+
+        var (status, body) = await page.CallAsync("update_app_settings",
+            new { app = "orb", wait_for_checks = "named", check_names = "build\nCI / test (push)", checks_for_previews = true, checks_minutes = 30 });
+
+        Assert.Equal(200, status);
+        Assert.Contains("Wait for checks", body.ToJsonString());
+        var git = (await page.OkAsync("get_app", new { app = "orb" }))["git"]!;
+        var gate = git["wait_for_checks"]!;
+        Assert.Equal("named", gate.Str("checks"));
+        Assert.Equal(new[] { "build", "CI / test (push)" }, gate["names"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray());
+        Assert.True(gate["previews"]!.GetValue<bool>());
+        Assert.Equal(30, gate["minutes"]!.GetValue<int>());
+        // Saved at once, and nothing waits for a deploy: only the next commits wait.
+        Assert.Null(git["settings_pending"]);
+        await using (var db = page.Rig.Db.CreateDbContext())
+            Assert.Equal("""{"mode":"named","names":"build\nCI / test (push)","previews":true,"minutes":30}""", db.Apps.Single(a => a.Slug == "orb").ChecksGate);
+
+        Assert.Equal((400, "Wait for checks: name the checks to wait for, one per line, as your Git host shows them (like build)."),
+            await page.RefusedAsync("update_app_settings", new { app = "orb", check_names = "" }));
+        Assert.Equal((400, "Wait for checks: it gives up after 1 to 720 minutes."), await page.RefusedAsync("update_app_settings", new { app = "orb", checks_minutes = 0 }));
+        Assert.Equal((400, "wait_for_checks is off, all or named."), await page.RefusedAsync("update_app_settings", new { app = "orb", wait_for_checks = "some" }));
+        Assert.Equal((400, "postgres isn't deployed from a repo, so it has no commit checks to wait for: wait_for_checks is a Git app's."),
+            await page.RefusedAsync("update_app_settings", new { app = "postgres", wait_for_checks = "all" }));
+
+        // Off takes it away; then names alone say it doesn't wait.
+        Assert.Equal(200, (await page.CallAsync("update_app_settings", new { app = "orb", wait_for_checks = "off" })).Status);
+        Assert.Null((await page.OkAsync("get_app", new { app = "orb" }))["git"]!["wait_for_checks"]);
+        Assert.Equal((400, "orb doesn't wait for checks: say wait_for_checks (all or named) with them."),
+            await page.RefusedAsync("update_app_settings", new { app = "orb", check_names = "build" }));
+        // A manual deploy asked to wait, of an app that doesn't: refused before anything is queued.
+        Assert.Equal((400, "orb doesn't wait for checks: set wait_for_checks with update_app_settings first."),
+            await page.RefusedAsync("deploy_app", new { app = "orb", wait_for_checks = true }));
+    }
+
+    [Fact]
+    public async Task Get_app_hides_a_secret_the_ignored_build_step_carries()
+    {
+        // The security review of phase A (2026-12-20): a Read token read the command as it is.
+        await using var page = new PageRig();
+        Assert.Equal(200, (await page.CallAsync("update_app_settings",
+            new { app = "orb", ignored_build_step = "curl -fsS -H \"Authorization: Bearer ghp_0123456789abcdef\" https://ci.example.com/skip || GITHUB_TOKEN=ghp_abc123def456 bash ignore.sh" })).Status);
+
+        var git = (await page.OkAsync("get_app", new { app = "orb" }))["git"]!;
+
+        Assert.Equal($"curl -fsS -H \"Authorization: Bearer {Security.Masking.Mask}\" https://ci.example.com/skip || GITHUB_TOKEN={Security.Masking.Mask} bash ignore.sh",
+            git.Str("ignored_build_step"));
     }
 
     [Fact]
@@ -279,7 +359,9 @@ public sealed class AgentAdminToolTests
     public async Task Databases_are_added_and_removed_as_the_settings_tab_does_with_what_it_refuses()
     {
         await using var page = new PageRig();
-        Assert.Equal((400, "kind is postgres or redis."), await page.RefusedAsync("add_database", new { app = "orb", kind = "mysql" }));
+        Assert.Equal((400, "kind is postgres, mysql, mariadb, mongodb, redis or storage."), await page.RefusedAsync("add_database", new { app = "orb", kind = "cockroach" }));
+        // A MongoDB is a kind it takes: a rig without MongoDB servers says it can't make one.
+        Assert.Equal((409, "Gitberth can't make MongoDB databases here."), await page.RefusedAsync("add_database", new { app = "orb", kind = "mongodb" }));
         Assert.Equal(409, (await page.RefusedAsync("add_database", new { app = "orb", kind = "pg", server = " postgres " })).Status);
         var (status, body) = await page.CallAsync("add_database", new { app = "orb", kind = "redis", variable = " CACHE_URL " });
         Assert.True(status is 200 or 409, body.ToJsonString());

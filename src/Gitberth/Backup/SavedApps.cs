@@ -96,7 +96,8 @@ internal static class SavedApps
                     SharedVariables = shared.Where(v => v.EveryApp || v.Apps.Any(a => a.AppId == app.Id)).OrderBy(v => v.Id)
                         .Select(v => new SharedVariable
                         {
-                            Key = v.Key, ProtectedValue = Again(v.ProtectedValue), IsSecret = v.IsSecret, BuildTime = v.BuildTime, Scope = v.Scope, EveryApp = v.EveryApp,
+                            Key = v.Key, ProtectedValue = Again(v.ProtectedValue), IsSecret = v.IsSecret, BuildTime = v.BuildTime, Scope = v.Scope, Environment = v.Environment,
+                            EveryApp = v.EveryApp,
                         }).ToList(),
                 };
                 foreach (var hook in rows.Hooks) hook.ProtectedToken = Again(hook.ProtectedToken);

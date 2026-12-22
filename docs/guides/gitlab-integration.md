@@ -23,7 +23,7 @@ A [personal access token](https://gitlab.com/-/user_settings/personal_access_tok
 | Scope | What Gitberth uses it for |
 |---|---|
 | **api** | Everything below: reading and cloning, the CI/CD variables (read and saved), [commit statuses](#commit-statuses), [the merge request comment](#comments-on-merge-requests) and [the project hook](#instant-deploys). |
-| **read_api** | Without **api**: merge requests for previews, the CI/CD variables at deploy, and build filters. |
+| **read_api** | Without **api**: merge requests for previews, the CI/CD variables at deploy, build filters, and a commit's jobs and pipelines for an app that [waits for checks](deploys-and-rollbacks.md#wait-for-checks-before-going-live). |
 | **read_repository** | Without **api**: cloning private projects and checking them for new commits. |
 
 With **read_api** and **read_repository** alone, Gitberth deploys, previews and reads the variables, and reports nothing to GitLab. The token's user also needs a role on each project: **Reporter** to comment, **Developer** for statuses, **Maintainer** for the project's CI/CD variables and its hook. Gitberth never changes your code.
@@ -62,6 +62,7 @@ Only projects on the GitLab in **Settings › GitLab** are taken: one GitLab at 
 | [Previews](previews.md) | Every open merge request gets a preview, called **MR !12**, which fetches `refs/merge-requests/12/head` from the project. A merge request from a fork (another project) gets one only while the app's **Also pull requests from forks** is on, with the same reduced privileges as a fork's pull request on GitHub. A merged or closed one takes its preview, and the app's Activity says which. **Promote** builds the preview's commit as production. |
 | [Variables](environment-variables.md) | The project's CI/CD variables, at build time and when it runs; see [CI/CD variables](#cicd-variables). |
 | Statuses and a comment | See [Commit statuses](#commit-statuses) and [Comments on merge requests](#comments-on-merge-requests). |
+| [Wait for checks](deploys-and-rollbacks.md#wait-for-checks-before-going-live) | A new commit waits for its pipeline's jobs (and the statuses others set on it): a job allowed to fail never holds it up, and a manual job that isn't keeps it waiting until someone runs it. When the commit lists no job, its pipeline counts as one check, `pipeline`. Gitberth's own status (whose pipeline GitLab makes for it) never counts. |
 | Instant deploys | See [Instant deploys](#instant-deploys). |
 | Vercel's variables | `VERCEL_GIT_PROVIDER` is `gitlab`, `VERCEL_GIT_REPO_OWNER` the project's namespace (`you/team`). |
 | AI agents and the API | `create_app` takes a GitLab project's URL; `get_app` says `git.host: gitlab`; `get_settings` has a `gitlab` block (never the token). |

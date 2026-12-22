@@ -1,0 +1,8 @@
+{
+  "images": {
+    "sizes": [640, 1080],
+    "formats": ["image/webp"],
+    "minimumCacheTTL": 120,
+    "remotePatterns": [{ "protocol": "https", "hostname": "images.example.com" }]
+  }
+}

@@ -117,6 +117,9 @@ public sealed class NeonStandIn(IDockerCli docker, GitberthOptions options, Self
     /// </summary>
     public const string Memory = "512m";
 
+    /// <summary>How many CPUs it may use (HelperCpus): it passes queries on, and Postgres does the work.</summary>
+    public const double Cpus = 1;
+
     /// <summary>How long before its certificate ends it's made again with a new one.</summary>
     public static readonly TimeSpan RenewBefore = TimeSpan.FromDays(60);
 
@@ -312,7 +315,7 @@ public sealed class NeonStandIn(IDockerCli docker, GitberthOptions options, Self
     /// Its docker run: Gitberth's own image by its ID, labelled as Gitberth's helper with what it stands in for; back after a
     /// reboot; on Gitberth's network under its three names, nothing published; nobody's user, a read-only root (a tmpfs for
     /// /tmp and for each VOLUME of the image, so no volume is made), no capabilities or new privileges, ports below 1024
-    /// open to it (443) through its own network namespace's sysctl; 512 MiB and 256 processes at most. Its certificate and
+    /// open to it (443) through its own network namespace's sysctl; 512 MiB, 1 CPU and 256 processes at most. Its certificate and
     /// key come from docker's own environment (-e NAME), so neither is on a command line; Gitberth's own HTTP port isn't
     /// opened in it.
     /// </summary>
@@ -332,7 +335,7 @@ public sealed class NeonStandIn(IDockerCli docker, GitberthOptions options, Self
         args.AddRange(
         [
             "--user", "65534:65534", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--sysctl", "net.ipv4.ip_unprivileged_port_start=0", "--memory", Memory, "--pids-limit", "256",
+            "--sysctl", "net.ipv4.ip_unprivileged_port_start=0", "--memory", Memory, "--cpus", HelperCpus.Of(Cpus), "--pids-limit", "256",
             "--tmpfs", "/tmp:size=16m",
         ]);
         foreach (var volume in imageVolumes.Where(v => v != "/tmp").Distinct(StringComparer.Ordinal)) args.AddRange(["--tmpfs", $"{volume}:size=1m"]);

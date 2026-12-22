@@ -70,6 +70,38 @@ public static class MovedUrls
     /// </summary>
     public static string Redis(string fresh) => WithoutQuery(fresh);
 
+    /// <summary>
+    /// A MySQL's new URL for a variable that held a whole URL of the old one: the new database's mysql:// URL, with the old
+    /// query's own parameters kept (connection_limit, pool_timeout, charset…) less those a MySQL here can't take: TLS
+    /// (ssl-mode, sslaccept, ssl={…}: its certificate is one no client can check) and where and as whom to connect. A value
+    /// that isn't a mysql:// URL has none to keep.
+    /// </summary>
+    public static string MySql(string fresh, string? old)
+    {
+        var kept = Pairs(DatabaseUrls.ParseMySql(old)?.Rest)
+            .Where(p => p.Key.Length > 0 && !DatabaseUrls.IsMySqlTlsOption(p.Key) && !MySqlDropped.Contains(p.Key))
+            .Select(p => p.Raw).ToList();
+        return WithoutQuery(fresh) + (kept.Count == 0 ? "" : "?" + string.Join('&', kept));
+    }
+
+    /// <summary>
+    /// A MongoDB's new URL for a variable that held a whole URL of the old one: the new database's mongodb:// URL (its
+    /// authSource its own database), with the old query's own options kept (retryWrites, w, appName, maxPoolSize…) less those
+    /// a server here refuses or has no use for (<see cref="DatabaseUrls.IsMongoDroppedOption"/>: TLS, SRV's, a replica set,
+    /// where to sign in). A value that isn't a MongoDB URL has none to keep.
+    /// </summary>
+    public static string Mongo(string fresh, string? old)
+    {
+        var kept = Pairs(DatabaseUrls.ParseMongo(old)?.Rest)
+            .Where(p => p.Key.Length > 0 && !DatabaseUrls.IsMongoDroppedOption(p.Key))
+            .Select(p => p.Raw).ToList();
+        if (kept.Count == 0) return fresh;
+        return fresh + (fresh.Contains('?', StringComparison.Ordinal) ? "&" : "?") + string.Join('&', kept);
+    }
+
+    // Where and as whom a MySQL URL's query could connect: the new database's own now.
+    private static readonly HashSet<string> MySqlDropped = new(StringComparer.OrdinalIgnoreCase) { "host", "port", "user", "password", "database", "socket", "socketPath" };
+
     /// <summary>The URL without its query or fragment.</summary>
     public static string WithoutQuery(string url)
     {

@@ -485,6 +485,7 @@ ROUTES = [
     ("GET", rf"/projects/{ID}/repository/commits/(?P<sha>[^/]+)", "get_commit", READ_SCOPES),
     ("GET", rf"/projects/{ID}/repository/commits/(?P<sha>[^/]+)/statuses", "list_statuses", READ_SCOPES),
     ("POST", rf"/projects/{ID}/statuses/(?P<sha>[^/]+)", "create_status", READ_SCOPES),
+    ("GET", rf"/projects/{ID}/pipelines", "list_pipelines", READ_SCOPES),
     ("GET", rf"/projects/{ID}/merge_requests", "list_mrs", READ_SCOPES),
     ("GET", rf"/projects/{ID}/merge_requests/(?P<iid>\d+)", "get_mr", READ_SCOPES),
     ("GET", rf"/projects/{ID}/merge_requests/(?P<iid>\d+)/notes", "list_notes", READ_SCOPES),
@@ -1186,6 +1187,28 @@ class GitLab:
             items = sorted(latest.values(), key=lambda s: s["id"])
         chunk, headers = self._page(req, items)
         return 200, [self.status_json(p, s, req.host) for s in chunk], headers
+
+    def list_pipelines(self, req, tok, id):
+        """A project's pipelines, newest first; sha= and ref= narrow them (D2: Wait for checks reads a commit's when it
+        lists no job). The stand-in runs no CI of its own: its pipelines are the ones commit statuses made (source
+        external), each in the state its statuses add up to."""
+        p = self._code(tok, id)
+        params = params_of(req)
+        out = []
+        for (sha, ref), pid in p.pipelines.items():
+            if (params.get("sha") and sha != params["sha"]) or (params.get("ref") and ref != params["ref"]):
+                continue
+            mine = [s for s in p.statuses if s["pipeline_id"] == pid]
+            states = [s["status"] for s in mine]
+            status = ("failed" if "failed" in states else "running" if any(x in ("running", "pending", "created") for x in states)
+                      else "canceled" if "canceled" in states else "success" if states else "created")
+            made = min((s["created_at"] for s in mine), default=utc_now())
+            out.append({"id": pid, "iid": pid, "project_id": p.id, "sha": sha, "ref": ref, "status": status, "source": "external",
+                        "created_at": api_time(made), "updated_at": api_time(utc_now()),
+                        "web_url": f"https://{req.host}/{p.full_path}/-/pipelines/{pid}"})
+        out.sort(key=lambda x: -x["id"])
+        chunk, headers = self._page(req, out)
+        return 200, chunk, headers
 
     def create_status(self, req, tok, id, sha):
         """A commit status, as GitLab keeps one: a status of the same name, ref and user that's still pending or running

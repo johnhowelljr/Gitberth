@@ -486,7 +486,8 @@ network.domains.edge:
   title: vercel.json on domains
   text: >-
     The app runs its own server, so Gitberth's edge applies its vercel.json redirects, rewrites and headers on its
-    domains. Its LAN port goes straight to the app, without them.
+    domains, and resizes images at /_vercel/image when vercel.json has images. Its LAN port goes straight to the app,
+    without them.
   more: guides/domains#redirects-rewrites-and-headers-on-domains
 
 network.domains.edge-refused:
@@ -495,6 +496,31 @@ network.domains.edge-refused:
     nginx refused the routing rules in this app's vercel.json, so Gitberth's edge leaves them out and the app's domains
     go straight to it. Every other app keeps its own rules. The next deploy with rules nginx takes brings them back.
   more: guides/domains#when-nginx-refuses-an-apps-rules
+
+network.domains.through-edge:
+  title: Through Gitberth's edge
+  text: >-
+    The tunnel sends the app's domains to Gitberth's edge, which passes every request on to the app as it came and
+    counts its visits. Turn it off for an app that needs gRPC or HTTP/2 to it: its domains go straight to it, and
+    nothing is counted. It saves as you switch it.
+  default: "On"
+  more: guides/networking#every-domain-goes-through-gitberths-edge
+
+network.domains.count-visits:
+  title: Count visits
+  text: >-
+    Gitberth's edge counts this app's requests, page views and visitors, without cookies or stored addresses. Off, the
+    edge records nothing of its requests.
+  default: "On"
+  more: guides/analytics
+
+network.domains.edge-held:
+  title: Straight to the app for now
+  text: >-
+    A check found a domain answering differently through Gitberth's edge than straight from the app, or the tunnel's
+    route asks for something the edge can't carry, so the domains go straight to the app and aren't counted. The next
+    deploy, or the switch turned off and on, tries the edge again.
+  more: guides/networking#when-an-app-stays-off-the-edge
 
 network.domains.make-main:
   title: Make main
@@ -758,3 +784,145 @@ network.port.own-address:
   text: >-
     Where the port is reached: at the container's own address on your LAN, which its server gives it. Nothing is
     published on this host, so there's no host port to pick.
+
+# ---- An app's Protection card (Components/Apps/ProtectionCard.razor): password protection, share links, bypass ----
+
+network.protection:
+  title: Protection
+  text: >-
+    Who may open the app's domains: anyone, visitors who type a password Gitberth's edge asks for, or visitors who sign
+    in through Cloudflare Access. Each can cover its production domains, its previews' domains, or both. The LAN
+    address is never protected.
+  more: guides/protection
+
+network.protection.mode:
+  title: Protection
+  text: >-
+    **Password** needs nothing outside Gitberth: the edge asks for it on a page at the app's own address. **Cloudflare
+    Access** emails visitors a code, for the addresses in Settings › Domains › Protection. Choosing one turns the other
+    off.
+  default: "Off"
+  more: guides/protection#protect-an-app
+
+network.protection.applies:
+  title: Applies to
+  text: >-
+    Which of the app's addresses ask for it: its own domains and site name (production), its previews' domains, or both.
+    An app that isn't deployed from a repo has no previews.
+  more: guides/protection#protect-an-app
+
+network.protection.password:
+  title: Password
+  text: >-
+    At least 8 characters; Gitberth keeps only its hash. A new one signs every visitor out. Leave it empty to keep the
+    one the app has.
+  more: guides/protection#protect-an-app
+
+network.protection.days:
+  title: Signed in for (days)
+  text: >-
+    How long a visitor stays signed in on one browser before the page asks again, from 1 to 365 days.
+  default: "30"
+  more: guides/protection#what-visitors-see
+
+network.protection.save:
+  title: Save protection
+  text: >-
+    Saves the choice; the edge and the tunnel follow at once. A protected domain always goes through Gitberth's edge, and
+    one the edge can't guard isn't served until it can be.
+  more: guides/protection#protect-an-app
+
+network.protection.share:
+  title: Share links
+  text: >-
+    An address with a token that lets whoever opens it in without the password, then goes on without the token. The list
+    says who made each, until when it works and when it was last used.
+  more: guides/protection#share-links
+
+network.protection.share-make:
+  title: Make a share link
+  text: >-
+    Makes a link for the address chosen, working for the days chosen or until it's revoked, and shows it to copy. It opens
+    that address only, and uses Vercel's ?_vercel_share= name.
+  more: guides/protection#share-links
+
+network.protection.share-revoke:
+  title: Revoke
+  text: >-
+    The link lets nobody in any more, and whoever came in with it is signed out.
+  more: guides/protection#share-links
+
+network.protection.bypass:
+  title: Bypass for automation
+  text: >-
+    A secret for scripts and test runs: sent in the x-vercel-protection-bypass header, it gets a request past the
+    password. With x-vercel-set-bypass-cookie: true the answer sets the cookie too. A pull request from a fork's preview
+    doesn't take it, and the app never sees it.
+  more: guides/protection#bypass-for-automation
+
+network.protection.bypass-make:
+  title: Make a secret
+  text: >-
+    Makes the app's bypass secret, or makes it again: the old one stops working at once.
+  more: guides/protection#bypass-for-automation
+
+# ---- An app's Firewall card (Components/Apps/FirewallCard.razor): rules Cloudflare applies to its domains ----
+
+network.firewall:
+  title: Firewall
+  text: >-
+    Rules Cloudflare applies to the app's domains before a visitor reaches the tunnel: countries and addresses blocked,
+    addresses always let through, a rate limit per visitor, and Cloudflare's under attack check. Gitberth keeps them as
+    its own rules in your zones at Cloudflare; the rules you made there stay as they are. The LAN address isn't covered.
+  more: guides/firewall
+
+network.firewall.countries:
+  title: Blocked countries
+  text: >-
+    Visitors whose address Cloudflare places in one of these countries get Cloudflare's block page. Type a name or a
+    code; Tor (T1) and Unknown (XX) are there too. Allowed addresses still get through.
+  more: guides/firewall#block-countries-and-addresses
+
+network.firewall.block:
+  title: Blocked addresses
+  text: >-
+    Addresses and ranges that get Cloudflare's block page, one per line: an IPv4 or IPv6 address, or a range such as
+    198.51.100.0/24. A range is kept from its first address. Up to 200.
+  more: guides/firewall#block-countries-and-addresses
+
+network.firewall.allow:
+  title: Allowed addresses
+  text: >-
+    Addresses and ranges that always get through: the blocks, the rate limit and under attack skip them. Your office or
+    a monitoring service, say. On their own they change nothing.
+  more: guides/firewall#let-addresses-through
+
+network.firewall.rate:
+  title: Rate limit
+  text: >-
+    How many requests one visitor (one address) may send in a period, on all of the app's domains together; past that,
+    Cloudflare's block page for a while. Cloudflare's Free plan can't limit one domain, and each plan has a longest period.
+  default: "Off"
+  more: guides/firewall#rate-limit
+
+network.firewall.under-attack:
+  title: Under attack
+  text: >-
+    Cloudflare checks each visitor's browser for a few seconds before it reaches the app, which stops most bots: for
+    while the app is under attack. Only the app's domains get it, not the rest of the zone.
+  default: "Off"
+  more: guides/firewall#under-attack
+
+network.firewall.check:
+  title: Check again
+  text: >-
+    Reads the zones' rules at Cloudflare again: whether the firewall is in place there, and why not. What you typed and
+    didn't save stays.
+  more: guides/firewall#when-it-isnt-at-cloudflare
+
+network.firewall.save:
+  title: Save firewall
+  text: >-
+    Saves the rules and puts them at Cloudflare at once: the card then says what changed there, and what couldn't. With
+    domains off or no token, they're saved and go to Cloudflare once they can.
+  more: guides/firewall#set-up-an-apps-firewall

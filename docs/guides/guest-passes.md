@@ -37,8 +37,10 @@ At the address, a page asks for the key, and nothing else: none of Gitberth, and
 - **A one-time key given again** gets "This key was used already", and doesn't count as wrong.
 - **A pass that ended** gets "This guest pass doesn't work".
 
-A guest can do everything the admin can, but three things, which would let them keep coming back after the pass ends:
-change the admin password, make API tokens, and make or revoke guest passes. Those are for Gitberth's own address. The
+A guest can do everything an Admin can, but five things, which would let them keep coming back after the pass ends:
+manage people, change a password, make API tokens, make or revoke guest passes, and give an app access to the host (or
+reach into one that has it: its terminal, its files, what runs in it; see [Access to the host](users.md#access-to-the-host)).
+Restoring picked apps from a backup is refused to a guest too, and restoring a whole backup is an Owner's alone. Those are for Gitberth's own address. The
 API, the MCP server and the hooks aren't at a pass's address either.
 
 ## Revoke a pass, and when passes end
@@ -59,7 +61,7 @@ The list shows each pass alive, and the ones that ended in the last 30 days, wit
 | **Open until** | When the address closes, or **Until revoked**. |
 | **Now** | **Waiting** (nobody signed in yet), **Signed in 2×**, **Used** (a one-time key that signed someone in), with the tries left after a wrong key; or why it ended: **revoked**, **three wrong keys** or **its time was up**. |
 
-Changing the admin password signs guests out too, as it does every other browser.
+Changing the first Owner's password signs guests out too, as it does every other browser of theirs.
 
 ## What the audit log records
 

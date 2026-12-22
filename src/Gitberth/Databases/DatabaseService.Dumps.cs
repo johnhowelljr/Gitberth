@@ -33,10 +33,13 @@ public sealed partial class DatabaseService
     public async Task<UploadedDump> ReceiveDumpAsync(int appId, int databaseId, string? fileName, Stream body, CancellationToken ct)
     {
         var name = UploadStore.CleanName(fileName);
-        if (DumpFiles.NameProblem(name) is { } bad) throw new UploadRefusedException(bad);
         var row = (await RowsAsync(appId, ct)).FirstOrDefault(r => r.Id == databaseId);
+        // A MongoDB database takes a mongodump archive; the rest the names of their dumps.
+        if ((row?.Kind == DatabaseKind.MongoDb ? MongoArchive.NameProblem(name) : DumpFiles.NameProblem(name)) is { } bad) throw new UploadRefusedException(bad);
         if (row is null) throw new InvalidOperationException("That database isn't the app's any more.");
-        if (row.Kind != DatabaseKind.Postgres) throw new InvalidOperationException($"Data is imported into a Postgres database, and {row.Name} is a Redis.");
+        if (row.Kind != DatabaseKind.Postgres && row.Kind != DatabaseKind.MongoDb && !MySqlSql.IsMySql(row.Kind))
+            throw new InvalidOperationException($"Data is imported into a Postgres, MySQL, MariaDB or MongoDB database, and {row.Name} is {(row.Kind == DatabaseKind.Storage ? "file storage" : "a Redis")}.");
+        if (MySqlSql.IsMySql(row.Kind) && DumpFiles.MySqlNameProblem(name) is { } notSql) throw new UploadRefusedException(notSql);
         if (await ServerAppAsync(appId, ct) is not null) throw new InvalidOperationException($"{row.Name} runs on a server: data is imported into a database on this host's Postgres servers.");
 
         SweepDumps();
@@ -163,7 +166,18 @@ public sealed partial class DatabaseService
                     row = await db.ManagedDatabases.AsNoTracking().FirstOrDefaultAsync(d => d.Id == databaseId && d.AppId == appId, ct);
                 }
                 if (app is null || row is null) return Refused("That database isn't the app's any more.");
-                if (row.Kind != DatabaseKind.Postgres) return Refused($"Data is imported into a Postgres database, and {row.Name} is a Redis.");
+                if (MySqlSql.IsMySql(row.Kind) || row.Kind == DatabaseKind.MongoDb)
+                {
+                    if (app.OnServer) return Refused($"{row.Name} runs on {ServerNameOf(app)}: data is imported into a database on this host's servers.");
+                    if (replace && !row.Created) return Refused($"Gitberth didn't make {row.Name}, so it never empties it: data goes into it only while it's empty.");
+                    using (appLocks is null ? null : await appLocks.AcquireAsync(app.Id, ct))
+                    {
+                        if (await DeployingAsync(app.Id, ct))
+                            return Refused($"{app.Name} is being deployed: import the data once its deploy is done, so its release command can't reach the database meanwhile.");
+                        return row.Kind == DatabaseKind.MongoDb ? await ImportMongoDumpLockedAsync(app, row, dump, replace, ct) : await ImportMySqlDumpLockedAsync(app, row, dump, replace, ct);
+                    }
+                }
+                if (row.Kind != DatabaseKind.Postgres) return Refused($"Data is imported into a Postgres database, and {row.Name} is {(row.Kind == DatabaseKind.Storage ? "file storage" : "a Redis")}.");
                 if (app.OnServer) return Refused($"{row.Name} runs on {ServerNameOf(app)}: data is imported into a database on this host's Postgres servers.");
                 if (replace && !row.Created) return Refused($"Gitberth didn't make {row.Name}, so it never empties it: data goes into it only while it's empty.");
                 using (appLocks is null ? null : await appLocks.AcquireAsync(app.Id, ct))

@@ -34,7 +34,8 @@ public static class DatabaseNames
     /// it. Compared without case, so nothing is ever made next to one that only differs in case.
     /// </summary>
     /// <param name="taken">Every database and role name the server has, and the names Gitberth keeps for it.</param>
-    public static string ForApp(string slug, IReadOnlySet<string> taken) => Free(Identifier(slug), taken);
+    /// <param name="max">The longest name the server takes: Postgres's 63, or MySQL's 32 for a user (<see cref="MySqlSql.MaxName"/>).</param>
+    public static string ForApp(string slug, IReadOnlySet<string> taken, int max = MaxLength) => Free(Identifier(slug), taken, max);
 
     /// <summary>
     /// A preview's database (and role): its production database's name and what the preview is of, as in shop_pr_12 for
@@ -43,24 +44,24 @@ public static class DatabaseNames
     /// <param name="production">The production database's name.</param>
     /// <param name="previewSlug">The preview's slug (shop-pr-12).</param>
     /// <param name="parentSlug">Its parent's slug (shop): what the preview's slug starts with is left out.</param>
-    public static string ForPreview(string production, string previewSlug, string parentSlug, IReadOnlySet<string> taken)
+    public static string ForPreview(string production, string previewSlug, string parentSlug, IReadOnlySet<string> taken, int max = MaxLength)
     {
         var own = previewSlug.StartsWith(parentSlug + "-", StringComparison.Ordinal) && previewSlug.Length > parentSlug.Length + 1
             ? previewSlug[(parentSlug.Length + 1)..]
             : previewSlug;
-        return Free(Identifier(production) + "_" + Identifier(own), taken);
+        return Free(Identifier(production) + "_" + Identifier(own), taken, max);
     }
 
-    // The name, else with _2, _3… (each kept within 63 characters, the number included), whichever is free first.
-    private static string Free(string name, IReadOnlySet<string> taken)
+    // The name, else with _2, _3… (each kept within max characters, the number included), whichever is free first.
+    private static string Free(string name, IReadOnlySet<string> taken, int max = MaxLength)
     {
         bool Taken(string candidate) => taken.Contains(candidate) || taken.Any(t => string.Equals(t, candidate, StringComparison.OrdinalIgnoreCase));
-        var first = Shorten(name);
+        var first = Shorten(name, max);
         if (!Taken(first)) return first;
         for (var n = 2; ; n++)
         {
             var suffix = "_" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var candidate = Shorten(name, MaxLength - suffix.Length) + suffix;
+            var candidate = Shorten(name, max - suffix.Length) + suffix;
             if (!Taken(candidate)) return candidate;
         }
     }

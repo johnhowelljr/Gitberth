@@ -118,6 +118,15 @@ def by_hand_removed():
     docker("image", "rm", "-f", "backup-agent:1.0", check=False)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def rig_images_hidden():
+    """The rig's own images that no container uses aren't the docs' examples, and New app's Local image lists every image
+    not in use: the command line's (scenario 71's gbe2e-cli, which rig/inner.sh up builds, and builds again for the next
+    run) goes for the pictures."""
+    docker("image", "rm", "-f", "gbe2e-cli:latest", check=False)
+    yield
+
+
 @pytest.fixture(scope="session")
 def relay():
     """The way the browser reaches Gitberth: from the engine host's own address (relay.py)."""

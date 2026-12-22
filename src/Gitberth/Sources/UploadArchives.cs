@@ -44,7 +44,7 @@ public sealed record UnpackLimits(long MaxUnpacked, int MaxEntries, long RatioFl
 /// <summary>
 /// Safe unpacking of an uploaded archive (.zip, .tar, .tar.gz/.tgz), and the tar a folder upload is kept as. Nothing of an
 /// archive is ever written outside its folder: no absolute paths, no "..", nothing written through a link, no link that
-/// leads outside (followed as the system would, link by link), no devices or FIFOs, every entry exactly the size it says,
+/// leads outside (followed as the system would, link by link), no devices or FIFOs, every entry exactly the size it says (and a zip's, its checksum),
 /// and the limits of <see cref="UploadLimits"/>, a ratio guard against bombs included. Anything else refuses the whole
 /// upload with a sentence (<see cref="UploadRefusedException"/>), and what was unpacked of it is removed.
 /// </summary>
@@ -431,7 +431,7 @@ public static class UploadArchives
             }
             state.Grow(entry.Length);
             await using (var data = entry.Open())
-                await WriteFileAsync(state, path, parts, data, entry.Length, mode == 0 ? 0x1A4 : mode & 0x1FF, entry.LastWriteTime.UtcDateTime, ct);
+                await WriteFileAsync(state, path, parts, data, entry.Length, mode == 0 ? 0x1A4 : mode & 0x1FF, entry.LastWriteTime.UtcDateTime, ct, entry.Crc32);
         }
     }
 
@@ -522,8 +522,10 @@ public static class UploadArchives
 
     internal const int CheckoutFolderMode = 0x1ED;
 
+    // crc: a zip entry's checksum, which its data must match. .NET's reader stops at the size an entry says (since late
+    // 2026), so an entry that holds more than it says comes out cut short rather than too long: its checksum tells.
     private static async Task WriteFileAsync(UnpackState state, string path, IReadOnlyList<string> parts, Stream data, long length, int mode, DateTime modified,
-        CancellationToken ct)
+        CancellationToken ct, uint? crc = null)
     {
         if (Directory.Exists(path) || new FileInfo(path).LinkTarget is not null)
             throw new UploadRefusedException($"{string.Join('/', parts)} is in the archive twice, as a file and as a folder or link, so it isn't unpacked.");
@@ -533,20 +535,46 @@ public static class UploadArchives
             // Exactly the size it says: more is a lie (a bomb's), less a damaged archive.
             var buffer = new byte[128 * 1024];
             long written = 0;
+            uint sum = 0;
             int n;
             while ((n = await data.ReadAsync(buffer, ct)) > 0)
             {
                 written += n;
                 if (written > length)
                     throw new UploadRefusedException($"{string.Join('/', parts)} holds more than the {Size(length)} the archive says it does, so the upload isn't unpacked.");
+                if (crc is not null) sum = Crc32(sum, buffer.AsSpan(0, n));
                 await output.WriteAsync(buffer.AsMemory(0, n), ct);
             }
             if (written != length)
                 throw new UploadRefusedException($"{string.Join('/', parts)} is shorter than the archive says, so the archive is damaged and isn't unpacked.");
+            if (crc is { } expected && sum != expected)
+                throw new UploadRefusedException($"{string.Join('/', parts)} doesn't match the checksum the archive gives it: it holds something other than the archive says, so the upload isn't unpacked.");
         }
         SetMode(path, CheckoutMode(mode));
         if (modified.Year > 1980) File.SetLastWriteTimeUtc(path, modified);
         state.Files++;
+    }
+
+    // CRC-32 as zip has it (IEEE 802.3), carried on from one piece of the data to the next as zlib's crc32() is.
+    private static readonly uint[] CrcTable = MakeCrcTable();
+
+    private static uint[] MakeCrcTable()
+    {
+        var table = new uint[256];
+        for (uint i = 0; i < 256; i++)
+        {
+            var c = i;
+            for (var k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        return table;
+    }
+
+    internal static uint Crc32(uint crc, ReadOnlySpan<byte> data)
+    {
+        crc = ~crc;
+        foreach (var b in data) crc = CrcTable[(int)((crc ^ b) & 0xFF)] ^ (crc >> 8);
+        return ~crc;
     }
 
     private static void MakeLink(UnpackState state, string path, IReadOnlyList<string> parts, string target)

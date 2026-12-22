@@ -40,6 +40,13 @@
     <link rel="stylesheet" href="@Assets["css/sites.css"]" />
     @* Move in (Components/MoveIn) and New app's Another host card. *@
     <link rel="stylesheet" href="@Assets["css/movein.css"]" />
+    @* Analytics: the Analytics tab, the Overview's last hour and the alert after a deploy. *@
+    <link rel="stylesheet" href="@Assets["css/analytics.css"]" />
+    <link rel="stylesheet" href="@Assets["css/rollout.css"]" />
+    @* An app's Firewall card (its Network tab). *@
+    <link rel="stylesheet" href="@Assets["css/firewall.css"]" />
+    @* Settings › Users, the account page and the invitation page. *@
+    <link rel="stylesheet" href="@Assets["css/users.css"]" />
     <link rel="stylesheet" href="@Assets["Gitberth.styles.css"]" />
     <ImportMap />
     <link rel="icon" type="image/svg+xml" href="@Assets["favicon.svg"]" />
@@ -81,6 +88,8 @@
     <script src="@Assets["_framework/blazor.web.js"]" autostart="false"></script>
     <script src="@Assets["_content/MudBlazor/MudBlazor.min.js"]"></script>
     <script src="@Assets["js/key.js"]"></script>
+    @* Passkeys: the sign-in page's button and the account page's Add a passkey. *@
+    <script src="@Assets["js/passkeys.js"]"></script>
 </body>
 
 </html>

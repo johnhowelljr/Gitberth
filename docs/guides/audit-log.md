@@ -29,7 +29,7 @@ flowchart TD
 
 | Area | What it records |
 |---|---|
-| **Sign-ins** | Each sign-in that worked, failed (a wrong password, an unknown user name) or was refused after too many failed attempts, with the browser's address; signing out; changing the admin password. |
+| **Sign-ins** | Each sign-in that worked (and how: a password, a code or a recovery code, a passkey, Google or GitHub), failed (a wrong password, an unknown user name, a wrong code, a passkey or an account nobody linked) or was refused after too many failed attempts, with the browser's address; signing out; changing a password, resetting it with a link or from the command line; inviting, joining, changing a role and removing someone; two-step sign-in turned on, off, reset or required of everyone, recovery codes used and made; passkeys added and removed; Google and GitHub accounts linked and unlinked, and **Settings › Sign-in**'s providers saved or removed (never a secret). |
 | **Apps** | A new app and where it came from (a template too); a settings change, with each field before and after; ports, and the ports noted for a container; variables added, changed or removed, and the repo's variables saved to or deleted from GitHub, GitLab, Forgejo, Gitea or Bitbucket on an app's **Environment** tab; a preview its host says is a fork's now, put right (`preview.fork`); start, stop and restart (of a Proxmox server's containers too, with the server as the target); an app that stopped by itself and that Gitberth [brought back](health-and-monitoring.md#when-an-app-stops-by-itself) (`app.recovered`, each try), or stopped bringing back (`app.recovery.stopped`); a rename; removal; deploy hooks made and deleted; networks joined and left; an own LAN address; previews and update settings; a scheduled job run by hand; **Keep the new one** or **Put the original back** after a change that needed your decision; [databases](databases.md) added and removed (with their data kept or deleted), and each preview's own made and dropped, by name only; a [shared variable](environment-variables.md#shared-variables) picked or let go (`app.shared-variables.picked`, `app.shared-variables.unpicked`) and applied (`app.shared-variables.applied`), by name only; a project [moved in](move-in.md) from another host (`app.moved-in`), by names and counts only; data imported into a database (`app.database.imported`), with the source's host or the file's name only. |
 | **Deploys** | Each deploy when it's queued, when it starts, and how it ended: succeeded, failed, rolled back, cancelled (a queued one too, when stopping or deleting the app cancels it) or skipped. Image updates found, applied, failed and rolled back. |
 | **Domains** | An app's domains added, removed, made its main one, protected or not; what Gitberth changed in Cloudflare for them (DNS records, Access applications, the tunnel's routes); turning domains on or off; the Cloudflare token expiring, refused by Cloudflare, or taken again. |
@@ -53,8 +53,8 @@ An entry has:
 
 | Who | For |
 |---|---|
-| **admin**, through the UI, from the browser's address | Everything done on Gitberth's pages, and the deploys they start, even though a deploy runs on its own time. |
-| **An API token**, by its name, through MCP or the API, from the caller's address | What an [AI agent or a script](ai-agents.md) does with that token, and the calls it was refused. |
+| **A person** (by their user name, such as admin), through the UI, from the browser's address | Everything they do on Gitberth's pages, and the deploys they start, even though a deploy runs on its own time. |
+| **An API token**, by its name and its person's (`ci (dana)`), through MCP or the API, from the caller's address | What an [AI agent or a script](ai-agents.md) does with that token, and the calls it was refused. |
 | **A deploy hook**, by its name, from the caller's address | The deploys and updates a [deploy hook](deploy-hooks.md) call starts. |
 | **GitHub**, **GitLab** or another Git host (**Forgejo**, **Bitbucket**, a Git server by its name), through a webhook | The deploys a push starts when [instant deploys](github-integration.md#instant-deploys) are on, or a Git server's [own webhook](git-hosts.md#a-git-servers-own-webhook) calls. |
 | **Gitberth**, through one of its jobs: the repo watcher, a schedule, startup, the update checks, the health checks, a sync, the keep-running check, the disk cleanup | What Gitberth does by itself: a new commit deployed, a scheduled restart, an automatic update, apps created again when it starts, domains and webhooks kept in step, an app that stopped by itself started again, old build cache and images removed. |
@@ -98,7 +98,7 @@ The page lists entries newest first, grouped by day, 100 at a time; **Load more*
 |---|---|
 | **Search** | Words in what changed, who made it, the app, a domain or the action's name. |
 | **24 h**, **7 days**, **30 days**, **All** | How far back. **7 days** unless you change it. |
-| **Who** | One actor: admin, an API token, a deploy hook, GitHub, GitLab, Gitberth, or **Outside Gitberth**; **Anyone** clears it. |
+| **Who** | One actor: a person, an API token, a deploy hook, GitHub, GitLab, Gitberth, or **Outside Gitberth**; **Anyone** clears it. |
 | **App** | One app, by its container's name, so its history stays after it's deleted. |
 | **Area** | **Apps**, **Deploys**, **Domains**, **Settings**, **Sign-ins** or **Outside Gitberth**. |
 | **Outcome** | **Done**, **Failed** or **Refused**. |

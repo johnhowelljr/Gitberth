@@ -13,7 +13,7 @@ To save one on a schedule, to a folder, a network share or an S3 bucket, see [Au
 | Apps | Their settings come with Gitberth's data. A Git or Compose app is built again from its repo, at the commit it ran; an app from an image is made again from its image. |
 | Volumes | Their files. The containers that use a volume are paused for the moment its copy takes, then go on. |
 | Host folders | A folder of the host a container mounts (`/srv/photos:/photos`), listed under that container: its files, copied the same way. One over 2 GiB is left unticked. Never Docker's socket, the host's system folders or Gitberth's own data ([more](automatic-backups.md#host-folders)). |
-| Database servers | Postgres, MySQL and MariaDB are dumped with their own tools, which take a consistent copy while they keep serving. A Postgres server is saved a database at a time: its roles, then each database, dumped signed in as the database's owner when it can ([how it comes back](#how-a-postgres-server-comes-back)). Their own data volumes aren't copied: the dump is. |
+| Database servers | Postgres, MySQL, MariaDB and MongoDB are dumped with their own tools, which take a consistent copy while they keep serving. A Postgres server is saved a database at a time: its roles, then each database, dumped signed in as the database's owner when it can ([how it comes back](#how-a-postgres-server-comes-back)). A MySQL or MariaDB server is saved a database at a time too: its accounts, then each app's database dumped as that app's own user, and loaded back as it ([MySQL and MariaDB's backups](databases.md#backups-previews-and-import-data)). A MongoDB server is saved a database at a time as well: its apps' users, then each app's database as a gzipped `mongodump` archive made as that app's own user, and restored as it ([MongoDB's backups](databases.md#mongodbs-backups-previews-and-import-data)). Their own data volumes aren't copied: the dump is. |
 | Other containers | cloudflared, a container started by hand, an app's Redis: everything `docker inspect` says about them (image, command, environment, ports, volumes, networks, restart policy). |
 | Images only this host has | Saved whole, so their apps can come back. An image from a registry is pulled again instead. |
 | Apps on a Proxmox server | Their volumes' files, their own Postgres's dump and their own Redis's files, read on the server through Gitberth's agent ([more](#apps-on-a-proxmox-server)). |
@@ -80,6 +80,8 @@ An app's database comes from its own dump in the file, loaded here into a databa
 
 A container that isn't an app (cloudflared, one started by hand) comes back from what `docker inspect` said about it. One whose name is taken here can be replaced or copied, not restored as itself.
 
+A database server you tick on its own (Postgres, MySQL, MariaDB or MongoDB) comes back empty, and its dump is then loaded into it as **Restore everything** loads one: every database it held, each loaded with only its own user's rights ([how a Postgres server comes back](#how-a-postgres-server-comes-back)). Its dump only ever goes into a server with no data yet: one whose data volume is here can only come back as a copy, beside it, never in its place.
+
 The [shared variables](environment-variables.md#shared-variables) an app used come back with it, and never overwrite one that's here. One with the same name and scope here keeps its own value, and the app uses that one. One that isn't here comes back for the restored app alone, even if it was for every app. The restore's log names each.
 
 ### Apps on a Proxmox server
@@ -137,7 +139,7 @@ made again, what that deploy made going first, and its data put back anew.
 
 ### Restore everything
 
-On a Gitberth with no apps yet, **Restore everything…** brings back all of it, Gitberth's own settings, tokens, keys and history too, then Gitberth restarts on them.
+On a Gitberth with no apps yet, **Restore everything…** brings back all of it, Gitberth's own settings, tokens, keys and history too, then Gitberth restarts on them. Only an **Owner** restores everything, since it brings back the backup's people and their API tokens in place of this Gitberth's: an Admin is told so, and picks the apps to bring back instead. Restoring picked apps is an Owner's or an Admin's (they can bring back an app's access to the host).
 
 #### Before you start
 
@@ -154,7 +156,7 @@ On a Gitberth with no apps yet, **Restore everything…** brings back all of it,
 
 3. Click **Restore everything…** and type `restore` to confirm.
 4. The **Restoring** page shows each step and the live log. First, from the file: networks, volumes and their data, images, database servers with their dumps loaded, and the other containers, databases first. Then Gitberth restarts on the saved data.
-5. The page comes back by itself after the restart. Sign in with the admin password of the machine the backup was saved on, not the new one's.
+5. The page comes back by itself after the restart. Sign in with your user name and password from the machine the backup was saved on, not the new one's.
 6. Gitberth deploys each Git and Compose app at the commit it ran, one at a time, then routes the domains. The page says **Restored** when it's done.
 
 The uploaded file is deleted from Gitberth when the restore ends.
@@ -188,7 +190,7 @@ A warning in red stops the restore until it's dealt with; the others only say wh
 #### After a restore
 
 - **Secrets** read as before: the keys they're encrypted with come in the file. Tokens, registry sign-ins and variables need nothing.
-- **Your browsers** sign in again, with the saved machine's admin password.
+- **Your browsers** sign in again, with the user names and passwords of the saved machine: its people come back with it.
 - **Domains** work again once the apps answer on their old host ports and cloudflared runs with its token.
 - **The LAN address.** If the new machine has another address, **Settings › Network** says the saved one isn't the host's any more and offers the detected one with **Use it**.
 - **Own LAN addresses.** `gitberth-lan` isn't restored: its block is the old network's. **Settings › Own LAN addresses** offers to turn it on again.
@@ -212,6 +214,7 @@ Everything Gitberth knows lives in the `gitberth-data` volume, which Docker name
 | `stats.db` | The Health page's last 6 hours of readings and events |
 | `uptime.db` | The uptime checks' history and incidents, for the Uptime cards and the status page |
 | `audit.db` | The [audit log](audit-log.md) |
+| `analytics.db` | The [analytics](analytics.md)' counts (a backup leaves out the day's key and the visitors' hashes) |
 | `compose/` | Compose apps' releases, and the folders their services write to |
 | `sites/` | Every version of the [sites](sites.md)' files Gitberth keeps; the edge gets them back from here. A site keeps its age: one restored past its [time to live](sites.md#time-to-live) goes within a minute |
 | `work/` | Clones and build folders while a deploy runs. Emptied when Gitberth starts; no need to keep it. |

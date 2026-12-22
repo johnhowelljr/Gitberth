@@ -25,13 +25,13 @@ public static class HelpEndpoints
             if (media.ContentType == "image/svg+xml")
                 context.Response.Headers.ContentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'";
             return Results.Bytes(media.Bytes, media.ContentType);
-        }).RequireAuthorization();
+        }).RequireAuthorization(Security.Rights.Policy(Security.Act.See));
 
         app.MapGet(TipsPath, (TipCatalog tips, HelpDocs docs, HttpContext context) =>
         {
             context.Response.Headers.CacheControl = KeepLong;
             context.Response.Headers.XContentTypeOptions = "nosniff";
             return Results.Text(tips.CachedJson(docs), "application/json; charset=utf-8");
-        }).RequireAuthorization();
+        }).RequireAuthorization(Security.Rights.Policy(Security.Act.See));
     }
 }

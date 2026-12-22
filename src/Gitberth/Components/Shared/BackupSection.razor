@@ -163,7 +163,7 @@
                 <div class="gb-progress"><i style="width:@((BackupText.UploadFraction(sent, total) * 100).ToString("0.#", CultureInfo.InvariantCulture))%"></i></div>
                 <div class="gb-row gb-row--wrap" style="justify-content:space-between">
                     <span class="gb-help">@BackupText.Uploading(fileName, sent, total)</span>
-                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Close" OnClick="CancelUploadAsync">Cancel</Btn>
+                    <Btn Needs="Act.See" Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Close" OnClick="CancelUploadAsync">Cancel</Btn>
                 </div>
             </div>
         }
@@ -209,6 +209,10 @@
                     }
                 </ul>
                 <p class="gb-help" id="bk-picked-note"><Tip Key="settings.backup.pick">@BackupText.PickedNote</Tip></p>
+                @if (ownersOnly)
+                {
+                    <p class="gb-help" id="bk-owners-only">@Gitberth.Backup.RestoreService.OwnersOnly</p>
+                }
                 @if (everything)
                 {
                     @* The whole backup, on a Gitberth with no apps yet: its warnings, and the restart's sign-in. *@
@@ -263,6 +267,8 @@
     private IReadOnlyList<RestoreTarget> targets = [];
     private Dictionary<string, Pick> picks = new(StringComparer.Ordinal);
     private bool everything;
+    // The whole backup isn't offered because only an Owner restores everything (it brings back its people and tokens).
+    private bool ownersOnly;
 
     private sealed class Pick
     {
@@ -633,6 +639,8 @@
             if (check is { Problem: UploadProblem.None, Summary: { } read })
             {
                 (summary, targets, everything, unmarkedOk) = (read, check.Targets ?? [], check.Everything, false);
+                // Restoring everything is an Owner's: an Admin is told why it isn't offered.
+                ownersOnly = !everything && Restore.CantRestoreEverything() == Gitberth.Backup.RestoreService.OwnersOnly;
                 // Nothing picked yet; one that's here would come back as a copy unless Replace is chosen.
                 picks = targets.ToDictionary(t => t.ItemId, t => new Pick { Action = t.Here ? RestoreAction.Copy : RestoreAction.Restore, CopyName = t.CopyName },
                     StringComparer.Ordinal);

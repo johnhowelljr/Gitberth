@@ -49,12 +49,22 @@
 </nav>
 
 <div class="gb-side-bottom">
-    <NavLink class="gb-nav-item" href="settings" Match="NavLinkMatch.Prefix" data-tip="nav.settings"><SvgIcon Icon="@Icons.Material.Outlined.Settings" />Settings</NavLink>
+    @if (Person is null || Rights.Allows(Person, Act.Settings))
+    {
+        <NavLink class="gb-nav-item" href="settings" Match="NavLinkMatch.Prefix" data-tip="nav.settings"><SvgIcon Icon="@Icons.Material.Outlined.Settings" />Settings</NavLink>
+    }
+    else if (Rights.Allows(Person, Act.OwnAccount))
+    {
+        <NavLink class="gb-nav-item" href="account" Match="NavLinkMatch.Prefix" data-tip="nav.account"><SvgIcon Icon="@Icons.Material.Outlined.AccountCircle" />Your account</NavLink>
+    }
     <NavLink class="gb-nav-item" href="help" Match="NavLinkMatch.Prefix" data-tip="nav.help"><SvgIcon Icon="@Icons.Material.Outlined.HelpOutline" />Help</NavLink>
     <div class="gb-side-foot"><Tip Key="nav.version">Gitberth @Version@(Stats.Current.Host is { } host ? $" · Docker {host.ServerVersion}" : "")</Tip></div>
 </div>
 
 @code {
+    /// <summary>The signed-in person (the layout's): Settings for an Owner or Admin, their account for the rest.</summary>
+    [CascadingParameter] public Who? Person { get; set; }
+
     private static readonly string Version = $"v{AppVersion.Number}";
     private AppList list = AppList.Empty;
     private string lanHost = "";

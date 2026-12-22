@@ -84,6 +84,8 @@
         @* [builder B, logs that last] *@
         <SwitchRow @key="@($"lg{switchKey}")" Title="Sending logs fails" Value="@Notify.IsOn(NotifyEvent.LogDrainFailed)" ValueChanged="v => SetAsync(NotifyEvent.LogDrainFailed, v)" Disabled="busy" Tip="logs.notify"
                    Sub="A destination of Settings › Logs (Loki, syslog or a URL) hasn't taken the lines for 10 minutes; and once it works again." />
+        <SwitchRow @key="@($"ej{switchKey}")" Title="Errors jump after a deploy" Value="@Notify.IsOn(NotifyEvent.ErrorsAfterDeploy)" ValueChanged="v => SetAsync(NotifyEvent.ErrorsAfterDeploy, v)" Disabled="busy" Tip="settings.notifications.errors-after-deploy"
+                   Sub="In the 10 minutes after a deploy, at least 5% of its domains' answers are server errors (5xx), 3 times the share of the hour before, with at least 50 requests. Once per deploy; its page offers Roll back." />
         <SwitchRow @key="@($"pv{switchKey}")" Title="Previews too" Value="@Notify.Previews" ValueChanged="SetPreviewsAsync" Disabled="busy" Tip="settings.notifications.previews"
                    Sub="Deploys of previews. Off, only production apps are told about." />
         <p class="gb-help">

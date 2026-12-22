@@ -341,7 +341,8 @@ def handle_api(req):
                 call["status"] = resp.status
                 return resp
         if kind == "git":
-            resp = GH.git_http(req, call)
+            # Sign in with GitHub's pages and token exchange are github.com's too (G3).
+            resp = GH.oauth(req, call) if req.path.startswith("/login/oauth/") else GH.git_http(req, call)
         elif kind == "github":
             resp = GH.api(req, call)
         elif kind == "gitlab-git":
@@ -541,6 +542,19 @@ def c_gh_revoke(req, token):
     return t.public()
 
 
+@route("POST", "/github/oauth/apps")
+def c_gh_oauth_app(req):
+    b = body_of(req)
+    return GH.oauth_app(b["client_id"], b["client_secret"], b["callback"])
+
+
+@route("PUT", "/github/oauth/browser")
+def c_gh_oauth_browser(req):
+    """Who the rig's browser is signed in to github.com as (null: nobody), for Sign in with GitHub."""
+    GH.oauth_browser = body_of(req).get("login")
+    return {"login": GH.oauth_browser}
+
+
 @route("PATCH", "/github/tokens/(?P<token>[^/]+)")
 def c_gh_token_change(req, token):
     t = GH.tokens.get(token)
@@ -725,6 +739,22 @@ def c_gh_seed_hook(req, o, r):
         return dict(GH.hook_json(repo, h, reveal=True), made_by=kind)
 
 
+@route("PUT", "/github/repos/(?P<o>[^/]+)/(?P<r>[^/]+)/check-runs")
+def c_gh_check_run(req, o, r):
+    """A CI's job on a commit, as its check run says it: {sha, name, status (queued, in_progress or completed), conclusion
+    (with completed: success, failure, cancelled, skipped, neutral, timed_out...), app}. One of the same name on the commit
+    is replaced: a new run of it is the latest."""
+    b = body_of(req)
+    return GH.set_check_run(gh_repo(o, r), b["sha"], b["name"], b["status"], b.get("conclusion"), b.get("app") or "github-actions")
+
+
+@route("POST", "/github/repos/(?P<o>[^/]+)/(?P<r>[^/]+)/statuses")
+def c_gh_foreign_status(req, o, r):
+    """A commit status another service sets (a CI that reports with statuses): {sha, context, state, description}."""
+    b = body_of(req)
+    return GH.set_foreign_status(gh_repo(o, r), b["sha"], b["context"], b.get("state"), b.get("description"), b.get("target_url"))
+
+
 @route("GET", "/github/statuses")
 def c_gh_statuses(req):
     repo = gh_repo(*req.query["repo"].split("/", 1))
@@ -880,7 +910,7 @@ def c_cf_zone(req):
     """A zone of the account (active unless status says otherwise); total_tls: certificates for names more than one
     level below it too."""
     b = body_of(req)
-    return CF.zone_json(CF.add_zone(b["name"], b.get("status") or "active", bool(b.get("total_tls"))))
+    return CF.zone_json(CF.add_zone(b["name"], b.get("status") or "active", bool(b.get("total_tls")), b.get("plan")))
 
 
 @route("PUT", "/cloudflare/team")
@@ -921,6 +951,13 @@ def c_cf_delete_dns(req, id):
         if CF.dns.pop(id, None) is None:
             raise ApiError(404, f"No DNS record {id}")
     return {"deleted": id}
+
+
+@route("POST", "/cloudflare/rulesets")
+def c_cf_seed_rule(req):
+    """A rule made in Cloudflare's dashboard: {zone, phase, rule}, at the end of the zone's rules in that phase."""
+    b = body_of(req)
+    return CF.seed_rule(b["zone"], b["phase"], b["rule"])
 
 
 @route("POST", "/cloudflare/access/apps")

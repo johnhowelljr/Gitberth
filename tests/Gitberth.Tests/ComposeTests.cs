@@ -207,6 +207,19 @@ public sealed class ComposeTests
             "web":{"image":"acme/web:1","labels":{"gitberth.routes":"{}"}}
             """), Target());
         Assert.Null(none.Model["services"]!["web"]!["labels"]![Docker.ImageLabels.Routes]);
+        Assert.Null(plan.Model["services"]!["web"]!["labels"]![Docker.ImageLabels.Images]);
+    }
+
+    [Fact]
+    public void A_web_service_whose_vercel_json_has_images_says_so_and_the_file_cant_say_it_for_another()
+    {
+        // The label keeps Gitberth's image helpers up while the web service runs; a service's own copy of it never stands.
+        var plan = ComposeTransform.Apply(Resolved("""
+            "web":{"image":"acme/web:1"},
+            "cache":{"image":"redis:8-alpine","labels":{"gitberth.images":"1"}}
+            """), Target() with { Routes = """{"images":{"sizes":[640]}}""" });
+        Assert.Equal("1", (string?)plan.Model["services"]!["web"]!["labels"]![Docker.ImageLabels.Images]);
+        Assert.Null(plan.Model["services"]!["cache"]!["labels"]![Docker.ImageLabels.Images]);
     }
 
     [Fact]

@@ -12,8 +12,9 @@ using Microsoft.EntityFrameworkCore;
 namespace Gitberth.Agents;
 
 /// <summary>A token as Settings › AI agents and API lists it: never the token itself, only its first characters.</summary>
+/// <param name="UserId">Whose it is (Settings › Users); null only for one from before users not yet given to the first Owner.</param>
 public sealed record TokenView(int Id, string Name, ApiAccess Access, string Prefix, DateTime CreatedAt, DateTime? ExpiresAt,
-    DateTime? LastUsedAt, string? LastUsedIp, DateTime? RevokedAt)
+    DateTime? LastUsedAt, string? LastUsedIp, DateTime? RevokedAt, int? UserId = null)
 {
     public bool ExpiredAt(DateTime now) => ExpiresAt is { } at && at <= now;
 
@@ -39,8 +40,9 @@ public sealed record TokenCheck(ApiToken? Token, string? Refusal, TokenRefusal K
 /// The tokens AI agents (over MCP, /mcp) and scripts (the HTTP API, /api/v1) use instead of signing in. A token is
 /// <c>gbt_</c> and 32 random bytes as base64url; only its SHA-256 is kept (with its first 8 characters, to tell tokens
 /// apart), so it's shown once, when it's made. Each has a name (what the audit log calls whoever used it), an access level
-/// (<see cref="ApiAccess"/>) and maybe an expiry; revoking one ends it at once. Only a signed-in person manages tokens: no
-/// token can make, list or revoke one. Made, revoked and expired tokens are recorded in the audit log, by name and access,
+/// (<see cref="ApiAccess"/>), maybe an expiry, and the user it belongs to, whose role bounds it (it never does more than they
+/// may); revoking one ends it at once, and removing its user removes it. Only a signed-in person manages tokens (their own;
+/// an Owner or Admin everyone's): no token can make, list or revoke one. Made, revoked and expired tokens are recorded in the audit log, by name and access,
 /// never the token.
 /// </summary>
 public sealed class ApiTokens(IDbContextFactory<GitberthDb> dbFactory, SettingsService settings, AuditLog? audit = null)
@@ -100,7 +102,7 @@ public sealed class ApiTokens(IDbContextFactory<GitberthDb> dbFactory, SettingsS
     {
         ApiAccess.Read => "Sees everything: apps, logs, deploys, domains, uptime, the audit log. Changes nothing.",
         ApiAccess.Operate => "Read, plus deploy, restart, start, stop, roll back, cancel, promote, updates, cron jobs and previews on or off.",
-        _ => "Full control of this host, like signing in: it can create apps whose containers reach the whole host. Treat it like the admin password.",
+        _ => "Everything its user can do, like signing in as them: for an Owner or Admin, full control of this host, with apps whose containers reach it all. Treat it like a password.",
     };
 
     public async Task<IReadOnlyList<TokenView>> ListAsync(CancellationToken ct = default)
@@ -110,8 +112,36 @@ public sealed class ApiTokens(IDbContextFactory<GitberthDb> dbFactory, SettingsS
         return rows.Select(View).ToList();
     }
 
+    /// <summary>One user's tokens: what their account page lists.</summary>
+    public async Task<IReadOnlyList<TokenView>> ListAsync(int userId, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var rows = await db.ApiTokens.AsNoTracking().Where(t => t.UserId == userId).OrderBy(t => t.RevokedAt != null).ThenByDescending(t => t.Id).ToListAsync(ct);
+        return rows.Select(View).ToList();
+    }
+
+    /// <summary>The access levels a user's role lets their tokens have: a Viewer's read only.</summary>
+    public static IReadOnlyList<ApiAccess> AccessFor(UserRole role) =>
+        role == UserRole.Viewer ? [ApiAccess.Read] : [ApiAccess.Read, ApiAccess.Operate, ApiAccess.Admin];
+
+    /// <summary>
+    /// A new token of <paramref name="user"/>'s (who must be the person making it, or a guest can't): its access within what their
+    /// role allows (<see cref="AccessFor"/>), and never more than they may at any time after.
+    /// </summary>
+    public async Task<TokenCreated> CreateAsync(Security.Who? by, string? name, ApiAccess access, int? expiresInDays, CancellationToken ct = default)
+    {
+        if (!Security.Rights.Allows(by, Security.Act.OwnTokens) || by!.UserId is not { } userId)
+            return new TokenCreated(null, null, Security.Rights.Refusal(by, Security.Act.OwnTokens));
+        if (Enum.IsDefined(access) && !AccessFor(by.Role).Contains(access))
+            return new TokenCreated(null, null, $"{Security.Rights.RolePlural(by.Role)}' tokens read only: choose Read.");
+        return await CreateAsync(name, access, expiresInDays, ct, userId);
+    }
+
     /// <summary>A new token; <paramref name="expiresInDays"/> null or 0 for one that never expires.</summary>
-    public async Task<TokenCreated> CreateAsync(string? name, ApiAccess access, int? expiresInDays, CancellationToken ct = default)
+    public Task<TokenCreated> CreateAsync(string? name, ApiAccess access, int? expiresInDays, CancellationToken ct = default) =>
+        CreateAsync(name, access, expiresInDays, ct, null);
+
+    private async Task<TokenCreated> CreateAsync(string? name, ApiAccess access, int? expiresInDays, CancellationToken ct, int? userId)
     {
         if (NameProblem(name) is { } problem) return new TokenCreated(null, null, problem);
         if (!Enum.IsDefined(access)) return new TokenCreated(null, null, "Choose Read, Operate or Admin.");
@@ -131,7 +161,7 @@ public sealed class ApiTokens(IDbContextFactory<GitberthDb> dbFactory, SettingsS
             var row = new ApiToken
             {
                 Name = name, Access = access, TokenHash = Hash(token), Prefix = PrefixOf(token), CreatedAt = now,
-                ExpiresAt = expiresInDays is > 0 and var days ? now.AddDays(days) : null,
+                ExpiresAt = expiresInDays is > 0 and var days ? now.AddDays(days) : null, UserId = userId,
             };
             db.ApiTokens.Add(row);
             await db.SaveChangesAsync(ct);
@@ -147,6 +177,23 @@ public sealed class ApiTokens(IDbContextFactory<GitberthDb> dbFactory, SettingsS
         {
             _gate.Release();
         }
+    }
+
+    /// <summary>
+    /// Revokes a token for <paramref name="by"/>: their own, or anyone's for an Owner or Admin (<see cref="Security.Act.AllTokens"/>).
+    /// Null when it's revoked, else why not.
+    /// </summary>
+    public async Task<string?> RevokeAsync(int id, Security.Who? by, CancellationToken ct = default)
+    {
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+        {
+            var row = await db.ApiTokens.AsNoTracking().FirstOrDefaultAsync(t => t.Id == id, ct);
+            if (row is null || row.RevokedAt is not null) return "That token isn't in use any more.";
+            var own = by?.UserId is { } uid && row.UserId == uid;
+            if (!(own ? Security.Rights.Allows(by, Security.Act.OwnTokens) : Security.Rights.Allows(by, Security.Act.AllTokens)))
+                return Security.Rights.Refusal(by, own ? Security.Act.OwnTokens : Security.Act.AllTokens);
+        }
+        return await RevokeAsync(id, ct) ? null : "That token isn't in use any more.";
     }
 
     /// <summary>Revokes a token: every request with it gets 401 from now on. False when there's none by that id, or it was revoked already.</summary>
@@ -249,7 +296,7 @@ public sealed class ApiTokens(IDbContextFactory<GitberthDb> dbFactory, SettingsS
     }
 
     private static TokenView View(ApiToken t) =>
-        new(t.Id, t.Name, t.Access, t.Prefix, t.CreatedAt, t.ExpiresAt, t.LastUsedAt, t.LastUsedIp, t.RevokedAt);
+        new(t.Id, t.Name, t.Access, t.Prefix, t.CreatedAt, t.ExpiresAt, t.LastUsedAt, t.LastUsedIp, t.RevokedAt, t.UserId);
 }
 
 /// <summary>Records tokens that expired, once a minute, so the audit log tells it even when nobody uses them again.</summary>

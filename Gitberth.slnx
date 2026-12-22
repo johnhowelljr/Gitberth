@@ -1,9 +1,11 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Gitberth.Agent/Gitberth.Agent.csproj" />
+    <Project Path="src/Gitberth.Cli/Gitberth.Cli.csproj" />
     <Project Path="src/Gitberth/Gitberth.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Gitberth.Cli.Tests/Gitberth.Cli.Tests.csproj" />
     <Project Path="tests/Gitberth.Tests/Gitberth.Tests.csproj" />
     <Project Path="tests/Gitberth.UiTests/Gitberth.UiTests.csproj" />
   </Folder>

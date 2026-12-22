@@ -1,6 +1,8 @@
 @implements IDisposable
 @inject DatabaseServers Servers
+@inject IServiceProvider MySqlProvider
 @inject ISnackbar Snackbar
+@inject IDialogService Dialogs
 
 @*
     Settings › Databases: the Postgres servers on this host that apps' databases go on (an app's Settings tab › Databases),
@@ -12,7 +14,7 @@
         <span class="gb-sec-icon"><SvgIcon Icon="@GitberthIcons.Database" /></span>
         <div style="min-width:0">
             <div class="gb-h3"><span id="databases-t">Databases</span><Tip Key="settings.databases" /></div>
-            <p>The Postgres servers apps' databases go on. Each app adds its own on its Settings tab › Databases: a database and a role of its own, or a Redis.</p>
+            <p>The Postgres, MySQL, MariaDB and MongoDB servers apps' databases go on, and the file storage server. Each app adds its own on its Settings tab › Databases: a database and a role (or user) of its own, a Redis, or file storage.</p>
         </div>
     </div>
     <div class="gb-sec-body">
@@ -87,13 +89,213 @@
             password for its superuser kept as a secret variable, reached by apps on @Network as postgres and never published on the LAN.
             Gitberth tells you when there's a newer image, but never updates a database by itself.
         </p>
+
+        <div class="gb-label" id="mysql-servers" style="margin-top:6px"><Tip Key="settings.databases.mysql">MySQL and MariaDB</Tip></div>
+        @if (mysql is { Count: > 0 })
+        {
+            <div class="gb-envtbl" role="list" aria-label="MySQL and MariaDB servers">
+                @foreach (var s in mysql)
+                {
+                    <div class="gb-db" role="listitem" @key="s.Container">
+                        <div class="gb-db-head">
+                            @if (s.Usable)
+                            {
+                                <span class="gb-tag gb-tag--good" data-tip="settings.databases.usable">Gitberth uses it</span>
+                            }
+                            else
+                            {
+                                <span class="gb-tag" data-tip="settings.databases.not-usable">Not usable</span>
+                            }
+                            <a href="@($"apps/{Uri.EscapeDataString(s.Container)}")"><strong>@s.Container</strong></a>
+                            <span class="gb-t3">@s.KindText @s.VersionText</span>
+                            @if (mysqlDefaults.GetValueOrDefault(s.Kind) == s.Container)
+                            {
+                                <span class="gb-tag gb-tag--accent" data-tip="settings.databases.default">Default</span>
+                            }
+                            <span class="gb-db-actions">
+                                @if (s.Usable && mysqlDefaults.GetValueOrDefault(s.Kind) != s.Container)
+                                {
+                                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="() => MakeMySqlDefaultAsync(s)" Disabled="busy" Tip="settings.databases.make-default" Label="@($"Make {s.Container} the default {s.KindText} server")">Make it the default</Btn>
+                                }
+                            </span>
+                        </div>
+                        <dl class="gb-kv">
+                            <dt><Tip Key="settings.databases.image">Image</Tip></dt>
+                            <dd class="gb-mono">@ImageReference.FamiliarOf(s.Image)</dd>
+                            <dt><Tip Key="settings.databases.reach">Apps reach it as</Tip></dt>
+                            <dd>@(s.Alias is { } alias ? (MarkupString)$"<span class=\"gb-mono\">{System.Net.WebUtility.HtmlEncode(alias)}:{MySqlSql.Port}</span> on {System.Net.WebUtility.HtmlEncode(Network)}" : (MarkupString)"Not on Gitberth's network")</dd>
+                            <dt><Tip Key="settings.databases.mysql-user">Gitberth signs in as</Tip></dt>
+                            <dd class="gb-mono">root</dd>
+                        </dl>
+                        @if (s.Problem is { } problem)
+                        {
+                            <div class="gb-db-problem"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" /><span>@problem</span></div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+        @foreach (var (kind, c) in mysqlCreations.Where(c => !c.Value.Completion.IsCompleted))
+        {
+            <div class="gb-ro-note"><SvgIcon Icon="@Icons.Material.Outlined.Autorenew" Size="sm" Class="gb-spin" /><span>@MySqlCreatingText(kind, c.Phase)</span></div>
+        }
+        <div class="gb-row gb-row--wrap">
+            <Btn Kind="BtnKind.Secondary" Icon="@Icons.Material.Outlined.Add" OnClick="() => CreateMySql(DatabaseKind.MySql)"
+                 Busy="@(mysqlCreations.GetValueOrDefault(DatabaseKind.MySql) is { Completion.IsCompleted: false })" Disabled="busy" Tip="settings.databases.create-mysql">Create a MySQL server</Btn>
+            <Btn Kind="BtnKind.Secondary" Icon="@Icons.Material.Outlined.Add" OnClick="() => CreateMySql(DatabaseKind.MariaDb)"
+                 Busy="@(mysqlCreations.GetValueOrDefault(DatabaseKind.MariaDb) is { Completion.IsCompleted: false })" Disabled="busy" Tip="settings.databases.create-mariadb">Create a MariaDB server</Btn>
+        </div>
+        <p class="gb-help" style="margin:0">
+            A MySQL server Gitberth sets up runs @MySqlServers.ImageText(DatabaseKind.MySql), a MariaDB one @MySqlServers.ImageText(DatabaseKind.MariaDb), both pinned by their digest: an app like any other, its data on a volume of its own,
+            a generated root password kept as a secret variable, reached by apps on @Network as mysql or mariadb and never published on the LAN. Gitberth also uses any
+            MySQL or MariaDB container already here that's on its network and whose settings give its root password.
+        </p>
+
+        <div class="gb-label" id="mongodb-servers" style="margin-top:6px"><Tip Key="settings.databases.mongodb">MongoDB</Tip></div>
+        @if (mongo is { Count: > 0 })
+        {
+            <div class="gb-envtbl" role="list" aria-label="MongoDB servers">
+                @foreach (var s in mongo)
+                {
+                    <div class="gb-db" role="listitem" @key="s.Container">
+                        <div class="gb-db-head">
+                            @if (s.Usable)
+                            {
+                                <span class="gb-tag gb-tag--good" data-tip="settings.databases.usable">Gitberth uses it</span>
+                            }
+                            else
+                            {
+                                <span class="gb-tag" data-tip="settings.databases.not-usable">Not usable</span>
+                            }
+                            <a href="@($"apps/{Uri.EscapeDataString(s.Container)}")"><strong>@s.Container</strong></a>
+                            <span class="gb-t3">MongoDB @s.VersionText</span>
+                            @if (mongoDefault == s.Container)
+                            {
+                                <span class="gb-tag gb-tag--accent" data-tip="settings.databases.default">Default</span>
+                            }
+                            <span class="gb-db-actions">
+                                @if (s.Usable && mongoDefault != s.Container)
+                                {
+                                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" OnClick="() => MakeMongoDefaultAsync(s)" Disabled="busy" Tip="settings.databases.make-default" Label="@($"Make {s.Container} the default MongoDB server")">Make it the default</Btn>
+                                }
+                            </span>
+                        </div>
+                        <dl class="gb-kv">
+                            <dt><Tip Key="settings.databases.image">Image</Tip></dt>
+                            <dd class="gb-mono">@ImageReference.FamiliarOf(s.Image)</dd>
+                            <dt><Tip Key="settings.databases.reach">Apps reach it as</Tip></dt>
+                            <dd>@(s.Alias is { } alias ? (MarkupString)$"<span class=\"gb-mono\">{System.Net.WebUtility.HtmlEncode(alias)}:{MongoScripts.Port}</span> on {System.Net.WebUtility.HtmlEncode(Network)}" : (MarkupString)"Not on Gitberth's network")</dd>
+                            <dt><Tip Key="settings.databases.mongodb-user">Gitberth signs in as</Tip></dt>
+                            <dd class="gb-mono">@(s.Admin ?? "its admin (none given)")</dd>
+                        </dl>
+                        @if (s.Problem is { } problem)
+                        {
+                            <div class="gb-db-problem"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" /><span>@problem</span></div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+        @if (mongoCreation is { Completion.IsCompleted: false } making)
+        {
+            <div class="gb-ro-note"><SvgIcon Icon="@Icons.Material.Outlined.Autorenew" Size="sm" Class="gb-spin" /><span>@MongoCreatingText(making.Phase)</span></div>
+        }
+        <div class="gb-row gb-row--wrap">
+            <Btn Kind="BtnKind.Secondary" Icon="@Icons.Material.Outlined.Add" OnClick="CreateMongo"
+                 Busy="@(mongoCreation is { Completion.IsCompleted: false })" Disabled="busy" Tip="settings.databases.create-mongodb">Create a MongoDB server</Btn>
+        </div>
+        <p class="gb-help" style="margin:0">
+            A MongoDB server Gitberth sets up runs @MongoServers.ImageText, pinned by its digest: an app like any other, its data on a volume of its own, authentication on
+            with an admin of Gitberth's (root, its generated password kept as a secret variable), reached by apps on @Network as mongodb and never published on the LAN.
+            Gitberth also uses any MongoDB container already here that's on its network and whose settings give its admin (MONGO_INITDB_ROOT_USERNAME and
+            MONGO_INITDB_ROOT_PASSWORD). MongoDB is under the SSPL: its own image runs unmodified, as a container of its own.
+        </p>
+
+        <div class="gb-label" id="file-storage" style="margin-top:6px"><Tip Key="settings.databases.storage">File storage</Tip></div>
+        @if (storage is { } files && (files.Made || files.Endpoint is not null || files.Buckets > 0))
+        {
+            <div class="gb-envtbl" role="list" aria-label="File storage server">
+                <div class="gb-db" role="listitem">
+                    <div class="gb-db-head">
+                        @if (files.Running)
+                        {
+                            <span class="gb-tag gb-tag--good" data-tip="settings.databases.storage-running">Running</span>
+                        }
+                        else
+                        {
+                            <span class="gb-tag" data-tip="settings.databases.storage-running">Not running</span>
+                        }
+                        <strong>@StorageServer.Container</strong>
+                        <span class="gb-t3">@files.Buckets app@(files.Buckets == 1 ? "" : "s")@(files.Usage is { } u ? $" · {AppFacts.Bytes(u.Bytes)} in {u.Files.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)} file{(u.Files == 1 ? "" : "s")}" : "")</span>
+                    </div>
+                    <dl class="gb-kv">
+                        <dt><Tip Key="settings.databases.storage-image">Image</Tip></dt>
+                        <dd class="gb-mono">@StorageServer.ImageText</dd>
+                        <dt><Tip Key="settings.databases.storage-address">Apps reach it at</Tip></dt>
+                        <dd>@if (files.Endpoint is { } at) { <span class="gb-mono">@at</span> } else { <span>Once it's made</span> } <span class="gb-t3">on the LAN, and as @StorageServer.Host:@StorageServer.Port on @Network</span></dd>
+                        <dt><Tip Key="settings.databases.storage-volume">Its files</Tip></dt>
+                        <dd><span class="gb-mono">@StorageServer.Volume</span> <span class="gb-t3">a volume backups save</span></dd>
+                    </dl>
+                    @if (files.Problem is { } problem)
+                    {
+                        <div class="gb-db-problem"><SvgIcon Icon="@Icons.Material.Outlined.WarningAmber" /><span>@problem</span></div>
+                    }
+                </div>
+                @foreach (var k in files.Kept)
+                {
+                    <div class="gb-db" role="listitem" @key="k.Name">
+                        <div class="gb-db-head">
+                            <span class="gb-tag" data-tip="settings.databases.storage-kept">No app</span>
+                            <strong>@k.Name</strong>
+                            <span class="gb-t3">@AppFacts.Bytes(k.Bytes) · @k.Files.ToString("N0", System.Globalization.CultureInfo.InvariantCulture) file@(k.Files == 1 ? "" : "s")</span>
+                            <span class="gb-db-actions">
+                                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Delete" OnClick="() => DeleteKeptAsync(k)" Disabled="busy"
+                                     Label="@($"Delete the bucket {k.Name} and its files")" Tip="settings.databases.storage-delete">Delete</Btn>
+                            </span>
+                        </div>
+                    </div>
+                }
+            </div>
+            <p class="gb-help" style="margin:0">
+                Each app with file storage has a bucket of its own here, with a key that reaches only it. A bucket listed as No app was kept when its app was
+                deleted without its databases' data: delete it here when you don't need its files.
+            </p>
+        }
+        else
+        {
+            <p class="gb-help" style="margin:0">
+                Gitberth makes its file storage server, an S3-compatible one, when the first app gets file storage (an app's Settings tab › Databases):
+                @StorageServer.ImageText, published on this host's LAN address, each app's files in a bucket of its own.
+            </p>
+        }
     </div>
 </section>
 
 @code {
     [Inject] private GitberthOptions Options { get; set; } = default!;
+    // The file storage server, when this Gitberth has one to show (a page rig without it shows the Postgres servers alone).
+    [Inject] private IServiceProvider Provider { get; set; } = default!;
+
+    private StorageServer? Storage => Provider.GetService(typeof(StorageServer)) as StorageServer;
 
     private IReadOnlyList<PostgresServer>? servers;
+    private IReadOnlyList<MySqlServer>? mysql;
+    // The MySQL and MariaDB servers, when this Gitberth has them (a page rig without them shows the rest).
+    private MySqlServers? MySqlServerList => MySqlProvider.GetService(typeof(MySqlServers)) as MySqlServers;
+    private Dictionary<DatabaseKind, string?> mysqlDefaults = [];
+    private readonly Dictionary<DatabaseKind, ServerCreation> mysqlCreations = [];
+    // The setups whose end was said already (on this page, or before it was opened): each is said once.
+    private readonly HashSet<ServerCreation> mysqlSaid = [];
+    private Timer? mysqlTimer;
+    private IReadOnlyList<MongoServer>? mongo;
+    // The MongoDB servers, when this Gitberth has them (a page rig without them shows the rest).
+    private MongoServers? MongoServerList => MySqlProvider.GetService(typeof(MongoServers)) as MongoServers;
+    private string? mongoDefault;
+    private ServerCreation? mongoCreation;
+    // Whether the setup's end was said already (on this page, or before it was opened).
+    private bool mongoSaid;
+    private Timer? mongoTimer;
+    private StorageServerView? storage;
     private string? defaultServer;
     private ServerCreation? creation;
     private bool busy;
@@ -104,8 +306,20 @@
     protected override async Task OnInitializedAsync()
     {
         creation = Servers.Creation;
+        foreach (var kind in new[] { DatabaseKind.MySql, DatabaseKind.MariaDb })
+            if (MySqlServerList?.Creation(kind) is { } made)
+            {
+                mysqlCreations[kind] = made;
+                if (made.Completion.IsCompleted) mysqlSaid.Add(made);
+            }
         await LoadAsync();
+        await LoadMySqlAsync();
+        mongoCreation = MongoServerList?.Creation;
+        mongoSaid = mongoCreation is { Completion.IsCompleted: true };
+        await LoadMongoAsync();
+        if (mongoCreation is { Completion.IsCompleted: false }) FollowMongo();
         if (creation is { Completion.IsCompleted: false }) Follow();
+        if (mysqlCreations.Values.Any(c => !c.Completion.IsCompleted)) FollowMySql();
     }
 
     private async Task LoadAsync()
@@ -119,6 +333,210 @@
         {
             servers = [];
             Snackbar.Add(ex.Message, Severity.Error);
+        }
+        try
+        {
+            storage = Storage is { } server ? await server.ViewAsync() : null;
+        }
+        catch (Exception ex)
+        {
+            storage = null;
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
+
+    private async Task LoadMySqlAsync()
+    {
+        try
+        {
+            if (MySqlServerList is not { } list)
+            {
+                mysql = [];
+                return;
+            }
+            mysql = await list.ListAsync();
+            mysqlDefaults = new()
+            {
+                [DatabaseKind.MySql] = (await list.DefaultAsync(DatabaseKind.MySql, mysql))?.Container,
+                [DatabaseKind.MariaDb] = (await list.DefaultAsync(DatabaseKind.MariaDb, mysql))?.Container,
+            };
+        }
+        catch (Exception ex)
+        {
+            mysql = [];
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
+
+    private async Task LoadMongoAsync()
+    {
+        try
+        {
+            if (MongoServerList is not { } list)
+            {
+                mongo = [];
+                return;
+            }
+            mongo = await list.ListAsync();
+            mongoDefault = (await list.DefaultAsync(mongo))?.Container;
+        }
+        catch (Exception ex)
+        {
+            mongo = [];
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
+
+    private async Task MakeMongoDefaultAsync(MongoServer server)
+    {
+        busy = true;
+        try
+        {
+            if (MongoServerList is not { } list) return;
+            if (await list.SetDefaultAsync(server.Container) is { } problem) Snackbar.Add(problem, Severity.Error);
+            else Snackbar.Add($"New MongoDB databases go on {server.Container} now.", Severity.Success);
+            await LoadMongoAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private void CreateMongo()
+    {
+        try
+        {
+            mongoCreation = (MongoServerList ?? throw new InvalidOperationException("Gitberth can't set up a server from here.")).Create();
+            mongoSaid = false;
+            FollowMongo();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
+
+    private static string MongoCreatingText(string phase) => phase switch
+    {
+        "Pulling" => $"Pulling {MongoServers.ImageText}…",
+        "Creating" or "Starting" => "Creating the MongoDB server…",
+        "Checking" => "Checking that the MongoDB server stays up…",
+        _ => "Setting up the MongoDB server…",
+    };
+
+    // While a MongoDB server is set up: its phase every second, then what came of it.
+    private void FollowMongo()
+    {
+        mongoTimer?.Dispose();
+        mongoTimer = new Timer(_ => InvokeAsync(async () =>
+        {
+            if (mongoCreation is { Completion.IsCompleted: true } done && !mongoSaid)
+            {
+                mongoSaid = true;
+                var result = await done.Completion;
+                Snackbar.Add(result.Ok ? $"The MongoDB server {result.Key} is ready: new MongoDB databases go on it." : result.Message, result.Ok ? Severity.Success : Severity.Error);
+                await LoadMongoAsync();
+            }
+            if (mongoCreation is null or { Completion.IsCompleted: true })
+            {
+                mongoTimer?.Dispose();
+                mongoTimer = null;
+            }
+            StateHasChanged();
+        }), null, 1000, 1000);
+    }
+
+    private async Task MakeMySqlDefaultAsync(MySqlServer server)
+    {
+        busy = true;
+        try
+        {
+            if (MySqlServerList is not { } list) return;
+            if (await list.SetDefaultAsync(server.Container) is { } problem) Snackbar.Add(problem, Severity.Error);
+            else Snackbar.Add($"New {server.KindText} databases go on {server.Container} now.", Severity.Success);
+            await LoadMySqlAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private void CreateMySql(DatabaseKind kind)
+    {
+        try
+        {
+            mysqlCreations[kind] = (MySqlServerList ?? throw new InvalidOperationException("Gitberth can't set up a server from here.")).Create(kind);
+            FollowMySql();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
+
+    private static string MySqlCreatingText(DatabaseKind kind, string phase) => phase switch
+    {
+        "Pulling" => $"Pulling {MySqlServers.ImageText(kind)}…",
+        "Creating" or "Starting" => $"Creating the {MySqlSql.Word(kind)} server…",
+        "Checking" => $"Checking that the {MySqlSql.Word(kind)} server stays up…",
+        _ => $"Setting up the {MySqlSql.Word(kind)} server…",
+    };
+
+    // While a MySQL or MariaDB server is set up: its phase every second, then what came of it.
+    private void FollowMySql()
+    {
+        mysqlTimer?.Dispose();
+
+        mysqlTimer = new Timer(_ => InvokeAsync(async () =>
+        {
+            foreach (var (kind, c) in mysqlCreations.ToList())
+            {
+                if (!c.Completion.IsCompleted || !mysqlSaid.Add(c)) continue;
+                var result = await c.Completion;
+                Snackbar.Add(result.Ok ? $"The {MySqlSql.Word(kind)} server {result.Key} is ready: new {MySqlSql.Word(kind)} databases go on it." : result.Message, result.Ok ? Severity.Success : Severity.Error);
+                await LoadMySqlAsync();
+            }
+            if (mysqlCreations.Values.All(c => c.Completion.IsCompleted))
+            {
+                mysqlTimer?.Dispose();
+                mysqlTimer = null;
+            }
+            StateHasChanged();
+        }), null, 1000, 1000);
+    }
+
+    // A bucket no app has any more: deleted with its files once it's confirmed.
+    private async Task DeleteKeptAsync(KeptBucket bucket)
+    {
+        var sure = await Dialogs.ShowMessageBoxAsync($"Delete {bucket.Name}?",
+            $"Its {bucket.Files.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)} file{(bucket.Files == 1 ? "" : "s")} ({AppFacts.Bytes(bucket.Bytes)}) are deleted from the file storage server for good. No app has this bucket any more.",
+            yesText: "Delete it", cancelText: "Cancel");
+        if (sure != true) return;
+        busy = true;
+        try
+        {
+            if (Storage is not { } server) return;
+            if (await server.DeleteKeptAsync(bucket.Name) is { } problem) Snackbar.Add(problem, Severity.Error);
+            else Snackbar.Add($"Deleted {bucket.Name} and its files.", Severity.Success);
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            busy = false;
         }
     }
 
@@ -181,5 +599,10 @@
         }), null, 1000, 1000);
     }
 
-    public void Dispose() => timer?.Dispose();
+    public void Dispose()
+    {
+        timer?.Dispose();
+        mysqlTimer?.Dispose();
+        mongoTimer?.Dispose();
+    }
 }

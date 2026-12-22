@@ -1,6 +1,6 @@
 # GitHub integration
 
-Gitberth can tell GitHub how each deploy went, the way Vercel does: a status on the commit it deployed, and for a preview of a pull request a comment on the pull request with the preview's address. With domains on, GitHub can also tell Gitberth about a push the moment it happens, so a deploy starts right away instead of at the next check. All of it uses the GitHub token in **Settings › GitHub access**, and none of it is ever the reason a deploy fails or waits.
+Gitberth can tell GitHub how each deploy went, the way Vercel does: a status on the commit it deployed, and for a preview of a pull request a comment on the pull request with the preview's address. With domains on, GitHub can also tell Gitberth about a push the moment it happens, so a deploy starts right away instead of at the next check. All of it uses the GitHub token in **Settings › GitHub access**, and none of it is ever the reason a deploy fails or waits. An app can also wait for the commit's own checks (your CI) before a new commit goes live: see [Wait for checks before going live](deploys-and-rollbacks.md#wait-for-checks-before-going-live).
 
 ## The token's permissions
 
@@ -13,6 +13,7 @@ A [fine-grained personal access token](https://github.com/settings/personal-acce
 | **Commit statuses: Read and write** | [Commit statuses](#commit-statuses). |
 | **Pull requests: Read and write** | [Comments on pull requests](#comments-on-pull-requests). |
 | **Webhooks: Read and write** | Adding Gitberth's webhook to each repo for [instant deploys](#instant-deploys). |
+| **Checks: Read-only** | Only for an app that [waits for checks](deploys-and-rollbacks.md#wait-for-checks-before-going-live): reading the commit's check runs (GitHub Actions' jobs). It reads its commit statuses with **Commit statuses**, which read-only is enough for. |
 
 A classic token needs the `repo` scope, and `admin:repo_hook` for the webhook. Gitberth never changes your code.
 

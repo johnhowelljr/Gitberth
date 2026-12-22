@@ -77,11 +77,14 @@ public static class GuestGate
         return false;
     }
 
-    // What a guest doesn't get: the API and the MCP server (a token's), the hooks, the status page, the password's renewal.
+    // What a guest doesn't get: the API and the MCP server (a token's), the hooks, the status page, the password's renewal,
+    // the people's invitation links, and the users' own ways to sign in (Google, GitHub, passkeys), which a pass's address
+    // never offers.
     internal static bool Closed(string path) =>
-        path.StartsWith(AgentPaths.ApiV1, StringComparison.OrdinalIgnoreCase) || path.StartsWith("/mcp", StringComparison.OrdinalIgnoreCase)
+        path.StartsWith("/signin", StringComparison.OrdinalIgnoreCase) || path.StartsWith("/login/", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith(AgentPaths.ApiV1, StringComparison.OrdinalIgnoreCase) || path.StartsWith("/mcp", StringComparison.OrdinalIgnoreCase)
         || path.StartsWith("/hooks", StringComparison.OrdinalIgnoreCase) || path.StartsWith("/status", StringComparison.OrdinalIgnoreCase)
-        || path.StartsWith("/account/", StringComparison.OrdinalIgnoreCase);
+        || path.StartsWith("/account/", StringComparison.OrdinalIgnoreCase) || path.StartsWith(Security.UserAccounts.LinkPath, StringComparison.OrdinalIgnoreCase);
 
     private static async Task KeyAsync(HttpContext context, GuestPasses passes, GuestPassView pass)
     {

@@ -100,8 +100,15 @@ public static class ComesUp
     public static Hint HintOf(MoveProject p, MoveDatastore d, IReadOnlyDictionary<string, AppCode> code)
     {
         var kind = MoveInService.KindWord(d.Kind);
-        if (d.Kind is not (DatastoreKind.Postgres or DatastoreKind.Redis))
+        // A file store (Vercel Blob): left where it is by default; started empty here as file storage, its files never come.
+        if (d.Kind == DatastoreKind.Storage)
+            return new(DataChoice.Keep, d.Unreachable ?? "Its files stay where they are; its apps keep reaching them there.");
+        if (d.Kind is not (DatastoreKind.Postgres or DatastoreKind.Redis or DatastoreKind.MySql or DatastoreKind.Mongo))
             return new(DataChoice.Keep, $"Gitberth doesn't make {kind} databases yet: it stays where it is.");
+        // PlanetScale's serverless driver speaks HTTP to PlanetScale alone: an app that uses it can't reach a MySQL here.
+        if (d.Kind == DatastoreKind.MySql && PlanetScaleUsers(p, d, code) is { Count: > 0 } planetscale)
+            return new(DataChoice.Keep, $"{MoveInService.Join(planetscale)} {(planetscale.Count == 1 ? "talks" : "talk")} to it with PlanetScale's serverless driver ({HostDrivers.PlanetScaleDriver}), "
+                                        + "which only reaches PlanetScale, over HTTP, never a plain MySQL: left there, it keeps working. To bring the data over, switch to mysql2 (or another MySQL driver) first.");
         if (TieOf(p, d, code) is { } tie)
         {
             var app = tie.App.Name;
@@ -127,6 +134,10 @@ public static class ComesUp
             _ => new(DataChoice.Empty, $"Its data can't be copied from here{(d.Unreachable is { Length: > 0 } why ? $": {why.TrimEnd('.')}" : "")}. Start it empty, and fill it with Import data later."),
         };
     }
+
+    /// <summary>The apps that use a MySQL database whose code talks to it with PlanetScale's serverless driver, by name.</summary>
+    public static IReadOnlyList<string> PlanetScaleUsers(MoveProject p, MoveDatastore d, IReadOnlyDictionary<string, AppCode> code) =>
+        UsersOf(p, d).Where(s => code.GetValueOrDefault(s.Key)?.MySqlDriver is not null).Select(s => s.Name).Distinct().ToList();
 
     /// <summary>
     /// The line under a tied database (<see cref="TieOf"/>) once a choice is picked: left at Neon, why it stays and how to
@@ -305,12 +316,19 @@ public static class ComesUp
                 points.Add(new(true, tie.Driver is { } driver && !StandsIn(driver)
                     ? $"{d.Name} would be made here, where {tie.App.Name} can't reach it: {driver.Said} only reaches {tie.Host}. Keep it at {tie.Host}."
                     : $"{d.Name} would be made here, and {tie.SignsIn}'s sign-ins stop working: Neon Auth keeps its users at Neon. Keep it at Neon."));
+            else if (makes && d.Kind == DatastoreKind.MySql && PlanetScaleUsers(p, d, code) is { Count: > 0 } planetscale)
+                points.Add(new(true, $"{d.Name} would be made here, where {MoveInService.Join(planetscale)} can't reach it: PlanetScale's serverless driver "
+                                     + $"({HostDrivers.PlanetScaleDriver}) only reaches PlanetScale. Keep it there, or switch to mysql2 first."));
             else if (!makes)
                 points.Add(new(false, d.Kind is DatastoreKind.Postgres
                     ? $"{d.Name} stays {(tie is not null ? "at Neon" : "where it is")}: {names} {reach} it over the internet, as now."
                     : $"{d.Name} ({kind}) stays where it is: {names} {reach} it over the internet, as now."));
+            else if (d.Kind == DatastoreKind.Storage)
+                points.Add(new(true, $"{d.Name} starts as empty file storage here (an S3 bucket of its own): its files stay on {MovedFrom.HostName(p.Host)}, and {names} must talk to S3 (S3_ENDPOINT, S3_BUCKET…) instead of its API."));
             else if (d.Kind == DatastoreKind.Redis)
-                points.Add(new(false, $"{d.Name} starts as a new, empty Redis."));
+                points.Add(new(false, d.UsedBy.Any(u => MoveInService.SetFromRedis(d, u.Variable))
+                    ? $"{d.Name} starts as a new, empty Redis: Gitberth sets KV_REST_API_URL and its tokens from it, so @vercel/kv and @upstash/redis work unchanged. The data at Upstash isn't copied."
+                    : $"{d.Name} starts as a new, empty Redis."));
             else if (choice == DataChoice.Empty)
                 points.Add(new(true, $"{d.Name} starts empty: {names} {(users.Count == 1 ? "comes" : "come")} up without its data."));
             else if (d.Url is not { Length: > 0 })
@@ -401,6 +419,13 @@ public static class ComesUp
         if (MoveInService.ChoiceOf(d) is not (DataChoice.Copy or DataChoice.Empty)) return null;
         var apps = p.Services.Where(s => s.Include && s.Role != ServiceRole.Cron).ToList();
         if (MoveInService.GitberthVariable(p, apps, d) is not { } own) return null;
+        if (d.Kind == DatastoreKind.Storage)
+        {
+            // The file store's own variables the apps had (BLOB_READ_WRITE_TOKEN): not set here. Netlify Blobs has none.
+            var theirs = d.UsedBy.Select(u => u.Variable).Distinct().Where(n => apps.Any(s => s.Variables.Any(v => v.Key == n))).ToList();
+            return $"Gitberth sets S3's variables of {own.Owner.Name} (S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and the AWS SDK's) from its new file storage at every deploy"
+                   + (theirs.Count == 0 ? "." : $"; {MoveInService.Join(theirs)} {(theirs.Count == 1 ? "isn't" : "aren't")} set here.");
+        }
         var others = MoveInService.Users(p, apps, d).Where(u => !(u.Service == own.Owner && u.Variable == own.Variable)).GroupBy(u => u.Service)
             .Select(g => $"{MoveInService.Join(g.Select(u => u.Variable).Distinct().ToList())} of {g.Key.Name}").ToList();
         var what = d.Kind == DatastoreKind.Redis ? "the new Redis" : "the new database";
@@ -418,6 +443,7 @@ public static class ComesUp
         if (!v.Include) return null;
         foreach (var d in p.Datastores.Where(d => MoveInService.ChoiceOf(d) is DataChoice.Copy or DataChoice.Empty && MoveInService.PointsAtStore(p, s, v, d)))
         {
+            if (d.Kind == DatastoreKind.Storage) return $"Not set here: {d.Name}'s files stay where they are, and the app gets its new file storage's S3 variables instead.";
             var what = d.Kind == DatastoreKind.Redis ? "the new Redis" : "the new database";
             if (s is null) return $"Not shared: each app that used it gets {what}'s address as its own.";
             var apps = p.Services.Where(o => o.Include && o.Role != ServiceRole.Cron).ToList();

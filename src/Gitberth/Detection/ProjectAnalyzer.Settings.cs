@@ -58,12 +58,15 @@ public sealed partial class ProjectAnalyzer
     }
 
     /// <summary>A result that can't be built as the settings say: the deploy stops with <paramref name="problem"/>.</summary>
-    private static DetectionResult Problem(string problem)
+    private static DetectionResult Problem(string problem, string title = "Its build settings can't be used")
     {
-        var r = new DetectionResult { Kind = ProjectKind.Unknown, Title = "Its build settings can't be used", SettingsProblem = problem };
+        var r = new DetectionResult { Kind = ProjectKind.Unknown, Title = title, SettingsProblem = problem };
         r.Warnings.Add(problem);
         return r;
     }
+
+    /// <summary>The title of a result a file of the repo's says can't be built: a command or folder a Dockerfile's line can't hold.</summary>
+    internal const string RepoProblemTitle = "Its build can't be read from the repo";
 
     /// <summary>
     /// The start command the settings give: their own, or else the line of the Procfile process they name, in any language.

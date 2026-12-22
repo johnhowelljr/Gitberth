@@ -33,8 +33,10 @@
             kept = localStorage.getItem(keyName) === handOff.dataset.key;
         } catch {
         }
-        if (kept) location.replace(handOff.dataset.next);
-        else blocked();
+        if (!kept) blocked();
+        // Two-step sign-in just set up: the page shows its recovery codes first, and goes on when they're saved.
+        else if (handOff.dataset.hold) document.getElementById('gb-continue')?.addEventListener('click', () => location.replace(handOff.dataset.next));
+        else location.replace(handOff.dataset.next);
         return;
     }
     // The sign-in page says so first, when this browser keeps nothing for this site.

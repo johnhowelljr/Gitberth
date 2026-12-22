@@ -188,6 +188,76 @@ factor = 0.75
 # the rows over HTTP and WebSockets with nothing but its connection strings and NODE_EXTRA_CA_CERTS, and psql on 5432 with
 # TLS checked (postgres:18).
 "60" = { file = "test_60_neon_standin.py", minutes = 3, test_minutes = 3 }
+# A site's api/ functions (A1): the functions app (tests/e2e/apps/functions: index.html, npm packages, Node, TypeScript and
+# Python functions, vercel.json's rewrites, header, maxDuration and cron) deployed, each function asked over its LAN port,
+# and its cron's call waited for (up to its minute). Estimated before its first timed run.
+"61" = { file = "test_61_functions.py", minutes = 5, test_minutes = 5 }
+# Vercel KV and Upstash code on an app's Redis (A2), and file storage through the AWS SDK (A2b): the kv app
+# (tests/e2e/apps/kv) through gitberth-kv, its read-only token and a token it didn't make, the Redis removed with its data;
+# the storage app (tests/e2e/apps/storage) on gitberth-storage, presigned URLs, a public file, and its bucket saved, deleted
+# and picked back. test_minutes measured on rig b (2026-12-20, its 2 tests in 109 s); minutes adds production's stay-up
+# checks.
+"62" = { file = "test_62_kv_storage.py", minutes = 3, test_minutes = 1.82 }
+# vercel.json's build switches and images (Vercel parity, batch 2): its ignoreCommand skipping a docs commit and building a
+# code commit, git.deploymentEnabled turning a branch's previews off, and a static site's /_vercel/image through Gitberth's
+# image front and imgproxy. test_minutes measured on rig b (2026-12-20, the switches' 2 tests in 113 s, the images' one in
+# 23 s); minutes adds production's stay-up checks.
+"63" = { file = "test_63_vercel_build_switches.py", minutes = 4, test_minutes = 2.27 }
+# Base image updates (A4): a Git app FROM a base in a registry in the rig's engine (registry:2 on port 5064), the base's new
+# build found by Check now, and Rebuild. test_minutes measured on rig b (2026-12-20, 38 s); minutes adds production's stay-up
+# checks (two deploys).
+"64" = { file = "test_64_base_image_updates.py", minutes = 1.5, test_minutes = 0.63 }
+# MySQL and MariaDB add-ons (B1): both servers set up from Settings, an app with a database on each, a preview's copy, a
+# backup and a picked restore, an uploaded dump, and a Move in from Vercel's stand-in copying a MySQL. test_minutes measured
+# on rig b (2026-12-20, its 2 tests in 211 s); minutes adds production's stay-up checks.
+"65" = { file = "test_65_mysql.py", minutes = 6, test_minutes = 4.1 }  # with both servers picked back as copies: 4.1 measured (2026-12-21, rig b)
+# The MongoDB add-on (B2): its server set up from Settings, an app with a database on it, a preview's copy, a backup and a
+# picked restore, an uploaded archive, and a Move in from Vercel's stand-in copying a MongoDB. test_minutes measured on rig b
+# (2026-12-20, its 2 tests in 121 s); minutes adds production's stay-up checks.
+"66" = { file = "test_66_mongo.py", minutes = 4, test_minutes = 2.0 }
+# Every domain through Gitberth's edge and its traffic counted (C1): a server app and a static site move onto the edge by
+# themselves, the app gets the request as it came (WebSocket and server-sent events too), get_app_analytics counts the
+# requests, and the straight switch takes the app off the edge. test_minutes measured on rig b (2026-12-21, its 5 tests in
+# 53 s); minutes adds production's stay-up checks.
+"67" = { file = "test_67_edge_analytics.py", minutes = 3, test_minutes = 1.0 }
+# The Analytics tab, Vercel's analytics calls at the edge and the alert after a deploy (C2): visits on the tab and its
+# period in the address, the Overview's last hour, Gitberth's insights script and a posted view counted, and a deploy
+# that starts answering 500 raising the alert (a webhook, get_app_analytics, the banner) whose Roll back answers again.
+# test_minutes measured on rig b (2026-12-21, its 3 tests in 291 s, the alert's window one minute with deployAlertMinute);
+# minutes is an estimate: with production timings the alert's window is 10 minutes of visits.
+"68" = { file = "test_68_analytics_ui.py", minutes = 16, test_minutes = 5.0 }
+# Password protection at the edge (D1): the Protection card turns a password on, the domain answers the password page, a
+# wrong password is refused and then throttled, the right one's cookie keeps a visitor in, a share link gets a fresh
+# browser in until it's revoked, the bypass header gets a script in, and previews only leaves production open.
+# test_minutes measured on rig b (2026-12-21, its 5 tests in 43 s); minutes adds production's stay-up checks.
+"69" = { file = "test_69_password_protection.py", minutes = 2.5, test_minutes = 0.8 }
+# Production waits for the commit's CI checks (D2): Wait for checks set on the Settings tab (a named check) and with the HTTP
+# API (all checks), a push built and waiting while the old version answers, the deploy's page saying where its checks are,
+# a passed check bringing the new version live and a failed one ending the deploy Failed with the old version kept, and a
+# GitLab project's push waiting for the statuses its CI posts. test_minutes measured on rig b (2026-12-21, its 3 tests in
+# 110 s, the checks read every 3 s with checksEvery); minutes adds production's stay-up checks and its reads every 25 s.
+"70" = { file = "test_70_deployment_checks.py", minutes = 5, test_minutes = 1.9 }
+# The gitberth command line (src/Gitberth.Cli), its published file against the rig: login, whoami, a folder up as a site
+# and as an app, ls, env pull with an Admin and an Operate token, logs. Its file is built by inner.sh up (rig/cli).
+"71" = { file = "test_71_cli.py", minutes = 5, test_minutes = 4 }
+# Environments that last (F1): staging added on the Environments tab, a value of its own on the Environment tab, a push to
+# staging deploying it alone with its own variable and VERCEL_TARGET_ENV, its banner and row, and Promote to production.
+# test_minutes measured on rig b (2026-12-21, 60 s); minutes adds production's stay-up checks on its four deploys.
+"72" = { file = "test_72_environments.py", minutes = 3, test_minutes = 1.1 }
+# Rolling releases (F2): a push of a healthy release rolls out (50% of the visitors for a stage, the edge's cookie, the deploy's
+# page, the app's banner), then everyone; a release that answers 500 rolls itself back; one by hand goes on after Gitberth
+# restarts. test_minutes measured on rig b (2026-12-21, 231 s); with production timings its 9-minute stage lasts 9 minutes.
+"73" = { file = "test_73_rolling_releases.py", minutes = 16, test_minutes = 4 }
+# An app's firewall at Cloudflare (G1): the card's countries, addresses, rate limit and under attack saved as Gitberth's rules
+# in a Pro zone next to the owner's own rule; changed in place and taken out over the API; a token without the Zone WAF and
+# Config Rules permissions told what to add. test_minutes measured on rig b (2026-12-21, 43 s plus the app's deploy).
+"74" = { file = "test_74_firewall.py", minutes = 3, test_minutes = 2.5 }
+# More than one person (G2): the Owner invites a Developer and a Viewer through one-time links; the Developer deploys but
+# can't open Settings; the Viewer can't deploy or see secrets; removing the Developer signs them out and ends their token.
+"75" = { file = "test_75_users.py", minutes = 4, test_minutes = 3 }
+# Ways to sign in (G3): two-step sign-in turned on from the account page, a sign-in with a code computed in the test, a
+# recovery code that works once; Sign in with GitHub through the stand-in for a linked user, refused for an unlinked one.
+"76" = { file = "test_76_sign_in_ways.py", minutes = 3, test_minutes = 2 }
 
 [aliases]
 # The core smoke: sign in, and one app from GitHub deployed and answering. Always in an impact pass of a change outside
@@ -207,7 +277,7 @@ factor = 0.75
 "@full" = ["00", "01", "02", "03", "04", "05", "06", "07", "09", "10", "11", "12+slow", "13", "14+slow", "15",
            "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "32", "33", "34",
            "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "52", "56", "57", "58", "59",
-           "60"]
+           "60", "61", "62", "63", "64"]
 "@release" = ["@full", "31"]  # and every template: + 35-60 min
 "@none" = []
 # Single tests the rules name.
@@ -327,7 +397,7 @@ groups = ["34"]
 
 [[rule]]
 globs = ["tests/Gitberth.Tests/**", "tests/Gitberth.UiTests/**", "tests/samples/**", "dotnet-tools.json",
-         "Gitberth.slnx", "install.sh",
+         "Gitberth.slnx", "install.sh", "install-cli.sh", "tests/Gitberth.Cli.Tests/**",
          # What the UI tests look at, made in a rig before them (run.sh ui): no scenario uses it.
          "tests/e2e/scenarios/ui_setup.py"]
 groups = ["@none"]
@@ -349,10 +419,18 @@ groups = ["12", "13", "15", "16", "17", "22", "24", "25"]
 [[rule]]
 globs = ["tests/e2e/standins/gl.py", "tests/e2e/scenarios/e2e/gitlab.py"]  # the GitLab stand-in and its client
 groups = ["@t00-gitlab", "33"]
+refine = [
+    { match = 'list_pipelines|pipelines', groups = ["33", "70"] },   # a commit's pipelines, which Wait for checks reads when it lists no job (D2)
+]
 
 [[rule]]
 globs = ["tests/e2e/standins/bb.py"]  # the Bitbucket stand-in and the plain Git server (builder A)
 groups = ["47"]
+
+# Gitberth's edge as the scenarios see it (C1b): its port, the routes that go to it, what it runs.
+[[rule]]
+globs = ["tests/e2e/scenarios/e2e/edge.py"]
+groups = ["05", "25", "48", "51"]
 
 # A coverage run's JS coverage: it acts only with E2E_COVERAGE=1, but every scenario imports it, which 00 shows.
 [[rule]]
@@ -367,6 +445,7 @@ refine = [
     { match = '[Dd]ocker ?[Hh]ub|dockerhub|registry\.e2e', groups = ["@t00-dockerhub", "39"] },   # the Docker Hub stand-in's client
     { match = 'fork_secrets|previews get secrets', groups = ["03", "47"] },   # [lo-G] set_previews' Forks' previews get secrets
     { match = 'class Hosts|def hosts|Hosts\(|host-', groups = ["59"] },   # the hosts' stand-in's client (Move in)
+    { match = 'check_run|foreign_status', groups = ["70"] },   # a commit's check runs and others' statuses (D2)
 ]
 
 [[rule]]
@@ -379,6 +458,8 @@ groups = ["00", "05", "16", "17", "18", "23", "25", "26"]
 refine = [
     # A token's end date, and what verify and the other calls make of a token that isn't active.
     { match = 'expires_on|def expired|def active|self\.active|verified', groups = ["00", "16", "37"] },
+    # A zone's rulesets and plan: apps' firewalls (G1).
+    { match = 'ruleset|_rule|PHASES|PLAN_|plan', groups = ["74"] },
 ]
 
 [[rule]]
@@ -391,6 +472,7 @@ refine = [
     { match = 'variable', groups = ["00", "09", "24"] },
     { match = 'rate|limit|permission|token', groups = ["00", "15"] },
     { match = 'release', groups = ["44"] },   # Gitberth's own newest release (builder A)
+    { match = 'check_run|check-runs|foreign_status|"checks"', groups = ["70"] },   # a commit's check runs and others' statuses (D2)
     # gl.py (the GitLab stand-in) uses these: the GitHub groups as before, and GitLab's.
     { match = 'def git\(|describe_git_request|def tag\(', groups = ["00", "02", "12", "14", "33"] },
 ]
@@ -495,6 +577,8 @@ refine = [
     { match = 'AppKeeper|Gitberth\.Keeper|StartupTasks', groups = ["35"] },
     { match = 'DiskCare|Gitberth\.Disk', groups = ["36"] },
     { match = 'CredentialWatch|Gitberth\.Credentials', groups = ["37", "15"] },
+    { match = 'KvStandIn|StorageServer', groups = ["62"] },   # the KV stand-in and the storage server, and their keepers (A2, A2b)
+    { match = 'IgnoredBuildStep|ImageResiz|ImageFront', groups = ["63"] },   # the ignored build step, the image front and its keeper
 ]
 
 [[rule]]
@@ -609,6 +693,8 @@ globs = ["src/Gitberth/Railpack/**", "src/Gitberth/Deploy/DeployPipeline.Railpac
 groups = ["38"]
 refine = [
     { match = 'routesLabel|Routes', groups = ["38", "48"] },   # vercel.json's routing on a Railpack image too (A5)
+    { match = 'PullsBases|RecordBases|BaseImages', groups = ["38", "64"] },   # Railpack's plan images as a build's bases (A4)
+    { match = 'resizes|ImageResiz', groups = ["38", "63"] },   # vercel.json's images on a Railpack image
 ]
 
 [[rule]]
@@ -616,6 +702,7 @@ globs = ["src/Gitberth/Deploy/DeployPipeline.Compose.cs"]
 groups = ["28", "30", "32"]
 refine = [
     { match = 'Routes|RoutesLabel', groups = ["48"] },   # [lo-E] a Compose app's vercel.json, on its web service's domains
+    { match = 'WaitForChecks', groups = ["28", "70"] },   # a Compose app's new commit waits for its checks (D2)
 ]
 
 [[rule]]
@@ -651,11 +738,20 @@ refine = [
     { match = 'ReleaseCommands|ReleaseAsync|commands\)', groups = ["42"] },   # a new version's release command (DeployPipeline.Release.cs)
     { match = 'routesLabel|RoutesLabel|Routing', groups = ["48"] },   # vercel.json's routing on the image, or in its nginx (A5)
     { match = 'sharedVariables|sharedTaken|SharedApplied|[Ss]hared variable', groups = ["50"] },   # shared variables in a deploy (B6)
+    { match = 'IgnoreStep|IgnoredBuildStep|SkipContext|Asking|VercelSwitches|VercelGit', groups = ["22", "63"] },   # vercel.json's build switches
+    { match = 'ImageResiz|imageResizer|ImagesMarker|resizes', groups = ["63"] },   # vercel.json's images: the image's label, the helpers kept
+    { match = 'BaseImage|PullsBases|RecordBases|TakeBases|RebuiltFor|LocalDigest|imageService', groups = ["64"] },   # what a build started from, a rebuild for a new one (A4)
+    { match = 'PutTagsBack|NoteTag|ForgetTags', groups = ["38", "64"] },   # the tags a deploy that doesn't take over puts back (DeployPipeline.Tags.cs)
+    { match = 'WaitForChecks|ChecksWaiter|checksWaiter', groups = ["70"] },   # a new commit waits for its checks (D2)
+    { match = 'Rollout|RolledOut|Resume|Suspended|RollingOut', groups = ["73"] },   # a rolling release in the swap, and its resume after a restart (F2)
 ]
 
 [[rule]]
 globs = ["src/Gitberth/Deploy/BuildFilters.cs"]
 groups = ["22", "29"]
+refine = [
+    { match = 'Ignored|TurnedOff|VercelGit', groups = ["22", "29", "63"] },   # the ignored build step's and git.deploymentEnabled's skips
+]
 
 [[rule]]
 globs = ["src/Gitberth/Deploy/BuildSecrets.cs"]
@@ -686,6 +782,7 @@ groups = ["01", "07", "10", "20"]
 refine = [
     { match = '[Gg]it[Ll]ab|Provider', groups = ["01", "07", "10", "20", "@t33-new", "@t33-mr"] },
     { match = 'Routes', groups = ["48"] },   # vercel.json's routing on an image (A5)
+    { match = 'Images|_vercel/image', groups = ["63"] },   # vercel.json's images on an image
 ]
 
 [[rule]]
@@ -715,6 +812,42 @@ groups = ["12", "20", "22"]
 [[rule]]
 globs = ["src/Gitberth/Previews/PreviewDatabases.cs"]
 groups = ["27"]
+
+# Rolling releases (F2): the setting, the release inside the zero-downtime swap, its words, the deploy page's panel, the
+# app's banner and what Stop, Restart and start-up do with one.
+[[rule]]
+globs = ["src/Gitberth/Deploy/RollingReleases.cs", "src/Gitberth/Deploy/DeployPipeline.Rollout.cs", "src/Gitberth/Services/AppActions.Rollout.cs",
+         "src/Gitberth/Components/Shared/RolloutPanel.razor", "src/Gitberth/wwwroot/css/rollout.css", "tests/e2e/scenarios/test_73_rolling_releases.py"]
+groups = ["73"]
+
+# People and roles (G2): who may do what (Rights), the users and their links, the pages that manage them, every endpoint's act.
+[[rule]]
+globs = ["src/Gitberth/Security/Rights.cs", "src/Gitberth/Security/UserAccounts.cs", "src/Gitberth/Data/UserEntities.cs",
+         "src/Gitberth/Components/Shared/UsersSection.razor", "src/Gitberth/Components/Pages/Account.razor", "src/Gitberth/Components/Pages/Invite.razor",
+         "src/Gitberth/Components/Pages/NoAccess.razor", "src/Gitberth/wwwroot/css/users.css", "src/Gitberth/GitberthEndpoints.cs",
+         "tests/e2e/scenarios/test_75_users.py"]
+groups = ["75", "20"]
+
+# Ways to sign in (G3): two-step sign-in, recovery codes, passkeys, Google and GitHub, the sign-in page's steps.
+[[rule]]
+globs = ["src/Gitberth/Security/Totp.cs", "src/Gitberth/Security/TwoStep.cs", "src/Gitberth/Security/SignInSteps.cs", "src/Gitberth/Security/Passkeys.cs",
+         "src/Gitberth/Security/OAuthSignIn.cs", "src/Gitberth/Security/SignInEndpoints.cs", "src/Gitberth/Security/AdminAuthService.cs",
+         "src/Gitberth/Components/Pages/Login.razor", "src/Gitberth/Components/Shared/SignInWaysSection.razor", "src/Gitberth/Components/Shared/SignInSection.razor",
+         "src/Gitberth/wwwroot/js/passkeys.js", "src/Gitberth/wwwroot/js/key.js", "tests/e2e/standins/gh.py", "tests/e2e/scenarios/test_76_sign_in_ways.py"]
+groups = ["76", "75", "20"]
+
+# An app's firewall at Cloudflare (G1): its rules, the zones' rulesets, the card, the tools.
+[[rule]]
+globs = ["src/Gitberth/Domains/Firewall.cs", "src/Gitberth/Domains/Countries.cs", "src/Gitberth/Domains/DomainService.Firewall.cs",
+         "src/Gitberth/Components/Apps/FirewallCard.razor", "src/Gitberth/wwwroot/css/firewall.css", "src/Gitberth/Agents/Tools/FirewallTools.cs",
+         "tests/e2e/scenarios/test_74_firewall.py"]
+groups = ["74"]
+
+# Environments that last (F1): their names and branches, the Environments tab and its dialog, the environment's banner.
+[[rule]]
+globs = ["src/Gitberth/Previews/EnvironmentNames.cs", "src/Gitberth/Previews/EnvironmentActions.cs", "src/Gitberth/Previews/PreviewService.Environments.cs",
+         "src/Gitberth/Components/Apps/AppEnvironmentsTab.razor", "src/Gitberth/Components/Apps/AddEnvironmentDialog.razor"]
+groups = ["72"]
 
 [[rule]]
 globs = ["src/Gitberth/Previews/PreviewCopy.cs"]
@@ -859,15 +992,102 @@ refine = [
     { match = '[Gg]it[Ll]ab|WebhookPath|PlanWebhook', groups = ["00", "14", "23", "@t33-instant"] },
     # The token's own check and refusal (the token watch's), and the save that reads its end date.
     { match = 'TokenRefused|CheckTokenAsync|VerifyTokenAsync|CloudflareTokenCheck|Credentials\.', groups = ["00", "16", "37"] },
+    # A zone's rulesets and plan: apps' firewalls (G1).
+    { match = 'Firewall|Ruleset|PhaseRules|Rule\(|legacy_id|Plan', groups = ["74"] },
 ]
+
+# Wait for checks before going live (D2): the gate, each host's checks into one verdict, the reader, the wait, and the
+# pipeline's step.
+[[rule]]
+globs = ["src/Gitberth/Deploy/DeployChecks.cs", "src/Gitberth/Deploy/CommitChecks.cs", "src/Gitberth/Deploy/ChecksWait.cs",
+         "src/Gitberth/Deploy/DeployPipeline.Checks.cs"]
+groups = ["70"]
+
+# Password protection (D1): the cookie, the throttle, the checker at the marker host, the page, share links, the bypass,
+# the Protection card and its agent tools.
+[[rule]]
+globs = ["src/Gitberth/Protection/**", "src/Gitberth/Components/Apps/ProtectionCard.razor", "src/Gitberth/Agents/Tools/ProtectionTools.cs",
+         "src/Gitberth/Data/ProtectionEntities.cs"]
+groups = ["69"]
 
 [[rule]]
 globs = ["src/Gitberth/Detection/VercelRouting.cs", "src/Gitberth/Detection/NginxRouting.cs", "src/Gitberth/Domains/EdgeService.cs",
          "src/Gitberth/Domains/DomainService.Edge.cs", "src/Gitberth/Deploy/DeployPipeline.Routing.cs", "src/Gitberth/Detection/NumberPattern.cs"]
-groups = ["48"]                                # vercel.json's routing, the edge, and www redirects (A5; lo-E's leftovers)
+groups = ["48", "67"]                          # vercel.json's routing, the edge (every domain through it, C1), and www redirects (A5; lo-E's leftovers)
 refine = [
+    { match = 'access_log|AccessLog|LogFormat|Upstream|EdgeMaps|gb_app|Staged|EdgeBlocked|ThroughEdge|Analytics|EdgeHeld', groups = ["67"] },   # every domain through the edge, counted (C1)
+    { match = 'Guard|Gate|gb_guard|gb_gated|ClosedServer|Withheld|GateInnerPort', groups = ["69"] },   # password protection's gate at the edge (D1)
+    { match = 'Insights|_vercel/(speed-)?insights|InsightsLoop|_view\b', groups = ["68"] },   # Vercel's analytics calls at the edge (C2)
     { match = '[Ss]ites?\b|SitesServer|SitesRoot|SitesVolume|SitesPlan|filesDomain|SitesDomain', groups = ["56"] },   # the sites at the edge
+    { match = '[Ii]mages|_vercel/image|ImageResiz|ResolverFile|DockerDns', groups = ["48", "63"] },   # vercel.json's images: /_vercel/image in the routing
+    { match = 'Rollout|RolloutHttp|gb_rup|gb_rv|gb_roll|gb_rrb|RollingAsync', groups = ["73"] },   # a rolling release's split at the edge (F2)
 ]
+
+# A site's api/ functions: what finds them, the image's stage and files, and the functions server and Python worker.
+[[rule]]
+globs = ["src/Gitberth/Detection/Functions.cs", "src/Gitberth/Detection/DockerfileTemplates.Functions.cs", "src/Gitberth/Detection/Functions/**",
+         "tests/e2e/apps/functions/**"]
+groups = ["61"]
+
+# Vercel KV and Upstash on an app's Redis, and file storage (A2, A2b): the KV stand-in (its HTTP server, tokens and Redis
+# protocol), the storage server, and the apps scenario 62 builds. The storage server's files in a save are 40's too.
+[[rule]]
+globs = ["src/Gitberth/Databases/Kv*.cs", "src/Gitberth/Databases/Resp.cs", "src/Gitberth/Databases/StorageServer.cs",
+         "tests/e2e/apps/kv/**", "tests/e2e/apps/storage/**"]
+groups = ["62"]
+
+[[rule]]
+globs = ["src/Gitberth/Backup/StorageFiles.cs"]
+groups = ["40", "62"]
+
+# MySQL and MariaDB (B1): their servers, admin, dump filter and SQL, an app's database of either kind, their backups a
+# database at a time and their restores, and the app scenario 65 builds.
+[[rule]]
+globs = ["src/Gitberth/Databases/MySql*.cs", "src/Gitberth/Databases/DatabaseService.MySql.cs", "src/Gitberth/Backup/*MySql*.cs",
+         "tests/e2e/apps/mysql/**"]
+groups = ["65"]
+
+# MongoDB (B2): its servers, admin, scripts, archive reader and URLs, an app's database, its backups a database at a time and
+# their restores, and the app scenario 66 builds.
+[[rule]]
+globs = ["src/Gitberth/Databases/Mongo*.cs", "src/Gitberth/Databases/DatabaseService.Mongo.cs", "src/Gitberth/Databases/DatabaseUrls.Mongo.cs",
+         "src/Gitberth/Backup/*Mongo*.cs", "tests/e2e/apps/mongo/**"]
+groups = ["66"]
+
+# Analytics (C1, C2): the edge's access log followed and counted, analytics.db, the read side, the move onto the edge and
+# its checks, the alert after a deploy, the Analytics tab and the Overview's last hour, and the app scenarios 67 and 68 build.
+[[rule]]
+globs = ["src/Gitberth/Analytics/**", "src/Gitberth/Domains/EdgeMoves.cs", "tests/e2e/apps/edge/**"]
+groups = ["67", "68"]
+refine = [
+    { match = 'DeployErrorAlerts|DeployCheck|PostedView|InsightsView|P95Ms|PreviousAsync|SumAsync|AlertAsync|Dismiss', groups = ["68"] },
+    { match = 'StartWait|StartEvery|StartingFor', groups = ["25", "67"] },   # an app still starting (Start after Stop: 25's) is asked again (C1b)
+    { match = 'Rollout|RolloutTally|RolloutOnly|Roll\(', groups = ["73"] },   # a rolling release's versions counted apart (F2)
+]
+
+[[rule]]
+globs = ["src/Gitberth/Components/Shared/AnalyticsView.razor", "src/Gitberth/Components/Apps/TrafficCard.razor", "src/Gitberth/wwwroot/css/analytics.css",
+         "src/Gitberth/Help/Tips/analytics.yaml"]
+groups = ["68"]
+
+# vercel.json's build switches and images (Vercel parity, batch 2): the ignored build step's runner, what reads
+# ignoreCommand and git.deploymentEnabled, Gitberth's image front and imgproxy, and the site scenario 63 builds.
+[[rule]]
+globs = ["src/Gitberth/Deploy/IgnoredBuildStep.cs", "src/Gitberth/Detection/VercelGit.cs", "src/Gitberth/ImageResizing/**",
+         "tests/e2e/apps/images/**"]
+groups = ["63"]
+
+# Base image updates (A4): what a build started from, the watch and Rebuild, and the Base images card.
+[[rule]]
+globs = ["src/Gitberth/Images/BaseImages.cs", "src/Gitberth/Images/UpdateService.Bases.cs", "src/Gitberth/Components/Apps/BaseImagesCard.razor"]
+groups = ["64"]
+
+# The tags a deploy's builds write, put back when it doesn't take over: noted in every build (64 builds the commit an app
+# runs again, 38 again without the cache); no scenario fails such a build.
+[[rule]]
+globs = ["src/Gitberth/Deploy/DeployPipeline.Tags.cs"]
+groups = ["38", "64"]
+notes = ["No scenario fails a build of a commit whose image is here: BaseImageRebuildPipelineTests and ComposeDeployTests check that its tags go back (in the unit tests)."]
 
 [[rule]]
 globs = ["src/Gitberth/Detection/HostRouting.cs", "src/Gitberth/Detection/NetlifyConfig.cs"]
@@ -897,7 +1117,7 @@ groups = ["56"]
 globs = ["src/Gitberth/Domains/DomainService.cs", "src/Gitberth/Components/Shared/Network/DomainsCard.razor"]
 groups = ["05", "16", "17", "18", "25", "26"]
 refine = [
-    { match = 'Edge|Twin|Redirect|Effective', groups = ["48"] },   # the edge in the routes, and the www redirect (A5)
+    { match = 'Edge|Twin|Redirect|Effective', groups = ["48", "67"] },   # the edge in the routes (every app's, C1), and the www redirect (A5)
     { match = 'Protect|Access|Zero ?Trust|[Tt]eam', groups = ["16", "17", "18", "25"] },
     { match = 'Preview', groups = ["05", "16"] },
     { match = 'Remov|Delete', groups = ["05", "18"] },
@@ -905,6 +1125,7 @@ refine = [
     { match = 'Webhook|Hook', groups = ["14", "23"] },
     { match = 'Status', groups = ["26"] },
     { match = 'Main|Publish|Port', groups = ["05", "25"] },
+    { match = 'Firewall|firewall', groups = ["74"] },   # an app's firewall put back by a sync, the retry, a new token (G1)
     { match = 'CheckTokenAsync|CloudflareTokenExpires|VerifyTokenAsync', groups = ["16", "37"] },   # the token watch's check, the save's end date
 ]
 
@@ -934,6 +1155,7 @@ refine = [
     { match = 'shared_variable|[Ss]hared', groups = ["@none"] },   # [B6] list/set_shared_variable: unit-tested (AgentToolTests)
     { match = 'fork_secrets|ForkSecrets', groups = ["@none"] },   # [lo-G] set_preview_settings' fork_secrets: unit-tested (AgentToolTests)
     { match = 'Secured', groups = ["29"] },   # [lo-G] create_app's suggestions leave a Bitbucket secured variable to the app
+    { match = 'wait_for_checks|check_names|checks_for_previews|checks_minutes|ChecksMode', groups = ["70"] },   # Wait for checks over the API (D2)
 ]
 
 [[rule]]
@@ -1023,6 +1245,9 @@ groups = ["27", "30", "32"]
 globs = ["src/Gitberth/Components/Apps/DatabasesSection.razor", "src/Gitberth/Components/Apps/DatabasesCard.razor",
          "src/Gitberth/Components/Apps/RemoveDatabaseDialog.razor"]
 groups = ["27"]
+refine = [
+    { match = 'Storage|Bucket|Kv|KV_', groups = ["27", "62"] },   # Add file storage, the KV variables (A2, A2b)
+]
 
 # --- new app sources, images, change engine
 # New app › Registry image (its Docker Hub search) and the tag picker it shares with Settings › Image's Choose tag….
@@ -1049,6 +1274,9 @@ notes = ["Also run the engine tests on a Docker host: GITBERTH_ENGINE_IT=1 dotne
 globs = ["src/Gitberth/Images/UpdateService.cs", "src/Gitberth/Images/UpdateWatcher.cs",
          "src/Gitberth/Images/UpdateSettingsSave.cs"]
 groups = ["@t24-registry"]
+refine = [
+    { match = 'BaseImage|Bases', groups = ["64"] },   # a Git app's base images: their checks, Rebuild and the setting (A4)
+]
 notes = ["Also run the engine tests on a Docker host: GITBERTH_ENGINE_IT=1 dotnet test tests/Gitberth.Tests (EngineIntegrationTests, ImageEngineIntegrationTests). No scenario reaches these engine calls themselves."]
 
 [[rule]]
@@ -1200,6 +1428,8 @@ globs = ["src/Gitberth/Detection/DockerfileTemplates.cs"]
 groups = ["10", "20"]                          # the build-args marker the test app's Dockerfile uses
 refine = [
     { match = 'Routing|nginx', groups = ["48"] },   # a static site's nginx with vercel.json's routing (A5)
+    { match = 'Functions|ForLog', groups = ["61"] },   # a site's api/ functions (A1)
+    { match = 'ImagesResolver|ResolverLine|_vercel/image', groups = ["48", "63"] },   # a static site's nginx finding Gitberth's image front
     { match = 'BuildFileMount|FileId|Mountable', groups = ["10", "20", "59"] },   # a config file a build-time value names, in every build with the marker (the Neon stand-in's CA: 59)
 ]
 
@@ -1266,6 +1496,7 @@ groups = ["06", "19", "22", "23", "24"]
 refine = [
     { match = 'sec-general|[Nn]otification|health URL|set-health-url', groups = ["21", "@t24-audit"] },
     { match = 'TagPicker|Choose tag', groups = ["39"] },   # the Image field's Choose tag… (ahead of sec-source: both sections are its id)
+    { match = 'set-checks|CheckChoices|ChecksHelp|CheckNames|wait-for-checks', groups = ["70"] },   # Wait for checks (D2), ahead of sec-source
     { match = 'sec-source|set-ignored|set-watch|set-dockerfile|Vercel|[Ff]ilter', groups = ["10", "22"] },
     { match = 'sec-previews|PreviewSettings', groups = ["03", "04", "05"] },
     { match = 'sec-hooks|DeployHooks', groups = ["23"] },
@@ -1470,7 +1701,16 @@ globs = ["src/Gitberth/Backup/**", "src/Gitberth/Components/Shared/BackupSection
          "src/Gitberth/Components/Pages/RestoringPage.razor", "src/Gitberth/wwwroot/css/backup.css",
          "src/Gitberth/Components/Layout/ReconnectModal.razor.js"]   # its reload waits while a restore restarts Gitberth
 groups = ["40", "41"]
+refine = [
+    # A database server's dump loaded into it, whole restore or picked (B1b): scenario 65 picks a MySQL server as a copy.
+    { match = 'LoadServerAsync|PickDumpAsync|LoadMySqlApartAsync', groups = ["40", "41", "65"] },
+]
 
+
+# The gitberth command line, and the reads it has of its own (whoami, an app's variables): scenario 71 runs its file.
+[[rule]]
+globs = ["src/Gitberth.Cli/**", "src/Gitberth/Agents/CliEndpoints.cs"]
+groups = ["71"]
 
 # ===== E. Folders (new files and anything not named above) =====
 [[rule]]
@@ -1513,6 +1753,8 @@ refine = [
     { match = 'ForkWithoutSecrets|TakeBackCopies|EmptyKey', groups = ["03", "27"] },
     # Import data (connection string, Replace with a kept dump): Move in's copy of a project's Postgres.
     { match = 'Import|SourceVersion|SourceProbe|KeepDump|Remake|Relations', groups = ["27", "59"] },
+    # An app's KV and file storage (A2, A2b): their values, rows and removal.
+    { match = 'KvStandIn|KvValues|Storage|Bucket', groups = ["27", "62"] },
 ]
 
 [[rule]]
@@ -1531,6 +1773,7 @@ refine = [
     { match = '[Bb]ranch', groups = ["01"] },
     { match = '[Pp]ull', groups = ["02"] },
     { match = '[Gg]it[Ll]ab|GitHost|[Mm]erge request', groups = ["@t33-mr", "@t33-fork"] },   # merge requests' previews
+    { match = 'Switches|TurnedOff|VercelGit', groups = ["01", "63"] },   # a branch vercel.json's git.deploymentEnabled turns off gets no preview
     { match = 'Gitea|Bitbucket|GitHostWords|PlainGit', groups = ["02", "47"] },   # Forgejo's, Gitea's and Bitbucket's pull requests (builder A)
     # [lo-G] a Bitbucket fork's pull request, a preview put right as a fork's, forks' previews and the app's secrets.
     { match = 'HeadRepo|BecameFork|ForkSecrets|ApplyToForks|BitbucketPulls|_forkProblems|ForkReadsPerLook|_forkTips', groups = ["03", "47"] },

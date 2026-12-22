@@ -208,7 +208,12 @@ public static class ComposeTransform
         labels[Docker.ContainerSpecFactory.TriggerLabel] = target.Trigger.ToString();
         // The repo's vercel.json routing, on the web service, where the app's domains go. Compose reads a $ in the file it
         // runs as the start of a variable: $$ is one $.
-        if (name == target.WebService && target.Routes is { } routes) labels[Docker.ImageLabels.Routes] = routes.Replace("$", "$$", StringComparison.Ordinal);
+        if (name == target.WebService && target.Routes is { } routes)
+        {
+            labels[Docker.ImageLabels.Routes] = routes.Replace("$", "$$", StringComparison.Ordinal);
+            // Its images (/_vercel/image): Gitberth's image helpers are kept while it runs.
+            if (ImageResizing.ImageResizer.RoutesHaveImages(routes)) labels[Docker.ImageLabels.Images] = "1";
+        }
         service["labels"] = labels;
     }
 

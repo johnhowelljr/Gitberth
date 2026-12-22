@@ -169,7 +169,8 @@ created yet** box, and creates nothing.
 ## Routing rules from vercel.json
 
 A repo set up for Vercel keeps working: Gitberth reads the routing in its `vercel.json`, with Vercel's meaning, on every
-deploy. A Git app, an uploaded folder and a preview read it alike.
+deploy. A Git app, an uploaded folder and a preview read it alike. A site's functions in an `api/` folder run too, in the
+same order as on Vercel: see [Functions in an api/ folder](functions.md).
 
 | Key | What Gitberth does |
 |---|---|
@@ -179,6 +180,7 @@ deploy. A Git app, an uploaded folder and a preview read it alike.
 | `cleanUrls` | `/about` serves `about.html`, and `/about.html` and `/about/index.html` redirect to `/about`. |
 | `trailingSlash` | `true` adds a slash to addresses without a file extension, `false` takes it off, with a `308`. |
 | `routes` | The older form, next to the others or on its own: see [The older routes](#the-older-routes). |
+| `images` | `/_vercel/image` resizes images as Vercel's does: see [Image resizing at /_vercel/image](#image-resizing-at-_vercelimage). |
 
 Sources are Vercel's patterns, like `/blog/:slug`, `/docs/:path*` and `/(.*)`, or regular expressions, and they match
 exactly, case and trailing slash included. `has` and `missing` look at the host, a header, a query value or a cookie,
@@ -247,6 +249,75 @@ Regular expressions are kept to themselves:
 What Gitberth can't follow is skipped with why: a route with `continue` that changes the path or the status for the
 routes after it, a redirect or a status alone in the `hit` or `error` phase, an error page on another site, and the
 keys it doesn't read (`transforms`, `mitigate`, `locale`, `middlewarePath`, `env`).
+
+### Image resizing at /_vercel/image
+
+When `vercel.json` has `images`, `/_vercel/image?url=…&w=…&q=…` answers with the image resized, as Vercel's image
+optimization does, so pages and code written for it keep working:
+
+```json
+{
+  "images": {
+    "sizes": [640, 1080, 1920],
+    "formats": ["image/avif", "image/webp"],
+    "remotePatterns": [{ "protocol": "https", "hostname": "images.example.com" }],
+    "minimumCacheTTL": 3600
+  }
+}
+```
+
+| Key | What Gitberth does |
+|---|---|
+| `sizes` | The widths `w` may be (required: without it there's no `/_vercel/image`). Any other width answers `400`. An image is never made wider than it is. |
+| `qualities` | The values `q` may be. Without it, `q` may be 1 to 100. A request without `q` gets 75, or the allowed value closest to it. |
+| `localPatterns` | The site's own paths `url` may be, each with a `pathname` and a `search`. Without it, any path; with `[]`, none. |
+| `domains`, `remotePatterns` | The other sites' images `url` may be: a host in `domains`, or an address a pattern matches (`protocol`, `hostname`, `port`, `pathname`, `search`). Any other address answers `400`. |
+| `formats` | `image/avif` and `image/webp`: the image comes in the first of them the browser's `Accept` names; otherwise in its own format. |
+| `minimumCacheTTL` | How long a resized image is kept, in seconds (60 without it), or longer when the image's own `Cache-Control` says so. Browsers are told the same `max-age`. |
+| `dangerouslyAllowSVG` | An SVG image is refused unless it's `true`. Then it's served as it is, with the policy below. |
+| `contentSecurityPolicy` | The `Content-Security-Policy` every answer goes out with (`script-src 'none'; frame-src 'none'; sandbox;` without it). Gitberth adds `frame-ancestors 'none'` when the policy says nothing of it, so no other page can frame an image's address. |
+| `contentDispositionType` | `inline`, or `attachment` (the default, as on Vercel), in each answer's `Content-Disposition`. |
+
+A `hostname` or `pathname` that starts with `^` is a regular expression, as in Vercel's Build Output API. Anything else
+is a pattern like Next.js's: `*` stands for one part of a host name or path, and `**` for any number of parts. A
+pattern matches the whole host name or path. `port` and `search` must be exactly the same (`""` for none). Gitberth runs
+every pattern without backtracking, so none can take long: a `^` one with a lookaround or a backreference (`(?=…)`,
+`\1`) is skipped, and the deploy log says so.
+
+It answers where the rules above apply: on a static site's LAN port and domains alike, and on the domains of an app
+with its own server or a Compose app's web service, through Gitberth's edge. A request Vercel would refuse gets Vercel's
+answer, like `400` with `"w" parameter (width) of 641 is not allowed`. vercel.json's redirects, rewrites and headers
+don't apply to `/_vercel/image` itself.
+
+Two helper containers of Gitberth's do the work, on its network, with nothing published on the host:
+**gitberth-images** checks each request and keeps the resized images, and **gitberth-imgproxy**
+([imgproxy](https://imgproxy.net)) resizes them. Gitberth makes them with the deploy of an app whose `vercel.json` has
+`images` (the deploy's log says when they're running), keeps them up, and removes them when no app needs them any more.
+
+- **The site's own images** are fetched from the site itself, the way the visitor's request came in: from a static
+  site's nginx, or for an app with its own server through the edge, so its routing applies.
+- **Other sites' images** are fetched only from public addresses. Gitberth looks the name up itself, and refuses one
+  that leads to an address on your network (a machine on your LAN, a container, the host), also after a redirect.
+
+Limits:
+
+- An image may be up to 20 MB and 40 megapixels, and fetching it may take 7 seconds; up to 3 redirects are followed.
+- JPEG, PNG, GIF (an animated one too, up to 100 frames), WebP, AVIF and TIFF images are resized. ICO, ICNS, BMP,
+  JPEG XL and HEIC images (and SVG, when it's allowed) are served as they are, as on Vercel. Anything else answers `400`.
+- Resized images are kept in memory, up to 128 MB in all, and are gone when the helper is made again (after an update
+  of Gitberth). After a deploy, a kept image of the site's own still shows until it's older than `minimumCacheTTL`.
+- 6 images are fetched and resized at once, for every site together, and no sender takes them all: one sender (the
+  address a request comes from and the site it names) gets 2 at once, and one address 4, whatever sites it names. More
+  wait their turn, up to 64 of a sender's (128 of an address's) for 20 seconds at most; past that the answer is `503`, and the browser can ask
+  again. A sender's AVIF images, the slowest to make, are made one at a time.
+- One address (a site's own nginx, or Gitberth's edge, which sends every app's) may hold 256 connections to the image
+  front at once; one more is answered `503` and closed. A connection that sends no request is closed after 10 seconds.
+- **gitberth-images** may use 1 CPU and **gitberth-imgproxy** 2 (or every CPU the host has, when it has fewer), so
+  resizing never takes the cores your apps run on.
+- Another site reached only over IPv6 isn't fetched.
+- A static site on a [Proxmox server](../concepts/engines.md#proxmox-ve-servers) or another engine answers `503` at
+  `/_vercel/image`: the helpers run on Gitberth's own host. An app with its own server there gets it on its domains,
+  through the edge. While the helpers aren't running yet, the site answers `503` there too.
 
 ## Change it later
 

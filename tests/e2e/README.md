@@ -182,7 +182,9 @@ container's stay-up check (3 s instead of 15), the pull-request list (every 20 s
 (a schedule minute lasts 20 s, looked at every 2 s), the keep-running check (`keepEvery`: it looks every 3 s instead
 of 30, brings an app back once it's been down 3 s, and looks first 3 s after start; the tries' 1, 5 and 15 minutes and
 the 10 minutes up that clear them stay), and Docker Hub or a registry that couldn't be reached (`hubWait`: left alone
-10 s instead of a minute, and one that asked Gitberth to wait held 10 s at most). The log says which Gitberth has:
+10 s instead of a minute, and one that asked Gitberth to wait held 10 s at most), and a deploy that waits for its
+commit's checks (`checksEvery`: it reads them every 3 s instead of 25), and a rolling release's stages (`rolloutMinute`:
+a stage's minute lasts 10 s). The log says which Gitberth has:
 `[rig] Gitberth's test timings: ...`, or `none (production timings)`.
 
 - `E2E_TIMINGS=production` (`--timings production`, `-Timings production`) runs with none: as an install runs.
@@ -630,6 +632,13 @@ The fixtures (see `conftest.py` and `scenarios/e2e/`):
 `status_writes`), pull request comments (`wait_comment`, `comment_writes`, `parse_comment`), and every request Gitberth
 sent GitHub's API (`leaks` finds text that mustn't be there). It also turns Settings › GitHub integration's switches
 (`set_github_switch`) and gives an app variables on its Environment tab (`set_variables`).
+
+`e2e/edge.py` is Gitberth's edge as the scenarios see it. Every app's domains go through it, but an app without
+vercel.json's rules gets there a few seconds after its first domain is added, and again after its down page: its server
+goes into the edge first, and its route follows once the edge answers for it as the app does. `wait_through_edge(cloudflare, host)` waits for the host's
+route to go to the edge and for cloudflared to run it, so a scenario that compares a domain's route before and after
+something waits for that first. `sent_to_edge(visit)` says whether cloudflared sent a visit there; `through_edge`,
+`edge_service`, `edge_port`, `edge_inspect` and `edge_config` (what it runs) are the rest.
 
 Rules of thumb:
 

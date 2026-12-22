@@ -112,6 +112,87 @@ public sealed class AppSettingsTabComponentTests
     }
 
     [Fact]
+    public async Task Wait_for_checks_is_chosen_named_and_undone_and_its_previews_and_minutes_show_while_on()
+    {
+        await using var page = new PageRig();
+        StubSections(page);
+        var (cut, changed) = await ShownAsync(page, "gb-orb");
+
+        // Off at first: no names, no previews switch, no minutes.
+        Assert.Equal("true", cut.Find("#set-checks [data-checks=off]").GetAttribute("aria-checked"));
+        Assert.Empty(cut.FindAll("#set-check-names"));
+        Assert.Empty(cut.FindAll("button[role=switch][aria-label='Previews wait too']"));
+        Assert.Empty(cut.FindAll("#set-checks-minutes"));
+
+        // These checks: its names, one per line; then previews too, and a number of minutes it refuses, then takes.
+        await cut.Find("#set-checks [data-checks=named]").PressAsync();
+        Assert.Equal("true", cut.Find("#set-checks [data-checks=named]").GetAttribute("aria-checked"));
+        Assert.Contains("Wait for checks: name the checks to wait for", cut.Find("#sec-source").TextContent);
+        await cut.Find("#set-check-names").TypeAsync("build\nCI / test (push)\n");
+        Assert.DoesNotContain("name the checks to wait for", cut.Find("#sec-source").TextContent);
+        Assert.Contains("CI / build (push)", cut.Find("#set-check-names-help").TextContent);
+        await Switch(cut, "Previews wait too").PressAsync();
+        await cut.Find("#set-checks-minutes").TypeAsync("0");
+        Assert.Contains("Wait for checks: it gives up after 1 to 720 minutes.", cut.Find("#sec-source").TextContent);
+        await cut.Find("#set-checks-minutes").TypeAsync("30");
+        Assert.DoesNotContain("it gives up after", cut.Find("#sec-source").TextContent);
+        Assert.Equal(new Deploy.ChecksGate { Mode = Deploy.ChecksMode.Named, Names = "build\nCI / test (push)", Previews = true, Minutes = 30 },
+            cut.Instance.Git!.ToOptions().Checks);
+        Assert.NotEmpty(cut.FindAll("#sec-source .gb-changed-mark"));
+        Assert.True(changed() > 0);
+
+        // All checks: no names asked for.
+        await cut.Find("#set-checks [data-checks=all]").PressAsync();
+        Assert.Empty(cut.FindAll("#set-check-names"));
+        Assert.Equal(Deploy.ChecksMode.All, cut.Instance.Git!.ToOptions().Checks!.Mode);
+
+        // Undone as a whole: off again, with nothing changed.
+        await Undo(cut, "Wait for checks before going live");
+        Assert.Equal("true", cut.Find("#set-checks [data-checks=off]").GetAttribute("aria-checked"));
+        Assert.Empty(cut.FindAll("#set-checks-minutes"));
+        Assert.Empty(cut.FindAll("#sec-source .gb-changed-mark"));
+        Assert.False(cut.Instance.Git!.Dirty);
+    }
+
+    [Fact]
+    public async Task Rolling_releases_are_chosen_their_stages_checked_and_undone_and_an_app_that_cant_says_why()
+    {
+        await using var page = new PageRig();
+        StubSections(page);
+        var (cut, changed) = await ShownAsync(page, "gb-orb");
+
+        // Off at first: no stages, no rollback switch.
+        Assert.Equal("true", cut.Find("#set-rolling [data-rolling=off]").GetAttribute("aria-checked"));
+        Assert.Empty(cut.FindAll("#set-rollout-stages"));
+
+        // Automatic: the default stage, rolled back by itself; stages it refuses, then takes.
+        await cut.Find("#set-rolling [data-rolling=auto]").PressAsync();
+        Assert.Equal("10:5", cut.Find("#set-rollout-stages").GetAttribute("value"));
+        Assert.Equal("true", Switch(cut, "Roll back by itself").GetAttribute("aria-checked"));
+        await cut.Find("#set-rollout-stages").TypeAsync("50:5, 10:5");
+        Assert.Contains("each stage gives the new version more visitors than the one before", cut.Find("#sec-source").TextContent);
+        await cut.Find("#set-rollout-stages").TypeAsync("10:5, 50:10");
+        Assert.DoesNotContain("more visitors than the one before", cut.Find("#sec-source").TextContent);
+        Assert.Equal(new Deploy.RollingRelease { Stages = [new(10, 5), new(50, 10)] }, cut.Instance.Git!.ToOptions().Rolling);
+        Assert.True(changed() > 0);
+        // orb has a web port, no volume and goes through the edge, but no domain: it says it goes live at once for now.
+        Assert.Contains("Its deploys go live for everyone at once for now: it has no domain", cut.Find("#set-rolling-cant").TextContent);
+
+        // By hand keeps the stages; Off keeps nothing.
+        await cut.Find("#set-rolling [data-rolling=manual]").PressAsync();
+        Assert.True(cut.Instance.Git!.ToOptions().Rolling!.Manual);
+        await cut.Find("#set-rolling [data-rolling=off]").PressAsync();
+        Assert.Equal(Deploy.RollingRelease.Off, cut.Instance.Git!.ToOptions().Rolling);
+        Assert.Empty(cut.FindAll("#set-rollout-stages"));
+
+        // Undone as a whole: off again, with nothing changed.
+        await cut.Find("#set-rolling [data-rolling=auto]").PressAsync();
+        await Undo(cut, "Rolling releases");
+        Assert.Equal("true", cut.Find("#set-rolling [data-rolling=off]").GetAttribute("aria-checked"));
+        Assert.False(cut.Instance.Git!.Dirty);
+    }
+
+    [Fact]
     public async Task A_git_apps_build_and_start_card_is_changed_and_undone_on_its_own_and_opens_its_more_fields()
     {
         await using var page = new PageRig();

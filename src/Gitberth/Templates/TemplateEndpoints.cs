@@ -20,7 +20,7 @@ public static class TemplateEndpoints
             context.Response.Headers.ContentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'";
             context.Response.Headers.XContentTypeOptions = "nosniff";
             return Results.Bytes(icon.Bytes, icon.ContentType);
-        }).RequireAuthorization();
+        }).RequireAuthorization(Security.Rights.Policy(Security.Act.See));
     }
 
     /// <summary>Says in the log, once each, why a template of the catalog was left out of the gallery.</summary>

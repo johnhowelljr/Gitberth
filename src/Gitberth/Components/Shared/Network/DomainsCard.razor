@@ -18,7 +18,7 @@
             <span class="gb-card-sub" style="font-weight:400;letter-spacing:0">Through the Cloudflare tunnel</span>
         </div>
         <div class="gb-card-actions">
-            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Refresh" OnClick="LoadAsync" Disabled="@(busy || AppId is null)" Tip="network.domains.check-again">Check again</Btn>
+            <Btn Needs="Act.See" Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Refresh" OnClick="LoadAsync" Disabled="@(busy || AppId is null)" Tip="network.domains.check-again">Check again</Btn>
         </div>
     </div>
     @if (AppId is not null && overview is null)
@@ -177,6 +177,19 @@
                         </div>
                     }
                 </div>
+                @* Gitberth's edge: every app's domains go through it, which counts their visits; each saved on its own, as the down page is. *@
+                <div class="gb-card-body gb-downset gb-edgeset">
+                    @if (overview.Straight is { } straightWhy)
+                    {
+                        <Banner Tone="warn" Title="Its domains go straight to it for now" Tip="network.domains.edge-held" Class="gb-dstraight">
+                            @straightWhy Its visits aren't counted meanwhile. Gitberth tries the edge again with @(AppName)'s next deploy, or when you turn the switch off and on.
+                        </Banner>
+                    }
+                    <SwitchRow @key="@($"edge{edgeKey}")" Title="Through Gitberth's edge" Value="throughEdge" ValueChanged="SetThroughEdgeAsync" Disabled="savingEdge" Tip="network.domains.through-edge"
+                               Sub="@(throughEdge ? $"The tunnel sends {AppName}'s domains to Gitberth's edge, which passes every request on to it and counts its visits." : $"Off: the tunnel sends {AppName}'s domains straight to it, so its visits aren't counted and vercel.json's rules don't apply. For an app that needs gRPC or HTTP/2 to it.")" />
+                    <SwitchRow @key="@($"count{edgeKey}")" Title="Count visits" Value="counting" ValueChanged="SetCountingAsync" Disabled="@(savingEdge || !throughEdge)" Tip="network.domains.count-visits"
+                               Sub="@(counting ? "Requests, page views and visitors, without cookies or stored addresses." : $"Off: the edge records nothing of {AppName}'s requests.")" />
+                </div>
             }
         }
         @if (notes.Count > 0)
@@ -263,6 +276,9 @@
     private string? downMessage, savedMessage;
     private bool savingDown;
     private int downKey;
+    // The app's edge switches, as saved.
+    private bool throughEdge = true, counting = true, savingEdge;
+    private int edgeKey;
 
     // Adding a domain publishes the web port on the host only first: it's Internal, and cloudflared reaches apps by host port.
     private bool PublishFirst => !OnServer && web is { Access: PortAccess.Internal } && (needsHost || overview?.Tunnel is { HostNetwork: true });
@@ -297,6 +313,7 @@
             if (appId != AppId) return;
             overview = loaded;
             if (await Uptime.OfAsync(appId) is { } saved) (downPage, downMessage, savedMessage) = (saved.DownPage, saved.Message, saved.Message);
+            if (await Domains.EdgeSettingsAsync(appId) is { } edge) (throughEdge, counting) = (edge.ThroughEdge, edge.Analytics);
             await OnLoaded.InvokeAsync(loaded);
         }
         catch (Exception ex)
@@ -445,6 +462,53 @@
         finally
         {
             savingDown = false;
+        }
+        await LoadAsync();
+    }
+
+    private async Task SetThroughEdgeAsync(bool on)
+    {
+        if (AppId is not int appId) return;
+        savingEdge = true;
+        try
+        {
+            var (error, report) = await Domains.SetThroughEdgeAsync(appId, on);
+            if (error is not null)
+            {
+                Snackbar.Add(error, Severity.Error);
+                edgeKey++;
+                return;
+            }
+            throughEdge = on;
+            notes = report.Notes.Where(n => n.Problem).ToList();
+            Snackbar.Add(on ? $"{AppName}'s domains go through Gitberth's edge now." : $"{AppName}'s domains go straight to it now: its visits aren't counted.", Severity.Success);
+        }
+        finally
+        {
+            savingEdge = false;
+        }
+        await LoadAsync();
+    }
+
+    private async Task SetCountingAsync(bool on)
+    {
+        if (AppId is not int appId) return;
+        savingEdge = true;
+        try
+        {
+            var (error, _) = await Domains.SetAnalyticsAsync(appId, on);
+            if (error is not null)
+            {
+                Snackbar.Add(error, Severity.Error);
+                edgeKey++;
+                return;
+            }
+            counting = on;
+            Snackbar.Add(on ? $"Gitberth's edge counts {AppName}'s visits." : $"Gitberth's edge doesn't count {AppName}'s visits any more.", Severity.Success);
+        }
+        finally
+        {
+            savingEdge = false;
         }
         await LoadAsync();
     }

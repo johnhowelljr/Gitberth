@@ -67,6 +67,10 @@ else
                     <option value="network">Ports and networks ›</option>
                 </select>
             </div>
+            @if (HostNote is { } hostNote)
+            {
+                <div class="gb-ro-note" id="gb-host-note"><SvgIcon Icon="@Icons.Material.Outlined.Lock" Size="sm" /><span>@hostNote</span></div>
+            }
             @if (Notice is { } notice)
             {
                 <div class="gb-ro-note"><SvgIcon Icon="@Icons.Material.Outlined.Info" Size="sm" /><span>@notice</span></div>
@@ -169,6 +173,23 @@ else
                             <input id="set-project" class="gb-input gb-input--mono" placeholder="src/MyApp/MyApp.csproj" @bind="Git.ProjectHint" @bind:event="oninput" @bind:after="Notify" />
                         </Field>
                     }
+                    @* What a new build of a base image it was built from does; a preview follows its parent's. *@
+                    @if (!row.IsPreview)
+                    {
+                        <Field Label="Base image updates" Tip="app.settings.base-images" Changed="@(Git.BaseImages != Git.Loaded.BaseImages)">
+                            <div class="gb-choices" role="radiogroup" aria-label="Base image updates" id="set-base-images">
+                                @foreach (var (policy, title, sub, tip) in BaseImageChoices)
+                                {
+                                    var on = Git.BaseImages == policy;
+                                    <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="gb-choice @(on ? "on" : null)" data-tip="@tip"
+                                            @onclick="() => Set(() => Git.BaseImages = policy)">
+                                        <span class="gb-radio @(on ? "on" : null)"></span>
+                                        <span><span class="gb-choice-title">@title</span><span class="gb-choice-sub" style="display:block">@sub</span></span>
+                                    </button>
+                                }
+                            </div>
+                        </Field>
+                    }
                     @* Build filters only decide whether a new commit deploys by itself; a preview takes its parent's with every deploy. *@
                     @if (git && !row.IsPreview)
                     {
@@ -202,6 +223,114 @@ else
                             <span class="gb-mono">**</span> any number of folders. A commit whose message says <span class="gb-mono">[skip ci]</span>
                             or <span class="gb-mono">[skip deploy]</span> doesn't deploy by itself either. Deploy by hand always builds.
                         </p>
+                        var switches = VercelGit.FromJson(row.VercelSwitches);
+                        <Field Label="Ignored build step" For="set-ignore-step" Tip="app.settings.ignored-build-step" Changed="Git.IgnoreCommandChanged"
+                               Was="@(Git.LoadedBuild.IgnoreCommand ?? "none")" OnUndo="() => Undo(() => Git.IgnoreCommand = Git.LoadedBuild.IgnoreCommand ?? string.Empty)"
+                               Error="@Git.IgnoreCommandProblem">
+                            <ChildContent>
+                                <input id="set-ignore-step" class="gb-input gb-input--mono @(Git.IgnoreCommandChanged ? "gb-input--changed" : null)" placeholder="git diff --quiet HEAD^ HEAD -- ."
+                                       spellcheck="false" @bind="Git.IgnoreCommand" @bind:event="oninput" @bind:after="Notify" />
+                            </ChildContent>
+                            <HelpContent>Runs before a new commit deploys by itself, in the app's folder, as Vercel's does: exit 0 skips the commit, any other exit builds it. Empty: none.</HelpContent>
+                        </Field>
+                        @* What the last production build's vercel.json said: read-only, the repository's file says it, and it wins. *@
+                        @if (switches.IgnoreCommand is { } fromRepo)
+                        {
+                            <div class="gb-ro-note" id="set-ignore-step-repo" data-tip="app.settings.ignored-build-step.vercel">
+                                <SvgIcon Icon="@Icons.Material.Outlined.Info" Size="sm" />
+                                <span>vercel.json's ignoreCommand is used@(Git.Build.IgnoreCommand is null ? "" : ", not the one above"): <span class="gb-mono">@fromRepo</span></span>
+                            </div>
+                        }
+                        @foreach (var line in switches.Describe(row.Branch))
+                        {
+                            <div class="gb-ro-note" data-switch="deployment-enabled" data-tip="app.settings.deployment-enabled">
+                                <SvgIcon Icon="@Icons.Material.Outlined.Block" Size="sm" />
+                                <span>@line</span>
+                            </div>
+                        }
+                        @* Wait for checks before going live: a new commit, built, waits for its CI on its Git host. A plain Git server has no API to read them from. *@
+                        @if (RepoRef.HostOf(row.Owner) != GitHost.Plain)
+                        {
+                            <Field Label="Wait for checks before going live" Tip="app.settings.wait-for-checks" Changed="Git.ChecksChanged" Was="@Git.LoadedChecks.Words()"
+                                   OnUndo="() => Undo(Git.UndoChecks)" Error="@Git.ChecksProblem">
+                                <ChildContent>
+                                    <div class="gb-choices" role="radiogroup" aria-label="Wait for checks before going live" id="set-checks">
+                                        @foreach (var (mode, title, sub, tip) in CheckChoices)
+                                        {
+                                            var on = Git.ChecksMode == mode;
+                                            <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="gb-choice @(on ? "on" : null)" data-tip="@tip" data-checks="@mode.ToString().ToLowerInvariant()"
+                                                    @onclick="() => Set(() => Git.ChecksMode = mode)">
+                                                <span class="gb-radio @(on ? "on" : null)"></span>
+                                                <span><span class="gb-choice-title">@title</span><span class="gb-choice-sub" style="display:block">@sub</span></span>
+                                            </button>
+                                        }
+                                    </div>
+                                    @if (Git.ChecksMode == ChecksMode.Named)
+                                    {
+                                        <textarea id="set-check-names" class="gb-input gb-input--mono @(Git.CheckNames.Trim() != (Git.LoadedChecks.Names ?? "") ? "gb-input--changed" : null)" rows="3" spellcheck="false"
+                                                  aria-label="The checks to wait for" placeholder="@CheckNamesExample" @bind="Git.CheckNames" @bind:event="oninput" @bind:after="Notify" style="margin-top:8px"></textarea>
+                                        <p class="gb-help" id="set-check-names-help">@CheckNamesHelp(row.Owner)</p>
+                                    }
+                                </ChildContent>
+                                <HelpContent>@ChecksHelp(row.Owner)</HelpContent>
+                            </Field>
+                            @if (Git.ChecksMode != ChecksMode.Off)
+                            {
+                                <div class="gb-fgrid">
+                                    <SwitchRow Title="Previews wait too" Sub="A preview's new commit waits for its checks as well. Off: previews go live as soon as they're built." Value="Git.ChecksPreviews"
+                                               ValueChanged="v => Set(() => Git.ChecksPreviews = v)" Changed="@(Git.ChecksPreviews != Git.LoadedChecks.Previews)" Tip="app.settings.wait-for-checks.previews" />
+                                    <Field Label="Give up after" For="set-checks-minutes" Tip="app.settings.wait-for-checks.minutes" Changed="@(Git.ChecksMinutes != Git.LoadedChecks.Minutes)"
+                                           Was="@($"{Git.LoadedChecks.Minutes} minutes")" OnUndo="() => Undo(() => Git.ChecksMinutes = Git.LoadedChecks.Minutes)"
+                                           Help="@($"Minutes, 1 to {ChecksGate.MaxMinutes}. Not done by then: the deploy ends Failed.")">
+                                        <input id="set-checks-minutes" type="number" min="1" max="@ChecksGate.MaxMinutes" class="gb-input @(Git.ChecksMinutes != Git.LoadedChecks.Minutes ? "gb-input--changed" : null)"
+                                               @bind="Git.ChecksMinutes" @bind:event="oninput" @bind:after="Notify" />
+                                    </Field>
+                                </div>
+                            }
+                        }
+                    }
+                    @* Rolling releases: a new version gets a share of the visitors first, then everyone, or it's rolled back. Production's
+                       only (a preview goes live at once), and not a Compose app's, whose services docker compose replaces in place. *@
+                    @if (!row.IsPreview && !compose)
+                    {
+                        var rollingWhyNot = RolloutRules.WhyNot(row, row.Domains.Count > 0);
+                        <Field Label="Rolling releases" Tip="app.settings.rolling-releases" Changed="Git.RollingChanged" Was="@Git.LoadedRolling.Words()"
+                               OnUndo="() => Undo(Git.UndoRolling)" Error="@Git.RollingProblem">
+                            <ChildContent>
+                                <div class="gb-choices" role="radiogroup" aria-label="Rolling releases" id="set-rolling">
+                                    @foreach (var (mode, title, sub, tip) in RollingChoices)
+                                    {
+                                        var on = RollingMode == mode;
+                                        <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="gb-choice @(on ? "on" : null)" data-tip="@tip" data-rolling="@mode"
+                                                @onclick="() => Set(() => SetRollingMode(mode))">
+                                            <span class="gb-radio @(on ? "on" : null)"></span>
+                                            <span><span class="gb-choice-title">@title</span><span class="gb-choice-sub" style="display:block">@sub</span></span>
+                                        </button>
+                                    }
+                                </div>
+                                @if (rollingWhyNot is not null && Git.RollingOn)
+                                {
+                                    <div class="gb-ro-note" id="set-rolling-cant" data-tip="app.settings.rolling-releases.cant" style="margin-top:8px">
+                                        <SvgIcon Icon="@Icons.Material.Outlined.Info" Size="sm" />
+                                        <span>Its deploys go live for everyone at once for now: @rollingWhyNot.</span>
+                                    </div>
+                                }
+                            </ChildContent>
+                            <HelpContent>A new version gets a share of the app's visitors for each stage, then everyone; the old one keeps the rest until then. Each visitor stays on one version. A rollback, a restart or a settings change goes live at once.</HelpContent>
+                        </Field>
+                        @if (Git.RollingOn)
+                        {
+                            <div class="gb-fgrid">
+                                <Field Label="Stages" For="set-rollout-stages" Tip="app.settings.rolling-releases.stages"
+                                       Changed="@(Git.RolloutStages.Trim() != RollingRelease.StagesText(Git.LoadedRolling.Normalized().Stages))"
+                                       Help="@(Git.RolloutManual ? $"Percent of visitors for each stage, up to {RollingRelease.MaxStages}, rising; after the last, everyone. The minutes aren't used: each stage waits for Advance." : $"Percent of visitors : minutes for each stage, up to {RollingRelease.MaxStages}, rising; after the last, everyone.")">
+                                    <input id="set-rollout-stages" class="gb-input gb-input--mono @(Git.RolloutStages.Trim() != RollingRelease.StagesText(Git.LoadedRolling.Normalized().Stages) ? "gb-input--changed" : null)"
+                                           placeholder="10:5, 50:10" spellcheck="false" @bind="Git.RolloutStages" @bind:event="oninput" @bind:after="Notify" />
+                                </Field>
+                                <SwitchRow Title="Roll back by itself" Sub="@RollbackSub" Value="Git.RolloutAutoRollback"
+                                           ValueChanged="v => Set(() => Git.RolloutAutoRollback = v)" Changed="@(Git.RolloutAutoRollback != Git.LoadedRolling.AutoRollback)" Tip="app.settings.rolling-releases.rollback" />
+                            </div>
+                        }
                     }
                 </SettingsSection>
 
@@ -215,6 +344,11 @@ else
                         @if (Git.DockerfileMode == DockerfileMode.Custom)
                         {
                             <div class="gb-ro-note"><SvgIcon Icon="@Icons.Material.Outlined.Info" Size="sm" /><span>Your custom Dockerfile says how it's built and started, so these are used only under Detect automatically or Railpack.</span></div>
+                        }
+                        @if (row.DetectedFunctions is { Length: > 0 } found)
+                        {
+                            @* What its last deploy found in api/: read-only, the repository's files say it. *@
+                            <div class="gb-ro-note" data-tip="app.settings.build-start.functions"><SvgIcon Icon="@Icons.Material.Outlined.Functions" Size="sm" /><span>Functions: <strong>@found</strong>. They run beside its files, as on Vercel.</span></div>
                         }
                         <div class="gb-fgrid">
                             <Field Label="Install command" For="set-install" Tip="app.settings.build-start.install" Changed="@BuildFieldChanged(BuildSettingsRules.Install)"
@@ -271,7 +405,7 @@ else
                         else
                         {
                             <div>
-                                <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ExpandMore" OnClick="() => buildMore = true" Tip="app.settings.build-start.more">More</Btn>
+                                <Btn Needs="Act.See" Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.ExpandMore" OnClick="() => buildMore = true" Tip="app.settings.build-start.more">More</Btn>
                             </div>
                         }
                     </SettingsSection>
@@ -580,6 +714,8 @@ else
 @code {
     [Parameter, EditorRequired] public AppView View { get; set; } = default!;
     [Parameter] public SettingsView? Settings { get; set; }
+    /// <summary>Who's looking: in an app that reaches the host, what runs in it is an Owner's or an Admin's to change.</summary>
+    [CascadingParameter] public Who? Person { get; set; }
     [Parameter] public ContainerSettingsDraft? Draft { get; set; }
     [Parameter] public AppOptionsDraft? Options { get; set; }
     [Parameter] public GitOptionsDraft? Git { get; set; }
@@ -609,6 +745,57 @@ else
     // those characters on an element with @bind, which Blazor builds attribute by attribute.
     private const string IgnoredExample = "*.md\ndocs/";
 
+    private const string CheckNamesExample = "build\ntest";
+
+    private static readonly (ChecksMode, string, string, string Tip)[] CheckChoices =
+    [
+        (ChecksMode.Off, "Off", "A new commit goes live as soon as it's built and starts.", Tip: "app.settings.wait-for-checks.off"),
+        (ChecksMode.All, "All checks", "Every check the commit has must pass first, however many there are.", Tip: "app.settings.wait-for-checks.all"),
+        (ChecksMode.Named, "These checks", "Only the checks you name must pass first; others may run on or fail.", Tip: "app.settings.wait-for-checks.named"),
+    ];
+
+    private static readonly (string Mode, string Title, string Sub, string Tip)[] RollingChoices =
+    [
+        ("off", "Off", "A new version goes live for everyone at once, once it passes its checks.", Tip: "app.settings.rolling-releases.off"),
+        ("auto", "Automatic", "Each stage gives it its share of visitors for its minutes, then the next, then everyone.", Tip: "app.settings.rolling-releases.auto"),
+        ("manual", "By hand", "Each stage waits for Advance on the deploy's page before the next, then everyone.", Tip: "app.settings.rolling-releases.manual"),
+    ];
+
+    // Off, Automatic or By hand, from the draft's on/off and by hand.
+    private string RollingMode => Git is not { RollingOn: true } ? "off" : Git.RolloutManual ? "manual" : "auto";
+
+    private void SetRollingMode(string mode)
+    {
+        if (Git is null) return;
+        Git.RollingOn = mode != "off";
+        if (mode != "off") Git.RolloutManual = mode == "manual";
+    }
+
+    private static string RollbackSub =>
+        $"When the new version's share of server errors (5xx) is at least {RolloutRule.Factor:0} times the running one's and {RolloutRule.MinShare * 100:0}% or more, "
+        + $"after {RolloutRule.MinRequests} requests and {RolloutRule.MinErrors} errors. Off: only Roll back does.";
+
+    // What the app's Git host calls the checks Gitberth reads, as the help under Wait for checks says it.
+    private static string ChecksOf(string owner) => RepoRef.HostOf(owner) switch
+    {
+        GitHost.GitLab => "its pipelines' jobs and commit statuses on GitLab",
+        GitHost.Gitea => $"its commit statuses on {GitHostWords.NameOf(owner)}",
+        GitHost.Bitbucket => "its build statuses on Bitbucket",
+        _ => "its check runs and commit statuses on GitHub",
+    };
+
+    private static string ChecksHelp(string owner) =>
+        $"A new commit that deploys by itself is built, then waits for {ChecksOf(owner)} (your CI) before it goes live: all passed, it goes live; "
+        + "one failed or was cancelled, it ends Failed and the running version stays. Gitberth's own status never counts. Deploy by hand goes live at once.";
+
+    private static string CheckNamesHelp(string owner) => RepoRef.HostOf(owner) switch
+    {
+        GitHost.GitLab => "One per line, as GitLab names its jobs (build, test), or pipeline for the pipeline itself.",
+        GitHost.Bitbucket => "One per line, as Bitbucket names its build statuses, or their keys.",
+        GitHost.Gitea => "One per line, as the commit's statuses are named (their context).",
+        _ => "One per line, as GitHub names them: a workflow's job (build), or as its pages show it (CI / build (push)); a commit status by its context.",
+    };
+
     private static readonly IReadOnlyList<SegOption<DockerfileMode>> BuildOptions =
     [
         new(DockerfileMode.Auto, "Detect automatically", Tip: "app.settings.build.auto"),
@@ -624,6 +811,14 @@ else
     // The three policies, said for what an update is for this image: a newer image in its registry, or (a local image) a
     // newer build of its tag on this host, which no registry is asked about.
     // (Each choice's tip is named Tip: so the tips' test finds its key.)
+    // Base image updates, as the Source section offers them (BaseImageWords.Policy has their names for the change's line).
+    private static readonly (UpdatePolicy, string, string, string Tip)[] BaseImageChoices =
+    [
+        (UpdatePolicy.Auto, "Rebuild", "Builds the commit it runs again on a new build of a base image, in the hours set in Settings.", Tip: "app.settings.base-images.rebuild"),
+        (UpdatePolicy.Notify, "Tell me", "Its page and the dashboard say so, with a Rebuild button, and a notification goes out.", Tip: "app.settings.base-images.notify"),
+        (UpdatePolicy.Off, "Off", "Nothing's checked until you press Check now on its Overview.", Tip: "app.settings.base-images.off"),
+    ];
+
     private (UpdatePolicy, string, string, string Tip)[] UpdateChoices => View.Summary.Origin == ImageOrigin.Local
         ?
         [
@@ -651,7 +846,17 @@ else
     private string? VolumesProblem => Server is { } on && Settings?.ServerVolumes is { } current && Draft is not null
         ? ServerRules.VolumesChange(on, current, Draft.ToSettings().Mounts) : null;
 
-    private bool RO(SettingField field) => Settings?.Access.ReadOnly.Contains(field) == true;
+    private bool RO(SettingField field) => Settings?.Access.ReadOnly.Contains(field) == true || HostLocked(field);
+
+    // An app that reaches the host: what runs in it is an Owner's or an Admin's (Act.Host); its limits, restart policy, ports,
+    // logging and how it's stopped stay anyone's who changes apps.
+    private bool MayReachHost => Person is { } person ? Rights.Allows(person, Act.Host) : Rights.Permits(Act.Host);
+
+    private bool HostLocked(SettingField field) => Settings?.HostReach is { Count: > 0 } && !MayReachHost && !HostReach.Harmless.Contains(field);
+
+    private string? HostNote => Settings?.HostReach is { Count: > 0 } reach && !MayReachHost
+        ? $"{View.Summary.Title} has access to the host ({HostReach.Say(reach)}): only an Owner or Admin can change what runs in it. Its limits, restart policy and ports are still yours to change."
+        : null;
 
     private bool IsDatabase => View.Summary.Role == ContainerRole.Database || ConnectionDetails.EngineOf(View.Summary.Image) is not null;
 

@@ -643,6 +643,7 @@ public sealed class LogCollector(
         Data.DeployTrigger.Hook => "a deploy hook",
         Data.DeployTrigger.Recover => "Gitberth bringing it back",
         Data.DeployTrigger.Upload => "an upload",
+        Data.DeployTrigger.BaseImage => "a new build of a base image",
         _ => trigger.ToString(),
     };
 

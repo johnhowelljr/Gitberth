@@ -12,7 +12,11 @@ public sealed record PullRequestInfo(int Number, string Title, string HeadRef, s
 
 /// <summary>Something that should get a preview: a branch, or a pull request.</summary>
 /// <param name="HeadRepo">A Bitbucket pull request's fork, which its deploys fetch from.</param>
-public sealed record PreviewTarget(PreviewKind Kind, string Branch, int? PullRequest, string? Title, string HeadSha, bool FromFork, string? HeadRepo = null)
+/// <param name="Environment">An environment's name (staging): it lasts, and follows <paramref name="Branch"/> or <paramref name="Pattern"/>.</param>
+/// <param name="Pattern">An environment's glob of branches (release/*), when it follows one.</param>
+/// <param name="Databases">What an environment gets for its database.</param>
+public sealed record PreviewTarget(PreviewKind Kind, string Branch, int? PullRequest, string? Title, string HeadSha, bool FromFork, string? HeadRepo = null,
+    string? Environment = null, string? Pattern = null, PreviewDatabaseMode? Databases = null)
 {
     /// <summary>What its deploys fetch from a GitHub repo; <see cref="PreviewNames.Ref"/> gives a GitLab project's.</summary>
     public string Ref => PreviewNames.Ref(Kind, Branch, PullRequest);
@@ -48,7 +52,20 @@ public sealed record PreviewPlan(IReadOnlyList<PreviewTarget> Create, IReadOnlyL
 
 /// <summary>A parent's preview settings, as the planner reads them.</summary>
 /// <param name="ProductionBranch">The parent's own branch: it never gets a preview.</param>
-public sealed record PreviewSettingsFacts(PreviewMode Mode, string ProductionBranch, bool Forks, int ExpiryDays);
+/// <param name="Switches">
+/// What the parent's vercel.json says about when commits deploy (its last production build's): a branch it turns off
+/// (git.deploymentEnabled) gets no preview, of its own or of its pull request. Null: none.
+/// </param>
+/// <param name="Lasting">
+/// The branches (or globs, release/*) the parent's environments follow: like the production branch, none of them gets a
+/// preview of its own; null: none.
+/// </param>
+public sealed record PreviewSettingsFacts(PreviewMode Mode, string ProductionBranch, bool Forks, int ExpiryDays, Detection.VercelGit? Switches = null,
+    IReadOnlyList<string>? Lasting = null)
+{
+    /// <summary>One of its environments follows the branch.</summary>
+    public bool Environments(string branch) => Lasting?.Any(p => EnvironmentNames.Matches(p, branch)) == true;
+}
 
 /// <summary>
 /// Which branches and pull requests of a Git app get a preview, which previews go, and which wait their turn: pure, from
@@ -74,6 +91,9 @@ public static class PreviewPlanner
 
     /// <summary>Why a fork's pull request's preview goes when forks are turned off.</summary>
     public const string ForksOffReason = "pull requests from forks aren't previewed any more";
+
+    /// <summary>Why a preview goes when the parent's vercel.json turns off deploys of its branch.</summary>
+    public static string TurnedOffReason(string branch) => $"vercel.json turns off automatic deploys of {branch}";
 
     public static string SkipKeyOf(PreviewKind kind, string branch, int? pullRequest) =>
         kind == PreviewKind.PullRequest ? "pr:" + pullRequest?.ToString(CultureInfo.InvariantCulture) : "branch:" + branch;
@@ -103,18 +123,22 @@ public static class PreviewPlanner
             return new PreviewPlan(create, update, remove, new Dictionary<string, string>());
         }
 
+        // A branch the parent's vercel.json turns off gets no preview: one it has goes.
+        bool On(string branch) => parent.Switches?.Deploys(branch) != false;
+        foreach (var p in existing.Where(p => !On(p.Branch))) Remove(p, TurnedOffReason(p.Branch));
+
         var heads = pullHeads.GroupBy(p => p.Number).ToDictionary(g => g.Key, g => g.Last().Sha);
         // The open pull requests, each at its newest head. One whose head couldn't be read (a Bitbucket fork Gitberth can't
         // read) gets no preview, and one it has is left as it is.
         var open = pulls?.Select(p => heads.TryGetValue(p.Number, out var sha) ? p with { HeadSha = sha } : p).ToList();
-        var eligible = open?.Where(p => (!p.FromFork || parent.Forks) && p.HeadSha.Length > 0).ToList();
+        var eligible = open?.Where(p => (!p.FromFork || parent.Forks) && p.HeadSha.Length > 0 && On(p.HeadRef)).ToList();
         // A branch a pull request of this repo previews has no preview of its own.
         var previewedByPull = (eligible?.Where(p => !p.FromFork).Select(p => p.HeadRef)
                 ?? existing.Where(p => p.Kind == PreviewKind.PullRequest && !p.FromFork).Select(p => p.Branch))
             .ToHashSet(StringComparer.Ordinal);
 
         // ---- Pull requests ----
-        foreach (var p in existing.Where(p => p.Kind == PreviewKind.PullRequest))
+        foreach (var p in existing.Where(p => p.Kind == PreviewKind.PullRequest && !gone.Contains(p.AppId)))
         {
             // Forks turned off: a fork's preview goes, whether or not GitHub can be asked, and never takes a new commit.
             if (p.FromFork && !parent.Forks)
@@ -131,6 +155,7 @@ public static class PreviewPlanner
             var pull = open.FirstOrDefault(o => o.Number == p.PullRequest);
             if (pull is null) Remove(p, ClosedReason);
             else if (pull.FromFork && !parent.Forks) Remove(p, ForksOffReason);
+            else if (!On(pull.HeadRef)) Remove(p, TurnedOffReason(pull.HeadRef));
             // Its head couldn't be read this time: it stays as it is.
             else if (pull.HeadSha.Length == 0) continue;
             // A preview whose row says it's the repo's own while its host says it's a fork's now is put right: a fork's from now on.
@@ -149,17 +174,17 @@ public static class PreviewPlanner
         var branchShas = branches.GroupBy(b => b.Name, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Last().Sha, StringComparer.Ordinal);
         if (parent.Mode != PreviewMode.PullRequestsAndBranches)
         {
-            foreach (var p in existing.Where(p => p.Kind == PreviewKind.Branch)) Remove(p, "branch previews were turned off");
+            foreach (var p in existing.Where(p => p.Kind == PreviewKind.Branch && !gone.Contains(p.AppId))) Remove(p, "branch previews were turned off");
             // Turned on again later, branches' commits are noted again then.
             foreach (var key in next.Keys.Where(k => k == BaselineKey || k.StartsWith("branch:", StringComparison.Ordinal)).ToList()) next.Remove(key);
         }
         else
         {
-            var candidates = branches.Where(b => b.Name != parent.ProductionBranch && !previewedByPull.Contains(b.Name)).ToList();
-            // A branch a pull request previews, and the production branch, have their commit noted on every look: when the
-            // pull request is merged and its branch stays (or production moves to another branch), the branch gets a
-            // preview only with a later commit.
-            foreach (var b in branches.Where(b => b.Name == parent.ProductionBranch || previewedByPull.Contains(b.Name))) next["branch:" + b.Name] = b.Sha;
+            var candidates = branches.Where(b => b.Name != parent.ProductionBranch && !parent.Environments(b.Name) && !previewedByPull.Contains(b.Name) && On(b.Name)).ToList();
+            // A branch a pull request previews, the production branch, and an environment's, have their commit noted on every
+            // look: when the pull request is merged and its branch stays (or production moves to another branch), the branch
+            // gets a preview only with a later commit.
+            foreach (var b in branches.Where(b => b.Name == parent.ProductionBranch || parent.Environments(b.Name) || previewedByPull.Contains(b.Name))) next["branch:" + b.Name] = b.Sha;
             // The first look: every branch's commit is noted, and only a later one gets a preview.
             var first = !skips.ContainsKey(BaselineKey);
             if (first)
@@ -167,10 +192,11 @@ public static class PreviewPlanner
                 next[BaselineKey] = "1";
                 foreach (var b in candidates) next["branch:" + b.Name] = b.Sha;
             }
-            foreach (var p in existing.Where(p => p.Kind == PreviewKind.Branch))
+            foreach (var p in existing.Where(p => p.Kind == PreviewKind.Branch && !gone.Contains(p.AppId)))
             {
                 if (!branchShas.TryGetValue(p.Branch, out var sha)) Remove(p, "the branch was deleted");
                 else if (p.Branch == parent.ProductionBranch) Remove(p, "it's the production branch now");
+                else if (parent.Environments(p.Branch)) Remove(p, "an environment follows the branch now");
                 else if (previewedByPull.Contains(p.Branch)) Remove(p, "a pull request previews the branch now");
                 else if (sha != p.HeadSha) update.Add(new PreviewUpdate(p.AppId, sha, p.Title, NewCommit: true));
             }

@@ -265,7 +265,7 @@ public sealed class HerokuSource(HttpClient http) : IMoveSource
     /// The app's databases: each Heroku Postgres add-on, copied from its URL (with sslmode=require: Heroku Postgres takes only
     /// TLS) unless its plan is a Private or Shield one, which takes connections only inside its Space; each Heroku Key-Value
     /// Store as a Redis; any other postgres:// URL in the config vars (a database outside Heroku, another add-on's) copied
-    /// from it too; MySQL and MongoDB kept where they are. Every app uses each, under the same variables.
+    /// from it too; a MySQL or MongoDB URL copied from its address. Every app uses each, under the same variables.
     /// </summary>
     internal static List<MoveDatastore> Datastores(string appId, string appName, IReadOnlyList<JsonElement> addons, IReadOnlyList<JsonElement>? attachments,
         IReadOnlyList<KeyValuePair<string, string>> vars, IReadOnlyList<string> serviceKeys, List<MoveNote> notes)

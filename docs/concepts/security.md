@@ -1,21 +1,24 @@
 # Security
 
-Gitberth drives the Docker engine on the host, so whoever signs in to Gitberth can do anything Docker can on that machine. This page describes how sign-in works, how Gitberth stores the secrets you give it, what access it has to the host, and what to do before you put its page on a domain.
+Gitberth drives the Docker engine on the host, so whoever may give an app access to the host (an Owner or an Admin) can do anything Docker can on that machine, and take over Gitberth with it. Developers and Viewers can't: see [Access to the host](../guides/users.md#access-to-the-host). This page describes how sign-in works, how Gitberth stores the secrets you give it, what access it has to the host, and what to do before you put its page on a domain.
 
 ## Sign-in and the lockout
 
 ![The sign-in page](../images/login.webp)
 
-- **One account.** The user name is `admin`. There are no other users or roles.
-- **The first password** comes from `GITBERTH_ADMIN_PASSWORD` in `.env`, read on the first start only. If it's empty, Gitberth makes a 20-character password and writes it to `/data/initial-admin-password`, a file only its owner reads (`docker exec gitberth cat /data/initial-admin-password`), never to its log, which an API token with Read access can read. The file goes once you change the password.
-- **Changing it.** In **Settings › Admin password**, with the current password, and a new one of at least 10 characters. Changing it signs every other browser out (see Sessions below).
+- **Users and roles.** Each person signs in with a user name and password of their own, and has a role: **Owner**, **Admin**, **Developer** or **Viewer** (see [Users and roles](../guides/users.md)). One place in Gitberth decides what each role may do, and every page, button, endpoint, agent tool and API token asks it; a refusal says why in plain words. Access to the host (a host folder such as Docker's socket, privileged mode, devices and the like) is an Owner's and an Admin's to give, and so is what runs in an app that has it; restoring a whole backup, which brings back its people and tokens, is an Owner's alone. An Admin can therefore take over the host and Gitberth: give Admin only to people you'd trust with the server. New people come in through a one-time invitation link (32 random bytes, valid 24 hours, kept as its SHA-256 only).
+- **The first user** is an Owner called `admin`. Its password comes from `GITBERTH_ADMIN_PASSWORD` in `.env`, read on the first start only. If it's empty, Gitberth makes a 20-character password and writes it to `/data/initial-admin-password`, a file only its owner reads (`docker exec gitberth cat /data/initial-admin-password`), never to its log, which an API token with Read access can read. The file goes once that password is changed. A Gitberth from before users keeps its admin as this Owner, with the same password, signed in.
+- **Changing a password.** On **Your account**, with the current password, and a new one of at least 10 characters. It signs every other browser of that person out, and nobody else's (see Sessions below). A forgotten one: a reset link from an Owner or Admin, or `--reset-password [user]` in Gitberth's container (with `--two-step-off`, their two-step sign-in goes too). A reset link never stands in for two-step sign-in: the code is still asked after it. An invitation or reset link counts only while the person who made it may still make it (still here, still managing people, and managing Owners for an Owner's link): removing someone or changing their role takes back the links they made and those for them.
 - **How it's stored.** As a salted PBKDF2-SHA256 hash, with 210,000 iterations, in Gitberth's database. The password itself isn't kept.
-- **Sessions.** Signing in sets an HTTP-only cookie, `gitberth.auth`, that lasts 14 days from your last visit. **Sign out** is in the account menu (**A**) at the top right. A sign-in counts only from the address it was made from (for IPv6, its /64): a browser sends Gitberth's cookie to every port of Gitberth's host, so an app you open from Gitberth gets it too, and from anywhere else it's refused. When your computer's address changes, you sign in again. Each sign-in also has a key of its own, kept in your browser's storage for Gitberth's address, which the browser never gives an app on another port: Gitberth's pages, the upload of a backup file and the audit log's and app logs' downloads work only with it, so a copy of the cookie alone opens nothing, even through something on your own machine that forwards to Gitberth (Docker Desktop, WSL's port forwarding, a local proxy), where an app's copy comes from your browser's own address. A browser that keeps no site data for Gitberth's address can't sign in, and the sign-in page says so. A guest pass's sign-in isn't tied to an address and has no key: its cookie belongs to the pass's own address, which only Gitberth answers. Each sign-in is tied to the password it was made with, so changing the password signs every other browser out: on its next request, and within a minute for a page that's left open. The browser you changed it in stays signed in, and says **Password changed. Every other browser is signed out.**
-- **The lockout.** After 5 failed sign-ins within 15 minutes from the same address, that address gets **Too many failed attempts. Try again in a few minutes.** until 15 minutes after the first failure, even with the right password. The count is kept in memory, so restarting Gitberth clears it. Gitberth counts by the address a request reaches it from: through Cloudflare Tunnel, every visitor arrives from cloudflared's side, so they share one count.
+- **Two-step sign-in.** A person can add a code from an authenticator app (TOTP, RFC 6238: six digits, 30 seconds) after their password, and an Owner can require it of everyone ([Two-step sign-in](../guides/users.md#two-step-sign-in)). The app's key is kept encrypted like the other secrets below; its QR code is drawn by Gitberth. A code is taken once, one step either side of now; wrong codes count toward the lockout. Ten recovery codes, shown once, are kept as SHA-256 hashes and each works once. Until the second step is done, a sign-in is only a random token in an HTTP-only cookie of its own, kept in memory for ten minutes, which opens no page.
+- **Passkeys** ([Passkeys](../guides/users.md#passkeys)) are checked by .NET's own WebAuthn code: the challenge, Gitberth's origin and host, the signature against the passkey's public key, and the device's counter; the device must confirm its user (fingerprint, face or PIN). Gitberth keeps the public keys only. Browsers offer them on https or localhost only.
+- **Google and GitHub** ([Sign in with Google or GitHub](../guides/users.md#sign-in-with-google-or-github)) use the authorization code flow with PKCE and a random state that must come back in the same browser (an HTTP-only cookie), once, within ten minutes; Google's ID token must be Google's, for this client, unexpired and carry the flow's nonce. Accounts are matched by the provider's own ID, which a person links while signed in: a link starts only with a one-time ticket from their account page's live connection (which needs the sign-in's key) and comes back only to that same sign-in, so a copy of the cookie links nothing; a password reset (a reset link, or the command line's) takes the person's linked accounts and passkeys with the old password. A sign-in never makes a user, and an email address links nothing. The client secrets are kept encrypted.
+- **Sessions.** Signing in sets an HTTP-only cookie, `gitberth.auth`, that lasts 14 days from your last visit. **Sign out** is in the account menu (**A**) at the top right. A sign-in counts only from the address it was made from (for IPv6, its /64): a browser sends Gitberth's cookie to every port of Gitberth's host, so an app you open from Gitberth gets it too, and from anywhere else it's refused. When your computer's address changes, you sign in again. Each sign-in also has a key of its own, kept in your browser's storage for Gitberth's address, which the browser never gives an app on another port: Gitberth's pages, the upload of a backup file and the audit log's and app logs' downloads work only with it, so a copy of the cookie alone opens nothing, even through something on your own machine that forwards to Gitberth (Docker Desktop, WSL's port forwarding, a local proxy), where an app's copy comes from your browser's own address. A browser that keeps no site data for Gitberth's address can't sign in, and the sign-in page says so. A guest pass's sign-in isn't tied to an address and has no key: its cookie belongs to the pass's own address, which only Gitberth answers. Each sign-in is tied to its person's password as it was when it was made, so changing the password signs every other browser of theirs out: on its next request, and within a minute for a page that's left open. The browser you changed it in stays signed in, and says **Password changed. Every other browser of yours is signed out.** Removing someone ends their sign-ins the same way.
+- **The lockout.** After 5 failed sign-ins for one user name within 15 minutes from the same address (an IPv6 address counts with the rest of its /64), or 20 for any names, that user name from there (or the whole address) gets **Too many failed attempts. Try again in a few minutes.** until 15 minutes after the first failure, even with the right password. Each try is counted before its password or code is checked, and a sign-in's codes are checked one at a time, so tries sent all at once get no more than tries sent one after another. The count is kept in memory, so restarting Gitberth clears it. Gitberth counts by the address a request reaches it from: through Cloudflare Tunnel, every visitor arrives from cloudflared's side, so they share one count.
 
 Gitberth serves its page over plain HTTP on port 8080. Through a domain, Cloudflare serves it over HTTPS.
 
-If you lose the password, see [Forgot the admin password](../guides/troubleshooting.md#forgot-the-admin-password).
+If you lose a password, see [A forgotten password](../guides/users.md#a-forgotten-password).
 
 ## How secrets are stored
 
@@ -32,7 +35,8 @@ Gitberth encrypts these at rest in its database, with ASP.NET Core Data Protecti
 - deploy hooks' tokens, the passwords of apps' [databases](../guides/databases.md), and the Compose file of a Compose app
   Gitberth keeps;
 - the saved settings of apps from images, which Gitberth uses to create a missing container again;
-- the secrets of Proxmox servers' API tokens (**Settings › Engines**), and the key of each app's agent on a server.
+- the secrets of Proxmox servers' API tokens (**Settings › Engines**), and the key of each app's agent on a server;
+- each person's two-step sign-in key, and the client secrets for signing in with Google and GitHub (**Settings › Sign-in**).
 
 API tokens aren't stored at all: only their SHA-256. The [audit log](../guides/audit-log.md) never holds a secret value,
 only its name.
@@ -50,7 +54,7 @@ The keys are in `/data/keys`, in the same volume as the database. Anyone with a 
 
 A repo's GitHub Actions variables aren't secret: anyone who can see the repo can read them. Forgejo's, Gitea's and Bitbucket's repository variables aren't either. Their secrets (Forgejo's and Gitea's Actions secrets, Bitbucket's secured variables) can't be read by Gitberth, so no app gets them. Use **Secret** variables in Gitberth for passwords and keys (see [Environment variables](../guides/environment-variables.md)).
 
-A preview of a pull request from a fork runs someone else's code, which can read every variable it gets. So it gets none of the app's secrets unless the app's **Forks' previews get secrets** is on (see [Forks and secrets](../guides/previews.md#forks-and-secrets)), and no copy of production's database either: its own database starts empty.
+A preview of a pull request from a fork runs someone else's code, which can read every variable it gets. So it gets none of the app's secrets unless the app's **Forks' previews get secrets** is on (see [Forks and secrets](../guides/previews.md#forks-and-secrets)), and no copy of production's database either: its own database starts empty. Its build runs Docker's official Dockerfile frontend and fetches nothing from the host's network: a Dockerfile it builds that `ADD`s a URL, or a source with a variable in it, stops the deploy, read as it's built, and a command or folder from the repo's files never becomes a line of its own in the Dockerfile Gitberth makes (see [Previews](../guides/previews.md)).
 
 ## The Docker socket
 
@@ -131,6 +135,8 @@ Gitberth keeps a route's settings when it rewrites the route, Cloudflare Access 
 
 The apps whose `vercel.json` has routing rules share one nginx, Gitberth's edge, and so do the www redirects. One app's rules can't change what another app's visitors get. nginx makes a variable of every named group in a regular expression, so Gitberth gives each group a name only that rule uses, and skips a pattern whose groups it can't rename. Each match may take at most 100,000 steps, so no single pattern can hold up the edge. See [Routing rules from vercel.json](../guides/deploy-from-github.md#routing-rules-from-verceljson).
 
+Every app's domains go through the edge, so no one app or visitor may take all of it: each domain has up to 2,048 requests at once, each visitor up to 512 over every domain, the edge waits 2 minutes for an app that sends nothing (an hour for a WebSocket or an event stream), and its workers take 16,384 connections each (see [Every domain goes through Gitberth's edge](../guides/networking.md#every-domain-goes-through-gitberths-edge)). Its log never holds a visitor's address, only its network, and a backup never holds the day's key for the visitors' hashes (see [What's kept](../guides/analytics.md#whats-kept)). Gitberth's KV stand-in and image front take 128 and 256 connections from one container at once, and let a connection that sends nothing go after 10 seconds.
+
 ## Webhooks from Git hosts
 
 With [instant deploys](../guides/github-integration.md#instant-deploys) on, these addresses are open to the internet without a sign-in: `https://<the host name you chose>/hooks/github`, `/hooks/gitlab`, `/hooks/gitea/<id>`, `/hooks/bitbucket` and `/hooks/git/<id>/<key>`, and nothing else on that host name but deploy hooks' (below). GitHub's only accepts deliveries signed with the secret Gitberth made; Forgejo's, Gitea's and Bitbucket's only those signed with the secret of the repository they name, which Gitberth made for that repository's webhook alone, from a key no webhook ever carried (HMAC-SHA256, compared in fixed time); GitLab's only those that carry its own secret token; a [Git server's](../guides/git-hosts.md#a-git-servers-own-webhook) only a URL that carries its key (both compared in fixed time). Each refuses bodies over 1 MB (a Git server's over 16 KB), answers a sender that keeps getting it wrong with `429` for 10 minutes, and never deploys anything by itself: it only makes Gitberth check the repo now, as it would anyway within 30 seconds.
@@ -150,15 +156,19 @@ A [deploy hook](../guides/deploy-hooks.md)'s URL, `/hooks/deploy/<token>`, does 
 [AI agents and scripts](../guides/ai-agents.md) use API tokens instead of signing in, on `/mcp` and `/api` only: a token
 never works on any other page, and the sign-in cookie never works there. A token is `gbt_` and 32 random bytes; Gitberth
 keeps only its SHA-256 (compared in fixed time) and its first characters, so it's shown once. Each has an access level
-(Read, Operate or Admin), may expire, and is revoked in a click. Requests from a browser page (with an `Origin` header) are
+(Read, Operate or Admin), may expire, and is revoked in a click. Each belongs to the person who made it and never does
+more than they may: its access and their role are both asked (a Developer's Admin token changes no Gitberth settings and gives
+no app access to the host, a Viewer's reads only), their role as it is now, and their tokens go when they're removed. Whatever a token changes is in
+the audit log as the token and its person, such as `ci (dana)`. Requests from a browser page (with an `Origin` header) are
 refused, against DNS rebinding; after 10 bad tokens in 15 minutes from one address, its bad ones get `429`. `/mcp` and
 `/api` are on Gitberth's own address only, never on the tunnel's host names. Everything a token changes is in the audit
 log under its name, and a tool it isn't allowed is refused and recorded (at most once a minute per token and tool, with a
 count of the refusals in between).
 
-**An Admin token is full control of this host, like signing in.** It can create apps, and an app's container can be given
-the Docker socket or the host's files, which reach everything on the host; treat an Admin token like the admin password.
-No tool manages tokens, changes the admin password or stops the audit log recording changes made outside Gitberth, but
+**An Owner's or Admin's Admin token is full control of this host, like signing in.** It can create apps, and an app's
+container can be given the Docker socket or the host's files, which reach everything on the host; treat it like their
+password. A Developer's Admin token can't give any of that, nor reach into an app that has it. No tool manages tokens or people, changes a password or stops the audit log recording changes made
+outside Gitberth, but
 that's a promise about the tools: only for Read and Operate tokens is it the whole story.
 
 ## The terminal and the Files tab
@@ -166,15 +176,17 @@ that's a promise about the tools: only for Read and Operate tokens is it the who
 An app's [terminal and files](../guides/terminal-and-files.md) are for a signed-in person only, from Gitberth's own pages.
 The terminal's WebSocket needs a one-time ticket the page gets from Gitberth a moment before (32 random bytes, good once,
 for 30 seconds, for that person), and its `Origin` must be Gitberth's own address; a download or an upload needs a ticket
-of its own just the same. Opening and closing a terminal are recorded with who and from where, never what's typed. The
+of its own just the same. Opening and closing a terminal are recorded with who and from where, never what's typed. A terminal closes as soon as its person is removed, gets a role without it (or without the host, in an app that reaches it), or changes their password. The
 files are reached through a helper container of Gitberth's own image with only that volume mounted and no network; every
 path is checked to stay in the volume, links followed. On an app on a Proxmox server, Gitberth's agent in its container
 does the same operations, as root, with the same checks. Docker's socket and Gitberth's own data are never offered, and
-Gitberth's own containers have neither tab.
+Gitberth's own containers have neither tab. In an app that has access to the host (a host folder, a volume a container with
+such access uses, privileged mode, a device and the like), only an Owner or Admin opens either: a Developer is told why.
 
 ## Related
 
 - [Configuration](../reference/configuration.md)
 - [Back up and restore](../guides/backups-and-restore.md)
 - [Architecture](architecture.md)
-- [Gitberth's settings](../reference/gitberth-settings.md#admin-password)
+- [Users and roles](../guides/users.md)
+- [Gitberth's settings](../reference/gitberth-settings.md#users)

@@ -122,6 +122,7 @@ public sealed partial class BackupService(Engines.HomeEngine home, IDbContextFac
 
     public async Task<SaveTicket> StartSaveAsync(BackupChoice choice, string passphrase, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.Backups);
         if (choice?.Included is null) throw new ArgumentException("Choose what to save.", nameof(choice));
         if (string.IsNullOrEmpty(passphrase) || passphrase.Length < BackupFormat.MinPassphrase)
             throw new ArgumentException($"The passphrase needs {BackupFormat.MinPassphrase} characters at least.", nameof(passphrase));
@@ -220,10 +221,18 @@ public sealed partial class BackupService(Engines.HomeEngine home, IDbContextFac
 
             // Postgres servers are saved a database at a time: what each holds, and who dumps each, is read before the manifest says it.
             var apart = await PostgresApartAsync(dumps, job, ct);
+            // MySQL and MariaDB servers too: their accounts, then each database as its app's own user (root for one no app has).
+            var mysqlApart = await MySqlApartAsync(dumps, job, ct);
+            foreach (var (container, mine) in mysqlApart) apart[container] = mine.Saved;
+            // MongoDB servers too: their apps' users, then each database as its app's own user (the admin for one no app has).
+            var mongoApart = await MongoApartAsync(dumps, job, ct);
+            foreach (var (container, mine) in mongoApart) apart[container] = mine.Saved;
 
             // ---- The manifest: everything the restore needs to know, first.
             var manifest = await ManifestAsync(inventory, chosen, containers, dumps, apart, volumes, images, stopAll, ct);
-            manifest.Format = manifest.Databases.Any(d => d.Apart is not null) ? BackupFormat.DatabasesApart : key.Header.Version;
+            manifest.Format = manifest.Databases.Any(d => d.MongoApart is not null) ? BackupFormat.MongoApart
+                : manifest.Databases.Any(d => d.MySqlApart is not null) ? BackupFormat.MySqlApart
+                : manifest.Databases.Any(d => d.Apart is not null) ? BackupFormat.DatabasesApart : key.Header.Version;
             manifest.HostFolders = folders;
             var dataParts = DataParts(chosen.Contains(BackupInventory.LogsItem));
             manifest.DataParts = dataParts.Select(p => p.Part).ToList();
@@ -284,6 +293,18 @@ public sealed partial class BackupService(Engines.HomeEngine home, IDbContextFac
             foreach (var dump in dumps)
             {
                 job.Report("Databases", "database " + dump.Container);
+                if (mongoApart.TryGetValue(dump.Container, out var mongoSave))
+                {
+                    await WriteMongoApartAsync(writer, dump, mongoSave, job, ct);
+                    job.Done++;
+                    continue;
+                }
+                if (mysqlApart.TryGetValue(dump.Container, out var mySave))
+                {
+                    await WriteMySqlApartAsync(writer, dump, mySave, job, ct);
+                    job.Done++;
+                    continue;
+                }
                 if (apart.TryGetValue(dump.Container, out var server) && server.Apart is { } each)
                 {
                     await WriteApartAsync(writer, dump, server, each, job, ct);
@@ -572,7 +593,12 @@ public sealed partial class BackupService(Engines.HomeEngine home, IDbContextFac
         var snapshot = Path.Combine(_paths.BackupDir, "snapshot-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant() + ".db");
         try
         {
-            await Task.Run(() => Snapshot(path, snapshot), ct);
+            await Task.Run(() =>
+            {
+                Snapshot(path, snapshot);
+                // The day's salts and the visitors' hashes never go into a backup.
+                if (Path.GetFileName(path) == Analytics.AnalyticsStore.FileName) Analytics.AnalyticsStore.ForBackup(snapshot);
+            }, ct);
             await using var file = new FileStream(snapshot, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, useAsync: true);
             await writer.WritePartAsync(BackupPartKind.DataFile, part, file.Length, file, ct);
         }

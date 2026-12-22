@@ -29,7 +29,7 @@ public static class LogEndpoints
             await using var writer = new StreamWriter(context.Response.Body, new UTF8Encoding(false), 64 * 1024);
             await store.ExportAsync(query, writer, context.RequestAborted);
             await writer.FlushAsync(context.RequestAborted);
-        }).RequireAuthorization();
+        }).RequireAuthorization(Security.Rights.Policy(Security.Act.See));
 
     /// <summary>The download's address for an app's History as it's filtered (relative, as the page's links are).</summary>
     public static string ExportUrl(IReadOnlyList<string> keys, DateTime? from, DateTime? to, string? search, LogStreams streams, string name)

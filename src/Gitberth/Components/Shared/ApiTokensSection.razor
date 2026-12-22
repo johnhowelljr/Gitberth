@@ -5,11 +5,15 @@
 @inject NavigationManager Nav
 @inject ISnackbar Snackbar
 @inject IDialogService Dialogs
+@inject IServiceProvider Services
 
 @*
     Settings › AI agents and API: the tokens AI agents (over MCP, at /mcp) and scripts (the HTTP API, /api/v1) use instead of
     signing in. The list says each one's name, access, first characters, when it was made and last used (and from where), and
     when it expires; Revoke ends one at once. A new token is shown once, with Copy and the setup for each client.
+    Each token is its user's, and never does more than they may. On the account page (Mine) it lists the signed-in person's
+    own; in Settings, an Owner's or Admin's view, everyone's, each with whose it is. Either way, a new token is the signed-in
+    person's, with the access their role allows (a Viewer's reads only).
 *@
 <section class="gb-card gb-sec" id="agents" aria-labelledby="agents-t">
     <div class="gb-sec-head">
@@ -66,6 +70,10 @@
                         <div class="gb-db-head">
                             <strong>@t.Name</strong>
                             <span class="gb-tag @AccessTone(t.Access)" data-tip="@AccessTip(t.Access)">@ApiTokens.AccessText(t.Access)</span>
+                            @if (!Mine && OwnerName(t) is { } whose)
+                            {
+                                <span class="gb-tag gb-tag--outline" data-tip="settings.agents.user" data-token-user="@whose">@whose</span>
+                            }
                             @if (t.RevokedAt is not null)
                             {
                                 <span class="gb-tag gb-tag--critical">Revoked</span>
@@ -83,7 +91,7 @@
                                 @if (t.RevokedAt is null)
                                 {
                                     <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Block" OnClick="() => RevokeAsync(t)" Disabled="busy"
-                                         Label="@($"Revoke the token {t.Name}")" Tip="settings.agents.revoke">Revoke</Btn>
+                                         Label="@($"Revoke the token {t.Name}")" Tip="settings.agents.revoke" Needs="@(Own(t) ? Act.OwnTokens : Act.AllTokens)">Revoke</Btn>
                                 }
                             </span>
                         </div>
@@ -130,7 +138,7 @@
                 </Field>
             </div>
             <Field Label="Access" Tip="settings.agents.access" Help="@ApiTokens.AccessHelp(access)">
-                <Seg T="ApiAccess" Options="AccessOptions" Value="access" ValueChanged="v => access = v" Label="Access" />
+                <Seg T="ApiAccess" Options="Offered" Value="access" ValueChanged="v => access = v" Label="Access" />
             </Field>
             <div class="gb-row gb-row--wrap" style="justify-content:flex-end">
                 @if (guest)
@@ -139,7 +147,7 @@
                 }
                 else
                 {
-                    <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Add" OnClick="CreateAsync" Busy="busy" Disabled="@string.IsNullOrWhiteSpace(name)" Tip="settings.agents.create">Create token</Btn>
+                    <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Add" OnClick="CreateAsync" Busy="busy" Disabled="@string.IsNullOrWhiteSpace(name)" Tip="settings.agents.create" Needs="Act.OwnTokens">Create token</Btn>
                 }
             </div>
         </div>
@@ -149,11 +157,17 @@
             <dd><CopyText Text="@AgentSetup.McpUrl(Root)" Label="the MCP server's address" /></dd>
             <dt><Tip Key="settings.agents.api">HTTP API</Tip></dt>
             <dd><CopyText Text="@AgentSetup.ApiUrl(Root)" Label="the HTTP API's address" /><span class="gb-t3">OpenAPI at /api/v1/openapi.json</span></dd>
+            <dt><Tip Key="settings.agents.cli">Command line</Tip></dt>
+            <dd id="agents-cli">
+                <CopyText Text="@CliLogin" Label="the command line's sign-in" />
+                <span class="gb-t3">with an Operate or Admin token: <a href="help/guides/cli#get-it">get the command line</a> for Windows, macOS or Linux</span>
+            </dd>
         </dl>
         <p class="gb-help" style="margin:0">
-            A token is a password. An Admin one is full control of this host, like signing in: it can create apps whose containers reach the whole
-            host, so treat it like the admin password. No tool manages tokens, changes the admin password or stops the audit log recording changes
-            made outside Gitberth, but that's a promise about the tools: only for Read and Operate tokens is it the whole story. Tokens work on
+            A token is a password, and never does more than the person it belongs to may. An Owner's or Admin's Admin token is full control of
+            this host, like signing in: it can create apps whose containers reach the whole host, so treat it like their password. No tool manages
+            tokens or people, changes a password or stops the audit log recording changes made outside Gitberth, but that's a promise about the
+            tools: only for Read and Operate tokens is it the whole story. Tokens work on
             your network, never through the tunnel, and requests from a browser page are refused. Stopping, deleting or rolling back an app, and
             turning its previews off, ask the agent to repeat the app's name.
         </p>
@@ -162,6 +176,22 @@
 
 @code {
     [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    /// <summary>The signed-in person (the layout's); none in a component's own test, where every token is listed.</summary>
+    [CascadingParameter] public Who? Person { get; set; }
+
+    /// <summary>Only the signed-in person's own tokens (their account page); otherwise everyone's, with whose each is.</summary>
+    [Parameter] public bool Mine { get; set; }
+
+    // Whose a token is, by name, for the list of everyone's.
+    private string? OwnerName(TokenView t) => t.UserId is { } id ? Services.GetService<UserAccounts>()?.Find(id)?.UserName : null;
+
+    private bool Own(TokenView t) => Person?.UserId is { } id && t.UserId == id;
+
+    // The access levels the signed-in person's tokens may have: a Viewer's read only.
+    private IReadOnlyList<SegOption<ApiAccess>> Offered => Person is { Guest: false } p
+        ? AccessOptions.Where(o => ApiTokens.AccessFor(p.Role).Contains(o.Value)).ToList()
+        : AccessOptions;
 
     // A guest makes no tokens: a token would outlast the pass.
     private bool guest;
@@ -181,6 +211,9 @@
 
     // Gitberth's address as this browser reaches it: what agents on the network use too.
     private string Root => Nav.BaseUri;
+
+    /// <summary>The command line's sign-in for this Gitberth (the `gitberth` CLI asks for the token).</summary>
+    private string CliLogin => $"gitberth login --url {Root.TrimEnd('/')}";
 
     private IReadOnlyList<AgentClientSetup> Setup => created?.Secret is { } secret ? AgentSetup.For(Root, secret) : [];
 
@@ -224,7 +257,7 @@
     {
         try
         {
-            tokens = await Tokens.ListAsync();
+            tokens = Mine && Person?.UserId is { } id ? await Tokens.ListAsync(id) : await Tokens.ListAsync();
         }
         catch (Exception ex)
         {
@@ -239,7 +272,9 @@
         busy = true;
         try
         {
-            var made = await Tokens.CreateAsync(name, access, expiry == 0 ? null : expiry);
+            var made = Person is { } person
+                ? await Tokens.CreateAsync(person, name, access, expiry == 0 ? null : expiry)
+                : await Tokens.CreateAsync(name, access, expiry == 0 ? null : expiry);
             if (made.Problem is { } why)
             {
                 problem = why;
@@ -271,7 +306,12 @@
         busy = true;
         try
         {
-            if (await Tokens.RevokeAsync(token.Id))
+            if (Person is { } person)
+            {
+                if (await Tokens.RevokeAsync(token.Id, person) is { } refused) Snackbar.Add(refused, Severity.Error);
+                else Snackbar.Add($"Token {token.Name} is revoked.", Severity.Success);
+            }
+            else if (await Tokens.RevokeAsync(token.Id))
                 Snackbar.Add($"Token {token.Name} is revoked.", Severity.Success);
             // A revoked token is warned about no more.
             Credentials.Poke();

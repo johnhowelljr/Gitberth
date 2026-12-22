@@ -1,0 +1,12 @@
+{
+  "name": "mongo-proof",
+  "private": true,
+  "type": "module",
+  "description": "Scenario 66's app: MongoDB's Node driver reading and writing the database Gitberth gives it, from DATABASE_URL (or the variable ?db= names) as it's set. GET /check adds ?add= as a document, and answers the documents, the databases its user may read, whether it may write another database, and which of MongoDB's names it was given.",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "mongodb": "6.10.0"
+  }
+}

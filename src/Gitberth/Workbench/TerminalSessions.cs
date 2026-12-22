@@ -16,10 +16,15 @@ namespace Gitberth.Workbench;
 /// What the container is asked by when it isn't its name (the ticket's container): an app on a server's container's ID, as
 /// its app found it by its labels, since another container there may have its name.
 /// </param>
-public sealed record TerminalDetails(string AppName, int? AppId, string? Service, bool Root, int Cols, int Rows, string? EngineId = null, string? Target = null);
+/// <param name="ReachesHost">The container reaches the host (Security.HostReach): the terminal closes when its person may no longer give an app that.</param>
+public sealed record TerminalDetails(string AppName, int? AppId, string? Service, bool Root, int Cols, int Rows, string? EngineId = null, string? Target = null,
+    bool ReachesHost = false);
 
 /// <summary>Why a terminal can't be opened, or its ticket.</summary>
 public sealed record TerminalTicketOutcome(string? Ticket, string? Problem);
+
+/// <summary>Who a terminal is open for: their user id, and their password's stamp when the socket opened.</summary>
+public sealed record TerminalOwner(int UserId, string Stamp);
 
 /// <summary>
 /// An app's terminal in the browser (B3): a shell in its running container (bash, else sh) with a TTY, bridged to the page's
@@ -35,7 +40,7 @@ public sealed record TerminalTicketOutcome(string? Ticket, string? Problem);
 /// </remarks>
 /// <param name="engines">The engines: this host's containers' terminals come through the home engine, another engine's from its agents.</param>
 public sealed class TerminalSessions(Engines.IEngines engines, AppCatalog catalog, WorkbenchTickets tickets, ActivityLog activity, ILogger<TerminalSessions> logger,
-    Audit.AuditLog? audit = null)
+    Audit.AuditLog? audit = null, Security.HostGuard? hostGuard = null, Security.UserAccounts? users = null)
 {
     public static readonly TimeSpan Idle = TimeSpan.FromMinutes(30);
 
@@ -63,9 +68,55 @@ public sealed class TerminalSessions(Engines.IEngines engines, AppCatalog catalo
             container = Compose.ComposeNames.Member(row.Slug, s);
         }
         else if (!view.Summary.Running) return new TerminalTicketOutcome(null, $"{view.Summary.Title} isn't running: start it, then open its terminal.");
+        // A container that reaches the host (Docker's socket, a host folder, Gitberth's data…) is the host: an Owner's or an
+        // Admin's terminal only (the security review of 2026-12-21). Asked for everyone: an Owner's or Admin's terminal there
+        // closes if their role changes to one without that.
+        var reachesHost = false;
+        if (hostGuard is not null && view.Summary.Engine is null)
+        {
+            var reach = container == view.Summary.Container ? await hostGuard.OfAppAsync(view with { Row = view.Row is { IsCompose: true } ? null : view.Row }, ct)
+                : await hostGuard.OfContainerAsync(container, view.Row?.Slug, ct);
+            if (Security.HostGuard.Refusal(view.Summary.Title, reach, "open its terminal") is { } refused) return new TerminalTicketOutcome(null, refused);
+            reachesHost = reach.Count > 0;
+        }
         var details = new TerminalDetails(view.Summary.Title, view.Summary.AppId, view.Row?.IsCompose == true ? service : null, root, cols, rows, view.Summary.Engine?.Id,
-            view.Summary.OnServer ? view.Summary.ContainerId : null);
+            view.Summary.OnServer ? view.Summary.ContainerId : null, reachesHost);
         return new TerminalTicketOutcome(tickets.Issue(TicketKind.Terminal, user, appKey, container, details), null);
+    }
+
+    // ---- Terminals open now, by person ----
+
+    // A terminal open for someone: who, what the ticket was for, and how it's closed when their access changes.
+    private sealed record Live(string Name, TerminalOwner Owner, bool ReachesHost, TaskCompletionSource<string> Closed);
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, Live> _live = new();
+    private int _watching;
+
+    // The people are watched from the first terminal on.
+    private void Watch()
+    {
+        if (users is not null && Interlocked.Exchange(ref _watching, 1) == 0) users.Changed += Recheck;
+    }
+
+    // After any change to the people (one removed, a new role, a new password): each open terminal is asked about again.
+    private void Recheck()
+    {
+        foreach (var live in _live.Values)
+            if (Why(live) is { } why) live.Closed.TrySetResult(why);
+    }
+
+    // Why a terminal may stay open no longer, in words for its page; null while it may. Its person was removed, has a role
+    // without the terminal (or without the host, for a container that reaches it), or changed their password since it
+    // opened: rights are asked again whenever the people change, not only when the socket opened (the security review of
+    // 2026-12-21).
+    private string? Why(Live live)
+    {
+        if (users is null) return null;
+        if (users.Find(live.Owner.UserId) is not { } user) return Security.Rights.Refusal(Security.Who.ForGone(live.Name), Security.Act.Terminal);
+        var who = new Security.Who(user.Id, user.UserName, user.Role);
+        if (!Security.Rights.Allows(who, Security.Act.Terminal)) return Security.Rights.Refusal(who, Security.Act.Terminal);
+        if (live.ReachesHost && !Security.Rights.Allows(who, Security.Act.Host)) return Security.Rights.Refusal(who, Security.Act.Host);
+        return user.Stamp == live.Owner.Stamp ? null : $"{user.UserName}'s password changed, which ends their sign-ins. Sign in again to open the terminal.";
     }
 
     // The API the app's container is reached through: its engine's when it runs on another engine; null when that engine
@@ -74,7 +125,7 @@ public sealed class TerminalSessions(Engines.IEngines engines, AppCatalog catalo
         details.EngineId is not { } id ? engines.Home.Api : engines.Get(id) is { } engine && engine.Id != Engines.HomeEngine.HomeId ? engine.Api : null;
 
     /// <summary>The terminal itself, on an accepted socket, until either side ends it.</summary>
-    public async Task RunAsync(WebSocket socket, WorkbenchTicket ticket, string? ip, CancellationToken ct)
+    public async Task RunAsync(WebSocket socket, WorkbenchTicket ticket, string? ip, CancellationToken ct, TerminalOwner? owner = null)
     {
         var details = (TerminalDetails)ticket.Details;
         var who = $"{ticket.User}{(ip is { Length: > 0 } ? $" from {ip}" : "")}";
@@ -120,13 +171,29 @@ public sealed class TerminalSessions(Engines.IEngines engines, AppCatalog catalo
         using var idle = new IdleTimer(IdleAfter, session);
         using var sending = new SemaphoreSlim(1, 1);
         string ended;
+        // Kept by person while it's open: it closes when their access changes (Recheck), and is asked once now for a change
+        // made since its ticket.
+        var id = Guid.NewGuid();
+        var closed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (owner is not null)
+        {
+            Watch();
+            var live = new Live(ticket.User, owner, details.ReachesHost, closed);
+            _live[id] = live;
+            if (Why(live) is { } already) closed.TrySetResult(already);
+        }
         await using (exec)
         {
             var output = PumpOutAsync(exec, socket, sending, session.Token);
             var input = PumpInAsync(through, socket, exec, idle, session.Token);
-            var first = await Task.WhenAny(output, input, idle.Fired);
-            ended = first == idle.Fired ? "idle" : first == output ? "shell" : "page";
-            if (ended == "shell")
+            var first = await Task.WhenAny(output, input, idle.Fired, closed.Task);
+            ended = first == idle.Fired ? "idle" : first == closed.Task ? "access" : first == output ? "shell" : "page";
+            _live.TryRemove(id, out _);
+            if (ended == "access")
+            {
+                await SayAsync(socket, sending, "error", $"Closed: {closed.Task.Result}");
+            }
+            else if (ended == "shell")
             {
                 int? exitCode = null;
                 try
@@ -154,7 +221,11 @@ public sealed class TerminalSessions(Engines.IEngines engines, AppCatalog catalo
             await Settle(input);
         }
         var took = DateTime.UtcNow - opened;
-        var how = ended switch { "idle" => $", after {Minutes(IdleAfter)} without input", "shell" => ": the shell ended", _ => "" };
+        var how = ended switch
+        {
+            "idle" => $", after {Minutes(IdleAfter)} without input", "shell" => ": the shell ended",
+            "access" => $": {closed.Task.Result.TrimEnd('.')}", _ => "",
+        };
         Record("app.terminal.closed", $"Closed the terminal in {details.AppName} after {Took(took)}{how}.", ticket, details, ip,
             [new("Open for", null, Took(took))]);
         await NoteAsync(ticket, details, $"Terminal closed after {Took(took)}{how}.", Apps.ActivityTone.Neutral);
@@ -395,7 +466,7 @@ public static class TerminalEndpoint
 {
     public const string Path = "/terminal";
 
-    public static void Map(WebApplication app) => app.Map(Path, HandleAsync);
+    public static void Map(WebApplication app) => app.Map(Path, HandleAsync).WithMetadata(new Security.ChecksActAttribute(Security.Act.Terminal));
 
     private static async Task HandleAsync(HttpContext context, WorkbenchTickets tickets, TerminalSessions sessions)
     {
@@ -409,6 +480,11 @@ public static class TerminalEndpoint
             await PlainAsync(context, StatusCodes.Status401Unauthorized, "You're signed out. Sign in again, then open the terminal.");
             return;
         }
+        if (Security.Rights.RefusalFor(context, Security.Act.Terminal) is { } refused)
+        {
+            await PlainAsync(context, StatusCodes.Status403Forbidden, refused);
+            return;
+        }
         if (!SameOrigin(context.Request))
         {
             await PlainAsync(context, StatusCodes.Status403Forbidden, "Refused: a terminal opens only from Gitberth's own pages.");
@@ -420,8 +496,14 @@ public static class TerminalEndpoint
             return;
         }
         using var socket = await context.WebSockets.AcceptWebSocketAsync();
-        await sessions.RunAsync(socket, ticket, Audit.AuditCircuitHandler.ClientIp(context), context.RequestAborted);
+        await sessions.RunAsync(socket, ticket, Audit.AuditCircuitHandler.ClientIp(context), context.RequestAborted, OwnerOf(context));
     }
+
+    /// <summary>The person a terminal's socket is opened for, with their password's stamp now: a guest's or a token's has none.</summary>
+    internal static TerminalOwner? OwnerOf(HttpContext context) =>
+        Security.Rights.WhoOf(context.User, context.RequestServices.GetService<Security.UserAccounts>()) is { UserId: { } id }
+            ? new TerminalOwner(id, context.User.FindFirst(Security.AdminAuthService.StampClaim)?.Value ?? "")
+            : null;
 
     /// <summary>
     /// Whether the request comes from Gitberth's own pages: its Origin's host and port are the host it was sent to (or the

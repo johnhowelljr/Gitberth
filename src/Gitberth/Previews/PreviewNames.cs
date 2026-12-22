@@ -111,7 +111,7 @@ public static class PreviewNames
 
     // What the preview is of, the same however it's named.
     private static string Identity(PreviewKind kind, string branch, int? pullRequest) =>
-        kind == PreviewKind.PullRequest ? $"pr/{pullRequest?.ToString(CultureInfo.InvariantCulture)}" : "branch/" + branch;
+        kind == PreviewKind.PullRequest ? $"pr/{pullRequest?.ToString(CultureInfo.InvariantCulture)}" : kind == PreviewKind.Environment ? "env/" + branch : "branch/" + branch;
 
     /// <summary>Four hex characters of the text's SHA-256.</summary>
     internal static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..4].ToLowerInvariant();

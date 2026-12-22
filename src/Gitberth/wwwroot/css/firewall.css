@@ -1,0 +1,38 @@
+/* An app's Firewall card (Components/Apps/FirewallCard.razor): the countries picker (chips, and a list that filters as
+   you type), the rate limit's fields and how the rules are doing at Cloudflare. Built from the design system's tokens. */
+
+.gb-fw-zones { margin: 0 0 14px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+
+.gb-fw-zones li { display: flex; gap: 8px; align-items: baseline; }
+
+.gb-fw-zones .gb-tag { flex: none; }
+
+.gb-fw-notes { margin: 0 0 14px; padding-left: 18px; font-size: 13px; color: var(--gb-warn-text); }
+
+.gb-fw-countries { display: flex; flex-direction: column; gap: 8px; }
+
+.gb-fw-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+
+.gb-fw-chip { display: inline-flex; align-items: center; gap: 2px; height: 26px; padding: 0 3px 0 9px; border-radius: 6px; font-size: 12.5px; color: var(--gb-text-1); background: var(--gb-surface-3); border: 1px solid var(--gb-line-2); }
+
+.gb-fw-chip .code { margin-left: 4px; color: var(--gb-text-3); font-family: var(--gb-mono); font-size: 11.5px; }
+
+.gb-fw-chip button { display: grid; place-items: center; width: 20px; height: 20px; margin-left: 2px; border: 0; border-radius: 4px; background: transparent; color: var(--gb-text-3); cursor: pointer; }
+
+.gb-fw-chip button:hover, .gb-fw-chip button:focus-visible { background: var(--gb-press); color: var(--gb-text-1); }
+
+.gb-fw-pick { position: relative; }
+
+.gb-fw-list { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none; border: 1px solid var(--gb-line-2); border-radius: var(--gb-r-sm); background: var(--gb-surface-2); box-shadow: var(--gb-e2); max-height: 264px; overflow-y: auto; }
+
+.gb-fw-opt { display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%; padding: 6px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--gb-text-1); font-size: 13px; text-align: left; cursor: pointer; }
+
+.gb-fw-opt:hover, .gb-fw-opt.on { background: var(--gb-surface-4); }
+
+.gb-fw-opt .code { color: var(--gb-text-3); font-family: var(--gb-mono); font-size: 12px; }
+
+.gb-fw-rate { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(130px, 1fr) minmax(150px, 1.2fr); gap: 8px; margin-top: 8px; }
+
+@media (max-width: 720px) {
+    .gb-fw-rate { grid-template-columns: 1fr; }
+}

@@ -30,4 +30,25 @@ public sealed partial class DeployPipeline
         }
         return json;
     }
+
+    /// <summary>
+    /// After a deploy whose app has vercel.json's images (its build said so, or the image it runs does): Gitberth's image
+    /// helpers made or checked, so /_vercel/image answers. One that can't be made is a warning in the log, never a failed
+    /// deploy: the site answers 503 there until the keeper (every 10 minutes) or the next deploy makes it.
+    /// </summary>
+    private async Task ImageResizingAsync(Prepared prepared, DeployLog log)
+    {
+        if (imageResizer is null) return;
+        if (!prepared.Images && (prepared.Image.Length == 0 || await _docker.ImageLabelAsync(prepared.Image, Docker.ImageLabels.Images, CancellationToken.None) is not { Length: > 0 })) return;
+        try
+        {
+            await imageResizer.EnsureAsync(CancellationToken.None);
+            log.Line($"Image resizing at /_vercel/image: Gitberth's image front ({ImageResizing.ImageResizer.FrontContainer}) and imgproxy ({ImageResizing.ImageResizer.ProcessorContainer}) are running.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (ex is not ImageResizing.ImageResizerException) logger.LogWarning(ex, "Image resizing's helpers couldn't be made");
+            log.Line($"warning: image resizing at /_vercel/image isn't running: {ex.Message.TrimEnd('.')}. The site answers 503 there until it is; Gitberth tries again every 10 minutes.");
+        }
+    }
 }

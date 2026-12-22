@@ -24,7 +24,8 @@
 #                          the whole suite with coverage (full; --templates adds the template smoke), then the merged
 #                          report and the floors (tests/coverage/floors.json): it fails under one
 #   run.sh unit [--coverage [--filter EXPR] [--merge DIR]]
-#                          the unit tests (dotnet test tests/Gitberth.Tests) in mcr.microsoft.com/dotnet/sdk:10.0;
+#                          the unit tests (dotnet test tests/Gitberth.Tests, then the command line's tests/Gitberth.Cli.Tests)
+#                          in mcr.microsoft.com/dotnet/sdk:10.0;
 #                          --coverage: in Release, measured, and the report (--filter: dotnet test's; --merge DIR: an
 #                          earlier coverage run's server.xml and js.xml files merged in, e.g. a copy of its tests/e2e/out)
 #   run.sh report DIR      the merged coverage report of every coverage.xml, server.xml and js.xml under DIR (an earlier
@@ -216,7 +217,7 @@ engine() {
 # earlier run's report) and the coverage build's (tests/coverage).
 sync_tree() {
   (cd "$ROOT" && tar --exclude=bin --exclude=obj --exclude=__pycache__ --exclude=.pytest_cache --exclude=tests/e2e/out \
-    -cf - Dockerfile .dockerignore LICENSE.md THIRD-PARTY-NOTICES.md docker-compose.yml docs src/Gitberth src/Gitberth.Agent \
+    -cf - Dockerfile .dockerignore LICENSE.md THIRD-PARTY-NOTICES.md docker-compose.yml docs src/Gitberth src/Gitberth.Agent src/Gitberth.Cli \
     tests/e2e tests/coverage) \
     | docker exec -i "$RIG" sh -c 'rm -rf /e2e/src.new && mkdir -p /e2e/src.new && tar -xf - -C /e2e/src.new && rm -rf /e2e/src && mv /e2e/src.new /e2e/src'
 }
@@ -273,6 +274,9 @@ unit_tests() {
       f=$(find /tmp/cov -name coverage.cobertura.xml | head -n 1)
       if [ -n "$f" ]; then cp "$f" /out/coverage.xml; else echo "[e2e] the unit run left no coverage file" >&2; [ "$rc" != 0 ] || rc=1; fi
       [ ! -f /tmp/cov/unit.trx ] || cp /tmp/cov/unit.trx /out/unit.trx
+      # The tests of the command line (tests/Gitberth.Cli.Tests), not measured: their results go to cli.trx.
+      dotnet test tests/Gitberth.Cli.Tests -c Release --nologo --results-directory /tmp/cli --logger "trx;LogFileName=cli.trx" || rc=$?
+      [ ! -f /tmp/cli/cli.trx ] || cp /tmp/cli/cli.trx /out/cli.trx
       # The regular expressions as the generator compiled them for this build, for the report: which part of each
       # pattern the tests took (tests/coverage/regexcov.py). The same compile once more, its generated files written out.
       if dotnet build src/Gitberth/Gitberth.csproj -c Release --nologo -v q --no-incremental \
@@ -284,8 +288,8 @@ unit_tests() {
       chown -R "$OWNER" /out
       exit "$rc"'
   else
-    say "unit tests: dotnet test tests/Gitberth.Tests (mcr.microsoft.com/dotnet/sdk:10.0)"
-    set -- mcr.microsoft.com/dotnet/sdk:10.0 sh -c "$COPY_TREE"' && dotnet test tests/Gitberth.Tests --nologo'
+    say "unit tests: dotnet test tests/Gitberth.Tests and tests/Gitberth.Cli.Tests (mcr.microsoft.com/dotnet/sdk:10.0)"
+    set -- mcr.microsoft.com/dotnet/sdk:10.0 sh -c "$COPY_TREE"' && dotnet test tests/Gitberth.Tests --nologo && dotnet test tests/Gitberth.Cli.Tests --nologo'
   fi
   docker run --rm --label gbe2e.tool=1 -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -v "$ROOT:/repo:ro" \
     -v "${E2E_NUGET_VOLUME:-gbe2e-nuget}:/root/.nuget/packages" "$@"

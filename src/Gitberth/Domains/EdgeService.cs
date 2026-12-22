@@ -33,6 +33,37 @@ public sealed partial class EdgeService(Engines.HomeEngine home, SettingsService
 
     private const string ConfigFile = "/etc/nginx/conf.d/gitberth-edge.conf";
 
+    /// <summary>nginx's own configuration in the edge: written by Gitberth with each configuration (<see cref="MainConfig"/>).</summary>
+    private const string MainFile = "/etc/nginx/nginx.conf";
+
+    /// <summary>How many connections each of the edge's workers takes (the image's own nginx.conf took 1,024).</summary>
+    public const int WorkerConnections = 16384;
+
+    /// <summary>
+    /// The edge's nginx.conf, in place of the image's: every domain goes through the edge, so each worker takes
+    /// <see cref="WorkerConnections"/> connections (a request holds two, four behind a password) with the files to match,
+    /// a request's headers must come within 15 seconds, and nothing is logged but what a server says
+    /// (<see cref="Detection.NginxRouting.EdgeConfig"/>: no address ever, the security review of 2026-12-21). The rest is as
+    /// the image has it (its user, pid file and error log, which is the container's output), so a reload finds nginx.
+    /// </summary>
+    internal static readonly string MainConfig =
+        "# Gitberth's edge: nginx's own configuration, written by Gitberth with each change. Don't edit it here.\n"
+        + "user nginx;\n"
+        + "worker_processes auto;\n"
+        + "worker_rlimit_nofile " + (WorkerConnections * 4).ToString(CultureInfo.InvariantCulture) + ";\n"
+        + "error_log /var/log/nginx/error.log notice;\n"
+        + "pid /run/nginx.pid;\n"
+        + "events {\n    worker_connections " + WorkerConnections.ToString(CultureInfo.InvariantCulture) + ";\n}\n"
+        + "http {\n"
+        + "    include /etc/nginx/mime.types;\n"
+        + "    default_type application/octet-stream;\n"
+        + "    access_log off;\n"
+        + "    sendfile on;\n"
+        + "    keepalive_timeout 65;\n"
+        + "    client_header_timeout 15s;\n"
+        + "    include /etc/nginx/conf.d/*.conf;\n"
+        + "}\n";
+
     /// <summary>How a configuration nginx refused is said: the edge runs the one it had, and trying again won't change that.</summary>
     public const string Refused = "nginx refused the new configuration";
 
@@ -43,12 +74,19 @@ public sealed partial class EdgeService(Engines.HomeEngine home, SettingsService
         + "[ -f " + ConfigFile + " ] || printf 'server {\\n    listen 80 default_server;\\n    return 404;\\n}\\n' > " + ConfigFile + "; "
         + "exec nginx -g 'daemon off;'";
 
-    // A new configuration from stdin: checked with nginx -t, then reloaded; one nginx refuses is put back, and its words told.
+    // A new configuration from stdin, nginx's own (MainConfig) on its first line in base64 and the edge's after it: both
+    // checked with nginx -t, then reloaded (new workers take the new limits); what nginx refuses is put back, both files,
+    // and its words told.
     internal const string Push =
-        "f=" + ConfigFile + "; cat > /tmp/gitberth-edge.next || exit 1; cp \"$f\" /tmp/gitberth-edge.prev 2>/dev/null; "
-        + "cp /tmp/gitberth-edge.next \"$f\" || exit 1; "
-        + "if ! out=$(nginx -t 2>&1); then cp /tmp/gitberth-edge.prev \"$f\" 2>/dev/null; echo \"$out\" | grep -v -e 'syntax is ok' -e 'test failed' >&2; exit 3; fi; "
+        "f=" + ConfigFile + "; m=" + MainFile + "; IFS= read -r main || exit 1; "
+        + "printf '%s' \"$main\" | base64 -d > /tmp/gitberth-nginx.next || exit 1; cat > /tmp/gitberth-edge.next || exit 1; "
+        + "cp \"$f\" /tmp/gitberth-edge.prev 2>/dev/null; cp \"$m\" /tmp/gitberth-nginx.prev || exit 1; "
+        + "cp /tmp/gitberth-nginx.next \"$m\" && cp /tmp/gitberth-edge.next \"$f\" || { cp /tmp/gitberth-nginx.prev \"$m\"; exit 1; }; "
+        + "if ! out=$(nginx -t 2>&1); then cp /tmp/gitberth-nginx.prev \"$m\"; cp /tmp/gitberth-edge.prev \"$f\" 2>/dev/null; echo \"$out\" | grep -v -e 'syntax is ok' -e 'test failed' >&2; exit 3; fi; "
         + "nginx -s reload";
+
+    /// <summary>What <see cref="Push"/> is given: nginx's own configuration in base64 on the first line, then the edge's.</summary>
+    internal static string PushInput(string config) => Convert.ToBase64String(Encoding.UTF8.GetBytes(MainConfig)) + "\n" + config;
 
     // Configurations on their own, one a line in base64 on stdin: each in place of the edge's own (the image's nginx.conf,
     // its include of conf.d swapped for the one checked), with nginx -t. "N ok", or "N refused " and nginx's words in base64.
@@ -163,7 +201,7 @@ public sealed partial class EdgeService(Engines.HomeEngine home, SettingsService
             if (_written is { } w && w.Id == found.Id && w.Config == config) return (port, null);
             // nginx refused this very configuration already: it keeps the one it had, as it did then.
             if (_refused is { } r && r.Id == found.Id && r.Config == config) return (port, r.Error);
-            var pushed = await _docker.ExecAsync(Container, ["sh", "-c", Push], config, ct: ct, maxCapture: 64 * 1024);
+            var pushed = await _docker.ExecAsync(Container, ["sh", "-c", Push], PushInput(config), ct: ct, maxCapture: 64 * 1024);
             if (!pushed.Ok)
             {
                 var error = pushed.ExitCode == 3 ? $"{Refused} ({Words(pushed)}), so the edge keeps the one it had."
@@ -270,6 +308,13 @@ public sealed partial class EdgeService(Engines.HomeEngine home, SettingsService
     [GeneratedRegex(@" in /[^ ]*:\d+$")]
     private static partial Regex NginxPlace();
 
+    /// <summary>Runs a command in the edge's container with this input: what it wrote, or null when it couldn't run.</summary>
+    public async Task<string?> ExecAsync(IReadOnlyList<string> command, string input, CancellationToken ct = default)
+    {
+        var r = await _docker.ExecAsync(Container, [.. command], input, ct: ct, maxCapture: 256 * 1024);
+        return r.Ok ? r.StdOut : null;
+    }
+
     /// <summary>Takes the edge away: nothing needs it any more. Nothing happens when there's none.</summary>
     public async Task RemoveAsync(CancellationToken ct = default)
     {
@@ -349,6 +394,9 @@ public sealed partial class EdgeService(Engines.HomeEngine home, SettingsService
         var mounts = parts.Length == 3 ? parts[2].Split(';', StringSplitOptions.RemoveEmptyEntries) : [];
         return new Found(parts[0], parts[1] == "true", mounts.Contains(Detection.NginxRouting.SitesRoot));
     }
+
+    /// <summary>Whether the edge's container is there and running.</summary>
+    public async Task<bool> RunningAsync(CancellationToken ct = default) => await InspectAsync(ct) is { Running: true };
 
     /// <summary>Whether the edge is there and running with the sites' volume, so the sites' files can be written into it.</summary>
     public async Task<bool> ServesSitesAsync(CancellationToken ct = default) => await InspectAsync(ct) is { Running: true, HasSites: true };

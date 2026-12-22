@@ -10,7 +10,7 @@
     <Actions>
         @if (Create && Server is null)
         {
-            <Btn Kind="BtnKind.Ghost" Size="BtnSize.Sm" EndIcon="@(open ? Icons.Material.Outlined.ExpandLess : Icons.Material.Outlined.ExpandMore)"
+            <Btn Needs="Act.See" Kind="BtnKind.Ghost" Size="BtnSize.Sm" EndIcon="@(open ? Icons.Material.Outlined.ExpandLess : Icons.Material.Outlined.ExpandMore)"
                  aria-expanded="@(open ? "true" : "false")" OnClick="() => open = !open">@(open ? "Hide" : "Show all")</Btn>
         }
     </Actions>

@@ -28,6 +28,8 @@ namespace Gitberth.Services;
 /// this class, so it comes when it's first needed. Without it (in older tests) they go with the row alone.
 /// </param>
 /// <param name="composer">Runs docker compose for a Compose app's whole project; without it (in older tests) one is made over <paramref name="home"/>.</param>
+/// <param name="analytics">A rolling release's counts (analytics.db), for its view; without it (in tests) none are shown.</param>
+/// <param name="pipeline">How long a rolling release's minute lasts (the rig shortens it); without it (in tests) a minute.</param>
 /// <param name="home">
 /// This host's engine: its apps' containers, and every app's images (built here, an app on a server's too). An app on a
 /// server is started, stopped and removed through its server (<paramref name="servers"/>).
@@ -37,7 +39,8 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     AppCatalog? catalog = null, Lazy<ContainerService>? containers = null, Lazy<PortChanger>? changer = null, Lazy<AppSettingsService>? settings = null,
     NetworkService? network = null, ContainerTitles? titles = null, HealthSettings? health = null, Previews.PreviewGate? previewGate = null,
     DownStates? downStates = null, Audit.AuditLog? audit = null, Lazy<Databases.DatabaseService>? databases = null,
-    Compose.ComposeRunner? composer = null, Workbench.AppFiles? appFiles = null, ServerApps? servers = null)
+    Compose.ComposeRunner? composer = null, Workbench.AppFiles? appFiles = null, ServerApps? servers = null,
+    Analytics.AnalyticsStore? analytics = null, DeployPipeline? pipeline = null)
 {
     private readonly IDockerCli _docker = home.Cli;
 
@@ -54,9 +57,12 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     /// watcher never sees one without the other.
     /// </param>
     /// <param name="noCache">Build without the build cache: every step runs again, and the base images are pulled.</param>
+    /// <param name="waitForChecks">
+    /// Wait for the commit's checks before going live, as the app's Wait for checks says, though a person started it.
+    /// </param>
     public async Task<int> DeployAsync(int appId, DeployTrigger trigger = DeployTrigger.Manual, CancellationToken ct = default, string? expectedSha = null,
-        string? gitRef = null, string? commit = null, string? promotedOver = null, bool noCache = false) =>
-        await QueueDeployAsync(appId, trigger, onlyIfRunning: false, ct, expectedSha, gitRef, commit, promotedOver, noCache)
+        string? gitRef = null, string? commit = null, string? promotedOver = null, bool noCache = false, bool waitForChecks = false) =>
+        await QueueDeployAsync(appId, trigger, onlyIfRunning: false, ct, expectedSha, gitRef, commit, promotedOver, noCache, waitForChecks: waitForChecks)
         ?? throw new InvalidOperationException("The app is being deleted, so it isn't deployed.");
 
     /// <summary>
@@ -65,6 +71,15 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     /// </summary>
     public Task<int?> DeployWatchedAsync(int appId, DeployTrigger trigger, string sha, CancellationToken ct = default) =>
         QueueDeployAsync(appId, trigger, onlyIfRunning: true, ct, expectedSha: sha);
+
+    /// <summary>
+    /// A base image update's deploy: the commit the app runs built again with its base images pulled (trigger BaseImage), for
+    /// a new build of <paramref name="names"/> ("node:22-alpine"). The update watcher's (<paramref name="automatic"/>) is
+    /// never queued for an app that's stopped (null then); Rebuild on its page starts one that's stopped, as Deploy does.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Nothing runs yet to build again, or Gitberth doesn't build the app.</exception>
+    public Task<int?> RebuildForBaseImagesAsync(int appId, string names, bool automatic = false, CancellationToken ct = default) =>
+        QueueDeployAsync(appId, DeployTrigger.BaseImage, onlyIfRunning: automatic, ct, rebuiltFor: names);
 
     /// <summary>
     /// A deploy hook's deploy: a full build of the branch's newest commit, even when that commit runs already, since what
@@ -80,8 +95,10 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     private readonly SemaphoreSlim _deployGate = new(1, 1);
 
     private async Task<int?> QueueDeployAsync(int appId, DeployTrigger trigger, bool onlyIfRunning, CancellationToken ct, string? expectedSha = null,
-        string? gitRef = null, string? commit = null, string? promotedOver = null, bool noCache = false, string? hookName = null)
+        string? gitRef = null, string? commit = null, string? promotedOver = null, bool noCache = false, string? hookName = null, string? rebuiltFor = null,
+        bool waitForChecks = false)
     {
+        Security.Rights.Demand(Security.Act.Operate);
         await _deployGate.WaitAsync(ct);
         try
         {
@@ -90,7 +107,14 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
             var app = await db.Apps.FirstAsync(a => a.Id == appId, ct);
             if (!app.Deployed) throw NotGit(app);
             if (onlyIfRunning && app.DesiredState != DesiredState.Running) return null;
-            return await QueueAsync(db, app, appId, trigger, expectedSha, gitRef, commit, promotedOver, ct, noCache, hookName);
+            if (trigger == DeployTrigger.BaseImage)
+            {
+                // The commit it runs (an uploaded app's upload), from its own branch; a preview's from its own ref.
+                if (!app.Built) throw new InvalidOperationException($"Gitberth doesn't build {app.Name}, so it has no base images to rebuild for.");
+                commit = app.CurrentCommit ?? throw new InvalidOperationException($"Nothing of {app.Name} runs yet to build again: deploy it first.");
+                gitRef = app.FromRepo && app.ParentAppId is null ? DeployPipeline.OwnBranchRef(app) : null;
+            }
+            return await QueueAsync(db, app, appId, trigger, expectedSha, gitRef, commit, promotedOver, ct, noCache, hookName, rebuiltFor, waitForChecks);
         }
         finally
         {
@@ -99,7 +123,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     }
 
     private async Task<int> QueueAsync(GitberthDb db, AppDefinition app, int appId, DeployTrigger trigger, string? expectedSha, string? gitRef, string? commit,
-        string? promotedOver, CancellationToken ct, bool noCache = false, string? hookName = null)
+        string? promotedOver, CancellationToken ct, bool noCache = false, string? hookName = null, string? rebuiltFor = null, bool waitForChecks = false)
     {
         // An app moving to a server: a deploy queued now would run on the app as it was before the move switched it.
         if (Moving(appId) is { } moving) throw new InvalidOperationException(moving);
@@ -115,15 +139,16 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
         // Saved with the deploy, so its page and the app's history say it from the moment it's queued.
         var dep = new Deployment
         {
-            AppId = appId, Trigger = trigger, CommitSha = expectedSha, NoCache = noCache,
+            AppId = appId, Trigger = trigger, CommitSha = expectedSha ?? (trigger == DeployTrigger.BaseImage ? commit : null), NoCache = noCache,
             HookName = trigger == DeployTrigger.Hook ? hookName : null,
+            RebuiltFor = trigger == DeployTrigger.BaseImage ? rebuiltFor : null,
             // Who asked, so the deploy's outcome is told against them, whoever's code runs it.
             RequestedBy = Audit.AuditActors.Format(Audit.AuditScope.Current),
         };
         db.Deployments.Add(dep);
         await db.SaveChangesAsync(ct);
         Queued(app, dep);
-        queue.Enqueue(new DeployRequest(appId, dep.Id, Build: true, GitRef: gitRef, Commit: commit, NoCache: noCache));
+        queue.Enqueue(new DeployRequest(appId, dep.Id, Build: true, GitRef: gitRef, Commit: commit, NoCache: noCache, WaitForChecks: waitForChecks));
         return dep.Id;
     }
 
@@ -167,6 +192,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     /// <exception cref="InvalidOperationException">The app isn't a Git app: the change engine recreates it.</exception>
     public async Task<int> RecreateAsync(int appId, DeployTrigger trigger, int? fromDeploymentId = null, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.Operate);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var app = await db.Apps.FirstAsync(a => a.Id == appId, ct);
         if (!app.Deployed) throw NotGit(app);
@@ -283,6 +309,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     /// <returns>What the save did, with the deploy that applies it, if one started.</returns>
     public async Task<PortsSaved> ApplyPortsAsync(int appId, IReadOnlyList<PortRow> rows, string? loaded, bool applyNow, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
         if (await RowAsync(appId, ct) is { Deployed: false } other) return await ApplyOtherPortsAsync(other, rows, loaded, applyNow, ct);
         var saved = await apps.SavePortsAsync(appId, rows, loaded, ct);
         if (!saved.Ok || !saved.NeedsRestart || !applyNow) return saved;
@@ -343,6 +370,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     /// </summary>
     public async Task<string?> StartAsync(int appId)
     {
+        Security.Rights.Demand(Security.Act.Operate);
         if (Moving(appId) is { } moving) return moving;
         var app = await SetDesiredStateAsync(appId, DesiredState.Running);
         // Its domains stay on the down page until its container runs, then go back to it.
@@ -386,6 +414,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
 
     public async Task<string?> StopAsync(int appId)
     {
+        Security.Rights.Demand(Security.Act.Operate);
         if (Moving(appId) is { } moving) return moving;
         // Gitberth itself, once it has a row (pinned, say), isn't stopped from here: it would stay down.
         if (await RowAsync(appId, CancellationToken.None) is { Deployed: false } other && await RefusedAsync(other.ContainerName, ContainerAction.Stop, CancellationToken.None) is { } refused)
@@ -408,6 +437,9 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
         // A deploy queued before the stop (a scheduled restart's, say) would start it again: it's cancelled, and one that's
         // under way finds the app stopped before it swaps (DeployPipeline).
         await CancelQueuedAsync(appId, "Cancelled: the app was stopped.", "the app was stopped");
+        // A rolling release under way is rolled back first (its deploy cancelled): everyone back on the running version,
+        // the new one removed, and then the app stops.
+        if (await RollingOutAsync(appId)) queue.Cancel(appId);
         if (app.IsCompose) return await ProjectAsync(app, "stop");
         using (await locks.AcquireAsync(appId))
         {
@@ -423,7 +455,10 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
 
     public async Task<string?> RestartAsync(int appId)
     {
+        Security.Rights.Demand(Security.Act.Operate);
         if (Moving(appId) is { } moving) return moving;
+        // Its rolling release holds its containers until it ends: one of the two versions alone isn't restarted.
+        if (await RollingOutAsync(appId)) return "A rolling release is under way: advance it or roll it back first (on its deploy's page), then restart.";
         var app = await SetDesiredStateAsync(appId, DesiredState.Running);
         var error = await RestartCoreAsync(app);
         Recorded(app, "restarted", error);
@@ -453,6 +488,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
 
     public bool CancelDeploy(int appId)
     {
+        Security.Rights.Demand(Security.Act.Operate);
         var cancelled = queue.Cancel(appId);
         if (cancelled && audit is not null)
         {
@@ -504,6 +540,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     /// <param name="removeDatabases">Its databases' data goes too (Settings › Databases); its previews' always does.</param>
     public async Task<SyncReport> DeleteAsync(int appId, bool removeImages, bool removeVolumes, bool removeDatabases = false)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
         // An app on a server keeps its data in its containers' volumes there, which go with them: without its volumes it's
         // refused, before anything of it changes.
         if (!removeVolumes)
@@ -819,6 +856,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     /// </summary>
     public async Task<RemoveResult> RemoveAsync(string key, RemoveOptions options, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.ChangeApps);
         // Gitberth doesn't remove another engine's containers, and never through this host's Docker.
         if (OtherEngine(key) is { } other) return new RemoveResult(false, other, null);
         var app = await RowAsync(key, ct);
@@ -994,7 +1032,11 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
     /// container's lock, right before it creates anything, whether the app is still meant to run (a Stop, a deletion or a
     /// Forget that came meanwhile wins).
     /// </summary>
-    internal async Task<string?> CreateAgainAsync(AppDefinition app, CancellationToken ct)
+    /// <param name="useExistingData">
+    /// Its volumes here are what it's meant to run on (a restore made or filled them for it): a database takes them, rather
+    /// than being refused a volume left from an app that was here before.
+    /// </param>
+    internal async Task<string?> CreateAgainAsync(AppDefinition app, CancellationToken ct, bool useExistingData = false)
     {
         var appId = app.Id;
         if (catalog is null || (changer is null && Create is null)) return $"{app.ContainerName} is missing, and Gitberth can't create it again from here.";
@@ -1015,6 +1057,7 @@ public sealed partial class AppActions(IDbContextFactory<GitberthDb> dbFactory, 
             WebPort = PortRules.WebOf(app.Ports)?.ContainerPort,
             SecretKeys = GitAppSettings.SecretKeysOf(app),
             Wanted = async c => await NotWantedAsync(appId, c) ? NotWanted(app.Name) : null,
+            UseExistingData = useExistingData,
         };
         // Its first start is Gitberth's, not a recreate made outside it (AppSync).
         catalog.Creating(app.ContainerName);

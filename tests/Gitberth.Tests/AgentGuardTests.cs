@@ -81,7 +81,7 @@ public sealed class AgentGuardTests : IDisposable
         Assert.Equal(DeployPipeline.OwnBranchRef(await RowAsync(orb)), request.GitRef);
         // Without a commit, the branch's newest, as ever.
         var schema = AgentDocs.Arguments(ToolCatalog.Find("deploy_app")!.InputSchema).Select(a => a.Name).ToList();
-        Assert.Equal(["app", "no_cache", "commit", "wait"], schema);
+        Assert.Equal(["app", "no_cache", "commit", "wait", "wait_for_checks"], schema);
     }
 
     [Theory]

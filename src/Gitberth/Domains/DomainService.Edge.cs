@@ -37,15 +37,123 @@ public sealed partial class DomainService
 
     /// <summary>What a sync does with the edge.</summary>
     /// <param name="Service">Where cloudflared reaches the edge; null when it doesn't run (nothing needs it, or it failed).</param>
-    /// <param name="Apps">The apps whose domains go through it: their rules apply there.</param>
+    /// <param name="Apps">The apps whose domains go through it: their rules apply there, and their traffic is counted.</param>
     /// <param name="Twins">The domains whose other name it answers with a redirect.</param>
+    /// <param name="Staged">
+    /// The apps whose server is in the edge already while their domains still go straight to them: they move once the edge
+    /// answers for them as the app does (<see cref="EdgeMoves"/>).
+    /// </param>
     internal sealed record EdgePlan(string? Service, IReadOnlySet<int> Apps, IReadOnlyList<CustomDomain> Twins, bool Wanted)
     {
         public static EdgePlan None { get; } = new(null, new HashSet<int>(), [], false);
+
+        public IReadOnlySet<int> Staged { get; init; } = new HashSet<int>();
+
+        /// <summary>
+        /// The password-protected domains the edge can't guard now (it doesn't run, can't reach Gitberth, or a route of the
+        /// app's sets what the edge can't carry): never served open, they're held back as a domain Access can't protect is.
+        /// </summary>
+        public IReadOnlySet<string> Withheld { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     }
 
+    /// <summary>The words every note about a password-protected domain the edge can't guard has: the Network tab's card looks for them.</summary>
+    public const string PasswordWords = "password protected";
+
+    // Gitberth's container's name, as the edge reaches it on Gitberth's network: read once.
+    private string? _ownName;
+
+    /// <summary>
+    /// Password protection at the edge for this sync: where the edge reaches Gitberth (its container's name and port on
+    /// Gitberth's network, which it joins as it starts) and the key its checks carry; or why it can't.
+    /// </summary>
+    internal async Task<(EdgeGuard? Guard, string? Why)> GateAsync(CancellationToken ct)
+    {
+        if (protectionKeys is null) return (null, "this Gitberth can't check passwords.");
+        if (options is not { RunningInContainer: true, OwnContainer: { } self }) return (null, "Gitberth doesn't run in a container here, so its edge can't reach it to check passwords.");
+        if (_ownName is null)
+        {
+            var r = await _docker.ContainerInspectAsync([self], "{{.Name}}", ct: ct);
+            var name = r.Ok ? r.StdOut.Trim().TrimStart('/') : "";
+            if (name.Length == 0 || Uri.CheckHostName(name) != UriHostNameType.Dns) return (null, "Gitberth couldn't read its own container's name, so its edge can't reach it to check passwords.");
+            _ownName = name;
+        }
+        var port = OwnPort(Environment.GetEnvironmentVariable("ASPNETCORE_HTTP_PORTS"), Environment.GetEnvironmentVariable("ASPNETCORE_URLS"));
+        return (new EdgeGuard($"{_ownName}:{port.ToString(System.Globalization.CultureInfo.InvariantCulture)}", await protectionKeys.EdgeKeyAsync(ct)), null);
+    }
+
+    /// <summary>
+    /// The addresses cloudflared reaches the edge from (<see cref="Protection.TunnelPeers"/>): on the host's network, the
+    /// gateways of Gitberth's network (the edge is published on 127.0.0.1, and those connections come from there); on
+    /// Gitberth's network, its own addresses there. None when there's no tunnel, or the engine can't say.
+    /// </summary>
+    public async Task<IReadOnlySet<string>> TunnelPeersAsync(CancellationToken ct = default)
+    {
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if ((await FindTunnelAsync(ct)).Tunnel is not { } tunnel) return found;
+        if (tunnel.HostNetwork)
+        {
+            var r = await _docker.NetworkInspectAsync(_docker.Network, "{{range .IPAM.Config}}{{.Gateway}} {{end}}", ct);
+            if (r.Ok)
+                foreach (var gateway in r.StdOut.Split((char[])[' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries))
+                    if (System.Net.IPAddress.TryParse(gateway, out _)) found.Add(gateway);
+            return found;
+        }
+        if (!tunnel.OnAppNetwork) return found;
+        var inspect = await _docker.ContainerInspectAsync([tunnel.ContainerName], "{{json .NetworkSettings.Networks}}", ct: ct);
+        return inspect.Ok ? AddressesOn(inspect.StdOut, _docker.Network) : found;
+    }
+
+    /// <summary>A container's addresses on one network (IPv4 and IPv6), from its networks as docker inspect prints them in JSON.</summary>
+    internal static IReadOnlySet<string> AddressesOn(string networksJson, string network)
+    {
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var doc = JsonDocument.Parse(networksJson);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty(network, out var on) && on.ValueKind == JsonValueKind.Object)
+                foreach (var name in (string[])["IPAddress", "GlobalIPv6Address"])
+                    if (on.TryGetProperty(name, out var ip) && ip.ValueKind == JsonValueKind.String && System.Net.IPAddress.TryParse(ip.GetString(), out _))
+                        found.Add(ip.GetString()!);
+        }
+        catch (JsonException)
+        {
+        }
+        return found;
+    }
+
+    // The note for a password-protected domain the edge can't guard now: it isn't served open.
+    private static DomainNote GuardNote(AppDefinition app, string hostname, string why) =>
+        new(hostname, $"{hostname} isn't served: it's {PasswordWords} ({app.Name}), and Gitberth's edge can't ask for the password now: {why}"
+            + $" Gitberth tries again every {RemovalRetry.Every.TotalMinutes:0} minutes, and Fix tries at once.", Problem: true);
+
+    // The last sync left an app staged (its server in the edge, its domains still straight): the retry syncs again.
+    private volatile bool _edgeStaged;
+
+    // The apps the last sync sent through the edge (their domains' routes go there): the Domains card says so.
+    private volatile IReadOnlySet<int> _edgeApps = new HashSet<int>();
+
+    // Why each app's domains go straight although it goes through the edge otherwise (a tunnel setting the edge can't
+    // carry), as the last sync found it: the Domains card says it.
+    private volatile IReadOnlyDictionary<int, string> _edgeBlocked = new Dictionary<int, string>();
+
+    /// <summary>Whether the last sync sent the app's domains through Gitberth's edge.</summary>
+    public bool ThroughEdgeNow(int appId) => _edgeApps.Contains(appId);
+
+    /// <summary>Why the last sync kept the app's domains straight to it because of their tunnel settings, or null.</summary>
+    public string? EdgeBlocked(int appId) => _edgeBlocked.GetValueOrDefault(appId);
+
+    /// <summary>Whether the edge should run now: the last sync wanted it, so one that's gone or stopped is made again.</summary>
+    public bool EdgeWanted => _edgeWanted;
+
+    /// <summary>Analytics for the whole Gitberth (Settings › Domains): on unless turned off.</summary>
+    public async Task<bool> AnalyticsOnAsync(CancellationToken ct = default) => await settings.GetAsync(SettingKeys.Analytics, ct) != "off";
+
     /// <summary>The sites, for a sync: their domains, and the apps that have a name under one (each a server of its own at the edge).</summary>
-    internal sealed record SitesPlan(IReadOnlyList<string> Domains, IReadOnlyList<(int AppId, string Name, string Domain)> Apps);
+    internal sealed record SitesPlan(IReadOnlyList<string> Domains, IReadOnlyList<(int AppId, string Name, string Domain)> Apps)
+    {
+        /// <summary>The sites of files with a password: their host name (my-site.example.net) and guard (s5).</summary>
+        public IReadOnlyList<(string Host, string Guard)> Guarded { get; init; } = [];
+    }
 
     /// <summary>
     /// The edge for this sync: each app whose container's image carries vercel.json's routing gets its domains there with
@@ -54,15 +162,44 @@ public sealed partial class DomainService
     /// (without their rules) and the other names aren't routed; a note says so.
     /// </summary>
     internal async Task<EdgePlan> PlanEdgeAsync(List<AppDefinition> apps, IReadOnlyDictionary<int, (string Service, string Container)> picked, TunnelInfo tunnel,
-        List<DomainNote> notes, CancellationToken ct, SitesPlan? sitesPlan = null)
+        List<DomainNote> notes, CancellationToken ct, SitesPlan? sitesPlan = null, JsonArray? ingress = null)
     {
         _edgeBehind = false;
         var refusedBefore = _edgeRefused;
         _edgeRefused = new Dictionary<int, string>();
+        _edgeBlocked = new Dictionary<int, string>();
         if (edge is null) return EdgePlan.None;
         var filesDomains = sitesPlan?.Domains is { Count: > 0 } listed ? listed : null;
         var served = apps.Where(a => a.Domains.Count > 0 && PortRules.WebOf(a.Ports) is not null).ToList();
         if (served.Count == 0 && filesDomains is null) return EdgePlan.None;
+        // Password protection: each guarded app's domains go through the edge, whatever its switch says, with the gate in
+        // front; one the edge can't guard is never served open.
+        // A pull request from a fork's preview has a guard of its own under its app's password.
+        HashSet<int> forks;
+        Dictionary<int, (int Deployment, Deploy.RolloutState State)> rolling;
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+        {
+            forks = (await db.Previews.AsNoTracking().Where(p => p.FromFork).Select(p => p.AppId).ToListAsync(ct)).ToHashSet();
+            rolling = await RollingAsync(db, ct);
+        }
+        // A rolling release under way: the app's visitors split between its running container and the new one, at the stage's share.
+        EdgeRollout? RolloutOf(AppDefinition app) =>
+            rolling.TryGetValue(app.Id, out var r) && r.State.Percent < 100 && PortRules.WebOf(app.Ports) is { } webPort && !app.OnServer
+                ? new EdgeRollout($"http://{r.State.Candidate}:{webPort.ContainerPort}", r.State.Percent, r.Deployment)
+                : null;
+        string? GuardOf(AppDefinition app) =>
+            Protection.ProtectionService.GuardOf(app, app.ParentAppId is int parent ? apps.FirstOrDefault(a => a.Id == parent) : null, forks.Contains(app.Id));
+        var needsGate = served.Any(a => GuardOf(a) is not null) || sitesPlan?.Guarded.Count > 0
+            || (sitesPlan?.Apps ?? []).Any(n => apps.FirstOrDefault(a => a.Id == n.AppId) is { } named && GuardOf(named) is not null);
+        var (gate, gateWhy) = needsGate ? await GateAsync(ct) : (null, null);
+        var withheld = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var guardedApps = new HashSet<int>();
+        var counting = await AnalyticsOnAsync(ct);
+        // Where the edge is, now or before: a domain whose route went there is through it already.
+        var edgeServices = await EdgeServicesAsync(null, ct);
+        bool OnEdge(AppDefinition app) => app.Domains.Any(d => edgeServices.Any(s => s is not null && TunnelRoutes.SameService(d.Service, s)));
+        var staged = new HashSet<int>();
+        var blocked = new Dictionary<int, string>();
         string ContainerOf(AppDefinition app) => picked.TryGetValue(app.Id, out var p) ? p.Container : app.ContainerName;
         // The apps with a site's name: their own server at the edge, to the app as its domains go (rules and all).
         var named = (sitesPlan?.Apps ?? []).Select(n => (App: apps.FirstOrDefault(a => a.Id == n.AppId), n.Name, n.Domain))
@@ -71,27 +208,62 @@ public sealed partial class DomainService
         var appSites = new Dictionary<int, List<EdgeSite>>();
         foreach (var app in served)
         {
-            string? json;
+            string? json = null;
             string upstream;
             if (app.OnServer)
             {
                 // On a server: the rules its image carries (the image is still on this host), to its own address there, while
                 // its container runs.
-                if (!picked.TryGetValue(app.Id, out var there) || app.CurrentImage is not { } image) continue;
-                json = await _docker.ImageLabelAsync(image, ImageLabels.Routes, ct);
+                if (!picked.TryGetValue(app.Id, out var there)) continue;
+                if (app.CurrentImage is { } image) json = await _docker.ImageLabelAsync(image, ImageLabels.Routes, ct);
                 upstream = there.Service;
             }
             else
             {
-                if (!labels.TryGetValue(ContainerOf(app), out json)) continue;
+                labels.TryGetValue(ContainerOf(app), out json);
                 upstream = $"http://{ContainerOf(app)}:{PortRules.WebOf(app.Ports)!.ContainerPort}";
             }
-            if (VercelRouting.Parse(json) is not { Any: true } rules) continue;
-            appSites[app.Id] = app.Domains.Select(d => new EdgeSite(d.Hostname, null, upstream, rules)).ToList();
+            var rules = json is not null && VercelRouting.Parse(json) is { Any: true } parsed ? parsed : null;
+            var guard = GuardOf(app);
+            if (guard is not null && gate is null)
+            {
+                foreach (var d in app.Domains) { withheld.Add(d.Hostname); notes.Add(GuardNote(app, d.Hostname, gateWhy!)); }
+                continue;
+            }
+            if (guard is null)
+            {
+                // Every app goes through the edge, which counts its traffic, unless it's turned off for it; without a move
+                // checker (EdgeMoves) only an app with rules does, as before this version.
+                if (rules is null && moves is null) continue;
+                if (!app.ThroughEdge) continue;
+                // Held back: a domain answered differently through the edge when it moved there. Its rules can't apply then.
+                if (app.EdgeHeld is not null) continue;
+            }
+            // A route of the app's sets what the edge can't carry: straight, as it was; behind a password, not at all.
+            if (ingress is not null && app.Domains.Select(d => TunnelRoutes.EdgeBlocker(ingress, d.Hostname)).FirstOrDefault(b => b is not null) is { } why)
+            {
+                if (guard is not null)
+                {
+                    foreach (var d in app.Domains) { withheld.Add(d.Hostname); notes.Add(GuardNote(app, d.Hostname, why)); }
+                    continue;
+                }
+                blocked[app.Id] = why;
+                continue;
+            }
+            var logged = counting && app.Analytics;
+            appSites[app.Id] = app.Domains.Select(d => new EdgeSite(d.Hostname, null, upstream, rules, app.Id, logged, guard, RolloutOf(app))).ToList();
+            if (guard is not null) guardedApps.Add(app.Id);
+            // An app without rules that isn't through the edge yet: its server goes in now, and its domains follow once the
+            // edge answers for them as the app does. Behind a password it goes there at once: only the edge asks for it.
+            if (guard is null && rules is null && !OnEdge(app) && moves?.IsReady(app.Id) != true) staged.Add(app.Id);
         }
-        var edgeApps = appSites.Keys.ToHashSet();
+        _edgeBlocked = blocked;
+        foreach (var (id, why) in blocked)
+            notes.Add(new DomainNote(MainOf(apps.First(a => a.Id == id).Domains), $"{apps.First(a => a.Id == id).Name}'s domains go straight to it, not through Gitberth's edge: {why} Its visits aren't counted."));
+        var edgeApps = appSites.Keys.Where(id => !staged.Contains(id)).ToHashSet();
         var twins = served.SelectMany(a => a.Domains).Where(d => d.RedirectTwin).ToList();
-        var twinSites = twins.Select(d => new EdgeSite(TwinOf(d.Hostname), d.Hostname)).ToList();
+        var twinSites = twins.Select(d => new EdgeSite(TwinOf(d.Hostname), d.Hostname, AppId: d.AppId,
+            Logged: counting && served.First(a => a.Id == d.AppId).Analytics)).ToList();
         // An app's site name: its web port by its container's name (or at its own address on a server, while it runs there),
         // with the rules its image carries. One that isn't running is a 502 until it is.
         var siteApps = new List<EdgeSite>();
@@ -111,10 +283,26 @@ public sealed partial class DomainService
                 upstream = $"http://{ContainerOf(app)}:{PortRules.WebOf(app.Ports)!.ContainerPort}";
             }
             var rules = json is null ? null : VercelRouting.Parse(json) is { Any: true } parsed ? parsed : null;
-            siteApps.Add(new EdgeSite($"{name}.{under}", null, upstream, rules));
+            // Behind the app's password too; without a gate its name isn't served (the sites' server finds no site there).
+            var guard = GuardOf(app);
+            if (guard is not null && gate is null) continue;
+            siteApps.Add(new EdgeSite($"{name}.{under}", null, upstream, rules, app.Id, counting && app.Analytics, guard, RolloutOf(app)));
         }
         var sites = appSites.Values.SelectMany(s => s).Concat(twinSites).Concat(siteApps).ToList();
-        if (sites.Count == 0 && filesDomains is null) return EdgePlan.None;
+        var guardedFiles = sitesPlan?.Guarded ?? [];
+        // A guarded app the edge doesn't take after all (nginx refused its rules, or the edge isn't working) isn't served
+        // open: its domains are held back with the ones it couldn't guard from the start.
+        EdgePlan Done(EdgePlan plan)
+        {
+            var held = new HashSet<string>(withheld, StringComparer.OrdinalIgnoreCase);
+            foreach (var id in guardedApps.Where(id => plan.Service is null || !plan.Apps.Contains(id)))
+            {
+                var app = apps.First(a => a.Id == id);
+                foreach (var d in app.Domains.Where(d => held.Add(d.Hostname))) notes.Add(GuardNote(app, d.Hostname, "Gitberth's edge isn't working for it."));
+            }
+            return plan with { Withheld = held };
+        }
+        if (sites.Count == 0 && filesDomains is null) return Done(EdgePlan.None);
         var sitesOn = filesDomains is not null;
         // When nginx refuses rules, the site names keep going to their apps, without them.
         var siteAppsBare = siteApps.Select(s => s with { Rules = null }).ToList();
@@ -127,23 +315,24 @@ public sealed partial class DomainService
         IReadOnlyDictionary<string, IReadOnlyList<System.Net.IPAddress>>? proxies = hosts.Count == 0 ? null : rewrites is null ? null : await rewrites.AddressesAsync(hosts, ct);
         foreach (var host in hosts.Where(h => proxies?.GetValueOrDefault(h) is not { Count: > 0 }))
             notes.Add(new DomainNote(null, $"Rewrites to {host} aren't proxied: Gitberth finds no public address for it, and the edge reaches no other.", Problem: true));
-        var (port, error) = await edge.ApplyAsync(NginxRouting.EdgeConfig(sites, dns, filesDomains, proxies), ct, sitesOn);
-        if (error is not null && error.StartsWith(EdgeService.Refused, StringComparison.Ordinal) && edgeApps.Count > 0 && port is not null)
+        var (port, error) = await edge.ApplyAsync(NginxRouting.EdgeConfig(sites, dns, filesDomains, proxies, counting, gate, guardedFiles), ct, sitesOn);
+        if (error is not null && error.StartsWith(EdgeService.Refused, StringComparison.Ordinal) && appSites.Count > 0 && port is not null)
         {
             // nginx refused the file: each app's rules are checked on their own, and only the ones nginx refuses are left
             // out. Every other app keeps its rules, and the www redirects stay.
-            var ids = edgeApps.Order().ToList();
-            var verdicts = await edge.CheckAsync(ids.Select(id => NginxRouting.EdgeConfig(appSites[id], dns, filesDomains, proxies)).ToList(), ct);
+            var ids = appSites.Keys.Order().ToList();
+            var verdicts = await edge.CheckAsync(ids.Select(id => NginxRouting.EdgeConfig(appSites[id], dns, filesDomains, proxies, counting, gate, guardedFiles)).ToList(), ct);
             var refused = new Dictionary<int, string>();
             for (var n = 0; verdicts is not null && n < ids.Count; n++)
                 if (verdicts[n] is { } why) refused[ids[n]] = why;
             if (refused.Count > 0)
             {
                 var kept = appSites.Where(s => !refused.ContainsKey(s.Key)).SelectMany(s => s.Value).Concat(twinSites).Concat(siteAppsBare).ToList();
-                var (_, again) = kept.Count == 0 && !sitesOn ? (port, (string?)null) : await edge.ApplyAsync(NginxRouting.EdgeConfig(kept, dns, filesDomains, proxies), ct, sitesOn);
+                var (_, again) = kept.Count == 0 && !sitesOn ? (port, (string?)null) : await edge.ApplyAsync(NginxRouting.EdgeConfig(kept, dns, filesDomains, proxies, counting, gate, guardedFiles), ct, sitesOn);
                 if (again is null)
                 {
                     edgeApps.ExceptWith(refused.Keys);
+                    staged.ExceptWith(refused.Keys);
                     _edgeRefused = refused;
                     foreach (var (id, why) in refused)
                     {
@@ -154,18 +343,19 @@ public sealed partial class DomainService
                             logger.LogWarning("nginx refused the vercel.json rules of {App}: {Why} Its domains go straight to it, without them; the other apps keep theirs", app.Name, why);
                     }
                     // Nothing else needs the edge: it goes, as when no app has rules.
-                    if (kept.Count == 0 && !sitesOn) return EdgePlan.None;
-                    return Wanted(EdgeService.ServiceFor(tunnel, port), edgeApps, twins, tunnel, notes);
+                    if (kept.Count == 0 && !sitesOn) return Done(EdgePlan.None);
+                    return Done(Wanted(EdgeService.ServiceFor(tunnel, port), edgeApps, twins, tunnel, notes, staged));
                 }
             }
             // Each app's rules on their own are fine, or the check couldn't run: the redirects still work without them.
             if (twinSites.Count > 0 || sitesOn)
             {
-                var (_, again) = await edge.ApplyAsync(NginxRouting.EdgeConfig([.. twinSites, .. siteAppsBare], dns, filesDomains), ct, sitesOn);
+                var (_, again) = await edge.ApplyAsync(NginxRouting.EdgeConfig([.. twinSites, .. siteAppsBare], dns, filesDomains, sitesLogged: counting, guard: gate, guardedFiles: guardedFiles), ct, sitesOn);
                 if (again is null)
                 {
-                    notes.Add(new DomainNote(null, EdgeRulesNote(apps, edgeApps, error), Problem: true));
-                    return Wanted(EdgeService.ServiceFor(tunnel, port), new HashSet<int>(), twins, tunnel, notes);
+                    notes.Add(new DomainNote(null, EdgeRulesNote(apps, edgeApps.Where(id => appSites[id].Any(x => x.Rules is not null)).ToHashSet(), error)
+                        + (edgeApps.Any(id => appSites[id].All(x => x.Rules is null)) ? " Every app's domains go straight to it meanwhile, so their visits aren't counted." : ""), Problem: true));
+                    return Done(Wanted(EdgeService.ServiceFor(tunnel, port), new HashSet<int>(), twins, tunnel, notes));
                 }
             }
         }
@@ -174,17 +364,31 @@ public sealed partial class DomainService
             var refused = error.StartsWith(EdgeService.Refused, StringComparison.Ordinal);
             _edgeBehind = !refused;
             notes.Add(new DomainNote(null, $"Gitberth's edge isn't working: {error} "
-                + (edgeApps.Count > 0 ? "vercel.json's rules don't apply on the domains of " + string.Join(", ", apps.Where(a => edgeApps.Contains(a.Id)).Select(a => a.Name)) + " for now. " : "")
+                + (edgeApps.Any(id => appSites[id].Any(x => x.Rules is not null)) ? "vercel.json's rules don't apply on the domains of " + string.Join(", ", apps.Where(a => edgeApps.Contains(a.Id) && appSites[a.Id].Any(x => x.Rules is not null)).Select(a => a.Name)) + " for now. " : "")
+                + (appSites.Values.Any(x => x.All(y => y.Rules is null)) ? "The apps' domains go straight to them meanwhile, and their visits aren't counted. " : "")
                 + (twins.Count > 0 ? "The www redirects aren't routed. " : "")
                 + (refused ? "Fix tries again." : $"Gitberth tries again every {RemovalRetry.Every.TotalMinutes:0} minutes, and Fix tries at once."), Problem: true));
-            return EdgePlan.None with { Wanted = true };
+            return Done(EdgePlan.None with { Wanted = true });
         }
-        return Wanted(EdgeService.ServiceFor(tunnel, port), edgeApps, twins, tunnel, notes);
+        return Done(Wanted(EdgeService.ServiceFor(tunnel, port), edgeApps, twins, tunnel, notes, staged));
     }
 
-    private static EdgePlan Wanted(string? service, HashSet<int> edgeApps, List<CustomDomain> twins, TunnelInfo tunnel, List<DomainNote> notes)
+    /// <summary>The rolling releases under way (a deploy RollingOut with its state), by app: the deploy and where its release is.</summary>
+    internal static async Task<Dictionary<int, (int Deployment, Deploy.RolloutState State)>> RollingAsync(GitberthDb db, CancellationToken ct)
     {
-        if (service is not null) return new EdgePlan(service, edgeApps, twins, true);
+        // A release that goes on after a restart is queued again first (then Starting): the split stays meanwhile.
+        var rows = await db.Deployments.AsNoTracking()
+            .Where(d => (d.Status == DeployStatus.RollingOut || d.Status == DeployStatus.Queued || d.Status == DeployStatus.Starting) && d.Rollout != null)
+            .Select(d => new { d.Id, d.AppId, d.Rollout }).ToListAsync(ct);
+        var found = new Dictionary<int, (int Deployment, Deploy.RolloutState State)>();
+        foreach (var row in rows.OrderBy(r => r.Id))
+            if (Deploy.RolloutState.FromJson(row.Rollout) is { Running: true } state) found[row.AppId] = (row.Id, state);
+        return found;
+    }
+
+    private static EdgePlan Wanted(string? service, HashSet<int> edgeApps, List<CustomDomain> twins, TunnelInfo tunnel, List<DomainNote> notes, HashSet<int>? staged = null)
+    {
+        if (service is not null) return new EdgePlan(service, edgeApps, twins, true) { Staged = staged ?? [] };
         notes.Add(new DomainNote(null, $"cloudflared ({tunnel.ContainerName}) can't reach Gitberth's edge, so vercel.json's rules don't apply on domains and the www redirects aren't routed.", Problem: true));
         return EdgePlan.None with { Wanted = true };
     }
@@ -279,6 +483,90 @@ public sealed partial class DomainService
                 logger.LogWarning(ex, "Removing Gitberth's edge failed");
             }
         }, CancellationToken.None);
+    }
+
+    /// <summary>An app's edge switches as saved: through the edge, counted, and why a check holds its domains straight (null: none).</summary>
+    public async Task<(bool ThroughEdge, bool Analytics, string? Held)?> EdgeSettingsAsync(int appId, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var row = await db.Apps.AsNoTracking().Where(a => a.Id == appId).Select(a => new { a.ThroughEdge, a.Analytics, a.EdgeHeld }).FirstOrDefaultAsync(ct);
+        return row is null ? null : (row.ThroughEdge, row.Analytics, row.EdgeHeld);
+    }
+
+    /// <summary>
+    /// "Through Gitberth's edge" on an app's Network tab: on, its domains go through the edge, which counts their traffic
+    /// (a check's hold is cleared, so the edge is tried again); off, the tunnel sends them straight to the app, as for one
+    /// that needs what the edge can't carry. A sync applies it.
+    /// </summary>
+    public async Task<(string? Error, SyncReport Report)> SetThroughEdgeAsync(int appId, bool on, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            await using (var db = await dbFactory.CreateDbContextAsync(ct))
+            {
+                var row = await db.Apps.FirstOrDefaultAsync(a => a.Id == appId, ct);
+                if (row is null) return ("There's no such app.", SyncReport.Nothing);
+                if (row.ThroughEdge == on && (!on || row.EdgeHeld is null)) return (null, SyncReport.Nothing);
+                var was = row.ThroughEdge;
+                row.ThroughEdge = on;
+                row.EdgeHeld = null;
+                await db.SaveChangesAsync(ct);
+                moves?.Forget(appId);
+                await AuditAppAsync(appId, on ? "app.edge.on" : "app.edge.off", "",
+                    name => on ? $"{name}'s domains go through Gitberth's edge, which counts their visits." : $"{name}'s domains go straight to it, not through Gitberth's edge: its visits aren't counted.",
+                    changes: [new("Through Gitberth's edge", was ? "on" : "off", on ? "on" : "off")]);
+            }
+            return (null, await EnabledAsync(ct) && await TokenSavedAsync(ct) ? await SyncCoreAsync(widen: null, ct) : SyncReport.Nothing);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>"Count visits" on an app's Network tab: off, the edge writes nothing of its requests and nothing is counted for it.</summary>
+    public async Task<(string? Error, SyncReport Report)> SetAnalyticsAsync(int appId, bool on, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            await using (var db = await dbFactory.CreateDbContextAsync(ct))
+            {
+                var row = await db.Apps.FirstOrDefaultAsync(a => a.Id == appId, ct);
+                if (row is null) return ("There's no such app.", SyncReport.Nothing);
+                if (row.Analytics == on) return (null, SyncReport.Nothing);
+                row.Analytics = on;
+                await db.SaveChangesAsync(ct);
+                await AuditAppAsync(appId, on ? "app.analytics.on" : "app.analytics.off", "",
+                    name => on ? $"Gitberth's edge counts {name}'s visits." : $"Gitberth's edge doesn't count {name}'s visits any more.",
+                    changes: [new("Count visits", on ? "off" : "on", on ? "on" : "off")]);
+            }
+            return (null, await EnabledAsync(ct) && await TokenSavedAsync(ct) ? await SyncCoreAsync(widen: null, ct) : SyncReport.Nothing);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Analytics for the whole Gitberth (Settings › Domains): off, the edge writes no access log for any app or site.</summary>
+    public async Task<SyncReport> SetAnalyticsOnAsync(bool on, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (await AnalyticsOnAsync(ct) == on) return SyncReport.Nothing;
+            await settings.SetAsync(SettingKeys.Analytics, on ? "on" : "off", ct);
+            AuditSetting(on ? "settings.analytics.on" : "settings.analytics.off",
+                on ? "Gitberth's edge counts the apps' and sites' visits." : "Gitberth's edge doesn't count any visits any more.",
+                changes: [new("Analytics", on ? "off" : "on", on ? "on" : "off")]);
+            return await EnabledAsync(ct) && await TokenSavedAsync(ct) ? await SyncCoreAsync(widen: null, ct) : SyncReport.Nothing;
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     /// <summary>

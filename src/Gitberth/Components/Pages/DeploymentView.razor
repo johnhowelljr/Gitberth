@@ -65,7 +65,7 @@ else
         <Actions>
             @if (dep.IsActive)
             {
-                <Btn Kind="BtnKind.Danger" Icon="@Icons.Material.Outlined.Cancel" OnClick="Cancel" Tip="deploy.cancel">Cancel</Btn>
+                <Btn Needs="Act.See" Kind="BtnKind.Danger" Icon="@Icons.Material.Outlined.Cancel" OnClick="Cancel" Tip="deploy.cancel">Cancel</Btn>
             }
             else if (dep.Status == DeployStatus.Succeeded && AddressBook.Primary(reached) is { } primary)
             {
@@ -75,6 +75,13 @@ else
         </Actions>
     </PageHead>
 
+    @if (dep.WaitingForChecks)
+    {
+        @* Built, and waiting for its commit's checks (your CI): nothing that runs has changed yet. *@
+        <Banner Tone="info" Icon="@Icons.Material.Outlined.HourglassTop" Title="Waiting for checks before going live" Tip="deploy.waiting-for-checks" Class="gb-checks-wait">
+            Now: @ChecksNow(dep.WaitingFor). The running version stays until they pass; Cancel stops the wait.
+        </Banner>
+    }
     @if (dep.Status == DeployStatus.Skipped)
     {
         <Banner Tone="info" Icon="@Icons.Material.Outlined.SkipNext" Title="Skipped: the running version stays" Tip="deploy.skipped">
@@ -119,6 +126,8 @@ else
             </ul>
         </Banner>
     }
+    @* Its rolling release: the stage, each version's share and errors, Advance and Roll back while it runs. *@
+    <RolloutPanel Rollout="rollout" AppId="AppId" Live="@(dep.Status == DeployStatus.RollingOut)" OnChanged="ReloadAsync" />
     <DeploymentLog DeploymentId="DeploymentId" OnCompleted="ReloadAsync" />
 }
 
@@ -136,6 +145,8 @@ else
     // Where the app is reached, from AddressBook, as every other page shows it.
     private AppAddresses reached = AppAddresses.None(0);
     private Timer? timer;
+    // The deploy's rolling release, when it has one (read again every 2 seconds while it runs).
+    private RolloutView? rollout;
 
     // The app's page is keyed by its container's name, like every other app's.
     private string AppHref => container is null ? $"apps/{AppId}" : "apps/" + Uri.EscapeDataString(container);
@@ -146,7 +157,7 @@ else
         timer?.Dispose();
         timer = new Timer(_ => InvokeAsync(async () =>
         {
-            if (dep?.IsActive != true) return;
+            if (dep?.IsActive != true && dep?.Status != DeployStatus.RollingOut) return;
             await ReloadAsync();
             StateHasChanged();
         }), null, 2000, 2000);
@@ -158,6 +169,7 @@ else
         notFound = loaded is null || loaded.AppId != AppId;
         dep = notFound ? null : loaded;
         if (dep is null) return;
+        rollout = dep.Rollout is null ? null : await Actions.RolloutOfAsync(dep.Id);
         var app = await Apps.GetAsync(AppId);
         appName = app?.Name;
         container = app?.ContainerName;
@@ -179,6 +191,10 @@ else
             }
         }
     }
+
+    // Where the checks are, without the line's "Waiting for checks: " (the banner's title says it).
+    private static string ChecksNow(string? line) =>
+        (line ?? "").StartsWith("Waiting for checks: ", StringComparison.Ordinal) ? line![20..].TrimEnd('.') : (line ?? "").TrimEnd('.');
 
     // Why a skipped deploy was skipped, as a sentence.
     private static string SkipLine(Deployment d) => d.SkipReason is { Length: > 0 } why ? why.TrimEnd('.') + "." : "This commit wasn't deployed.";

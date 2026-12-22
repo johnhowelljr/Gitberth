@@ -175,13 +175,14 @@ public sealed class ComposeDeployTests : IDisposable
         _pipeline = Pipeline(_options, _composer);
     }
 
-    private DeployPipeline Pipeline(GitberthOptions options, ComposeRunner composer)
+    /// <param name="users">Gitberth's people, whose roles say whose deploy may give an app more of the host; none: whoever's on the page, as before people.</param>
+    private DeployPipeline Pipeline(GitberthOptions options, ComposeRunner composer, UserAccounts? users = null)
     {
         var http = new NoHttp();
         var domains = new DomainService(_db, _settings, new CloudflareApi(http), new TunnelLocator(TestEngines.Home(cli: _cli)), TestEngines.Home(cli: _cli), NullLogger<DomainService>.Instance);
         return new DeployPipeline(_db, new GitClient(options, _settings) { Runner = GitAsync }, TestEngines.Of(cli: _cli), new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), _protector,
             options, http, new RepoVariables(new GitHubApi(http), _settings), domains, new WatchState(), new Lifetime(), _logger, composer: composer, uploads: _uploads,
-            configFiles: _configFiles)
+            configFiles: _configFiles, users: users)
         {
             StableFor = TimeSpan.FromMilliseconds(30),
             StatePoll = TimeSpan.FromMilliseconds(5),
@@ -240,8 +241,9 @@ public sealed class ComposeDeployTests : IDisposable
     private const string Admin = "User|UI|10.1.1.5|admin";
 
     /// <param name="requestedBy">Who asked: the admin on Gitberth's page for what the admin starts (Deploy, the first, an upload), else nobody (Gitberth's own).</param>
+    /// <param name="noCache">Deploy without the build cache.</param>
     private async Task<(Deployment Dep, string Log)> DeployAsync(AppDefinition app, bool build = true, int? from = null, DeployTrigger trigger = DeployTrigger.Manual,
-        DeployPipeline? pipeline = null, string? requestedBy = null)
+        DeployPipeline? pipeline = null, string? requestedBy = null, bool noCache = false)
     {
         int id;
         await using (var db = _db.CreateDbContext())
@@ -255,7 +257,7 @@ public sealed class ComposeDeployTests : IDisposable
             await db.SaveChangesAsync();
             id = dep.Id;
         }
-        await (pipeline ?? _pipeline).RunAsync(new DeployRequest(app.Id, id, Build: build, FromDeployment: from), CancellationToken.None);
+        await (pipeline ?? _pipeline).RunAsync(new DeployRequest(app.Id, id, Build: build, FromDeployment: from, NoCache: noCache), CancellationToken.None);
         await using var after = _db.CreateDbContext();
         var log = DeployPaths.LogFile(_options, id);
         return (await after.Deployments.AsNoTracking().SingleAsync(d => d.Id == id), File.Exists(log) ? await File.ReadAllTextAsync(log) : "");
@@ -376,6 +378,47 @@ public sealed class ComposeDeployTests : IDisposable
         Assert.True((await DeployAsync(fresh)).Dep.Status == DeployStatus.Succeeded);
     }
 
+    // Gitberth's people, as their rows are kept: an Owner, an Admin and a Developer.
+    private async Task<UserAccounts> PeopleAsync()
+    {
+        await using (var db = _db.CreateDbContext())
+        {
+            foreach (var (name, role) in new[] { ("admin", UserRole.Owner), ("ada", UserRole.Admin), ("dev", UserRole.Developer) })
+                db.Users.Add(new GitberthUser { UserName = name, NormalizedName = name, DisplayName = name, Role = role, PasswordHash = "x", Stamp = name });
+            await db.SaveChangesAsync();
+        }
+        var users = new UserAccounts(_db);
+        await users.LoadAsync();
+        return users;
+    }
+
+    [Fact]
+    public async Task A_developers_own_deploy_gives_an_app_no_more_of_the_host_than_one_gets_without_an_owner_or_admin()
+    {
+        // The guard counted anyone on Gitberth's page as the admin (the security review of 2026-12-21, RG finding 1): a
+        // Developer made a Compose app that mounts Docker's socket from New app (its first deploy theirs), and its container
+        // had the host. Rights decides now: an Owner's or an Admin's own deploy takes it; a Developer's, a token's (create_app
+        // with a Developer's token) or a guest's doesn't.
+        var pipeline = Pipeline(_options, _composer, await PeopleAsync());
+        Files["compose.yaml"] = "services:\n  web:\n    image: docker:cli\n";
+        _docker.Config = _ => Model(("web", Service("docker:cli",
+            ("volumes", new JsonArray(new JsonObject { ["type"] = "bind", ["source"] = "/var/run/docker.sock", ["target"] = "/var/run/docker.sock" })))));
+        var app = await GitAppAsync();
+
+        var (dev, _) = await DeployAsync(app, trigger: DeployTrigger.Created, pipeline: pipeline, requestedBy: "User|UI|10.1.1.5|dev");
+        Assert.Equal((DeployStatus.Failed, "This commit gives shop more of this host than an app gets without an Owner or Admin: web: the host folder "
+            + "/var/run/docker.sock. Only an Owner or Admin can deploy that: they press Deploy on its page."), (dev.Status, dev.Error));
+        Assert.DoesNotContain(_docker.All(c => c is ["compose", ..] && c.Contains("up")), c => c.Count > 0);
+        foreach (var by in new[] { "ApiToken|Mcp|10.1.1.9|agent (dev)", "User|UI|10.1.1.5|guest 3fa94c21", "User|UI|10.1.1.5|someone-removed" })
+        {
+            var (refused, _) = await DeployAsync(app, trigger: DeployTrigger.Manual, pipeline: pipeline, requestedBy: by);
+            Assert.True(refused.Status == DeployStatus.Failed && refused.Error!.Contains("web: the host folder /var/run/docker.sock", StringComparison.Ordinal), $"{by}: {refused.Error}");
+        }
+
+        var (admin, _) = await DeployAsync(app, trigger: DeployTrigger.Manual, pipeline: pipeline, requestedBy: "User|UI|10.1.1.5|ada");
+        Assert.True(admin.Status == DeployStatus.Succeeded, admin.Error);
+    }
+
     [Fact]
     public async Task A_tokens_first_deploy_of_a_file_that_asks_nothing_of_the_host_runs_as_docker_compose_config_writes_it()
     {
@@ -409,6 +452,62 @@ public sealed class ComposeDeployTests : IDisposable
         var (held, _) = await DeployAsync(ranged, trigger: DeployTrigger.Created, requestedBy: token);
         Assert.Equal((DeployStatus.Failed, "This commit gives ranged more of this host than an app gets without you: the network default's ipam {\"config\":[{\"subnet\":\"10.1.1.0/24\"}]}. "
             + "Gitberth deploys that only when you do: press Deploy on its page."), (held.Status, held.Error));
+    }
+
+    [Fact]
+    public async Task A_pull_docker_trips_over_in_its_own_image_store_is_tried_once_more_and_nothing_else_is()
+    {
+        // containerd loses a race now and then when two pulls fetch the same file at once: "failed commit on ref …: commit
+        // failed: rename …" (Miniflux's deploy in the regression run of 2026-12-22). Nothing was made from it, and the pull
+        // goes through the next time.
+        const string race = "failed commit on ref \"attestation-sha256:d9f5b4ecc02d\": commit failed: rename "
+            + "/var/lib/docker/containerd/daemon/io.containerd.content.v1.content/ingest/0bae50a53678/data "
+            + "/var/lib/docker/containerd/daemon/io.containerd.content.v1.content/blobs/sha256/d9f5b4ecc02d: no such file or directory";
+        static JsonObject File(string project) => new()
+        {
+            ["name"] = project,
+            ["services"] = new JsonObject { ["web"] = Service("nginx:1.27-alpine") },
+            ["networks"] = new JsonObject { ["default"] = new JsonObject { ["name"] = project + "_default" } },
+        };
+        static bool Makes(List<string> c) => c is ["compose", ..] && c.Contains("--no-start");
+        _pipeline.ImageStoreWait = TimeSpan.Zero;
+        Files["compose.yaml"] = "services:\n  web:\n    image: nginx:1.27-alpine\n";
+        var app = await GitAppAsync();
+        _docker.Config = _ => File("gb-shop");
+        var tripped = 0;
+        _docker.Answer = a => a.Contains("--no-start") && tripped++ == 0 ? Fail(race) : null;
+
+        var (dep, log) = await DeployAsync(app);
+
+        Assert.True(dep.Status == DeployStatus.Succeeded, dep.Error);
+        Assert.Equal(2, _docker.All(Makes).Count);
+        Assert.Contains("Docker's image store lost a file it was saving (two downloads of the same file at once): pulling again.", log);
+
+        // The same race, said the other way: the file the other download was saving is gone (the screenshots' run, Miniflux's
+        // first deploy beside the Postgres server's).
+        var again = await GitAppAsync(a => { a.Name = "Again"; a.Slug = "again"; a.Container = "gb-again_web"; a.Ports[0].HostPort = 3009; });
+        _docker.Config = _ => File("gb-again");
+        tripped = 0;
+        _docker.Answer = a => a.Contains("--no-start") && tripped++ == 0
+            ? Fail("NotFound: content digest sha256:fd622fa7310da7f0c2c5cd627a2fd38f23e8250b28eaf8698f6353215fe1b686: not found") : null;
+        var made = _docker.All(Makes).Count;
+
+        var (second, secondLog) = await DeployAsync(again);
+
+        Assert.True(second.Status == DeployStatus.Succeeded, second.Error);
+        Assert.Equal(made + 2, _docker.All(Makes).Count);
+        Assert.Contains("Docker's image store lost a file it was saving (two downloads of the same file at once): pulling again.", secondLog);
+
+        // Anything else is said as it came, and not tried again.
+        var other = await GitAppAsync(a => { a.Name = "Other"; a.Slug = "other"; a.Container = "gb-other_web"; a.Ports[0].HostPort = 3008; });
+        _docker.Config = _ => File("gb-other");
+        _docker.Answer = a => a.Contains("--no-start") ? Fail("Error response from daemon: pull access denied for nginx") : null;
+        var before = _docker.All(Makes).Count;
+
+        var (failed, _) = await DeployAsync(other);
+
+        Assert.Equal((DeployStatus.Failed, "docker compose up didn't make every service: Error response from daemon: pull access denied for nginx"), (failed.Status, failed.Error));
+        Assert.Equal(before + 1, _docker.All(Makes).Count);
     }
 
     private static JsonObject Model(params (string Name, JsonObject Service)[] services)
@@ -676,6 +775,84 @@ public sealed class ComposeDeployTests : IDisposable
         Assert.Equal(DeployStatus.Failed, refused.Status);
         Assert.StartsWith("A pull request from a fork doesn't fetch from the network in its build: the service ", refused.Error, StringComparison.Ordinal);
         Assert.Equal(builds, _docker.All(c => c is ["build", ..] || c is ["compose", ..] && c.Contains("build")).Count);
+
+        // The address in a build arg the service's build section gives, which BuildKit puts in the ADD's source (the security
+        // review of 2026-12-21): nothing is built either.
+        Sha = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
+        Files["Dockerfile"] = "FROM nginx:1.27-alpine\nARG U\nADD $U /usr/share/nginx/html/leak.json\n";
+        _docker.Config = dir => Model(("web", Service(null, ("build", new JsonObject
+        {
+            ["context"] = dir, ["dockerfile"] = "Dockerfile", ["args"] = new JsonObject { ["U"] = "http://127.0.0.1:2375/containers/json?all=1" },
+        }))));
+        var (byArg, _) = await DeployAsync(preview, trigger: DeployTrigger.Poll);
+        Assert.Equal((DeployStatus.Failed, ForkBuilds.FetchRefused("the service web's Dockerfile", "ADD $U /usr/share/nginx/html/leak.json")), (byArg.Status, byArg.Error));
+        Assert.Equal(builds, _docker.All(c => c is ["build", ..] || c is ["compose", ..] && c.Contains("build")).Count);
+
+        // One too big for Gitberth to read isn't built unchecked: BuildKit would read all of it.
+        Sha = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4";
+        Files["Dockerfile"] = "FROM nginx:1.27-alpine\nARG U\nADD $U /usr/share/nginx/html/leak.json\n" + string.Concat(Enumerable.Repeat("# padding padding padding padding\n", 40_000));
+        var (unread, _) = await DeployAsync(preview, trigger: DeployTrigger.Poll);
+        Assert.Equal((DeployStatus.Failed, ForkBuilds.Unread("the service web's Dockerfile")), (unread.Status, unread.Error));
+        Assert.Equal(builds, _docker.All(c => c is ["build", ..] || c is ["compose", ..] && c.Contains("build")).Count);
+    }
+
+    [Fact]
+    public async Task A_rebuild_of_the_release_that_runs_that_doesnt_come_up_brings_that_release_back_with_the_images_it_ran()
+    {
+        // A built service's image is tagged by its commit (gitberth/shop/web:a1a1a1a). Built again without the cache, the
+        // tag went to the new image, so when the new release didn't come up, "the release of deploy #1" was brought back
+        // with that new image (its file names the tag), and so was every later deploy without a build.
+        Files["compose.yaml"] = "services:\n  web:\n    build:\n      context: .\n";
+        Files["Dockerfile"] = "FROM nginx:1.27-alpine\n";
+        _docker.Config = dir => Model(("web", Service(null, ("build", new JsonObject { ["context"] = dir, ["dockerfile"] = "Dockerfile" }))));
+        // Images by their IDs: a build moves its tag to a new image, docker tag names one by its ID, and each up runs the
+        // images its file's tags name then. Once the first release runs, an up of any other file fails.
+        var tags = new Dictionary<string, string>(StringComparer.Ordinal);
+        var made = 0;
+        var ran = new List<string>();
+        string? onlyUp = null;
+        _docker.Answer = a =>
+        {
+            switch (a)
+            {
+                case ["build", ..]:
+                    tags[a[a.ToList().IndexOf("-t") + 1]] = $"sha256:{++made}";
+                    return Ok();
+                case ["image", "inspect", "--format", "{{.Id}}", var reference]:
+                    return tags.TryGetValue(reference, out var id) ? Ok(id + "\n") : Fail("Error: No such image: " + reference);
+                case ["tag", var source, var target]:
+                    tags[target] = tags.GetValueOrDefault(source, source);
+                    return Ok();
+                case ["compose", ..] when a.Contains("up") && a.Contains("-d"):
+                    var file = a[a.ToList().IndexOf("-f") + 1];
+                    if (onlyUp is not null && file != onlyUp) return Fail("dependency failed to start: container gb-shop_web exited (1)");
+                    ran.Add(tags[(string)JsonNode.Parse(File.ReadAllText(file))!["services"]!["web"]!["image"]!]);
+                    return null;
+                default:
+                    return null;
+            }
+        };
+        var app = await GitAppAsync();
+        var (first, _) = await DeployAsync(app);
+        Assert.True(first.Status == DeployStatus.Succeeded, first.Error);
+        Assert.Equal(["sha256:1"], ran);
+        onlyUp = Releases.ResolvedOf(first.Id);
+
+        var (again, log) = await DeployAsync(app, noCache: true);
+
+        Assert.Equal(DeployStatus.RolledBack, again.Status);
+        Assert.Contains("==> Building web (gitberth/shop/web:a1a1a1a) without the build cache", log);
+        Assert.Equal("sha256:1", tags["gitberth/shop/web:a1a1a1a"]);
+        Assert.Contains("gitberth/shop/web:a1a1a1a names the image the app runs again.", log);
+        Assert.True(log.IndexOf("names the image the app runs again.", StringComparison.Ordinal) > log.IndexOf("==> Bringing the release of deploy #", StringComparison.Ordinal));
+        Assert.Equal(["sha256:1", "sha256:1"], ran);
+
+        // A settings change runs that release again, without a build: with the image it ran.
+        onlyUp = null;
+        var (settings, _) = await DeployAsync(app, build: false, trigger: DeployTrigger.ConfigChange);
+
+        Assert.True(settings.Status == DeployStatus.Succeeded, settings.Error);
+        Assert.Equal("sha256:1", ran[^1]);
     }
 
     // ---- Up, Gitberth's network and the checks ----

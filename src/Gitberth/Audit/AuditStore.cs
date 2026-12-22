@@ -359,8 +359,10 @@ internal sealed class AuditStore : IDisposable
         }
         if (!string.IsNullOrEmpty(q.Actor))
         {
-            where.Add("actor = $actor");
+            // A token's entries name it with its person ("ci (dana)"): its name alone finds them too.
+            where.Add("(actor = $actor OR (actor_kind = 'ApiToken' AND substr(actor, 1, length($actorOf)) = $actorOf))");
             cmd.Parameters.AddWithValue("$actor", q.Actor);
+            cmd.Parameters.AddWithValue("$actorOf", q.Actor + " (");
         }
         if (q.AppId is { } appId && !string.IsNullOrEmpty(q.Container))
         {

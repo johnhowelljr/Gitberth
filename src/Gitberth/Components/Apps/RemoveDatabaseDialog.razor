@@ -1,19 +1,27 @@
 @*
     Removing one of an app's databases: its variable goes either way. Keep the data leaves a Postgres database on its server
     as it is (or a Redis's volume); Delete the data drops it, once its name is typed in. A database Gitberth didn't make is
-    only ever kept. On a server (Server), a database's data is its container's volume, which goes with the container: Keep
+    only ever kept. File storage removed here always goes with its files (its bucket and key). On a server (Server), a
+    database's data is its container's volume, which goes with the container: Keep
     the data isn't offered there, and says why.
 *@
 <MudDialog>
     <TitleContent>
         <div class="gb-dialog-title"><span class="gb-banner-icon gb-tone-critical" style="width:30px;height:30px"><SvgIcon Icon="@Icons.Material.Outlined.Delete" /></span>Remove @Database.Name?</div>
-        <div class="gb-dialog-sub">@AppTitle stops getting <span class="gb-mono">@Database.Variable</span>: it's taken out of its next container.</div>
+        @if (Database.Kind == DatabaseKind.Storage)
+        {
+            <div class="gb-dialog-sub">@AppTitle stops getting S3's variables (<span class="gb-mono">S3_ENDPOINT</span>, <span class="gb-mono">S3_BUCKET</span> and the rest): they're taken out of its next container, and its files go.</div>
+        }
+        else
+        {
+            <div class="gb-dialog-sub">@AppTitle stops getting <span class="gb-mono">@Database.Variable</span>: it's taken out of its next container.</div>
+        }
     </TitleContent>
     <DialogContent>
         <div class="gb-stack" style="gap:12px">
             <div class="gb-choices" role="radiogroup" aria-label="Its data" style="grid-template-columns:minmax(0,1fr)">
-                <button type="button" role="radio" aria-checked="@(deleteData ? "false" : "true")" class="gb-choice @(deleteData ? null : "on")" disabled="@(Server is not null)"
-                        data-tip="app.settings.databases.keep" data-tip-detail="@(Server is { } on ? DatabaseService.OnServerRemoves(on) : null)" @onclick="() => deleteData = false">
+                <button type="button" role="radio" aria-checked="@(deleteData ? "false" : "true")" class="gb-choice @(deleteData ? null : "on")" disabled="@(Server is not null || Files)"
+                        data-tip="app.settings.databases.keep" data-tip-detail="@(Server is { } on ? DatabaseService.OnServerRemoves(on) : Files ? FilesGo : null)" @onclick="() => deleteData = false">
                     <span class="gb-radio @(deleteData ? null : "on")"></span>
                     <span>
                         <span class="gb-choice-title">Keep the data</span>
@@ -24,14 +32,14 @@
                         data-tip="app.settings.databases.delete" data-tip-detail="@(Database.Created ? null : "Gitberth didn't make it, so it never deletes its data.")" @onclick="() => deleteData = true">
                     <span class="gb-radio @(deleteData ? "on" : null)"></span>
                     <span>
-                        <span class="gb-choice-title">Delete the data</span>
+                        <span class="gb-choice-title">@(Files ? "Delete the files" : "Delete the data")</span>
                         <span class="gb-choice-sub" style="display:block">@DeleteText</span>
                     </span>
                 </button>
             </div>
             @if (deleteData)
             {
-                <Field Label="@($"Type {Database.Name} to delete its data")" For="gb-remove-db">
+                <Field Label="@($"Type {Database.Name} to delete its {(Files ? "files" : "data")}")" For="gb-remove-db">
                     <input id="gb-remove-db" class="gb-input gb-input--mono" @bind="typed" @bind:event="oninput" autocomplete="off" spellcheck="false" />
                 </Field>
             }
@@ -56,17 +64,26 @@
     // On a server, only Delete the data: it's chosen from the start.
     protected override void OnParametersSet()
     {
-        if (Server is not null) deleteData = true;
+        if (Server is not null || Files) deleteData = true;
     }
 
+    // File storage removed here always goes with its files (its bucket and key).
+    private bool Files => Database.Kind == DatabaseKind.Storage;
+
+    private const string FilesGo = "File storage removed here goes with its files: its bucket and every file in it are deleted.";
+
     private string KeepText => Server is { } on ? DatabaseService.OnServerRemoves(on)
+        : Files ? FilesGo
         : Database.Kind == DatabaseKind.Redis
         ? $"Its container goes; its data stays in the volume {Database.Server}-data."
+        : MySqlSql.IsMySql(Database.Kind) || Database.Kind == DatabaseKind.MongoDb ? $"{Database.Name} stays on {Database.Server} as it is, with its user: Gitberth forgets it."
         : $"{Database.Name} stays on {Database.Server} as it is, with its role: Gitberth forgets it.";
 
     private string DeleteText => Server is { } server ? $"Its container {Database.Server} on {server} goes with its volume: the data is gone for good."
+        : Files ? "Its bucket and every file in it go, and its key stops working: the files are gone for good."
         : Database.Kind == DatabaseKind.Redis
         ? "Its container and its volume go: the data is gone for good."
+        : MySqlSql.IsMySql(Database.Kind) || Database.Kind == DatabaseKind.MongoDb ? $"{Database.Name} and its user are dropped from {Database.Server}, whoever is connected: the data is gone for good."
         : $"{Database.Name} and its role are dropped from {Database.Server}, whoever is connected: the data is gone for good.";
 
     private void Confirm() => MudDialog.Close(DialogResult.Ok(deleteData));

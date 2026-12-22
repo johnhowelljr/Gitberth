@@ -31,11 +31,14 @@ public sealed class MoveInMigrationTests
         using (var db = new GitberthDb(options))
         {
             db.Database.Migrate();
-            // Add-only: every column there was is still there, and the two new ones.
-            Assert.Equal(before.Order(StringComparer.Ordinal).Concat(["BuildSettings", "MovedFrom"]).Order(StringComparer.Ordinal),
+            // Add-only: every column there was is still there, and the two new ones (and AppFunctions' DetectedFunctions,
+            // VercelSwitches' and BaseImageUpdates', after it).
+            Assert.Equal(before.Order(StringComparer.Ordinal).Concat(["BuildSettings", "DetectedFunctions", "MovedFrom", "VercelSwitches", "BaseImagePolicy", "BaseImages", "ThroughEdge", "Analytics", "EdgeHeld", "PasswordScope", "PasswordHash", "PasswordVersion", "PasswordDays", "BypassSecret", "ChecksGate", "RollingRelease", "Firewall", "PreviewHostAccess"]).Order(StringComparer.Ordinal),
                 OldAppRows.Columns(connection).Order(StringComparer.Ordinal));
             var app = db.Apps.Single();
             Assert.Equal(("shop", (string?)null, (string?)null), (app.Slug, app.BuildSettings, app.MovedFrom));
+            // 1.19's switch: an app from before gives its previews and environments none of its extra permissions.
+            Assert.False(app.PreviewHostAccess);
             Assert.True(GitAppSettings.ToGit(app).Build!.IsEmpty);
             app.BuildSettings = BuildSettings.ToJson(new BuildSettings { StartCommand = "node server.js" });
             app.MovedFrom = MovedFrom.ToJson(new MovedFrom(HostKind.Vercel, "shop", null, new DateTime(2026, 12, 16, 9, 30, 0, DateTimeKind.Utc)));

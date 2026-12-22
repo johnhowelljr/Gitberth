@@ -50,12 +50,15 @@
                                 @onclick="() => ToggleAsync(job)">
                             <SvgIcon Icon="@Icons.Material.Outlined.History" />
                         </button>
-                        <button type="button" class="gb-iconbtn" data-tip="jobs.edit" aria-label="@($"Change {c.Name}")" disabled="@busy" @onclick="() => EditAsync(c)">
-                            <SvgIcon Icon="@Icons.Material.Outlined.Edit" />
-                        </button>
-                        <button type="button" class="gb-iconbtn" data-tip="jobs.remove" aria-label="@($"Remove {c.Name}")" disabled="@busy" @onclick="() => RemoveAsync(c)">
-                            <SvgIcon Icon="@Icons.Material.Outlined.Delete" />
-                        </button>
+                        @if (Person is null || Rights.Allows(Person, Act.ChangeApps))
+                        {
+                            <button type="button" class="gb-iconbtn" data-tip="jobs.edit" aria-label="@($"Change {c.Name}")" disabled="@busy" @onclick="() => EditAsync(c)">
+                                <SvgIcon Icon="@Icons.Material.Outlined.Edit" />
+                            </button>
+                            <button type="button" class="gb-iconbtn" data-tip="jobs.remove" aria-label="@($"Remove {c.Name}")" disabled="@busy" @onclick="() => RemoveAsync(c)">
+                                <SvgIcon Icon="@Icons.Material.Outlined.Delete" />
+                            </button>
+                        }
                     </div>
                 </div>
                 @if (open)
@@ -99,6 +102,9 @@
 </SectionCard>
 
 @code {
+    /// <summary>The signed-in person (the layout's): a Viewer changes and removes no command. None in a component's own test.</summary>
+    [CascadingParameter] public Who? Person { get; set; }
+
     [Parameter, EditorRequired] public AppView View { get; set; } = default!;
     /// <summary>Raised after the first command of a container Gitberth kept nothing about: it has a row now, and the page reads it again.</summary>
     [Parameter] public EventCallback Changed { get; set; }

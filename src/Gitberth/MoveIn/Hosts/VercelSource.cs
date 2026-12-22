@@ -101,17 +101,25 @@ public sealed class VercelSource(HttpClient http) : IMoveSource
         // How it's built, and when.
         var framework = p.Text("framework");
         var ignore = IgnoreStep(p.Text("commandForIgnoringBuildStep"), folder, notes);
-        if (framework is null)
-            notes.Add(Info("Vercel built it with no framework preset: if the repo has Vercel Functions in an api/ folder, they don't run here yet."));
 
         // Variables, the team's shared ones, and the project's domains.
         var envAnswer = await Api.GetAsync(Query($"v10/projects/{key}/env", "decrypt=true", team), access.Token, Gone, ct);
         var envs = EnvList(envAnswer);
         if (envAnswer.Number("hiddenProductionEnvCount") is long hidden && hidden > 0)
             notes.Add(Step($"Vercel hid {Count((int)hidden, "production variable")} from this token: type {(hidden == 1 ? "it" : "them")} here, or use a token of a team member who can see production variables."));
+        // Its custom environments (staging…), each an environment here, with the branch it follows and its own variables.
+        var custom = await CustomEnvironmentsAsync(key, team, access, notes, ct);
         var read = new List<VercelVariable>();
         foreach (var env in envs)
-            if (await VariableAsync(env, key, team, access, notes, ct) is { } v) read.Add(v);
+        {
+            var targets = CustomTargets(env, custom);
+            if (await VariableAsync(env, key, team, access, notes, ct, targets.FirstOrDefault()) is not { } v) continue;
+            read.Add(v);
+            // One for production or previews and a custom environment too: the environment gets a value of its own as well (All
+            // reaches it already); one for several custom environments, a value for each.
+            foreach (var target in targets.Skip(v.Scope == EnvScope.Environment ? 1 : 0).Where(_ => v.Scope != EnvScope.All))
+                read.Add(v with { Scope = EnvScope.Environment, Environment = target });
+        }
         project.Notes.Add(Info(SystemNote));
         var domains = await DomainsAsync(key, team, access, notes, ct);
         await SharedAsync(id, team, access, project, read, ct);
@@ -122,7 +130,7 @@ public sealed class VercelSource(HttpClient http) : IMoveSource
 
         var routing = await RoutingAsync(id, key, team, access, notes, ct);
 
-        var build = BuildOf(p) with { Routing = routing };
+        var build = BuildOf(p) with { Routing = routing, IgnoreCommand = ignore.Command };
         if (routing is not null)
             notes.Add(Info("Vercel's dashboard routing comes over as the app's routing: it's used while the repo has no vercel.json of its own. With one, copy these rules into it."));
 
@@ -143,6 +151,7 @@ public sealed class VercelSource(HttpClient http) : IMoveSource
             Region = Region(p),
             Domains = domains,
             Notes = notes,
+            Environments = custom.Values.Where(c => c.Branch is not null).Select(c => new MoveEnvironment(c.Name, c.Branch!)).DistinctBy(c => c.Name).ToList(),
         };
         service.Variables.AddRange(read.Select(v => v.ToMove(datastores)));
         project.Services.Add(service);
@@ -231,15 +240,16 @@ public sealed class VercelSource(HttpClient http) : IMoveSource
     private static string? Region(JsonElement p) =>
         p.Child("resourceConfig")?.Texts("functionDefaultRegions").FirstOrDefault() ?? p.Text("serverlessFunctionRegion");
 
-    /// <summary>What Vercel's Ignored Build Step comes over as: build filters, auto-deploy off, or nothing (with a note).</summary>
-    internal sealed record IgnoreFilters(string? WatchPaths, string? IgnoredPaths, bool AutoDeploy = true);
+    /// <summary>What Vercel's Ignored Build Step comes over as: build filters, auto-deploy off, the app's Ignored build step (<paramref name="Command"/>), or nothing.</summary>
+    internal sealed record IgnoreFilters(string? WatchPaths, string? IgnoredPaths, bool AutoDeploy = true, string? Command = null);
 
     /// <summary>
     /// Vercel's Ignored Build Step as build filters, when it's the usual git diff: git diff --quiet HEAD^ HEAD -- paths
     /// (HEAD~1, $VERCEL_GIT_PREVIOUS_SHA, --exit-code, the flags in any order) builds only when something under those paths
     /// changed, which is Watch paths; a path written :!docs, :^docs or :(exclude)docs is an Ignored path. The paths are the
     /// root directory's, so they're made the repo's, anchored (/apps/web). "exit 0" never builds by itself: auto-deploy off.
-    /// "exit 1" always builds: nothing to bring. Anything else is a Cant note with the command.
+    /// "exit 1" always builds: nothing to bring. Any other command comes over as the app's Ignored build step, which runs it
+    /// as Vercel did (one Gitberth can't take, longer than it runs or on several lines, is a Cant note with the command).
     /// </summary>
     internal static IgnoreFilters IgnoreStep(string? command, string? folder, List<MoveNote> notes)
     {
@@ -251,8 +261,13 @@ public sealed class VercelSource(HttpClient http) : IMoveSource
             return new(null, null, AutoDeploy: false);
         }
         if (DiffFilters(c, folder) is { } filters) return filters;
-        notes.Add(Cant($"Vercel's Ignored Build Step ({c}) doesn't come over: Gitberth's build filters are file patterns. Set Watch paths and Ignored paths in the app's Settings if new commits should skip some deploys."));
-        return new(null, null);
+        if (Apps.BuildSettingsRules.IgnoreProblem(c) is { } problem)
+        {
+            notes.Add(Cant($"Vercel's Ignored Build Step ({(c.Length > 120 ? c[..120] + "…" : c)}) doesn't come over: {char.ToLowerInvariant(problem[0])}{problem[1..]}"));
+            return new(null, null);
+        }
+        notes.Add(Info($"Vercel's Ignored Build Step ({c}) comes over as the app's Ignored build step: it runs before each new commit deploys by itself, as on Vercel (exit 0 skips the commit)."));
+        return new(null, null, Command: c);
     }
 
     private static readonly HashSet<string> Revisions = new(StringComparer.Ordinal)
@@ -336,12 +351,60 @@ public sealed class VercelSource(HttpClient http) : IMoveSource
 
     /// <summary>One of the project's variables as read, before its database is known.</summary>
     internal sealed record VercelVariable(string Key, string? Value, EnvScope Scope, bool Secret, bool Unreadable, string? Note, string? Hint, string? StoreId,
-        bool EdgeConfig)
+        bool EdgeConfig, string Environment = "")
     {
         public MoveVariable ToMove(IReadOnlyList<MoveDatastore> datastores) =>
             MoveVariables.Make(Key, Value, Scope, Secret, Unreadable,
-                datastores.FirstOrDefault(d => d.UsedBy.Any(u => u.Variable == Key) && Scope != EnvScope.Preview)?.Key, Note);
+                datastores.FirstOrDefault(d => d.UsedBy.Any(u => u.Variable == Key) && Scope is EnvScope.All or EnvScope.Production)?.Key, Note,
+                environment: Environment);
     }
+
+    /// <summary>A Vercel custom environment as Move in takes it: its name here, and the branch (or glob) it follows; null: it names none.</summary>
+    internal sealed record CustomEnvironment(string Name, string? Branch);
+
+    /// <summary>
+    /// The project's custom environments (GET /v9/projects/{id}/custom-environments, as Vercel's CLI asks), by their id: each
+    /// with its slug as its name here and its branch matcher as a branch or a glob (equals: the branch; startsWith: the text
+    /// and *; endsWith: * and the text). One whose name isn't one Gitberth takes, or that follows no branch, is said and left
+    /// out. None when Vercel doesn't answer (a team or plan without them).
+    /// </summary>
+    private async Task<Dictionary<string, CustomEnvironment>> CustomEnvironmentsAsync(string project, string? team, HostAccess access, List<MoveNote> notes,
+        CancellationToken ct)
+    {
+        var found = new Dictionary<string, CustomEnvironment>(StringComparer.Ordinal);
+        if (await Api.GetOptionalAsync(Query($"v9/projects/{project}/custom-environments", team), access.Token, ct) is not { } answer) return found;
+        var list = answer.ValueKind == JsonValueKind.Array ? answer.EnumerateArray().ToList()
+            : answer.ValueKind == JsonValueKind.Object ? answer.Items("environments").ToList() : [];
+        foreach (var e in list.Where(e => e.ValueKind == JsonValueKind.Object))
+        {
+            if (e.Text("id") is not { Length: > 0 } id) continue;
+            var slug = Previews.EnvironmentNames.Normalize(e.Text("slug") ?? e.Text("name"));
+            if (Previews.EnvironmentNames.Problem(slug) is { } bad)
+            {
+                notes.Add(Info($"The custom environment {e.Text("slug") ?? id} isn't brought over: {bad}"));
+                continue;
+            }
+            var matcher = e.Child("branchMatcher");
+            var pattern = matcher?.Text("pattern")?.Trim();
+            var branch = pattern is not { Length: > 0 } ? null : matcher?.Text("type") switch
+            {
+                "startsWith" => pattern + "*",
+                "endsWith" => "*" + pattern,
+                _ => pattern,
+            };
+            if (branch is not null && Previews.EnvironmentNames.BranchProblem(branch) is not null) branch = null;
+            if (branch is null)
+                notes.Add(Info($"The custom environment {slug} follows no branch Gitberth can follow: its variables come over, and you add it on the app's Environments tab with its branch."));
+            else
+                notes.Add(Info($"The custom environment {slug} comes over as an environment that follows {branch}, with its own variables."));
+            found[id] = new CustomEnvironment(slug, branch);
+        }
+        return found;
+    }
+
+    // The custom environments a variable is for, by their names here (its customEnvironmentIds that Move in took).
+    private static List<string> CustomTargets(JsonElement env, IReadOnlyDictionary<string, CustomEnvironment> custom) =>
+        env.Texts("customEnvironmentIds").Select(id => custom.TryGetValue(id, out var c) ? c.Name : null).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
 
     private static List<JsonElement> EnvList(JsonElement answer)
     {
@@ -351,7 +414,9 @@ public sealed class VercelSource(HttpClient http) : IMoveSource
         return answer.Text("key") is not null ? [answer] : [];
     }
 
-    private async Task<VercelVariable?> VariableAsync(JsonElement env, string project, string? team, HostAccess access, List<MoveNote> notes, CancellationToken ct)
+    /// <param name="customEnvironment">The first custom environment it's for (its name here), if any: one for no other target is that environment's.</param>
+    private async Task<VercelVariable?> VariableAsync(JsonElement env, string project, string? team, HostAccess access, List<MoveNote> notes, CancellationToken ct,
+        string? customEnvironment = null)
     {
         if (env.Text("key") is not { Length: > 0 } key) return null;
         var type = env.Text("type") ?? "encrypted";
@@ -365,14 +430,14 @@ public sealed class VercelSource(HttpClient http) : IMoveSource
             notes.Add(Info($"{key} is set only for previews of the branch {branch}: it isn't brought over (previews here take the Preview values)."));
             return null;
         }
-        if (!production && !preview)
+        if (!production && !preview && customEnvironment is null)
         {
             notes.Add(Info(targets.Contains("development")
                 ? $"{key} is only for development (vercel dev): it isn't brought over."
-                : $"{key} is only for a custom environment: it isn't brought over."));
+                : $"{key} is only for a custom environment Gitberth didn't take: it isn't brought over."));
             return null;
         }
-        var scope = production && preview ? EnvScope.All : production ? EnvScope.Production : EnvScope.Preview;
+        var scope = production && preview ? EnvScope.All : production ? EnvScope.Production : preview ? EnvScope.Preview : EnvScope.Environment;
 
         var secretKind = type is "sensitive" or "secret" || env.Text("visibility") == "secret";
         var unreadable = secretKind;
@@ -401,7 +466,8 @@ public sealed class VercelSource(HttpClient http) : IMoveSource
         var edgeConfig = env.Text("edgeConfigId") is { Length: > 0 } || key == "EDGE_CONFIG";
         // A store's credentials (a database URL, a token) and an Edge Config connection (it carries a read token) are secret, whatever they're called.
         var secret = secretKind || edgeConfig || hint?.Text("type") is { } h && SecretHints.Contains(h);
-        return new VercelVariable(key, value, scope, secret, unreadable, note, hint?.Text("type"), hint?.Text("storeId"), edgeConfig);
+        return new VercelVariable(key, value, scope, secret, unreadable, note, hint?.Text("type"), hint?.Text("storeId"), edgeConfig,
+            scope == EnvScope.Environment ? customEnvironment! : "");
     }
 
     // The content hints of a store's variables that are credentials: not its host, user, database name, store ID or REST URL.
@@ -414,14 +480,14 @@ public sealed class VercelSource(HttpClient http) : IMoveSource
     /// <summary>
     /// The project's databases, from its variables: a Vercel Postgres or Neon store (by Vercel's content hint, else by the
     /// well-known names) is one Postgres datastore, its direct URL (DATABASE_URL_UNPOOLED, POSTGRES_URL_NON_POOLING; else the
-    /// pooled one made direct) the one the copy reads; a MySQL or MongoDB URL is a datastore Gitberth keeps where it is.
+    /// pooled one made direct) the one the copy reads; a MySQL or MongoDB URL is a datastore copied from that address.
     /// Only production's variables count (previews here get their own copy of production's database).
     /// </summary>
     internal static List<MoveDatastore> Datastores(IReadOnlyList<VercelVariable> vars, string serviceKey, List<MoveNote> notes)
     {
         var stores = new List<MoveDatastore>();
         var groups = new Dictionary<string, List<(VercelVariable Var, DatastorePart Part)>>(StringComparer.Ordinal);
-        foreach (var v in vars.Where(v => v.Scope != EnvScope.Preview))
+        foreach (var v in vars.Where(v => v.Scope is EnvScope.All or EnvScope.Production))
         {
             if (PostgresPart(v) is not { } part) continue;
             var group = v.StoreId is { Length: > 0 } s && (v.Hint?.StartsWith("postgres-", StringComparison.Ordinal) == true || v.Hint == "integration-store-secret") ? s : "postgres";
@@ -453,9 +519,65 @@ public sealed class VercelSource(HttpClient http) : IMoveSource
             store.UsedBy.AddRange(members.Select(m => new DatastoreUse(serviceKey, m.Var.Key, m.Part)).Distinct());
             stores.Add(store);
         }
-        stores.AddRange(MoveVariables.Kept(vars.Where(v => v.Scope != EnvScope.Preview).Select(v => (serviceKey, v.Key, v.Value)), notes));
+        stores.AddRange(MoveVariables.Kept(vars.Where(v => v.Scope is EnvScope.All or EnvScope.Production).Select(v => (serviceKey, v.Key, v.Value)), notes));
+        if (KvStore(vars, serviceKey) is { } kv) stores.Add(kv);
+        if (BlobStore(vars, serviceKey) is { } blob) stores.Add(blob);
         return stores;
     }
+
+    /// <summary>
+    /// Upstash Redis (Vercel KV), from its variables: a Redis the review leaves at Upstash (its variables come over as they
+    /// are) or starts empty here, where Gitberth's Redis answers the same REST API through the KV stand-in and sets
+    /// KV_REST_API_URL and its tokens itself. Upstash's data isn't copied. Its redis:// URLs come first among its uses: the first
+    /// is the variable Gitberth sets from the new Redis (REDIS_URL, then KV_URL).
+    /// </summary>
+    internal static MoveDatastore? KvStore(IReadOnlyList<VercelVariable> vars, string serviceKey)
+    {
+        var used = vars.Where(v => v.Scope is EnvScope.All or EnvScope.Production && IsKv(v)).Select(v => v.Key).Distinct(StringComparer.Ordinal).ToList();
+        if (used.Count == 0) return null;
+        var store = new MoveDatastore
+        {
+            Key = "kv",
+            Kind = DatastoreKind.Redis,
+            Name = "Upstash Redis",
+            Unreachable = "Left at Upstash, its apps reach it there as now. Started empty here instead, Gitberth's Redis answers the same REST API " +
+                          "(KV_REST_API_URL and its tokens), so @vercel/kv and @upstash/redis work unchanged; Upstash's data isn't copied.",
+            Suggested = DataChoice.Keep,
+        };
+        store.UsedBy.AddRange(used.OrderBy(k => k == "REDIS_URL" ? 0 : k == "KV_URL" ? 1 : Databases.KvStandIn.RestNames.Contains(k) ? 3 : 2)
+            .Select(k => new DatastoreUse(serviceKey, k, DatastorePart.Url)));
+        return store;
+    }
+
+    /// <summary>
+    /// Vercel Blob, from its variables (BLOB_READ_WRITE_TOKEN, by Vercel's content hint or its name; a store's ID alone when it
+    /// connects through Vercel's OIDC token): a file store the review leaves on Vercel (its token comes over as it is, and the
+    /// app keeps reading and writing its files there), or starts empty here as file storage, an S3 bucket of the app's own.
+    /// Its files can't be read into S3 from here, so they never come; and the app's code then talks to S3, not Blob's API.
+    /// </summary>
+    internal static MoveDatastore? BlobStore(IReadOnlyList<VercelVariable> vars, string serviceKey)
+    {
+        var used = vars.Where(v => v.Scope is EnvScope.All or EnvScope.Production && (v.Hint is "blob-read-write-token" or "blob-store-id" || v.Key is "BLOB_READ_WRITE_TOKEN" or "BLOB_STORE_ID"))
+            .Select(v => v.Key).Distinct(StringComparer.Ordinal).ToList();
+        if (used.Count == 0) return null;
+        var store = new MoveDatastore
+        {
+            Key = "blob",
+            Kind = DatastoreKind.Storage,
+            Name = "Vercel Blob",
+            Unreachable = "Left on Vercel, its apps keep reading and writing their files there through BLOB_READ_WRITE_TOKEN. Started empty here instead, the app gets " +
+                          "file storage of its own (an S3 bucket: S3_ENDPOINT, S3_BUCKET and its key), and its code talks to S3 rather than Blob's API. Vercel Blob's files don't come.",
+            Suggested = DataChoice.Keep,
+        };
+        store.UsedBy.AddRange(used.OrderBy(k => k == "BLOB_READ_WRITE_TOKEN" ? 0 : 1).Select(k => new DatastoreUse(serviceKey, k, DatastorePart.Url)));
+        return store;
+    }
+
+    // A variable of Upstash Redis (Vercel KV): by Vercel's content hint, by the names it gives, or by an Upstash address.
+    private static bool IsKv(VercelVariable v) =>
+        v.Hint?.StartsWith("redis-", StringComparison.Ordinal) == true
+        || Databases.KvStandIn.VariableNames.Contains(v.Key) || v.Key is "UPSTASH_REDIS_URL"
+        || v.Value?.Contains(".upstash.io", StringComparison.OrdinalIgnoreCase) == true && v.Key.Contains("REDIS", StringComparison.OrdinalIgnoreCase);
 
     // Which part of a Postgres address a variable holds: by Vercel's content hint, else by its name (a URL one only when its value, if readable, is a postgres:// one).
     private static DatastorePart? PostgresPart(VercelVariable v)
@@ -493,13 +615,15 @@ public sealed class VercelSource(HttpClient http) : IMoveSource
         var kv = vars.Where(v => v.Hint?.StartsWith("redis-", StringComparison.Ordinal) == true || v.Key.StartsWith("KV_", StringComparison.Ordinal)
             || v.Value?.Contains(".upstash.io", StringComparison.OrdinalIgnoreCase) == true).Select(v => v.Key).Distinct().ToList();
         if (kv.Count > 0)
-            notes.Add(Info($"Upstash Redis (Vercel KV: {string.Join(", ", kv)}) keeps working from here: its variables come over as they are, and its data stays with Upstash."));
+            notes.Add(Info($"Upstash Redis (Vercel KV: {string.Join(", ", kv)}): leave it at Upstash, where its variables keep pointing, or start it empty here, " +
+                           "where Gitberth's Redis answers the same REST API and @vercel/kv works unchanged. Upstash's data isn't copied."));
         var blobToken = vars.Any(v => v.Hint == "blob-read-write-token" || v.Key == "BLOB_READ_WRITE_TOKEN");
         var blobStore = vars.Any(v => v.Hint == "blob-store-id" || v.Key == "BLOB_STORE_ID");
+        // Vercel Blob is a datastore of the review (BlobStore): left on Vercel, or started empty here as file storage.
         if (blobToken)
-            notes.Add(Info("Vercel Blob keeps working from here through BLOB_READ_WRITE_TOKEN: the files stay on Vercel."));
+            notes.Add(Info("Vercel Blob: leave it on Vercel, where BLOB_READ_WRITE_TOKEN keeps reaching its files, or start it empty here as file storage (an S3 bucket of the app's own). Its files don't come over."));
         else if (blobStore)
-            notes.Add(Step("Vercel Blob connects through Vercel's OIDC token, which only exists on Vercel: in the store's settings on Vercel, make a read-write token and add it here as BLOB_READ_WRITE_TOKEN."));
+            notes.Add(Step("Vercel Blob connects through Vercel's OIDC token, which only exists on Vercel: to keep it there, make a read-write token in the store's settings on Vercel and add it here as BLOB_READ_WRITE_TOKEN; or start it empty here as file storage."));
         if (vars.Any(v => v.EdgeConfig))
             notes.Add(Info("Edge Config (EDGE_CONFIG) keeps working from here: it's read over the internet with its token, and stays on Vercel."));
     }

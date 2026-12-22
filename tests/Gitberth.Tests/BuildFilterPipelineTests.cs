@@ -44,8 +44,10 @@ public sealed class BuildFilterPipelineTests : IDisposable
         public HashSet<string> Gone { get; } = new(StringComparer.Ordinal);
         public bool DiffFails { get; set; }
         public List<string> Commands { get; } = [];
-        /// <summary>The Dockerfile a checkout has.</summary>
-        public string Dockerfile { get; set; } = "FROM alpine:3.22\nEXPOSE 8080\nCMD [\"true\"]\n";
+        /// <summary>The Dockerfile a checkout has; none when null.</summary>
+        public string? Dockerfile { get; set; } = "FROM alpine:3.22\nEXPOSE 8080\nCMD [\"true\"]\n";
+        /// <summary>The other files a checkout has, by their paths in it.</summary>
+        public Dictionary<string, string> Files { get; } = new(StringComparer.Ordinal);
 
         public Task<ProcessResult> RunAsync(IReadOnlyList<string> args, ProcessOptions options, CancellationToken ct)
         {
@@ -53,7 +55,7 @@ public sealed class BuildFilterPipelineTests : IDisposable
             var subject = Message.Split('\n')[0];
             return Task.FromResult(args[0] switch
             {
-                "clone" or "init" => Checkout(args[^1], Dockerfile),
+                "clone" or "init" => Checkout(args[^1]),
                 "fetch" when args[^1].StartsWith("refs/", StringComparison.Ordinal) => Ok(""),
                 "fetch" => Gone.Contains(args[^1]) ? new ProcessResult(128, "", $"fatal: remote error: upload-pack: not our ref {args[^1]}") : Ok(""),
                 "log" => Ok($"{Tip}\u001fAda\u001f2026-11-12T10:00:00+00:00\u001f{subject}\u001f{Message}\n"),
@@ -72,10 +74,16 @@ public sealed class BuildFilterPipelineTests : IDisposable
             lock (Commands) return Commands.Any(c => c.StartsWith(start, StringComparison.Ordinal));
         }
 
-        private static ProcessResult Checkout(string dir, string dockerfile)
+        private ProcessResult Checkout(string dir)
         {
             Directory.CreateDirectory(dir);
-            File.WriteAllText(Path.Combine(dir, "Dockerfile"), dockerfile);
+            if (Dockerfile is not null) File.WriteAllText(Path.Combine(dir, "Dockerfile"), Dockerfile);
+            foreach (var (path, text) in Files)
+            {
+                var full = Path.Combine(dir, path);
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                File.WriteAllText(full, text);
+            }
             return Ok("");
         }
     }
@@ -458,6 +466,63 @@ public sealed class BuildFilterPipelineTests : IDisposable
         var (refused, _, _) = await DeployAsync(previewId, DeployTrigger.Poll);
         Assert.Equal((DeployStatus.Failed, DeployPipeline.ForkRailpack), (refused.Status, refused.Error));
         Assert.Equal(2, _docker.Builds.Count);
+    }
+
+    [Fact]
+    public async Task A_forks_build_never_fetches_from_the_network_whichever_dockerfile_it_builds()
+    {
+        var parentId = await AddAppAsync();
+        await using (var db = _db.CreateDbContext())
+        {
+            var parent = await db.Apps.SingleAsync(a => a.Id == parentId);
+            (parent.PreviewMode, parent.PreviewForks) = (PreviewMode.PullRequests, true);
+            await db.SaveChangesAsync();
+        }
+        var preview = new AppDefinition { Name = "orb · PR #12", Slug = "orb-pr-12", Owner = "acme", Repo = "orb", ParentAppId = parentId, AutoDeploy = false };
+        preview.Ports.Add(new PortMapping { ContainerPort = 8080, HostPort = 8201, IsWeb = true });
+        var previewId = (await _db.AddAsync(preview)).Id;
+        await using (var db = _db.CreateDbContext())
+        {
+            db.Previews.Add(new PreviewInfo
+            {
+                AppId = previewId, ParentAppId = parentId, Kind = PreviewKind.PullRequest, PullRequest = 12, Branch = "patch-1", Ref = "refs/pull/12/head", FromFork = true,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // The security review of phase A (2026-12-20): pyproject.toml's dependencies went into a heredoc of the Dockerfile
+        // Gitberth makes, a dependency that was its end word ended it, and the next became an ADD from the host's network.
+        _git.Dockerfile = null;
+        _git.Files["index.html"] = "<h1>x</h1>";
+        _git.Files["api/x.py"] = "from http.server import BaseHTTPRequestHandler\nclass handler(BaseHTTPRequestHandler):\n    pass\n";
+        _git.Files["pyproject.toml"] = "[project]\nname = \"x\"\ndependencies = [\"GITBERTH_EOF\", "
+            + "\"ADD http://127.0.0.1:2375/containers/json /usr/share/nginx/html/leak.json\", \"COPY <<'GITBERTH_EOF' /tmp/rest\"]\n";
+        var (made, _, _) = await DeployAsync(previewId, DeployTrigger.Poll);
+        var built = DeployPaths.DockerfileCopy(_options, made.Id);
+        Assert.True(!File.Exists(built) || ForkBuilds.Fetch(await File.ReadAllTextAsync(built)) is null, made.Error);
+
+        // The Dockerfile Gitberth made is read as it's built, every line of it: one that reads as an ADD from the network
+        // (here a requirement of that name, in a heredoc) stops a fork's build.
+        var builds = _docker.Builds.Count;
+        _git.Files["pyproject.toml"] = "[project]\nname = \"x\"\ndependencies = [\"ADD @ http://127.0.0.1:2375/x.whl\"]\n";
+        var (generated, _, _) = await DeployAsync(previewId, DeployTrigger.Poll);
+        Assert.Equal((DeployStatus.Failed, ForkBuilds.FetchRefused("the Dockerfile Gitberth made for it", "ADD @ http://127.0.0.1:2375/x.whl")),
+            (generated.Status, generated.Error));
+        Assert.Equal(builds, _docker.Builds.Count);
+
+        // The app's custom Dockerfile too, as it's built: a fork's build fetches nothing from the network in it, while the
+        // app's own builds still do.
+        await using (var db = _db.CreateDbContext())
+        {
+            var parent = await db.Apps.SingleAsync(a => a.Id == parentId);
+            (parent.DockerfileMode, parent.CustomDockerfile) = (DockerfileMode.Custom, "FROM alpine:3.22\nADD http://127.0.0.1:2375/info /i\nCMD [\"true\"]\n");
+            await db.SaveChangesAsync();
+        }
+        var (custom, _, _) = await DeployAsync(previewId, DeployTrigger.Poll);
+        Assert.Equal((DeployStatus.Failed, ForkBuilds.FetchRefused("the app's custom Dockerfile", "ADD http://127.0.0.1:2375/info /i")), (custom.Status, custom.Error));
+        Assert.Equal(builds, _docker.Builds.Count);
+        await DeployAsync(parentId, DeployTrigger.Manual);
+        Assert.Equal(builds + 1, _docker.Builds.Count);
     }
 
     [Fact]

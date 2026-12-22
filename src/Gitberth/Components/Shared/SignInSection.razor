@@ -1,0 +1,167 @@
+@using Gitberth.Security
+@inject TwoStep TwoStep
+@inject OAuthSignIn OAuth
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+@inject IDialogService Dialogs
+
+@*
+    Settings › Sign-in (an Owner's): two-step sign-in required of everyone, and signing in with GitHub or Google: each
+    provider's OAuth client ID and secret (the secret kept encrypted, never shown again), with the callback address to register
+    there. Everyone else sees it, changes nothing. Each change is in the audit log, never a secret.
+*@
+<section class="gb-card gb-sec" id="signin" aria-labelledby="signin-t">
+    <div class="gb-sec-head">
+        <span class="gb-sec-icon"><SvgIcon Icon="@Icons.Material.Outlined.Login" /></span>
+        <div style="min-width:0">
+            <div class="gb-h3"><span id="signin-t">Sign-in</span><Tip Key="settings.signin" /></div>
+            <p>How people sign in besides their password: two-step sign-in for everyone, and signing in with GitHub or Google. Each person sets up their own on their account page.</p>
+        </div>
+    </div>
+    <div class="gb-sec-body">
+        <SwitchRow @key="@($"required-{switchKey}")" Title="Require two-step sign-in" Value="required" ValueChanged="SetRequiredAsync" Disabled="busy" Needs="Act.Owners"
+                   Tip="settings.signin.required" Sub="Everyone signs in with a code from their phone after the password. Whoever hasn't set it up does so at their next sign-in; a passkey counts as both steps." />
+
+        @foreach (var p in OAuthSignIn.Providers)
+        {
+            var key = p;
+            var view = views.GetValueOrDefault(key);
+            var callback = OAuthSignIn.CallbackAddress(Nav.BaseUri, key);
+            var takes = OAuthSignIn.Takes(key, new Uri(Nav.BaseUri));
+            <div class="gb-signin-provider" id="@($"signin-{key}")">
+                <div class="gb-h3 gb-row" style="gap:8px">
+                    <SvgIcon Icon="@(key == "github" ? Icons.Custom.Brands.GitHub : Icons.Custom.Brands.Google)" />
+                    <Tip Key="@ProviderTips[key]">Sign in with @OAuthSignIn.NameOf(key)</Tip>
+                    <span class="gb-tag @(view?.On == true ? "gb-tag--good" : null)" id="@($"signin-{key}-state")">@(view?.On == true ? "On" : "Off")</span>
+                </div>
+                <p class="gb-help">
+                    @if (key == "github")
+                    {
+                        <span>Make an OAuth app at GitHub (your settings › Developer settings › OAuth Apps › New OAuth App), with this callback address, then paste its client ID and a client secret here.</span>
+                    }
+                    else
+                    {
+                        <span>Make an OAuth client in the Google Cloud console (APIs and services › Credentials › Create credentials › OAuth client ID, a web application), with this callback address as an authorized redirect URI, then paste its client ID and secret here.</span>
+                    }
+                </p>
+                <Field Label="Callback address to register" Tip="settings.signin.callback">
+                    <CopyText Text="@callback" Label="@($"{OAuthSignIn.NameOf(key)}'s callback address")" />
+                </Field>
+                @if (!takes)
+                {
+                    <p class="gb-help gb-help--warn" id="@($"signin-{key}-https")">Google takes only https addresses (or localhost): this address is plain http, so its button shows only where Gitberth is opened over https.</p>
+                }
+                <div class="gb-fgrid gb-fgrid--2">
+                    <Field Label="Client ID" For="@($"signin-{key}-id")" Tip="settings.signin.client-id">
+                        <input id="@($"signin-{key}-id")" class="gb-input gb-input--mono" value="@ids.GetValueOrDefault(key)" autocomplete="off" spellcheck="false"
+                               @oninput="e => ids[key] = e.Value?.ToString() ?? string.Empty" />
+                    </Field>
+                    <Field Label="Client secret" For="@($"signin-{key}-secret")" Tip="settings.signin.client-secret"
+                           Help="@(view?.HasSecret == true ? "Saved, and never shown again. Paste a new one to replace it." : "Kept encrypted, never shown again.")">
+                        <input id="@($"signin-{key}-secret")" type="password" class="gb-input gb-input--mono" value="@secrets.GetValueOrDefault(key)" autocomplete="new-password"
+                               placeholder="@(view?.HasSecret == true ? "••••••••" : null)" @oninput="e => secrets[key] = e.Value?.ToString() ?? string.Empty" />
+                    </Field>
+                </div>
+                <div class="gb-row gb-row--wrap" style="justify-content:flex-end">
+                    @if (view?.ClientId is not null || view?.HasSecret == true)
+                    {
+                        <Btn Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Delete" OnClick="() => RemoveAsync(key)" Disabled="busy" Needs="Act.Owners"
+                             Label="@($"Remove sign-in with {OAuthSignIn.NameOf(key)}")" Tip="settings.signin.remove">Remove</Btn>
+                    }
+                    <Btn Kind="BtnKind.Primary" Icon="@Icons.Material.Outlined.Save" OnClick="() => SaveAsync(key)" Busy="busy" Needs="Act.Owners"
+                         Label="@($"Save sign-in with {OAuthSignIn.NameOf(key)}")" Tip="settings.signin.save">Save</Btn>
+                </div>
+            </div>
+        }
+    </div>
+</section>
+
+@code {
+    [CascadingParameter] public Who? Person { get; set; }
+
+    // Each provider's tip (by name here, so the tips' test finds them).
+    private static readonly Dictionary<string, string> ProviderTips = new()
+    {
+        ["github"] = Tipped(Tip: "settings.signin.github"),
+        ["google"] = Tipped(Tip: "settings.signin.google"),
+    };
+
+    private static string Tipped(string Tip) => Tip;
+
+    private bool required, busy;
+    private int switchKey;
+    private readonly Dictionary<string, SignInProviderView> views = new();
+    private readonly Dictionary<string, string> ids = new(), secrets = new();
+
+    // Who changes it: the signed-in person (the layout's, else the one the click acts for), or an Owner in a component's own test.
+    private Who By => Person ?? Rights.Acting ?? new Who(null, "admin", Gitberth.Data.UserRole.Owner);
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        required = await TwoStep.RequiredAsync();
+        foreach (var p in OAuthSignIn.Providers)
+        {
+            views[p] = await OAuth.GetAsync(p);
+            ids[p] = views[p].ClientId ?? "";
+            secrets[p] = "";
+        }
+    }
+
+    private async Task SetRequiredAsync(bool on)
+    {
+        busy = true;
+        try
+        {
+            if (await TwoStep.SetRequiredAsync(on, By) is { } problem)
+            {
+                Snackbar.Add(problem, Severity.Error);
+                switchKey++;
+                return;
+            }
+            required = on;
+            Snackbar.Add(on ? "Two-step sign-in is required of everyone." : "Two-step sign-in is each person's choice.", Severity.Success);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task SaveAsync(string provider)
+    {
+        busy = true;
+        try
+        {
+            if (await OAuth.SaveAsync(provider, ids.GetValueOrDefault(provider), secrets.GetValueOrDefault(provider), By) is { } problem)
+            {
+                Snackbar.Add(problem, Severity.Error);
+                return;
+            }
+            await LoadAsync();
+            Snackbar.Add($"Sign in with {OAuthSignIn.NameOf(provider)} is saved: each person links their account on their account page.", Severity.Success);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task RemoveAsync(string provider)
+    {
+        if (await Dialogs.ShowMessageBoxAsync($"Remove sign-in with {OAuthSignIn.NameOf(provider)}?",
+                "Its button goes from the sign-in page. Linked accounts stay linked, and sign people in again once it's saved again.",
+                yesText: "Remove", cancelText: "Cancel") != true) return;
+        busy = true;
+        try
+        {
+            if (await OAuth.RemoveAsync(provider, By) is { } problem) Snackbar.Add(problem, Severity.Error);
+            await LoadAsync();
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

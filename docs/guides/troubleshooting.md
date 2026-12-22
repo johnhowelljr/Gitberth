@@ -13,35 +13,37 @@ docker compose logs --tail 200 gitberth
 
 | Message or symptom | Cause | Fix |
 |---|---|---|
-| "Wrong username or password." | The user name is always `admin`. The password is the one you set in `GITBERTH_ADMIN_PASSWORD` before the first start, the one Gitberth generated then, or the one you changed it to in **Settings › Admin password**. | Read a password Gitberth made with `docker exec gitberth cat /data/initial-admin-password` (until you change it). `GITBERTH_ADMIN_PASSWORD` is only read on the first start: changing it later does nothing. If you've lost the password, see [Forgot the admin password](#forgot-the-admin-password). |
-| "Too many failed attempts. Try again in a few minutes." | 5 failed sign-ins within 15 minutes from the same address lock that address out until 15 minutes after the first one. A correct password is refused too while it lasts. | Wait, or restart Gitberth (`docker compose restart gitberth`), which clears the count. |
-| Settings › Admin password: "The current password is wrong.", "Use at least 10 characters." or "The new passwords don't match." | What it says. | Type the current password again, and a new one of at least 10 characters twice. |
-| A browser that was signed in goes to the sign-in page | The admin password was changed in another browser. That signs every other browser out: on its next request, or within a minute for a page that's left open. | Sign in with the new password. |
+| "Wrong username or password." | The user name is your own (the first Owner's is `admin`). The first Owner's password is the one set in `GITBERTH_ADMIN_PASSWORD` before the first start, the one Gitberth generated then, or the one changed on **Your account**. | Read a password Gitberth made with `docker exec gitberth cat /data/initial-admin-password` (until it's changed). `GITBERTH_ADMIN_PASSWORD` is only read on the first start: changing it later does nothing. If a password is lost, see [Forgot a password](#forgot-a-password). |
+| "Too many failed attempts. Try again in a few minutes." | 5 failed sign-ins for one user name within 15 minutes from the same address (or 20 for any names) lock it out until 15 minutes after the first one. A correct password is refused too while it lasts. | Wait, or restart Gitberth (`docker compose restart gitberth`), which clears the count. |
+| Your account: "The current password is wrong.", "Use at least 10 characters." or "The new passwords don't match." | What it says. | Type the current password again, and a new one of at least 10 characters twice. |
+| A browser that was signed in goes to the sign-in page | Your password was changed in another browser, or reset, or you were removed. A change signs every other browser of yours out: on its next request, or within a minute for a page that's left open. | Sign in with the new password. |
+| "Developers can't change Gitberth's own settings." (or another role's words) | Your role doesn't allow it. | An Owner or Admin can change your role in **Settings › Users**. See [Users and roles](users.md). |
+| "media has access to the host (the host folder /var/run/docker.sock): only an Owner or Admin can open its terminal." (or its files, a change of what runs in it, its config files or commands, a new upload); "Developers can't give an app access to the host, or change one that has it." | The app reaches the host (a host folder, a volume a container with such access uses, privileged mode, a device and the like), or the change would give it some: that's an Owner's and an Admin's. | Ask an Owner or Admin to make the change, or to give you the Admin role. Its limits, restart policy and ports stay yours to change. See [Access to the host](users.md#access-to-the-host). |
+| "Only an Owner can restore everything: …" | Restoring a whole backup brings back its people and their tokens. | An Owner restores it; an Admin picks the apps to bring back instead. |
+| "That code isn't right, or it was used already." | The code from your authenticator app was mistyped, already used to sign in, or your phone's clock is off. | Type the code the app shows now (set the phone's time automatically), or one of your recovery codes. A lost phone: see [Two-step sign-in](users.md#two-step-sign-in). |
+| No **Sign in with a passkey** button; "Passkeys work when Gitberth is opened over https, or on localhost." | Browsers offer passkeys only on https or localhost, and Gitberth is opened over plain http. | Open Gitberth over https (through a domain) or sign in with your password. See [Passkeys](users.md#passkeys). |
+| "That GitHub account isn't linked to anyone here." (or Google) | Nobody linked that account: Gitberth never makes a user from a sign-in. | Sign in with your password, then link it on **Your account** under **Google and GitHub**. |
 
-### Forgot the admin password
+### Forgot a password
 
-Gitberth has no reset link. You can make it take a new password from `.env`, as on the first start, by removing the saved one from its database:
+An Owner or Admin can make a reset link for anyone in **Settings › Users** (**Reset password**): see
+[A forgotten password](users.md#a-forgotten-password). When nobody who could is signed in, a new password comes from a
+command in Gitberth's container, which only someone who can run commands on the server can give. Gitberth and your apps
+keep running:
 
-1. Stop Gitberth. Your apps keep running.
+```bash
+docker exec gitberth dotnet Gitberth.dll --reset-password
+```
 
-   ```bash
-   cd /opt/gitberth
-   docker compose stop gitberth
-   ```
+Without a name it's the first Owner's; `--reset-password dana` is dana's (`--reset-admin-password` from before users
+still works). It prints a new password once. Sign in with it, then change it on **Your account**. Within a few seconds
+every browser of that user that was signed in is signed out, a lock-out from too many wrong passwords ends, and the
+audit log records the reset. That user's passkeys and linked Google and GitHub accounts go with the old password (they add
+them again on **Your account**); nothing else changes: apps, tokens and secrets stay as they were. Someone who lost their
+phone and recovery codes for two-step sign-in gets it turned off too with `--reset-password dana --two-step-off`.
 
-2. Remove the saved password:
-
-   ```bash
-   docker run --rm -i -v gitberth_gitberth-data:/data alpine sh -c \
-     'apk add --no-cache sqlite >/dev/null && sqlite3 /data/gitberth.db' <<'SQL'
-   DELETE FROM Settings WHERE Key = 'admin.passwordHash';
-   SQL
-   ```
-
-3. Set `GITBERTH_ADMIN_PASSWORD` in `.env`, or leave it empty to have one made and written to `/data/initial-admin-password` (`docker exec gitberth cat /data/initial-admin-password`).
-4. Start Gitberth with `docker compose up -d`, and sign in as `admin`.
-
-Nothing else is lost: apps, tokens and secrets stay as they were.
+If Gitberth isn't running, start it first (`docker compose up -d` in `/opt/gitberth`), or run the same command in a
+one-off container on its data: `docker run --rm -v gitberth_gitberth-data:/data ghcr.io/johnhowelljr/gitberth:latest --reset-password`.
 
 ## Gitberth's page
 

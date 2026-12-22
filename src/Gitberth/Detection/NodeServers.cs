@@ -392,6 +392,8 @@ public sealed partial class ProjectAnalyzer
             "react-scripts" => sub == "start",
             "ng" or "vue-cli-service" or "webpack" => sub == "serve",
             "strapi" => sub is "develop" or "dev",
+            // Vercel's CLI: `vercel dev` (or `vercel` alone, a deploy) only runs on a developer's machine.
+            "vercel" => sub is null or "dev",
             "nest" => sub == "start" && rest.Any(w => w is "--watch" or "-w" or "--debug" or "-d"),
             _ => false,
         };

@@ -16,6 +16,8 @@ Vercel (vercel): {tokens: [...], user: {id, username, name, defaultTeamId}, team
 projects: [GET /v9/projects/{id}'s objects; accountId is the team's ID, or the user's for their own account],
 env: {projectId: [env objects, values in clear]}, domains: {projectId: [project domain objects]},
 routes: {projectId: [routing rule objects]}, bulk_redirects: {projectId: [bulk redirect objects]},
+custom_environments: {projectId: [custom environment objects: id, slug, branchMatcher {type, pattern}]} (an env object's
+customEnvironmentIds names them),
 shared_env: [shared env objects, values in clear, projectId: [...]], decrypt_in_list: true}. An encrypted value is
 decrypted in the env list when it's asked with decrypt=true (unless decrypt_in_list is false: then only one at a time,
 GET /v1/projects/{id}/env/{envId}); a sensitive or secret one never is. Lists page as Vercel's do (limit, then until
@@ -383,6 +385,13 @@ def v_env_one(hosts, state, req, id_or_name, env_id):
     if e is None:
         raise ApiError(404, "Environment Variable not found", "not_found")
     return Response.json(200, vercel_env_out(e, decrypt=True))
+
+
+@route("vercel", "GET", r"/v9/projects/(?P<id_or_name>[^/]+)/custom-environments")
+def vercel_custom_environments(hosts, state, req, id_or_name):
+    """A project's custom environments (staging…), as Vercel's CLI lists them: state["custom_environments"][project id]."""
+    p = vercel_project(state, req, id_or_name)
+    return Response.json(200, {"environments": (state.get("custom_environments") or {}).get(p["id"], [])})
 
 
 @route("vercel", "GET", r"/v9/projects/(?P<id_or_name>[^/]+)/domains")

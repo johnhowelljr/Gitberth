@@ -44,6 +44,9 @@ public sealed partial class RestoreService : IRestoreService
     private readonly Services.AppService? _apps;
     private readonly Deploy.ServerApps? _servers;
 
+    // The file storage server: a picked app's bucket is made again on it, its files put back from the saved volume's part.
+    private readonly Databases.StorageServer? _storage;
+
     // Makes an app saved on a server on this host, with its data (a restore onto this host).
     private readonly Lazy<Deploy.ServerMove>? _move;
     private readonly BackupPaths _paths;
@@ -60,12 +63,15 @@ public sealed partial class RestoreService : IRestoreService
     /// <param name="apps">Checks a copy's name as New app checks one.</param>
     /// <param name="home">This host's engine, which a restore brings back: an app on a server comes back with a deploy to its server.</param>
     /// <param name="servers">Apps on servers: a picked one comes back on its server, its data put back by its deploy there.</param>
+    /// <param name="storage">The file storage server: a picked app's bucket and key are made again there, with its files.</param>
     public RestoreService(Engines.HomeEngine home, IDbContextFactory<GitberthDb> dbFactory, GitberthOptions options, RestoreGate gate,
         ILogger<RestoreService> logger, IHostApplicationLifetime? lifetime = null, Security.SecretProtector? protector = null,
         Services.AppActions? actions = null, AppCatalog? catalog = null, Domains.DomainService? domains = null, HostPortMap? hostPorts = null,
-        Databases.DatabaseService? databases = null, Services.AppService? apps = null, Deploy.ServerApps? servers = null, Lazy<Deploy.ServerMove>? move = null)
+        Databases.DatabaseService? databases = null, Services.AppService? apps = null, Deploy.ServerApps? servers = null, Lazy<Deploy.ServerMove>? move = null,
+        Databases.StorageServer? storage = null)
     {
         _servers = servers;
+        _storage = storage;
         _move = move;
         _databases = databases;
         _apps = apps;
@@ -102,6 +108,9 @@ public sealed partial class RestoreService : IRestoreService
     public string? CantRestoreEverything()
     {
         if (Running) return "A restore is running.";
+        // The whole backup brings back its people (and their tokens) in place of these, with a passphrase whoever saved it
+        // chose: an Admin's own save, edited, would make them an Owner (the security review of 2026-12-21).
+        if (!Security.Rights.Permits(Security.Act.Owners)) return OwnersOnly;
         using var db = _dbFactory.CreateDbContext();
         return db.Apps.Any()
             ? "This Gitberth already has apps: pick the apps to bring back. The whole backup is restored onto a Gitberth with no apps yet."
@@ -182,8 +191,14 @@ public sealed partial class RestoreService : IRestoreService
 
     public void TrustUnmarked() => _unmarkedTrusted = true;
 
+    /// <summary>Why a person who isn't an Owner can't restore everything.</summary>
+    internal const string OwnersOnly = "Only an Owner can restore everything: it brings back the file's people and their tokens in place of this Gitberth's. "
+        + "Pick the apps to bring back instead.";
+
     public async Task StartAsync(string passphrase, CancellationToken ct = default)
     {
+        Security.Rights.Demand(Security.Act.Backups);
+        if (!Security.Rights.Permits(Security.Act.Owners)) throw new Security.RightsException(OwnersOnly);
         if (CantRestoreEverything() is { } why) throw new InvalidOperationException(why);
         var check = await CheckAsync(passphrase, ct);
         if (check.Problem != UploadProblem.None || check.Summary is null) throw new InvalidOperationException(check.Message ?? "This file can't be restored.");
@@ -603,7 +618,7 @@ public sealed partial class RestoreService : IRestoreService
 
             lock (_planGate) _plan!.PhaseOneDone = true;
             Save();
-            Log.Line("Gitberth restarts now to finish on the saved data. You're signed out: sign in with the saved machine's admin password.");
+            Log.Line("Gitberth restarts now to finish on the saved data. You're signed out: sign in with your user name and password from the saved machine.");
             await Task.Delay(ExitDelay, CancellationToken.None);
             if (Exit is { } exit) exit();
             else _lifetime?.StopApplication();
@@ -943,9 +958,8 @@ public sealed partial class RestoreService : IRestoreService
         }
     }
 
-    // A database server: made from its inspect (its data volume empty), started, waited for, then its dump loaded: a
-    // Postgres a database at a time, each with only its owner's rights (LoadPostgresAsync); a MySQL on the standard input of
-    // its own client.
+    // A database server: made from its inspect (its data volume empty), started, waited for, then its dump loaded
+    // (LoadServerAsync).
     private async Task<string> RestoreDatabaseAsync(SavedDatabase database, BackupManifest manifest, BackupKey key, CancellationToken ct)
     {
         var container = manifest.Containers.First(c => c.Name == database.Container);
@@ -959,8 +973,18 @@ public sealed partial class RestoreService : IRestoreService
 
         var plan = BackupInventory.DatabasePlanOf(container.Inspect, container.Image, []) ?? throw new InvalidOperationException("It isn't a database Gitberth can load.");
         await WaitReadyAsync(plan, ct);
-        return "Made, and " + (plan.Engine == "postgres" ? await LoadPostgresAsync(plan, database, container, key, ct) : await LoadDumpAsync(plan, database, key, ct));
+        return "Made, and " + await LoadServerAsync(plan, database, container, key, ct);
     }
+
+    // A database server's dump into it, running, whichever restore brings it back (the whole backup, or the server picked):
+    // a Postgres's a database at a time, each with only its owner's rights, or an older backup's whole dump
+    // (LoadPostgresAsync); a MySQL/MariaDB's or a MongoDB's saved a database at a time, its accounts first, then each
+    // database with only its own user's rights; any other on the standard input of its own client.
+    private Task<string> LoadServerAsync(DatabasePlan server, SavedDatabase dump, SavedContainer saved, BackupKey key, CancellationToken ct) =>
+        server.Engine == "postgres" ? LoadPostgresAsync(server, dump, saved, key, ct)
+        : dump.MySqlApart is { } mine ? LoadMySqlApartAsync(server, dump, mine, key, ct)
+        : dump.MongoApart is { } mongo ? LoadMongoApartAsync(server, dump, mongo, key, ct)
+        : LoadDumpAsync(server, dump, key, ct);
 
     // What a load's client complained about, without what's expected on a fresh server (its own role, made at its start).
     private static List<string> Errors(string stderr) =>
@@ -971,6 +995,7 @@ public sealed partial class RestoreService : IRestoreService
     /// <summary>The client that loads a dump: psql going on past errors (a fresh server has some of it already), or mysql --force.</summary>
     internal static IReadOnlyList<string> LoadCommand(DatabasePlan plan) => plan.Engine == "postgres"
         ? ["psql", "-X", "-q", "-v", "ON_ERROR_STOP=0", "-U", plan.User, "-d", "postgres", "-f", "-"]
+        : plan.Engine == "mongo" ? Databases.MongoScripts.WholeRestore()
         : ["sh", "-c", "if command -v mariadb >/dev/null 2>&1; then exec mariadb \"$@\"; else exec mysql \"$@\"; fi", "sh", "-u", plan.User, "--force"];
 
     // Ready once it takes connections over TCP: the official images' first start runs a server of their own on its socket
@@ -979,6 +1004,8 @@ public sealed partial class RestoreService : IRestoreService
     {
         IReadOnlyList<string> probe = plan.Engine == "postgres"
             ? ["pg_isready", "-h", "127.0.0.1", "-U", plan.User, "-q"]
+            // MongoDB's first start makes its admin on a passing server bound to 127.0.0.1 alone: asked at its own name.
+            : plan.Engine == "mongo" ? Databases.MongoScripts.Ready
             : ["sh", "-c", "if command -v mariadb-admin >/dev/null 2>&1; then exec mariadb-admin \"$@\"; else exec mysqladmin \"$@\"; fi", "sh",
                 "ping", "-h", "127.0.0.1", "--protocol=tcp", "-u", plan.User, "--silent"];
         var until = DateTime.UtcNow + DatabaseReady;

@@ -1,0 +1,13 @@
+{
+  "name": "storage-proof",
+  "private": true,
+  "type": "module",
+  "description": "Scenario 62's file storage app: S3 code as it's written for AWS (@aws-sdk/client-s3 and its presigner), which reaches its bucket on Gitberth's file storage server with nothing but the variables Gitberth sets. GET /check writes, lists and reads a file and makes a presigned URL; GET /file reads one.",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1194.0",
+    "@aws-sdk/s3-request-presigner": "3.1194.0"
+  }
+}

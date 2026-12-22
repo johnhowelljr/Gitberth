@@ -24,9 +24,9 @@ public static class FileEndpoints
 
     public static void Map(WebApplication app)
     {
-        app.MapGet(DownloadPath, DownloadAsync);
+        app.MapGet(DownloadPath, DownloadAsync).WithMetadata(new Security.ChecksActAttribute(Security.Act.Terminal));
         // The ticket is the form token here: one only the page's server side could give, for this one upload.
-        app.MapPost(UploadPath, UploadAsync).DisableAntiforgery();
+        app.MapPost(UploadPath, UploadAsync).DisableAntiforgery().WithMetadata(new Security.ChecksActAttribute(Security.Act.Terminal));
     }
 
     private static async Task DownloadAsync(HttpContext context, WorkbenchTickets tickets, AppFiles files)
@@ -98,6 +98,11 @@ public static class FileEndpoints
         if (context.User.Identity is not { IsAuthenticated: true, Name: { Length: > 0 } user })
         {
             await PlainAsync(context, StatusCodes.Status401Unauthorized, "You're signed out. Sign in again, then try once more.");
+            return null;
+        }
+        if (Security.Rights.RefusalFor(context, Security.Act.Terminal) is { } refused)
+        {
+            await PlainAsync(context, StatusCodes.Status403Forbidden, refused);
             return null;
         }
         if (tickets.Take(context.Request.Query["ticket"], kind, user) is { } ticket) return ticket;

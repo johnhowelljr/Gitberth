@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The `gitberth` command line: deploy a folder, pull an app's variables into .env.local, read its logs, promote, roll
+    back, list apps, all through Gitberth's API (/api/v1) with an API token. It has no reference to Gitberth's own project:
+    it only speaks the API. Published as one self-contained, trimmed file per platform (win-x64, linux-x64, linux-arm64,
+    osx-x64, osx-arm64) by the release workflow (.github/workflows/build.yml):
+      dotnet publish src/Gitberth.Cli -c Release -r linux-x64 -o out
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>gitberth</AssemblyName>
+    <RootNamespace>Gitberth.Cli</RootNamespace>
+    <!-- Gitberth's own release number: the release workflow passes a release's tag over it, as it does for Gitberth. -->
+    <Version>1.19.0</Version>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Trimmed: what isn't used is left out of the published file (and the trim analyzers check every build). -->
+    <PublishTrimmed>true</PublishTrimmed>
+    <IsTrimmable>true</IsTrimmable>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <EventSourceSupport>false</EventSourceSupport>
+    <DebuggerSupport>false</DebuggerSupport>
+    <!-- Every trim warning is an error: the published file must work as the tests saw the code work. -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <!-- Published for a platform: one file that needs nothing installed, the runtime inside. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Gitberth.Cli.Tests" />
+  </ItemGroup>
+
+</Project>

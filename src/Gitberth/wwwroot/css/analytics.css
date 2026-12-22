@@ -1,0 +1,75 @@
+/* Analytics (Shared/AnalyticsView.razor, Apps/TrafficCard.razor, the alert banner): what Gitberth's edge counted on an
+   app's or a site's domains. Built from the design system's tokens; text always in the text colours, the bars and lines
+   carry no meaning on their own (their names and numbers are written beside them). */
+
+.gb-an { display: flex; flex-direction: column; gap: 16px; }
+
+.gb-an-head { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; }
+
+.gb-an-head-note { margin-left: auto; font-size: 12.5px; color: var(--gb-text-3); }
+
+/* ---------- The tiles: a number each, and its change from the period before ---------- */
+
+.gb-an-tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+
+.gb-an-tile { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 12px 14px; border-radius: var(--gb-r-md); background: var(--gb-surface-1); border: 1px solid var(--gb-line-2); box-shadow: var(--gb-e1); }
+
+.gb-an-tile-k { font-size: 12px; color: var(--gb-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.gb-an-tile-v { font-size: 22px; font-weight: 650; letter-spacing: -.015em; color: var(--gb-text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.gb-an-tile-d { display: flex; align-items: flex-start; gap: 4px; font-size: 11.5px; line-height: 1.35; color: var(--gb-text-3); min-width: 0; }
+
+/* The change wraps rather than being cut: "+12% vs the 30 days before" is read whole. */
+.gb-an-tile-d span { min-width: 0; overflow-wrap: anywhere; }
+
+.gb-an-tile-d .mud-icon-root, .gb-an-tile-d svg { width: 14px; height: 14px; flex: none; }
+
+/* ---------- The lists: an entry a row, a bar behind its words as wide as its share of the top one ---------- */
+
+.gb-an-lists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+
+.gb-an-list { display: flex; flex-direction: column; gap: 2px; }
+
+.gb-an-list-head { display: flex; justify-content: space-between; gap: 10px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--gb-text-3); padding: 0 10px 6px; }
+
+.gb-an-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 30px; padding: 0 10px; border-radius: var(--gb-r-sm); font-size: 13px; }
+
+.gb-an-bar { position: absolute; left: 0; top: 2px; bottom: 2px; border-radius: var(--gb-r-sm); background: color-mix(in srgb, var(--gb-series-1) 16%, transparent); pointer-events: none; }
+
+.gb-an-row:hover .gb-an-bar { background: color-mix(in srgb, var(--gb-series-1) 26%, transparent); }
+
+.gb-an-key { position: relative; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gb-text); }
+
+.gb-an-key.gb-an-other { color: var(--gb-text-3); font-style: italic; }
+
+.gb-an-val { position: relative; color: var(--gb-text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.gb-an-val small { color: var(--gb-text-3); font-size: 11.5px; margin-left: 6px; }
+
+.gb-an-none { padding: 8px 10px; font-size: 12.5px; color: var(--gb-text-3); }
+
+/* ---------- Requests by status: 4xx and 5xx in the theme's warning and critical colours, 5xx dashed too ---------- */
+
+.gb-series--3 { --c: var(--gb-warning); }
+.gb-series--4 { --c: var(--gb-danger); }
+
+.gb-chart-line.gb-series--4 { stroke-dasharray: 5 3; }
+
+.gb-key.gb-series--4, .gb-series--4 > .gb-key { background: repeating-linear-gradient(90deg, var(--c) 0 4px, transparent 4px 6px); }
+
+/* ---------- The Overview's last hour ---------- */
+
+.gb-an-hour { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12.5px; color: var(--gb-text-3); margin-bottom: 10px; }
+
+.gb-an-hour strong { color: var(--gb-text); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 1100px) {
+    .gb-an-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 760px) {
+    .gb-an-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .gb-an-lists { grid-template-columns: minmax(0, 1fr); }
+    .gb-an-head-note { margin-left: 0; }
+}

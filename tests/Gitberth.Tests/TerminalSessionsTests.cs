@@ -280,4 +280,46 @@ public sealed class TerminalSessionsTests
 
         Assert.Equal((400, "This is the terminal's WebSocket: open the terminal on an app's page."), (context.Response.StatusCode, Encoding.UTF8.GetString(body.ToArray())));
     }
+
+    // The security review of 2026-12-21: rights were asked once, when the socket opened, so a terminal outlived its person's
+    // removal, a role without the terminal, or a new password meant to throw someone out, as long as they typed now and then.
+    [Fact]
+    public async Task A_terminal_closes_when_its_person_is_removed_loses_the_terminal_or_their_password_changes()
+    {
+        using var rig = new AppsRig();
+        var users = new Security.UserAccounts(rig.Db);
+        await users.EnsureOwnerAsync(Security.AdminPassword.Hash("first-password-1234"));
+        var owner = users.FirstOwner!;
+        var by = new Security.Who(owner.Id, owner.UserName, owner.Role);
+        var invite = await users.InviteAsync(Data.UserRole.Developer, null, by);
+        var (dana, error) = await users.UseLinkAsync(invite.Path![Security.UserAccounts.LinkPath.Length..], "dana", null, null, "their-password-123", null);
+        Assert.Null(error);
+
+        // A terminal of dana's, open and waiting for her to type; then the change; then what the page was told.
+        async Task<string> ClosedByAsync(Func<Task> change)
+        {
+            var (port, served) = Execs(Bash, async socket =>
+            {
+                await Send(socket, "HTTP/1.1 101 UPGRADED\r\n\r\n$ ");
+                await Drain(socket);
+            });
+            var sessions = new TerminalSessions(TestEngines.Of(api: Api(port)), rig.Catalog, new WorkbenchTickets(), rig.Activity, NullLogger<TerminalSessions>.Instance,
+                users: users);
+            var page = new Page();
+            var now = users.Find(dana!.Id)!;
+            var run = sessions.RunAsync(page, Ticket with { User = "dana" }, null, CancellationToken.None, new TerminalOwner(now.Id, now.Stamp));
+            await page.Output.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            await change();
+            await page.ClosedByGitberth.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            page.Close();
+            await run.WaitAsync(TimeSpan.FromSeconds(30));
+            await served.WaitAsync(TimeSpan.FromSeconds(30));
+            return (string)System.Text.Json.Nodes.JsonNode.Parse(Assert.Single(page.Sent, m => m.Type == WebSocketMessageType.Text).Text)!["message"]!;
+        }
+
+        Assert.Contains("password changed", await ClosedByAsync(async () => Assert.Null((await users.ChangePasswordAsync(dana!.Id, "their-password-123", "another-password-1")).Error)));
+        Assert.Contains("Viewers can't open an app's terminal", await ClosedByAsync(async () => Assert.Null(await users.ChangeRoleAsync(dana!.Id, Data.UserRole.Viewer, by))));
+        Assert.Null(await users.ChangeRoleAsync(dana!.Id, Data.UserRole.Developer, by));
+        Assert.Contains("isn't one of Gitberth's users any more", await ClosedByAsync(async () => Assert.Null(await users.RemoveAsync(dana!.Id, by))));
+    }
 }

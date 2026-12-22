@@ -147,6 +147,13 @@ status.deploy.building:
     touches it.
   more: guides/deploys-and-rollbacks#the-deploy-page
 
+status.deploy.checks:
+  title: Waiting for checks
+  text: >-
+    Built, and waiting for its commit's checks on its Git host (your CI) to pass before it takes over. The app keeps
+    running its current version meanwhile.
+  more: guides/deploys-and-rollbacks#wait-for-checks-before-going-live
+
 status.deploy.starting:
   title: Starting
   text: >-
@@ -186,3 +193,10 @@ status.deploy.skipped:
     A new commit that changed only files the build filters leave out, or whose message asks not to deploy, like
     `[skip ci]`. Nothing was built, and the running version stays.
   more: guides/deploys-and-rollbacks#skip-commits-that-dont-need-a-deploy
+
+status.deploy.rolling-out:
+  title: Rolling out
+  text: >-
+    A rolling release: the new version passed its checks and has a share of the domains' visitors, while the running
+    version keeps the rest. Then everyone goes to it, or it's rolled back. Its page shows the stage and both versions.
+  more: guides/rolling-releases#what-happens-during-a-release

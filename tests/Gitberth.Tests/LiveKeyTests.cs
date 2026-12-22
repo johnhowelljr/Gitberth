@@ -99,7 +99,7 @@ public class LiveKeyTests
         var program = File.ReadAllText(Path.Combine(HelpTests.RepoRoot, "src", "Gitberth", "Program.cs")).ReplaceLineEndings("\n");
         var check = program.IndexOf("\napp.Use(Gitberth.Security.LiveKey.Middleware);\n", StringComparison.Ordinal);
         Assert.InRange(check, program.IndexOf("app.UseAuthentication();", StringComparison.Ordinal), program.IndexOf("app.MapRazorComponents<App>()", StringComparison.Ordinal));
-        Assert.Contains("app.MapPost(UploadPath, UploadAsync);", File.ReadAllText(Path.Combine(HelpTests.RepoRoot, "src", "Gitberth", "Backup", "BackupEndpoints.cs")),
+        Assert.Contains("app.MapPost(UploadPath, UploadAsync)", File.ReadAllText(Path.Combine(HelpTests.RepoRoot, "src", "Gitberth", "Backup", "BackupEndpoints.cs")),
             StringComparison.Ordinal);
     }
 

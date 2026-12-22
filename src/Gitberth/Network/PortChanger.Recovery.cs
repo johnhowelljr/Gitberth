@@ -218,7 +218,7 @@ public sealed partial class PortChanger
         if (await BothRunAsync(row) is { } both) return await DecideAsync(row, c.Scrub(both.Message), both.Lead);
         // It passed: it gets the original's restart policy, and the original goes.
         var policyError = await TryAsync(() => _engine.UpdateRestartPolicyAsync(newId, NewPolicyOf(row), none));
-        var note = await TryAsync(() => _engine.RemoveAsync(row.OldId, false, none), goneIsFine: true) is { } removeError
+        var note = await RemoveOldAsync(row.OldId) is { } removeError
             ? $" The original, {row.OldName}, couldn't be removed ({removeError})."
             : " The original is removed (its volumes stay).";
         if (policyError is not null) note += " " + PolicyNote(row, policyError);
@@ -379,7 +379,7 @@ public sealed partial class PortChanger
                 return await DecideAsync(row, $"Couldn't keep the new {container}: {error}.", $"{On(row.Kind, container)} didn't finish.");
 
             var note = original is null ? ""
-                : await TryAsync(() => _engine.RemoveAsync(row.OldId, false, none), goneIsFine: true) is { } removeError
+                : await RemoveOldAsync(row.OldId) is { } removeError
                     ? $" The original, {row.OldName}, couldn't be removed ({removeError})."
                     : " The original is removed (its volumes stay).";
             var text = $"{container} keeps the new container.{note}";
@@ -513,7 +513,7 @@ public sealed partial class PortChanger
         // It passed: it gets the original's restart policy, which a new container only gets then.
         if (row.NewId is { } newId && await TryAsync(() => _engine.UpdateRestartPolicyAsync(newId, NewPolicyOf(row), none)) is { } policyError)
             notes.Add(PolicyNote(row, policyError));
-        if (await TryAsync(() => _engine.RemoveAsync(row.OldId, false, none), goneIsFine: true) is { } removeError)
+        if (await RemoveOldAsync(row.OldId) is { } removeError)
             notes.Add($"The original, {row.OldName}, couldn't be removed ({removeError}).");
         var text = (notice ?? $"{row.ContainerName} started {WithWhat(row.Kind)} and passed its checks.") + string.Concat(notes.Select(n => " " + n));
         await EndAsync(row, ChangeOutcome.Done, text, null, notice is null ? null : text);

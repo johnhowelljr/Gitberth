@@ -28,7 +28,7 @@ public sealed record EnvVarInput(
     [property: Description("Its value. A secret's value is written and never read back.")] string Value,
     [property: Description("Mask it everywhere and keep it out of logs. A password-like name or value is secret anyway. A Git app's RAILPACK_ variable " +
         "can't be secret (Railpack writes it into its plan and the image): name the secret as $NAME in it, from a variable of its own.")] bool? Secret = null,
-    [property: Description("Git apps: which deploys get it: all (default), production or preview.")] string? Scope = null,
+    [property: Description("Git apps: which deploys get it: all (default), production, preview, or one of the app's environments by its name (staging).")] string? Scope = null,
     [property: Description("Git apps: pass it to the build too.")] bool? BuildTime = null);
 
 /// <summary>A port for update_app_settings: the whole list replaces the app's ports.</summary>
@@ -48,7 +48,7 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
     Lazy<AppCreator> creator, ComposeApps compose, GitClient git, ProjectAnalyzer analyzer, RepoVariables repoVariables, PreviewService previews,
     DatabaseService databases, DeployHooks hooks, UptimeSettings uptimeSettings, DomainService domains, GitberthOptions options,
     TemplateCatalog templates, TemplateInstaller installer, Images.ImageService images, GitLabApi? gitLab = null, Railpack.IRailpackPlanner? railpack = null,
-    Git.GitHostStore? gitHosts = null, ServerMove? move = null)
+    Git.GitHostStore? gitHosts = null, ServerMove? move = null, EnvironmentActions? environments = null)
 {
     [McpServerTool(Name = "move_app", Title = "Move an app between this host and servers", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
     [ToolAccess(ApiAccess.Admin)]
@@ -212,7 +212,7 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
         [Description("The app: its key, name or number.")] string app,
         [Description("Variables to add or change.")] IReadOnlyList<EnvVarInput>? set = null,
         [Description("Names of variables to remove (every scope of the name, unless remove_scope says one).")] IReadOnlyList<string>? remove = null,
-        [Description("Git apps: only remove the names' values for this scope: all, production or preview.")] string? remove_scope = null,
+        [Description("Git apps: only remove the names' values for this scope: all, production, preview, or an environment's name (staging).")] string? remove_scope = null,
         [Description("Git apps: save them for the next deploy instead of deploying now.")] bool next_deploy = false,
         [Description("Wait for the change (or its deploy) to end, up to 10 minutes.")] bool wait = false,
         CancellationToken ct = default)
@@ -225,13 +225,15 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
         var isGit = view.Summary.Source is AppSource.Git or AppSource.Upload;
         var managed = view.Summary.AppId is int appId ? (await databases.RowsAsync(appId, ct)).Select(d => d.Variable).ToHashSet(StringComparer.Ordinal) : [];
         var draft = ContainerSettingsDraft.From(loaded.Container, loaded.Options.SecretKeys);
+        // The app's environments, which a variable's scope may name.
+        IReadOnlyList<string> names = isGit && view.Row is { IsPreview: false } own ? await previews.EnvironmentNamesAsync(own.Id, ct) : [];
         foreach (var v in set ?? [])
         {
             var key = v.Name?.Trim() ?? "";
             if (key.Length == 0) throw new ToolError("A variable needs a name.");
             if (!isGit && managed.Contains(key)) throw ToolError.Conflict($"Gitberth sets {key} from {view.Summary.Title}'s database: remove the database to change it.");
-            var scope = Scope(v.Scope, isGit);
-            if (draft.Env.FirstOrDefault(r => !r.Removed && r.Key == key && r.Scope == scope) is { } row)
+            var (scope, environment) = Scope(v.Scope, isGit, names);
+            if (draft.Env.FirstOrDefault(r => !r.Removed && r.Key == key && r.Scope == scope && r.Environment == environment) is { } row)
             {
                 row.Value = v.Value ?? "";
                 row.FromImage = false;
@@ -240,6 +242,7 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
             {
                 row = draft.AddEnv(key, v.Value ?? "");
                 row.Scope = scope;
+                row.Environment = environment;
             }
             if (v.Secret is bool secret) row.Secret = secret;
             if (v.BuildTime is bool build)
@@ -248,13 +251,13 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
                 row.BuildTime = build;
             }
         }
-        var removeScope = remove_scope is null ? (EnvScope?)null : Scope(remove_scope, isGit);
+        (EnvScope Scope, string Environment)? removeScope = remove_scope is null ? null : Scope(remove_scope, isGit, names);
         foreach (var name in remove ?? [])
         {
             var key = name.Trim();
             if (!isGit && managed.Contains(key)) throw ToolError.Conflict($"Gitberth sets {key} from {view.Summary.Title}'s database: remove the database instead.");
-            var rows = draft.Env.Where(r => !r.Removed && r.Key == key && (removeScope is null || r.Scope == removeScope)).ToList();
-            if (rows.Count == 0) throw ToolError.NotFound($"{view.Summary.Title} has no variable {key}{(removeScope is { } sc ? $" for {EnvScopes.Label(sc)}" : "")}.");
+            var rows = draft.Env.Where(r => !r.Removed && r.Key == key && (removeScope is null || r.Scope == removeScope.Value.Scope && r.Environment == removeScope.Value.Environment)).ToList();
+            if (rows.Count == 0) throw ToolError.NotFound($"{view.Summary.Title} has no variable {key}{(removeScope is { } sc ? $" for {EnvScopes.Label(sc.Scope, sc.Environment)}" : "")}.");
             foreach (var r in rows) draft.RemoveEnv(r);
         }
         if (draft.Problems() is { Count: > 0 } problems) throw new ToolError(string.Join(" ", problems));
@@ -269,7 +272,9 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
     [ToolAccess(ApiAccess.Admin)]
     [Description("Changes an app's settings, as its Settings and Network tabs do, and applies them the way the page would (live where Docker can, else a redeploy or a recreate): " +
         "name, health check path, memory and CPU limits, restart policy, an image app's image and tag (pulled first when it isn't on this host) and updates policy, " +
-        "a Git app's auto-deploy and build filters, the down page and its message, the uptime check, " +
+        "a Git app's auto-deploy, build filters, ignored build step, base image updates and whether a new commit waits for its checks (your CI) before going live, " +
+        "the down page and its message, the uptime check, " +
+        "whether its domains go through Gitberth's edge and whether the edge counts its visits, " +
         "or the whole list of ports (on its own: not with other container settings in the same call). Only what's given changes. " +
         "Previews: set_previews and set_preview_settings.")]
     public async Task<object> UpdateAppSettings(
@@ -284,14 +289,32 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
             "with the app's registry sign-in; then the app is recreated on it.")] string? image = null,
         [Description("Image apps: off (when I ask), notify (tell me) or auto (update by itself).")] string? updates = null,
         [Description("Git apps: deploy new commits by themselves.")] bool? auto_deploy = null,
-        [Description("Git apps: build filters, one pattern per line: a commit deploys by itself only when it changes a file these match. Empty for any file.")] string? watch_paths = null,
-        [Description("Git apps: a commit whose changed files all match these patterns doesn't deploy by itself. Empty for none.")] string? ignored_paths = null,
+        [Description("Git apps: build filters, one pattern per line as in a .gitignore (a !pattern line gives back what an earlier one took): a commit deploys by itself only when it changes a file these match. Empty for any file.")] string? watch_paths = null,
+        [Description("Git apps: a commit whose changed files all match these patterns doesn't deploy by itself; a !pattern line gives back what an earlier one took. Empty for none.")] string? ignored_paths = null,
+        [Description("Git apps: the ignored build step, as Vercel's: one command run before a new commit deploys by itself, in the app's folder (git, bash, curl and Node, the commit's last 10 commits, Vercel's variables); exit 0 skips the commit, any other exit builds it. A vercel.json ignoreCommand wins. Empty for none.")] string? ignored_build_step = null,
         [Description("Git apps: auto (what Gitberth detects, else Railpack) or railpack (always Railpack). A custom Dockerfile is written in the app's Settings tab.")]
         string? build = null,
+        [Description("Git and uploaded apps: what a new build of a base image their image was built from (a FROM line's tag) does: rebuild (the commit it runs, built again with it in the automatic updates' hours), notify (tell me: its page, the dashboard and a notification) or off.")] string? base_image_updates = null,
+        [Description("Git apps: wait for checks before going live: off, all (every check the commit has on its Git host must pass) or named (the checks in check_names). " +
+            "A new commit that deploys by itself is built, then waits: all passed, it goes live; one failed or was cancelled, or not done in time, it ends Failed and the running " +
+            "version stays. Gitberth's own status never counts. Not on a plain Git server.")] string? wait_for_checks = null,
+        [Description("Git apps, with wait_for_checks named: the checks to wait for, one per line, as the Git host names them (a GitHub workflow job's name, like build; a commit status's context; a GitLab job's name).")] string? check_names = null,
+        [Description("Git apps: whether previews wait for their commit's checks too (off by default).")] bool? checks_for_previews = null,
+        [Description("Git apps: the minutes a deploy waits for its checks before it gives up and ends Failed (1 to 720; 60 by default).")] int? checks_minutes = null,
+        [Description("Git and uploaded apps: rolling releases: off, automatic (each stage gives the new version its share of visitors for its minutes, " +
+            "then everyone) or by_hand (each stage waits for advance_rollout). Production only; the new version must be able to run next to the old one " +
+            "(no volume, a domain through Gitberth's edge). A rollback, a restart or a settings change goes live at once.")] string? rolling_releases = null,
+        [Description("With rolling_releases: the stages as percent:minutes, comma between, up to 4, shares rising (like 10:5, 50:10; after the last, everyone). " +
+            "10:5 by default.")] string? rollout_stages = null,
+        [Description("With rolling_releases: roll back by itself when the new version's share of server errors (5xx) goes well above the running one's " +
+            "(on by default).")] bool? rollout_auto_rollback = null,
         [Description("Show the down page on the app's domains while it can't be served.")] bool? down_page = null,
         [Description("The down page's message; empty for none.")] string? down_page_message = null,
         [Description("Check the app from outside (its main domain, else its LAN address).")] bool? uptime_check = null,
         [Description("The path the uptime check asks for; empty for /.")] string? uptime_path = null,
+        [Description("Its domains go through Gitberth's edge, which counts their traffic (on by default). Off sends them straight to the app, for one " +
+            "that needs gRPC or HTTP/2 to it; then nothing is counted. Turning it on again also tries the edge again after a check held it back.")] bool? through_edge = null,
+        [Description("Gitberth's edge counts the app's visits (on by default); off, nothing is recorded for it.")] bool? analytics = null,
         [Description("The app's ports, as a whole new list.")] IReadOnlyList<PortInput>? ports = null,
         [Description("Git apps: save container changes for the next deploy instead of deploying now.")] bool next_deploy = false,
         [Description("Wait for the change (or its deploy) to end, up to 10 minutes.")] bool wait = false,
@@ -302,9 +325,12 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
         var done = new List<object>();
         var containerChange = name is not null || health_path is not null || memory_mb is not null || cpus is not null || restart_policy is not null
             || restart_retries is not null || updates is not null || auto_deploy is not null || watch_paths is not null || ignored_paths is not null
-            || build is not null || image is not null;
+            || ignored_build_step is not null || build is not null || image is not null || base_image_updates is not null
+            || wait_for_checks is not null || check_names is not null || checks_for_previews is not null || checks_minutes is not null
+            || rolling_releases is not null || rollout_stages is not null || rollout_auto_rollback is not null;
         if (ports is not null && containerChange) throw new ToolError("Change the ports in a call of their own: both may recreate the app.");
-        if (!containerChange && ports is null && down_page is null && down_page_message is null && uptime_check is null && uptime_path is null)
+        if (!containerChange && ports is null && down_page is null && down_page_message is null && uptime_check is null && uptime_path is null
+            && through_edge is null && analytics is null)
             throw new ToolError("Say what to change: get_app shows the settings as they are.");
         // The Settings tab has no Image field for a Git or Compose app: their images come from their repo or Compose file.
         if (image is not null && view.Summary.Source == AppSource.Git)
@@ -325,17 +351,43 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
             if (updates is not null) optionsDraft.Updates = UpdatesOf(updates);
             if (optionsDraft.NameProblem is { } nameProblem) throw new ToolError(nameProblem);
             var gitDraft = loaded.Git is { } g ? GitOptionsDraft.From(g) : null;
-            if ((auto_deploy is not null || watch_paths is not null || ignored_paths is not null) && gitDraft is null)
-                throw new ToolError($"{title} isn't deployed from a repo: auto_deploy and build filters are a Git app's.");
+            if ((auto_deploy is not null || watch_paths is not null || ignored_paths is not null || ignored_build_step is not null) && gitDraft is null)
+                throw new ToolError($"{title} isn't deployed from a repo: auto_deploy, build filters and the ignored build step are a Git app's.");
             if (build is not null && gitDraft is null) throw new ToolError($"{title} isn't deployed from a repo: build is a Git app's.");
+            if (base_image_updates is not null && (gitDraft is null || view.Row?.IsPreview == true))
+                throw new ToolError(gitDraft is null ? $"Gitberth doesn't build {title}, so it has no base images: base_image_updates is a Git or uploaded app's."
+                    : $"{title} is a preview: it follows its app's base image updates.");
+            var checksAsked = wait_for_checks is not null || check_names is not null || checks_for_previews is not null || checks_minutes is not null;
+            if (checksAsked && (gitDraft is null || view.Row is not { FromRepo: true } || view.Row.IsPreview))
+                throw new ToolError(view.Row?.IsPreview == true ? $"{title} is a preview: it waits for checks as its app's settings say."
+                    : $"{title} isn't deployed from a repo, so it has no commit checks to wait for: wait_for_checks is a Git app's.");
+            var rollingAsked = rolling_releases is not null || rollout_stages is not null || rollout_auto_rollback is not null;
+            if (rollingAsked && (gitDraft is null || view.Row?.IsPreview == true || view.Row?.IsCompose == true))
+                throw new ToolError(view.Row?.IsPreview == true ? $"{title} is a preview: it goes live at once; rolling releases are production's."
+                    : view.Row?.IsCompose == true ? $"{title} is a Compose app, whose services docker compose replaces in place: it can't roll out."
+                    : $"Gitberth doesn't build {title}: rolling_releases is a Git or uploaded app's.");
             if (gitDraft is not null)
             {
                 if (auto_deploy is bool on) gitDraft.AutoDeploy = on;
                 if (watch_paths is not null) gitDraft.WatchPaths = watch_paths;
                 if (ignored_paths is not null) gitDraft.IgnoredPaths = ignored_paths;
+                if (ignored_build_step is not null) gitDraft.IgnoreCommand = ignored_build_step;
                 // A custom Dockerfile's text stays with the app, for when its Build is set back to it in the Settings tab.
                 if (build is not null) gitDraft.DockerfileMode = BuildOf(build);
-                if ((gitDraft.WatchProblem ?? gitDraft.IgnoredProblem) is { } filterProblem) throw new ToolError(filterProblem);
+                if (base_image_updates is not null) gitDraft.BaseImages = BaseImagesOf(base_image_updates);
+                if (wait_for_checks is not null) gitDraft.ChecksMode = ChecksModeOf(wait_for_checks);
+                if (check_names is not null) gitDraft.CheckNames = check_names;
+                if (checks_for_previews is bool previewsWait) gitDraft.ChecksPreviews = previewsWait;
+                if (checks_minutes is int minutes) gitDraft.ChecksMinutes = minutes;
+                if (rolling_releases is not null) (gitDraft.RollingOn, gitDraft.RolloutManual) = RollingOf(rolling_releases);
+                if (rollout_stages is not null) gitDraft.RolloutStages = rollout_stages;
+                if (rollout_auto_rollback is bool rollsBack) gitDraft.RolloutAutoRollback = rollsBack;
+                if (rollingAsked && !gitDraft.RollingOn && rolling_releases is null)
+                    throw new ToolError($"{title} has rolling releases off: say rolling_releases (automatic or by_hand) with them.");
+                if (gitDraft.RollingProblem is { } rollingProblem) throw new ToolError(rollingProblem);
+                if (checksAsked && gitDraft.ChecksMode == ChecksMode.Off && wait_for_checks is null)
+                    throw new ToolError($"{title} doesn't wait for checks: say wait_for_checks (all or named) with them.");
+                if ((gitDraft.WatchProblem ?? gitDraft.IgnoredProblem ?? gitDraft.IgnoreCommandProblem ?? gitDraft.ChecksProblem) is { } filterProblem) throw new ToolError(filterProblem);
             }
             var wanted = draft.ToSettings();
             if (memory_mb is not null || cpus is not null)
@@ -379,6 +431,22 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
                 done.Add(new { uptime_check = on, uptime_path = UptimeMonitor.PathOf(path) });
             }
         }
+        if (through_edge is not null || analytics is not null)
+        {
+            var id = view.Summary.AppId ?? (await catalog.AdoptAsync(view.Summary.Key, ct)).Id;
+            if (through_edge is bool edge)
+            {
+                var (error, _) = await domains.SetThroughEdgeAsync(id, edge, ct);
+                if (error is not null) throw ToolError.Conflict(error);
+                done.Add(new { through_edge = edge });
+            }
+            if (analytics is bool counted)
+            {
+                var (error, _) = await domains.SetAnalyticsAsync(id, counted, ct);
+                if (error is not null) throw ToolError.Conflict(error);
+                done.Add(new { analytics = counted });
+            }
+        }
         return new { app = title, done };
     }
 
@@ -386,8 +454,9 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
     [ToolAccess(ApiAccess.Admin)]
     [Description("Changes a Git app's preview settings, as its Settings tab's Previews section does: how many previews run at most, the days without a new commit " +
         "before one is removed, whether pull requests from forks get previews and whether those get the app's secret variables, whether previews' domains are " +
-        "behind Cloudflare Access, and each preview's database (none of its own, an empty one, or a copy of production's). Only what's given changes; previews " +
-        "on or off is set_previews. Forks: " + ForkWarning + " Their secrets: " + ForkSecretsWarning + " A copy of production's database: " + CopyWarning)]
+        "behind Cloudflare Access, each preview's database (none of its own, an empty one, or a copy of production's), and whether previews and environments get " +
+        "the app's extra permissions (an Owner's or Admin's to change). Only what's given changes; previews on or off is set_previews. Forks: " + ForkWarning +
+        " Their secrets: " + ForkSecretsWarning + " A copy of production's database: " + CopyWarning + " Extra permissions: " + HostAccessWarning)]
     public async Task<object> SetPreviewSettings(
         [Description("The app: its key, name or number.")] string app,
         [Description("How many previews run at most (1 to 20); more wait for one to be removed.")] int? limit = null,
@@ -396,11 +465,13 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
         [Description("Whether previews of pull requests from forks get the app's secret variables (its own, the shared ones and the repo's), and a copy of production's database when previews get one; off, they get its plain ones only and an empty database. Needs forks on.")] bool? fork_secrets = null,
         [Description("Whether previews' domains are behind Cloudflare Access (visitors sign in first).")] bool? @protect = null,
         [Description("Each preview's database: none (none of its own), empty (an empty one, the default) or copy_of_production.")] string? databases = null,
+        [Description("Whether previews and environments of the repo's own branches get the app's extra permissions: capabilities beyond Docker's own, security options " +
+            "but no-new-privileges, sysctls and GPUs (a pull request from a fork never does). Only an Owner's or Admin's token can change it.")] bool? host_access = null,
         CancellationToken ct = default)
     {
         var view = await ctx.AppAsync(app, ct);
         var row = view.Row is { Source: AppSource.Git, ParentAppId: null } r ? r : throw ToolError.Conflict($"{view.Summary.Title} isn't a Git app, so it has no previews.");
-        if (limit is null && expiry_days is null && forks is null && fork_secrets is null && @protect is null && databases is null)
+        if (limit is null && expiry_days is null && forks is null && fork_secrets is null && @protect is null && databases is null && host_access is null)
             throw new ToolError("Say what to change: get_app shows the previews' settings as they are.");
         if (limit is < 1 or > 20) throw new ToolError("limit is between 1 and 20.");
         if (expiry_days is < 1 or > 365) throw new ToolError("expiry_days is between 1 and 365.");
@@ -416,6 +487,7 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
             ForkSecrets = withForks && (fork_secrets ?? current.ForkSecrets),
             Protect = @protect ?? current.Protect,
             Databases = databases is null ? current.Databases : DatabasesOf(databases),
+            HostAccess = host_access ?? current.HostAccess,
         };
         var saved = await previews.SaveSettingsAsync(row.Id, next, ct);
         if (saved.Problem is { } problem) throw new ToolError(problem);
@@ -424,6 +496,7 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
         if (next.Forks) warnings.Add(ForkWarning);
         if (next.ForkSecrets) warnings.Add(ForkSecretsWarning);
         if (next.Databases == PreviewDatabaseMode.CopyOfProduction) warnings.Add(CopyWarning);
+        if (next.HostAccess && PreviewCopy.ExtraPermissions(GitExtras.Parse(row.RuntimeExtras)).Count > 0) warnings.Add(HostAccessWarning);
         if (saved.Warning is { } warning) warnings.Add(warning);
         return new
         {
@@ -435,6 +508,7 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
             fork_secrets = next.ForkSecrets,
             protect = next.Protect,
             databases = next.Databases.ToString(),
+            host_access = next.HostAccess,
             warnings = warnings.Count > 0 ? warnings : null,
         };
     }
@@ -447,20 +521,29 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
     internal const string ForkSecretsWarning = "A fork's code can read every variable its preview gets, so whoever opens a pull request from a fork can read " +
         "the app's secrets, the shared ones that reach it, and the repo's.";
 
+    /// <summary>The Previews section's banner while previews and environments get the app's extra permissions.</summary>
+    internal const string HostAccessWarning = "A preview or an environment runs whatever its branch holds, with the app's extra permissions. " +
+        "Turn this on only if you trust everyone who can push a branch to the repo.";
+
     /// <summary>The Previews section's banner while each preview gets a copy of production's database.</summary>
     internal const string CopyWarning = "A copy holds whatever production's database holds, people's personal data too, and a preview runs a pull request's code with it. " +
         "Choose it only when everyone who can open a pull request may see that data. A pull request from a fork gets an empty one unless forks' previews get secrets.";
 
     [McpServerTool(Name = "add_database", Title = "Add a database", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
     [ToolAccess(ApiAccess.Admin)]
-    [Description("Gives the app a database of its own, as its Settings tab › Databases does: a Postgres database and role on a Postgres server, or a Redis of its own. " +
-        "An app on a Proxmox server gets a Postgres or a Redis container of its own there instead, made by its next deploy. " +
-        "Its connection string goes in the variable (DATABASE_URL or REDIS_URL by default), and the app is redeployed or recreated with it. The connection string is never returned.")]
+    [Description("Gives the app a database of its own, as its Settings tab › Databases does: a Postgres database and role on a Postgres server, a MySQL or MariaDB " +
+        "database and a user that reaches only it on a MySQL or MariaDB server, a MongoDB database and a user with readWrite on it alone on a MongoDB server, a Redis of its own, " +
+        "or file storage (an S3 bucket of its own on Gitberth's file storage server, with a key that reaches only it). " +
+        "An app on a Proxmox server gets a Postgres or a Redis container of its own there instead, made by its next deploy (file storage is for apps on this host). " +
+        "Its connection string goes in the variable (DATABASE_URL or REDIS_URL by default; file storage's are S3's: S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, " +
+        "S3_SECRET_ACCESS_KEY, the AWS SDK's and S3_FORCE_PATH_STYLE; an app's first MySQL or MariaDB database adds MYSQL_URL, MYSQL_HOST, MYSQL_PORT, MYSQL_USER, " +
+        "MYSQL_PASSWORD and MYSQL_DATABASE; an app's first MongoDB database adds MONGODB_URI and MONGO_URL, the same mongodb:// URL), and the app is redeployed or " +
+        "recreated with it. MySQL, MariaDB and MongoDB are for apps on this host. The connection string is never returned.")]
     public async Task<object> AddDatabase(
         [Description("The app: its key, name or number.")] string app,
-        [Description("postgres or redis.")] string kind,
-        [Description("The variable the connection string goes in; DATABASE_URL for Postgres, REDIS_URL for Redis when left out.")] string? variable = null,
-        [Description("Postgres on this host: the server's container (list_databases lists them); the default server when left out. Not used for an app on a Proxmox server.")] string? server = null,
+        [Description("postgres, mysql, mariadb, mongodb, redis or storage (file storage).")] string kind,
+        [Description("The variable the connection string goes in; DATABASE_URL for Postgres, REDIS_URL for Redis when left out. Not used for file storage.")] string? variable = null,
+        [Description("Postgres, MySQL, MariaDB or MongoDB on this host: the server's container (list_databases lists them); the kind's default server when left out. Not used for an app on a Proxmox server.")] string? server = null,
         CancellationToken ct = default)
     {
         var view = await ctx.AppAsync(app, ct);
@@ -468,10 +551,14 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
         {
             "postgres" or "postgresql" or "pg" => DatabaseKind.Postgres,
             "redis" => DatabaseKind.Redis,
-            _ => throw new ToolError("kind is postgres or redis."),
+            "mysql" => DatabaseKind.MySql,
+            "mariadb" or "maria" => DatabaseKind.MariaDb,
+            "mongodb" or "mongo" => DatabaseKind.MongoDb,
+            "storage" or "files" or "file storage" or "s3" => DatabaseKind.Storage,
+            _ => throw new ToolError("kind is postgres, mysql, mariadb, mongodb, redis or storage."),
         };
         var done = await databases.AddAsync(view.Summary.Key, new DatabaseRequest(k, string.IsNullOrWhiteSpace(variable) ? DatabaseService.DefaultVariable(k) : variable.Trim(),
-            k == DatabaseKind.Postgres && !string.IsNullOrWhiteSpace(server) ? server.Trim() : null), ct);
+            (k is DatabaseKind.Postgres or DatabaseKind.MongoDb || MySqlSql.IsMySql(k)) && !string.IsNullOrWhiteSpace(server) ? server.Trim() : null), ct);
         if (!done.Ok) throw ToolError.Conflict(done.Message);
         return new { app = view.Summary.Title, database_id = done.DatabaseId, message = done.Message, deployment_id = done.DeploymentId };
     }
@@ -497,6 +584,26 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
         var done = await databases.RemoveAsync(appId, row.Id, delete_data, ct);
         if (!done.Ok) throw ToolError.Conflict(done.Message);
         return new { app = view.Summary.Title, message = done.Message, deployment_id = done.DeploymentId };
+    }
+
+    [McpServerTool(Name = "set_file_storage_public", Title = "Let anyone read an app's files", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [ToolAccess(ApiAccess.Admin)]
+    [Description("Turns \"Anyone can read its files\" on or off for the app's file storage, as its Settings tab › Databases does: on, anyone on the LAN reads (GET) " +
+        "its files at the file storage server's address, the bucket and the file's key, without a key (never lists or writes them); off, only keys and presigned URLs do. " +
+        "The app isn't deployed for it.")]
+    public async Task<object> SetFileStoragePublic(
+        [Description("The app: its key, name or number.")] string app,
+        [Description("true: anyone can read its files; false: only the app (and presigned URLs).")] bool anyone,
+        CancellationToken ct = default)
+    {
+        var view = await ctx.AppAsync(app, ct);
+        var appId = view.Summary.AppId ?? throw ToolError.NotFound($"{view.Summary.Title} has no file storage.");
+        var row = (await databases.RowsAsync(appId, ct)).FirstOrDefault(d => d.Kind == DatabaseKind.Storage)
+            ?? throw ToolError.NotFound($"{view.Summary.Title} has no file storage: add_database with kind storage gives it some.");
+        var done = await databases.SetPublicAsync(appId, row.Id, anyone, ct);
+        if (!done.Ok) throw ToolError.Conflict(done.Message);
+        var listed = (await databases.ListAsync(appId, sizes: false, ct)).FirstOrDefault(d => d.Id == row.Id);
+        return new { app = view.Summary.Title, bucket = row.Name, @public = anyone, public_url = anyone ? listed?.PublicUrl : null, message = done.Message };
     }
 
     [McpServerTool(Name = "create_deploy_hook", Title = "Create a deploy hook", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
@@ -775,17 +882,75 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
         _ => throw new ToolError("A port's access is lan, host_only or internal."),
     };
 
-    private static EnvScope Scope(string? scope, bool git)
+    // A scope as the tools take it: all, production, preview, or one of the app's environments by its name (environment:staging too).
+    private static (EnvScope Scope, string Environment) Scope(string? scope, bool git, IReadOnlyList<string>? environments = null)
     {
-        var parsed = scope?.Trim().ToLowerInvariant() switch
+        var text = scope?.Trim().ToLowerInvariant() ?? "";
+        if (text.StartsWith("environment:", StringComparison.Ordinal) || text.StartsWith("env:", StringComparison.Ordinal)) text = text[(text.IndexOf(':') + 1)..].Trim();
+        (EnvScope, string) parsed = text switch
         {
-            null or "" or "all" => EnvScope.All,
-            "production" or "prod" => EnvScope.Production,
-            "preview" or "previews" => EnvScope.Preview,
-            _ => throw new ToolError("A variable's scope is all, production or preview."),
+            "" or "all" => (EnvScope.All, ""),
+            "production" or "prod" => (EnvScope.Production, ""),
+            "preview" or "previews" => (EnvScope.Preview, ""),
+            _ when environments?.Contains(text) == true => (EnvScope.Environment, text),
+            _ => throw new ToolError(environments is { Count: > 0 } names
+                ? $"A variable's scope is all, production, preview, or one of the app's environments: {string.Join(", ", names)}."
+                : "A variable's scope is all, production or preview (or an environment's name, once the app has one: add_environment)."),
         };
-        if (!git && parsed != EnvScope.All) throw new ToolError("Only Git apps have production and preview scopes.");
+        if (!git && parsed.Item1 != EnvScope.All) throw new ToolError("Only Git apps have production, preview and environment scopes.");
         return parsed;
+    }
+
+    [McpServerTool(Name = "add_environment", Title = "Add an environment", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
+    [ToolAccess(ApiAccess.Admin)]
+    [Description("Adds an environment that lasts to a Git app, like Add environment on its Environments tab: staging, qa and the like. It follows a branch (or the " +
+        "newest of the branches a pattern such as release/* matches), deploys on every push to it with the app's settings (build filters, ignored build step, " +
+        "Wait for checks), never expires, and has its own container, LAN port, domain (under the app's main one when domains are on), site name, variables " +
+        "(set_env_vars with its name as the scope) and database. Its first deploy starts at once.")]
+    public async Task<object> AddEnvironment(
+        [Description("The app: its key, name or number.")] string app,
+        [Description("The environment's name: lower-case letters, digits and '-', like staging.")] string name,
+        [Description("The branch it follows, like staging, or a pattern like release/* (not the app's production branch).")] string branch,
+        [Description("What it gets for its database: none (none of its own), empty (an empty one of its own, the default) or copy (a copy of production's).")] string? database = null,
+        [Description("Its name under the sites' domain (inkwell-staging), when sites have a domain; empty for none.")] string? site_name = null,
+        CancellationToken ct = default)
+    {
+        var view = await ctx.AppAsync(app, ct);
+        var row = view.Row is { Source: AppSource.Git, ParentAppId: null } r ? r : throw ToolError.Conflict($"{view.Summary.Title} isn't a Git app, so it has no environments.");
+        var mode = database?.Trim().ToLowerInvariant() switch
+        {
+            null or "" or "empty" => PreviewDatabaseMode.Empty,
+            "none" or "off" => PreviewDatabaseMode.Off,
+            "copy" or "copy-of-production" => PreviewDatabaseMode.CopyOfProduction,
+            _ => throw new ToolError("database is none, empty or copy."),
+        };
+        var request = new EnvironmentRequest(name ?? "", branch ?? "", mode);
+        var added = environments is not null ? await environments.AddAsync(row.Id, request, site_name, ct) : await previews.AddEnvironmentAsync(row.Id, request, ct);
+        if (added.Problem is { } problem) throw ToolError.Conflict(problem);
+        var key = (await apps.GetAsync(added.AppId!.Value, ct))?.ContainerName;
+        return new
+        {
+            app = view.Summary.Title, environment = EnvironmentNames.Normalize(name), key, id = added.AppId, warning = added.Warning,
+            message = $"Added the environment {EnvironmentNames.Normalize(name)}: it follows {branch!.Trim()} and its first deploy starts in a moment. list_environments shows it.",
+        };
+    }
+
+    [McpServerTool(Name = "remove_environment", Title = "Remove an environment", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
+    [ToolAccess(ApiAccess.Admin)]
+    [Description("Removes one of a Git app's environments, like Remove on its Environments tab: its container, images, volumes, own databases with their data, " +
+        "domain, and the app's variables scoped to it. Production isn't touched. Pass confirm with the environment's name.")]
+    public async Task<object> RemoveEnvironment(
+        [Description("The environment: its key (from list_environments) or number.")] string environment,
+        [Description("The environment's name (staging), repeated, to show it's meant.")] string? confirm = null,
+        CancellationToken ct = default)
+    {
+        var view = await ctx.AppAsync(environment, ct);
+        if (view.Row is not { IsPreview: true } row || await previews.OfAsync(row.Id, ct) is not { Info.IsEnvironment: true } of)
+            throw new ToolError($"{view.Summary.Title} isn't an environment: list_environments lists an app's.");
+        if (!string.Equals(confirm?.Trim(), of.Info.Environment, StringComparison.OrdinalIgnoreCase) && !string.Equals(confirm?.Trim(), view.Summary.Key, StringComparison.Ordinal))
+            throw new ToolError($"To remove the {of.Info.Environment} environment of {of.ParentName}, pass confirm: \"{of.Info.Environment}\" (its name), to show it's meant.");
+        await previews.RemoveEnvironmentAsync(row.Id, ct);
+        return new { app = of.ParentName, removed = of.Info.Environment, message = $"Removed the {of.Info.Environment} environment of {of.ParentName}." };
     }
 
     private static PreviewDatabaseMode DatabasesOf(string databases) => databases.Trim().Replace("-", "_", StringComparison.Ordinal).ToLowerInvariant() switch
@@ -794,6 +959,31 @@ public sealed class AppAdminTools(AgentContext ctx, AppCatalog catalog, AppServi
         "empty" => PreviewDatabaseMode.Empty,
         "copy_of_production" or "copy" or "copyofproduction" => PreviewDatabaseMode.CopyOfProduction,
         _ => throw new ToolError("databases is none, empty or copy_of_production."),
+    };
+
+    private static ChecksMode ChecksModeOf(string value) => value.Trim().ToLowerInvariant() switch
+    {
+        "off" or "none" => ChecksMode.Off,
+        "all" => ChecksMode.All,
+        "named" or "these" => ChecksMode.Named,
+        _ => throw new ToolError("wait_for_checks is off, all or named."),
+    };
+
+    // rolling_releases' words: on or off, and by hand.
+    private static (bool On, bool Manual) RollingOf(string value) => value.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_') switch
+    {
+        "off" => (false, false),
+        "automatic" or "auto" => (true, false),
+        "by_hand" or "manual" => (true, true),
+        _ => throw new ToolError("rolling_releases is off, automatic or by_hand."),
+    };
+
+    private static UpdatePolicy BaseImagesOf(string value) => value.Trim().ToLowerInvariant() switch
+    {
+        "rebuild" or "auto" or "automatic" => UpdatePolicy.Auto,
+        "notify" or "tell_me" => UpdatePolicy.Notify,
+        "off" => UpdatePolicy.Off,
+        _ => throw new ToolError("base_image_updates is rebuild, notify or off."),
     };
 
     private static UpdatePolicy UpdatesOf(string updates) => updates.Trim().ToLowerInvariant() switch

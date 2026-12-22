@@ -124,7 +124,7 @@
             }
             else if (Job?.Completion.Result.LastOutput is { } output)
             {
-                <div><Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Terminal" OnClick="() => showOutput = !showOutput">@(showOutput ? "Hide its last output" : "Its last output")</Btn></div>
+                <div><Btn Needs="Act.See" Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.Terminal" OnClick="() => showOutput = !showOutput">@(showOutput ? "Hide its last output" : "Its last output")</Btn></div>
                 @if (showOutput)
                 {
                     <pre class="gb-output">@output</pre>

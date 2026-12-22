@@ -56,6 +56,23 @@ public class AppPreviewsTerminalComponentTests
         await PageSteps.AnswerAsync(page, () => page.Layer.FindAll(".mud-popover-open .mud-menu-item").First(i => PageRig.Text(i) == item), question, answer);
     }
 
+    [Theory]
+    [InlineData(false, false, "Nor are added capabilities, security options, sysctls or GPUs, unless an Owner or Admin gives them to previews and environments in Settings › Previews.")]
+    [InlineData(true, false, "Added capabilities, security options, sysctls and GPUs are passed in, as an Owner or Admin chose in Settings › Previews.")]
+    [InlineData(false, true, "Nor are added capabilities, security options, sysctls or GPUs, unless an Owner or Admin gives them to previews and environments in Settings › Previews. A pull request from a fork also runs without the app's secrets.")]
+    [InlineData(true, true, "Added capabilities, security options, sysctls and GPUs are passed in, as an Owner or Admin chose in Settings › Previews, but never to a pull request from a fork. A pull request from a fork also runs without the app's secrets.")]
+    public async Task The_tab_says_what_previews_get_of_the_apps_extra_permissions_and_names_forks_only_while_theyre_on(bool hostAccess, bool forks, string said)
+    {
+        await using var page = new PageRig();
+        await PreviewAsync(page);
+        await using (var db = page.Rig.Db.CreateDbContext())
+            await db.Apps.Where(a => a.Id == page.Rig.OrbId).ExecuteUpdateAsync(s => s.SetProperty(a => a.PreviewHostAccess, hostAccess).SetProperty(a => a.PreviewForks, forks));
+        var view = await ViewAsync(page, "gb-orb");
+        var cut = page.Show<AppPreviewsTab>(p => p.Add(x => x.View, view).Add(x => x.LanHost, "10.1.1.80"));
+        cut.WaitForAssertion(() => Assert.Contains(said, PageRig.Text(cut.Find(".gb-card-foot"))), Wait);
+        Assert.Equal(forks, PageRig.Text(cut.Find(".gb-card-foot")).Contains("fork", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task A_preview_is_redeployed_without_the_build_cache_and_a_redeploy_promote_or_remove_that_fails_is_said()
     {

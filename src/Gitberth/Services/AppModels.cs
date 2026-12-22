@@ -209,6 +209,7 @@ public static class AppStatusResolver
             var label = active.Status switch
             {
                 DeployStatus.Cloning => "Cloning…",
+                DeployStatus.Building when active.WaitingFor is not null => "Waiting for checks…",
                 DeployStatus.Building => "Building…",
                 DeployStatus.Starting => "Starting…",
                 _ => "Queued…",
@@ -299,6 +300,7 @@ public static class Format
         DeployTrigger.Recover => "Brought back",
         // [builder B, B6]
         DeployTrigger.Upload => "New upload",
+        DeployTrigger.BaseImage => "Base image update",
         _ => trigger.ToString(),
     };
 
@@ -308,7 +310,10 @@ public static class Format
 
     /// <summary>What started a deploy, as its page says it: a GitLab project's push is "Push on GitLab" (a Forgejo repo's "Push on Forgejo").</summary>
     public static string Trigger(Deployment d) =>
-        d.Trigger == DeployTrigger.Webhook && Audit.AuditText.WebhookHost(d) is var host && host != "GitHub" ? $"Push on {host}" : Trigger(d.Trigger, d.HookName);
+        d.Trigger == DeployTrigger.Webhook && Audit.AuditText.WebhookHost(d) is var host && host != "GitHub" ? $"Push on {host}"
+        // A base image update's names what has a new build: "Base image update: node:22-alpine".
+        : d.Trigger == DeployTrigger.BaseImage && d.RebuiltFor is { Length: > 0 } names ? $"Base image update: {names}"
+        : Trigger(d.Trigger, d.HookName);
 
     /// <summary>
     /// Who asked for the deploy, when that says more than its trigger: "by admin", "by the token ci". Null for Gitberth's own
@@ -324,7 +329,10 @@ public static class Format
     /// lower case and nothing else, so a name in it keeps its own (GitHub, GitLab, the hook's).
     /// </summary>
     public static string TriggerInLine(Deployment d) =>
-        d.Trigger == DeployTrigger.Hook && d.HookName is { Length: > 0 } name ? $"deploy hook \"{name}\"" : LowerFirst(Trigger(d));
+        d.Trigger == DeployTrigger.Hook && d.HookName is { Length: > 0 } name ? $"deploy hook \"{name}\""
+        // Recent deploys: "deployed abc1234 · node:22-alpine has a new build".
+        : d.Trigger == DeployTrigger.BaseImage && d.RebuiltFor is { Length: > 0 } names ? Images.BaseImageWords.NewBuild(names)
+        : LowerFirst(Trigger(d));
 
     private static string LowerFirst(string text) => text.Length > 0 && char.IsUpper(text[0]) ? char.ToLowerInvariant(text[0]) + text[1..] : text;
 }

@@ -42,6 +42,14 @@ public static class DumpFiles
         Endings.Any(e => name.EndsWith(e, StringComparison.OrdinalIgnoreCase)) ? null
             : "Upload a .sql, .sql.gz, .dump, .backup or .tar file: plain SQL, gzipped SQL, or pg_dump's custom or tar format.";
 
+    /// <summary>What the file picker offers for a MySQL or MariaDB database: its dump tool's SQL, plain or gzipped.</summary>
+    public const string MySqlAccept = ".sql,.gz";
+
+    /// <summary>Why a file by this name isn't taken for a MySQL or MariaDB database; null when it is.</summary>
+    public static string? MySqlNameProblem(string name) =>
+        name.EndsWith(".sql", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".sql.gz", StringComparison.OrdinalIgnoreCase) ? null
+            : "Upload a .sql or .sql.gz file: mysqldump's (or mariadb-dump's) SQL, plain or gzipped.";
+
     /// <summary>
     /// What the file holds by its first bytes (up to 512): "PGDMP" is pg_dump's custom format, gzip's magic number a gzipped
     /// SQL file, a tar header (ustar at 257) its tar format, anything else plain SQL.

@@ -81,6 +81,11 @@ Each deploy records the image every service ran, by its ID, and keeps a pulled o
 build cache), a rollback, **Roll back to this** and a deploy without a build still run the images that release ran; the
 log says which services run by their pin. The pins go with their releases.
 
+A service Gitberth builds is tagged by its commit (`gitberth/<app>/<service>:<commit>`), so a deploy of the same commit
+without the build cache builds it under the same tag. When that release doesn't come up, the tag goes back to the image it
+named before the release that ran is brought back, and the log says so: that release runs with the images it ran, and so
+does a deploy without a build afterwards.
+
 Only the services that change are replaced: a service the new release runs exactly as the running one does (the same
 image, settings and variables) keeps its container, so a new commit of the web app never restarts its database. The log
 says which ones were left running. A scheduled restart replaces them all. While the web service is replaced, the app's

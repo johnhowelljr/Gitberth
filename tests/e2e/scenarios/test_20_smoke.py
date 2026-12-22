@@ -26,7 +26,9 @@ def test_every_page_needs_sign_in(anon_page, gitberth):
 def test_sign_in_and_out(new_page, gitberth):
     page = new_page(signed_in=False)
     assert not gitberth.attempt_sign_in(page, password="not-the-password"), "a wrong password signed in"
-    assert page.locator(".gb-auth-error[role=alert]").is_visible(), "a wrong password wasn't explained"
+    # Its own alert says why (the passkey's, beside it, stays hidden until a passkey sign-in fails).
+    error = page.locator("#login-error[role=alert]")
+    assert error.is_visible() and error.inner_text().strip() == "Wrong username or password.", "a wrong password wasn't explained"
 
     gitberth.sign_in(page)
     assert gitberth.path_of(page) == "/"

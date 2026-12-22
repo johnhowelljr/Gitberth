@@ -5,7 +5,7 @@ terminal.tab:
   title: Terminal
   text: >-
     A shell in the app's running container, in the browser: bash when the image has it, else sh. What you type isn't
-    recorded.
+    recorded. In an app that has access to the host, only an Owner or Admin opens it.
   more: guides/terminal-and-files#the-terminal
 
 terminal.card:

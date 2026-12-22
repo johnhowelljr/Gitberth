@@ -416,6 +416,7 @@ public sealed partial class ServerMove(IDbContextFactory<GitberthDb> dbFactory, 
         AppDefinition row, moved;
         List<ManagedDatabase> rows;
         List<int> previewIds;
+        List<string> environments;
         bool busy;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
         {
@@ -425,6 +426,9 @@ public sealed partial class ServerMove(IDbContextFactory<GitberthDb> dbFactory, 
             moved = await Query().FirstAsync(a => a.Id == appId, ct);
             rows = await db.ManagedDatabases.AsNoTracking().Where(d => d.AppId == appId).OrderBy(d => d.Id).ToListAsync(ct);
             previewIds = await db.Apps.AsNoTracking().Where(a => a.ParentAppId == appId).Select(a => a.Id).ToListAsync(ct);
+            // Its environments that last aren't made again where it goes (its previews are, at their next commit).
+            environments = await db.Previews.AsNoTracking().Where(p => p.ParentAppId == appId && p.Kind == PreviewKind.Environment && p.Environment != null)
+                .Select(p => p.Environment!).ToListAsync(ct);
             busy = await db.Deployments.AnyAsync(d => d.AppId == appId && d.Id != own
                 && (d.Status == DeployStatus.Queued || d.Status == DeployStatus.Cloning || d.Status == DeployStatus.Building || d.Status == DeployStatus.Starting), ct);
         }
@@ -438,11 +442,19 @@ public sealed partial class ServerMove(IDbContextFactory<GitberthDb> dbFactory, 
             return new Read(row, moved, server, null, null, null, rows, previewIds, refused);
         }
         if (row.IsPreview) refused.Add($"{row.Name} is a preview: it moves with its app, which makes it again on the server at its next commit.");
+        if (environments.Count > 0)
+            refused.Add($"{row.Name} has environments ({string.Join(", ", environments.Order(StringComparer.Ordinal))}): remove them first, then move it, and add them again after. They don't move with it.");
         if (servers.MovingTo(appId) is not null && own is null) refused.Add($"{row.Name} is moving already.");
         if (busy) refused.Add($"A deploy of {row.Name} is under way: wait for it to end, then move it.");
         if (row.DesiredState != DesiredState.Running) refused.Add($"{row.Name} is stopped: start it first, so the move can check that it works there.");
         if (rows.FirstOrDefault(d => !d.Created) is { } taken)
             refused.Add($"Its database {taken.Name} was taken over, not made by Gitberth, so Gitberth doesn't move it: let go of it in Settings › Databases first.");
+        if (rows.FirstOrDefault(d => d.Kind == DatabaseKind.Storage) is { } files)
+            refused.Add($"It has file storage ({files.Name}), which is for apps on this host: remove it in its Settings › Databases first, then move it.");
+        if (rows.FirstOrDefault(d => Databases.MySqlSql.IsMySql(d.Kind)) is { } mysql)
+            refused.Add($"It has a {Databases.MySqlSql.Word(mysql.Kind)} database ({mysql.Name}), which is for apps on this host for now: remove it in its Settings › Databases first, then move it.");
+        if (rows.FirstOrDefault(d => d.Kind == DatabaseKind.MongoDb) is { } mongo)
+            refused.Add($"It has a MongoDB database ({mongo.Name}), which is for apps on this host for now: remove it in its Settings › Databases first, then move it.");
         var inspect = await Here.InspectAsync(row.ContainerName, ct);
         if (inspect is null) refused.Add($"Its container {row.ContainerName} isn't on this host, so there's nothing of it to move.");
         string? image = null, tagFrom = null;
