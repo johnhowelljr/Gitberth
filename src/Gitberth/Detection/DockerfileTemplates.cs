@@ -15,6 +15,9 @@ public static partial class DockerfileTemplates
     public const string NodeIgnore = ".git\n**/node_modules\n**/.next\n**/.nuxt\n**/.output\n**/.svelte-kit\n";
     public const string StaticIgnore = ".git\n";
 
+    /// <summary>A folder of files leaves out what a site never serves: names that start with a dot, .well-known aside.</summary>
+    public const string FilesIgnore = "**/.*\n!**/.well-known\n";
+
     private const string SpaNginx = """
         COPY <<'EOF' /etc/nginx/conf.d/default.conf
         server {
@@ -34,6 +37,26 @@ public static partial class DockerfileTemplates
             listen 80;
             root /usr/share/nginx/html;
             index index.html;
+            location / {
+                try_files $uri $uri.html $uri/ =404;
+            }
+        }
+        EOF
+        """;
+
+    // Gitberth's own pages list the folders; autoindex is nginx's plain list, for a Dockerfile customized from this one.
+    private const string FilesNginx = """
+        COPY <<'EOF' /etc/nginx/conf.d/default.conf
+        server {
+            listen 80;
+            root /usr/share/nginx/html;
+            index index.html;
+            autoindex on;
+            autoindex_exact_size off;
+            absolute_redirect off;
+            location ~ "(^|/)\.(?!well-known(/|$))" {
+                return 404;
+            }
             location / {
                 try_files $uri $uri.html $uri/ =404;
             }
@@ -98,6 +121,15 @@ public static partial class DockerfileTemplates
         "FROM nginx:stable-alpine",
         StaticNginx,
         $"COPY {(siteDir.Length == 0 ? "." : siteDir)}/ /usr/share/nginx/html/",
+        DockerfileMarkers.Volumes,
+        "EXPOSE 80");
+
+    /// <summary>A folder of files (<see cref="FileFolder"/>), served by nginx as they are, each folder without an index.html listed.</summary>
+    public static string Files() => Lines(
+        "FROM nginx:stable-alpine",
+        "RUN rm -r /usr/share/nginx/html/*",
+        FilesNginx,
+        "COPY ./ /usr/share/nginx/html/",
         DockerfileMarkers.Volumes,
         "EXPOSE 80");
 

@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/johnhowelljr/Gitberth/main/install-
 
 It downloads the file for your system from the newest release, checks it against its SHA-256 sum, and puts it in
 `/usr/local/bin` when it can write there (run it with `sudo sh` for that), else in `~/.local/bin`. `GITBERTH_CLI_DIR`
-picks another folder, and `GITBERTH_CLI_VERSION=1.19.0` another release.
+picks another folder, and `GITBERTH_CLI_VERSION=1.20.0` another release.
 
 **Windows** (PowerShell), into a folder of your own that's then on your PATH:
 

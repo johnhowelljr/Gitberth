@@ -165,9 +165,9 @@ sites.route:
 sites.drop:
   title: Put up a site
   text: >-
-    Drop a folder with an index.html, or a .zip, .tar or .tar.gz of one. It's named after the folder (with a short tag
-    when that name is taken), or gets a random name when New sites' names says so, and is served as its files are. A
-    project, like one with a package.json or a Dockerfile, becomes an app.
+    Drop a folder, or a .zip, .tar or .tar.gz of one. It's named after the folder (with a short tag when that name is
+    taken), or gets a random name when New sites' names says so, and is served as its files are, with a list of them when
+    there's no index.html. A project, like one with a package.json or a Dockerfile, becomes an app.
   more: guides/sites#put-up-a-site
 
 sites.curl:
@@ -200,7 +200,8 @@ sites.files:
   title: Files
   text: >-
     The site serves its files as they are, nothing built: a file at its own address or without .html, a folder by its
-    index.html. Names that start with a dot aren't served, .well-known aside.
+    index.html. With no index.html to start from, each folder shows a list of its files. Names that start with a dot aren't
+    served, .well-known aside.
   more: guides/sites#what-a-site-serves
 
 sites.serves:

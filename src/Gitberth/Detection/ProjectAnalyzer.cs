@@ -783,6 +783,7 @@ public sealed partial class ProjectAnalyzer
                 ContainerPort = 80,
                 DockerIgnore = DockerfileTemplates.StaticIgnore,
                 Dockerfile = DockerfileTemplates.Static(dir),
+                SiteFolder = dir,
                 // Its api/ functions run on the Node WithFunctions picks (0: not picked yet).
                 FunctionsBuild = new FunctionsBuild(0, null, HtmlIsAppFolder: dir.Length == 0),
             };

@@ -668,6 +668,76 @@ public sealed class UploadTests : IDisposable
         Assert.DoesNotContain("Cloning", log);
     }
 
+    // An uploaded app's deploy (the app made as <paramref name="make"/> has it): how it ended, its log, the app after it, and its build.
+    private async Task<(Deployment Deployment, string Log, AppDefinition App, List<string>? Build)> DeployAsync(Action<AppDefinition> make, params (string Path, string Text)[] files)
+    {
+        using var db = new ImageKit.Db();
+        var options = new GitberthOptions { DataDir = Path.Combine(_dir, "pipeline-" + Guid.NewGuid().ToString("N")[..6]) };
+        Directory.CreateDirectory(options.LogsDir);
+        Directory.CreateDirectory(options.WorkDir);
+        var store = new UploadStore(options, NullLogger<UploadStore>.Instance);
+        var protector = new SecretProtector(new EphemeralDataProtectionProvider());
+        var settings = new SettingsService(db, protector);
+        var docker = new FakeDocker();
+        var cli = new DockerCli(options) { Runner = docker.RunAsync };
+        var http = new NoHttp();
+        var domains = new DomainService(db, settings, new CloudflareApi(http), new TunnelLocator(TestEngines.Home(cli: cli)), TestEngines.Home(cli: cli), NullLogger<DomainService>.Instance);
+        var pipeline = new DeployPipeline(db, new GitClient(options, settings), TestEngines.Of(cli: cli), new ProjectAnalyzer(), new AppLocks(), new LiveLogHub(), protector, options, http,
+            new RepoVariables(new GitHubApi(http), settings), domains, new WatchState(), new Lifetime(), NullLogger<DeployPipeline>.Instance, uploads: store);
+        var staged = await FolderAsync(store, files);
+        var app = new AppDefinition
+        {
+            Name = "stuff", Slug = "stuff", Source = AppSource.Upload, UploadName = "stuff", UploadSha = staged.Sha, UploadSize = staged.Size, UploadedAt = DateTime.UtcNow, UploadedBy = "admin",
+            AutoDeploy = false, VercelVariables = false,
+        };
+        make(app);
+        app = await db.AddAsync(app);
+        store.Keep(app.Id, staged, []);
+        int id;
+        await using (var c = db.CreateDbContext())
+        {
+            var dep = new Deployment { AppId = app.Id, Trigger = DeployTrigger.Upload, CommitSha = staged.Sha };
+            c.Deployments.Add(dep);
+            await c.SaveChangesAsync();
+            id = dep.Id;
+        }
+        await pipeline.RunAsync(new DeployRequest(app.Id, id, Build: true), CancellationToken.None);
+        await using var after = db.CreateDbContext();
+        return (await after.Deployments.AsNoTracking().SingleAsync(d => d.Id == id), await File.ReadAllTextAsync(DeployPaths.LogFile(options, id)),
+            await after.Apps.AsNoTracking().SingleAsync(a => a.Id == app.Id), docker.Builds.SingleOrDefault());
+    }
+
+    [Fact]
+    public async Task A_folder_of_files_is_built_with_a_page_for_each_folder_without_one()
+    {
+        (string, string)[] files = [("stuff/report.pdf", "%PDF"), ("stuff/photos/a.jpg", "jpg"), ("stuff/manual/index.html", "mine")];
+        var (_, log, app, build) = await DeployAsync(_ => { }, files);
+        Assert.Contains("Detected Folder of files", log);
+        Assert.Contains("It has no index.html, so 2 pages list its folders and files", log);
+        Assert.Contains("files:index.html,manual/index.html,photos/a.jpg,photos/index.html,report.pdf", build!);
+        Assert.Equal(("Static", "Folder of files"), (app.DetectedKind, app.DetectedSummary));
+
+        // Its next version, and one with no folders in it.
+        (_, log, _, build) = await DeployAsync(a => (a.DetectedKind, a.DetectedSummary, a.DetectedPort) = ("Static", "Folder of files", 80), ("stuff/report.pdf", "%PDF"));
+        Assert.Contains("It has no index.html, so a page lists its files", log);
+        Assert.Contains("files:index.html,report.pdf", build!);
+    }
+
+    [Fact]
+    public async Task An_app_that_was_something_else_isnt_made_a_folder_of_files_by_the_wrong_upload()
+    {
+        var (dep, log, _, build) = await DeployAsync(a => (a.DetectedKind, a.DetectedSummary, a.DetectedPort) = ("NodeServer", "Node.js", 3000), ("stuff/report.pdf", "%PDF"));
+        Assert.Equal(DeployStatus.Failed, dep.Status);
+        Assert.Null(build);
+        Assert.DoesNotContain("Folder of files", log);
+
+        // Nor one whose build settings say how it's built.
+        (dep, log, _, build) = await DeployAsync(a => a.BuildSettings = BuildSettings.ToJson(new BuildSettings { StartCommand = "./run" }), ("stuff/report.pdf", "%PDF"));
+        Assert.Equal(DeployStatus.Failed, dep.Status);
+        Assert.Null(build);
+        Assert.DoesNotContain("Folder of files", log);
+    }
+
     [Fact]
     public async Task An_uploaded_apps_deploy_without_its_upload_says_so()
     {

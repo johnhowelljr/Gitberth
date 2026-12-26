@@ -15,7 +15,7 @@
     <AssemblyName>gitberth</AssemblyName>
     <RootNamespace>Gitberth.Cli</RootNamespace>
     <!-- Gitberth's own release number: the release workflow passes a release's tag over it, as it does for Gitberth. -->
-    <Version>1.19.0</Version>
+    <Version>1.20.0</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
     <!-- Trimmed: what isn't used is left out of the published file (and the trim analyzers check every build). -->
     <PublishTrimmed>true</PublishTrimmed>

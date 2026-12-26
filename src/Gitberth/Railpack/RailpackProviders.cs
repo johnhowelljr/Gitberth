@@ -91,6 +91,10 @@ public static class RailpackProviders
         return found;
     }
 
+    /// <summary>The file in the folder that Railpack goes by: its own config, else the first provider's marker (mix.exs, start.sh…); null when there's none.</summary>
+    public static string? MarkerIn(string folder) =>
+        File.Exists(Path.Combine(folder, ConfigFile)) ? ConfigFile : All.SelectMany(p => Markers(p.Name, folder)).FirstOrDefault();
+
     /// <summary>The logo of a Railpack app, from its DetectedSummary ("Elixir with Railpack" → elixir); null when there's none.</summary>
     public static string? LogoSlug(string? detectedSummary)
     {

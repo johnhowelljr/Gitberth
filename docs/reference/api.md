@@ -1027,8 +1027,9 @@ no limit). `unchanged` is true when the upload held what the site serves already
 
 An upload that's a project (a `package.json`, a `Dockerfile`…) becomes an app with the site's name, as an upload to
 `/api/v1/apps/<name>/upload` does: that needs **Admin**, and is refused with 400 for a token without it. `?wait=true` waits
-for the app's first deploy, and the answer has `deploy` with how it ended. An upload with nothing to serve (no
-`index.html`) is refused with 400; a name that can't be a site's, or that's taken, with 400 or 409.
+for the app's first deploy, and the answer has `deploy` with how it ended. A folder with no `index.html` and nothing to
+build is served with [a list of its files](../guides/sites.md#a-folder-without-an-indexhtml), and `message` says so. An
+upload with no files to serve is refused with 400; a name that can't be a site's, or that's taken, with 400 or 409.
 
 ## The token, and an app's variables
 

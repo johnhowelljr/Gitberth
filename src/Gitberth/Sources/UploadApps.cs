@@ -97,12 +97,22 @@ public sealed class UploadApps(UploadStore store, IDbContextFactory<GitberthDb> 
         var sub = ProjectAnalyzer.NormalizeDir(dir) ?? throw new InvalidOperationException($"The folder '{dir}' isn't inside the upload.");
         if (sub.Length > 0 && !Directory.Exists(Path.Combine(root, sub.Replace('/', Path.DirectorySeparatorChar))))
             throw new InvalidOperationException($"The folder '{sub}' isn't in the upload.");
-        var detection = await Task.Run(() => analyzer.Analyze(root, new AnalyzeOptions(hint, AppDir: sub)), ct);
+        var detection = await Task.Run(() => Look(root, hint, sub), ct);
+        // A folder of files with apps somewhere in it can be served whole too: offered after them.
+        if (candidates.Count > 0 && candidates.All(c => c.Dir.Length > 0) && await Task.Run(() => Look(root, null, ""), ct) is { ListsFiles: true } whole)
+            candidates.Add(new AppCandidate("", null, whole.Kind, whole.Title, "everything in it, served as files", 0));
         var folder = sub.Length == 0 ? root : Path.Combine(root, sub.Replace('/', Path.DirectorySeparatorChar));
         var files = ComposeFiles.Find(folder).Where(f => !ComposeTransform.LinksOut(root, Path.Combine(folder, f))).ToList();
         var texts = files.ToDictionary(f => f, f => File.ReadAllText(Path.Combine(folder, f)), StringComparer.Ordinal);
         var first = files.FirstOrDefault();
         return new Analysis(candidates, sub, detection.SelectedProject ?? hint, detection, files, texts, first, first is null ? null : ComposeFiles.Read(texts[first]));
+    }
+
+    // The app in a folder of the upload, or that folder as a folder of files when there's nothing in it to build.
+    private DetectionResult Look(string root, string? hint, string dir)
+    {
+        var found = analyzer.Analyze(root, new AnalyzeOptions(hint, AppDir: dir));
+        return FileFolder.For(found, root, dir) ?? found;
     }
 
     /// <summary>

@@ -71,6 +71,15 @@ public sealed class DetectionResult
     /// <summary>Each rule of vercel.json's routing that the generated nginx can't do: "Skipped: …", one line each.</summary>
     public List<string> RoutingNotes { get; } = [];
 
+    /// <summary>The folder of a site of plain files that's served, relative to the app's ("" for the app's own); null for anything else.</summary>
+    public string? SiteFolder { get; set; }
+
+    /// <summary>
+    /// An uploaded folder of files with nothing to build (<see cref="FileFolder"/>): the deploy writes the pages that list its
+    /// folders (<see cref="Sites.FolderPages"/>) into the source it builds.
+    /// </summary>
+    public bool ListsFiles { get; set; }
+
     /// <summary>
     /// Why the repo can't be built as the app's build settings say (a Procfile without the process they name, a Dockerfile
     /// that isn't there), or as a file of the repo's says (a command or folder with a line break, which a Dockerfile's line
