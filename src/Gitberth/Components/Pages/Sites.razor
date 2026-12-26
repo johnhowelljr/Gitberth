@@ -340,8 +340,8 @@ else
         : $"A new site is named after the folder: my-site.{uploadDomain ?? domain}";
 
     private string DropLine => randomNames
-        ? $"A folder with an index.html, or a .zip, .tar or .tar.gz of one. It gets a random name, like {SiteNames.RandomExample}, and is up in a moment. A project (a package.json, a Dockerfile) becomes an app, at a random name too."
-        : "A folder with an index.html, or a .zip, .tar or .tar.gz of one. It's named after the folder and up in a moment. A project (a package.json, a Dockerfile) becomes an app with the name.";
+        ? $"A folder, or a .zip, .tar or .tar.gz of one. It gets a random name, like {SiteNames.RandomExample}, and is up in a moment. Without an index.html it shows a list of its files. A project (a package.json, a Dockerfile) becomes an app, at a random name too."
+        : "A folder, or a .zip, .tar or .tar.gz of one. It's named after the folder and up in a moment. Without an index.html it shows a list of its files. A project (a package.json, a Dockerfile) becomes an app with the name.";
 
     private bool LifetimeChanged => maxText.Trim() != HoursText(lifetime.MaxHours) || idleText.Trim() != HoursText(lifetime.IdleHours);
 

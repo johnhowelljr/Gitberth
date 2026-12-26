@@ -40,6 +40,23 @@ commit statuses, no Vercel variables and no repository variables.
 Its page says where it came from: **Uploaded folder**, the file's name, its size and when it came, and, as its
 "commit", the first 7 characters of the upload's SHA-256.
 
+## A folder of files
+
+A folder with no `index.html` and nothing to build (photos, PDFs, downloads) becomes an app that serves its files: **How
+it will run** says **Folder of files**. Its address shows a list of the files and folders with their sizes: click a file
+to open or download it, and a folder to go in. A folder further down that has an `index.html` of its own shows that
+instead. Names that start with a dot aren't listed or served, apart from `.well-known`.
+
+It's an app like any other, so it can have your own domain (on its **Network** tab), and it stays until you delete it. A
+[site](sites.md#a-folder-without-an-indexhtml) does the same under the sites' domain, with nothing to set up.
+
+- When one of its folders holds an app, New app picks the app, and offers **Folder of files** beside it to serve
+  everything as it is, the app's code and settings included.
+- A folder that's set up as a project (it has a Compose file, an `api/` folder of functions, or a host's file such as
+  `fly.toml` or a `Procfile`) is never served as files, so its code isn't put up by mistake.
+- When an app that runs something else gets an upload with nothing to build, that deploy fails and the app keeps running
+  what it ran: most likely the wrong folder was picked.
+
 ## What it leaves out
 
 A folder chosen or dropped in the browser leaves out what the build makes again, and what isn't part of the app:
@@ -102,8 +119,8 @@ deleted. Backups carry them: see [Back up and restore](backups-and-restore.md).
 
 ## If Gitberth can't tell what it is
 
-When nothing in the upload says how to build it, and Railpack can't plan it either, New app says **Gitberth can't tell
-what this is**, with what would make it work: a `Dockerfile`, or the file its language starts from, such as a
+When an upload is set up as a project but nothing in it says how to build it, and Railpack can't plan it either, New app
+says **Gitberth can't tell what this is**, with what would make it work: a `Dockerfile`, or the file its language starts from, such as a
 `package.json`, a `requirements.txt` or `pyproject.toml`, a `go.mod`, a `Gemfile`, a `composer.json`, a `Cargo.toml`, a
 `.csproj`, or an `index.html` for a static site. **Customize the Dockerfile** lets you write one there instead; it's kept
 with the app and used on every deploy.

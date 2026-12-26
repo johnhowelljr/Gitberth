@@ -37,6 +37,7 @@ picked what it did, or what to change in your repository so it picks something e
 | `index.html` | nginx | 80 |
 | A site (any of the nginx rows above, or a `package.json` with no framework and no server) with an `api/` folder | nginx, with its [functions](../guides/functions.md) beside it on Node.js and Python | 80 |
 | Anything else Railpack knows (`mix.exs`, `gleam.toml`, `CMakeLists.txt`, `build.zig`, `start.sh`…) | [Railpack](railpack.md) | 8080, given as `PORT` |
+| An uploaded folder with nothing to build | nginx, with [a list of its files](../guides/deploy-a-folder.md#a-folder-of-files) | 80 |
 
 "Detected" means Gitberth reads the port from the app's start command, its configuration or its code.
 
@@ -57,6 +58,10 @@ When nothing matches, Railpack, Railway's open-source builder, plans and builds 
 [Railpack builds](railpack.md)). Only when Railpack can't work out how to build it either does the deploy fail: then add
 a Dockerfile to the repository, or write one in Gitberth with **Customize the Dockerfile**. An app whose **Build** is
 **Railpack** skips all of this: Railpack builds it, whatever the folder holds.
+
+An uploaded folder that's only files, with nothing Gitberth or Railpack would build, is
+[served as it is](../guides/deploy-a-folder.md#a-folder-of-files), with a list of what's in it. A repository never is: its
+code isn't put up because Gitberth couldn't build it.
 
 ## Your own Dockerfile
 

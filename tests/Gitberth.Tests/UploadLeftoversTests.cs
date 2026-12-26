@@ -296,6 +296,28 @@ public sealed class UploadLeftoversTests : IDisposable
     }
 
     [Fact]
+    public async Task An_upload_of_loose_files_becomes_an_app_that_serves_them_unless_an_app_is_in_it()
+    {
+        await using var page = new PageRig();
+        page.Services.AddSingleton<Services.AppService>();
+        var store = page.Services.GetRequiredService<UploadStore>();
+        var uploads = page.Services.GetRequiredService<UploadApps>();
+
+        var made = await uploads.CreateDetectedAsync(await StageAsync(store, ("report.pdf", "%PDF"), ("photos/beach.jpg", "jpg")), "stuff", default);
+
+        Assert.StartsWith("Created stuff from upload.zip (Folder of files): deploy #", made.Message);
+        await using var db = await page.Rig.Db.CreateDbContextAsync();
+        var app = await db.Apps.Include(a => a.Ports).SingleAsync(a => a.Id == made.AppId);
+        Assert.Equal((DockerfileMode.Auto, "Folder of files", 80, null), (app.DockerfileMode, app.DetectedSummary, Assert.Single(app.Ports).ContainerPort, app.Subdirectory));
+
+        // The app in it is what's run, as before.
+        made = await uploads.CreateDetectedAsync(await StageAsync(store, ("report.pdf", "%PDF"),
+            ("shop/package.json", """{"name":"shop","scripts":{"start":"node server.js"},"dependencies":{"express":"4.21.0"}}"""), ("shop/server.js", "x")), "shop", default);
+        app = await db.Apps.SingleAsync(a => a.Id == made.AppId);
+        Assert.Equal(("NodeServer", "shop"), (app.DetectedKind, app.Subdirectory));
+    }
+
+    [Fact]
     public async Task A_compose_upload_whose_file_gitberth_cant_run_is_refused_with_its_ports_worked_out_even_when_docker_cant_say()
     {
         await using var page = new PageRig();

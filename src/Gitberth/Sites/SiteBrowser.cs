@@ -19,8 +19,9 @@ public sealed record SiteFile(string Path, long Size, string? Text, bool Cut);
 
 /// <summary>
 /// What a version of a site holds, read from the tar Gitberth keeps of it (/data/sites/&lt;site&gt;/&lt;sha&gt;.tar), so any
-/// version it keeps can be looked through, not only the one the site serves. A tar's list of files is read once: a tar
-/// never changes, as its name is its files' SHA-256.
+/// version it keeps can be looked through, not only the one the site serves. The pages Gitberth made to list its folders
+/// (<see cref="FolderPages"/>) aren't among them. A tar's list of files is read once: a tar never changes, as its name is
+/// its files' SHA-256.
 /// </summary>
 public static class SiteBrowser
 {
@@ -42,6 +43,10 @@ public static class SiteBrowser
         return p.Trim('/');
     }
 
+    // A file of the upload's: not a page Gitberth made to list a folder.
+    private static bool IsFile(TarEntry entry) => entry.EntryType is TarEntryType.RegularFile or TarEntryType.V7RegularFile
+        && !(entry is PaxTarEntry pax && pax.ExtendedAttributes.ContainsKey(FolderPages.Mark));
+
     /// <summary>Every file in the tar, with its size.</summary>
     public static async Task<IReadOnlyDictionary<string, long>> IndexAsync(string tar, CancellationToken ct = default)
     {
@@ -50,7 +55,7 @@ public static class SiteBrowser
         await using (var stream = new FileStream(tar, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, useAsync: true))
         await using (var reader = new TarReader(stream))
             while (await reader.GetNextEntryAsync(copyData: false, ct) is { } entry)
-                if (entry.EntryType is TarEntryType.RegularFile or TarEntryType.V7RegularFile && Clean(entry.Name) is { Length: > 0 } path)
+                if (IsFile(entry) && Clean(entry.Name) is { Length: > 0 } path)
                     files[path] = entry.Length;
         if (Indexes.Count >= IndexesKept) Indexes.Clear();
         Indexes[tar] = files;
@@ -94,7 +99,7 @@ public static class SiteBrowser
         await using var reader = new TarReader(stream);
         while (await reader.GetNextEntryAsync(copyData: false, ct) is { } entry)
         {
-            if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile) || Clean(entry.Name) != path) continue;
+            if (!IsFile(entry) || Clean(entry.Name) != path) continue;
             if (entry.DataStream is null) return new SiteFile(path, entry.Length, "", Cut: false);
             var want = (int)Math.Min(entry.Length, MaxText);
             var buffer = new byte[want];

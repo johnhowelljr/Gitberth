@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Sockets;
 using Gitberth.Data;
 using Gitberth.Detection;
@@ -7,6 +8,7 @@ using Gitberth.Git;
 using Gitberth.Network;
 using Gitberth.Security;
 using Gitberth.Services;
+using Gitberth.Sites;
 using Microsoft.EntityFrameworkCore;
 
 namespace Gitberth.Deploy;
@@ -1409,6 +1411,10 @@ public sealed partial class DeployPipeline(
         else
         {
             var detection = analyzer.Analyze(srcDir, new AnalyzeOptions(app.ProjectHint, AppDir: appDir, Build: settings));
+            // An upload with nothing in it to build is a folder of files, unless its build settings say how to build it, or the
+            // app was something else until now: that's the wrong folder most likely, so the deploy fails and what runs is kept.
+            if (app.FromUpload && settings.IsEmpty && app.DetectedKind is null or nameof(ProjectKind.Static)
+                && FileFolder.For(detection, srcDir, appDir) is { } loose) detection = loose;
             // Apps from before Gitberth remembered the port detection gave start from what it gave their kind.
             app.DetectedPort ??= DefaultPort(app.DetectedKind);
             // Its build settings name what the repo doesn't have (a Procfile process, a Dockerfile): said as it is.
@@ -1460,6 +1466,11 @@ public sealed partial class DeployPipeline(
                     break;
                 default:
                     log.Step($"Detected {detection.Title}");
+                    if (detection.ListsFiles)
+                    {
+                        var listed = FolderPages.WriteInto(context);
+                        log.Step($"It has no index.html, so {(listed == 1 ? "a page lists its files" : $"{listed.ToString("N0", CultureInfo.InvariantCulture)} pages list its folders and files")}");
+                    }
                     // Its api/ functions, and what was left out of them.
                     if (detection.Functions.Any) log.Step(detection.Functions.Summary);
                     foreach (var note in detection.Functions.Notes) log.Line(note);

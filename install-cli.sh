@@ -5,7 +5,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/johnhowelljr/Gitberth/main/install-cli.sh | sh
 #
 # Settings (environment variables):
-#   GITBERTH_CLI_VERSION   a release's version, like 1.19.0          the newest release
+#   GITBERTH_CLI_VERSION   a release's version, like 1.20.0          the newest release
 #   GITBERTH_CLI_DIR       the folder to put it in                    /usr/local/bin, else ~/.local/bin
 # Windows: see docs/guides/cli.md for the PowerShell line.
 set -eu

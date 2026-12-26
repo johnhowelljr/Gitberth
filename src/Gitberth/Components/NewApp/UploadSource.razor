@@ -70,7 +70,7 @@
             @if (candidates.Count > 1)
             {
                 <div>
-                    <div class="gb-label" style="margin-bottom:8px">This upload has @candidates.Count apps Gitberth can run. The most likely one is picked.</div>
+                    <div class="gb-label" style="margin-bottom:8px">@ChoicesLine</div>
                     <div class="gb-choices" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))" role="radiogroup">
                         @foreach (var c in candidates)
                         {
@@ -457,7 +457,7 @@
 
     private bool RailpackFallback => detection is { Kind: ProjectKind.Railpack, Unrecognized: true };
 
-    private bool ShowRailpackSwitch => !useCompose && !RailpackFallback && gitberthDetection is { CanBuild: true };
+    private bool ShowRailpackSwitch => !useCompose && !RailpackFallback && gitberthDetection is { CanBuild: true, ListsFiles: false };
 
     private string? RailpackRefusal => railpackOn && !useCompose && railpackDetection is null && railpackPlan is { Ok: false } failed
         ? failed.Error ?? RailpackText.NotInstalled : null;
@@ -522,6 +522,16 @@
     // ---- Looking at it ----
 
     private static string Key(AppCandidate c) => $"{c.Dir}|{c.Hint}";
+
+    // The apps in the upload, and all its files as they are when they can be served whole (FileFolder).
+    private string ChoicesLine
+    {
+        get
+        {
+            var apps = candidates.Count(c => c.Title != FileFolder.Title);
+            return $"This upload has {Count(apps, "app")} Gitberth can run{(apps < candidates.Count ? ", or all its files can be served as they are" : "")}. The most likely one is picked.";
+        }
+    }
 
     private string SelectedKey => analyzedDir is null ? "" : $"{analyzedDir}|{projectHint}";
 

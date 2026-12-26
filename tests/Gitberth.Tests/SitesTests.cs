@@ -128,12 +128,30 @@ public sealed class SitesTests
     }
 
     [Fact]
-    public void A_folder_with_no_page_is_refused_with_why()
+    public void A_folder_with_no_page_is_served_with_a_list_of_its_files()
     {
-        var found = SiteFiles.Find(Folder(("notes.txt", "hello")), new ProjectAnalyzer());
-        Assert.Null(found.Root);
-        Assert.False(found.Project);
-        Assert.Equal(SiteFiles.NoIndex, found.Problem);
+        var dir = Folder(("notes.txt", "hello"), ("photos/2026/beach.jpg", "jpg"));
+        Assert.Equal(new SiteContent(dir, false, null, Listed: true), SiteFiles.Find(dir, new ProjectAnalyzer()));
+        // Projects further down are files of it, as everything else is.
+        var mixed = Folder(("README.md", "my things"), ("old/shop/package.json", """{"scripts":{"start":"node s.js"},"dependencies":{"express":"^4"}}"""));
+        Assert.Equal(new SiteContent(mixed, false, null, Listed: true), SiteFiles.Find(mixed, new ProjectAnalyzer()));
+        // The folder its netlify.toml publishes has the page, so that's the site.
+        var netlify = Folder(("netlify.toml", "[build]\n  publish = \"web/out\"\n"), ("web/out/index.html", "<h1>hi</h1>"), ("README.md", "notes"));
+        Assert.Equal(new SiteContent(Path.Combine(netlify, "web/out"), false, null), SiteFiles.Find(netlify, new ProjectAnalyzer()));
+    }
+
+    [Theory]
+    [InlineData("compose.yaml", "services:\n  web:\n    image: nginx:1.27\n", "compose.yaml")]
+    [InlineData("mix.exs", "defmodule Shop.MixProject do\nend\n", "mix.exs")]
+    [InlineData("start.sh", "#!/bin/sh\nexec ./server\n", "start.sh")]
+    [InlineData("railpack.json", "{}", "railpack.json")]
+    [InlineData("fly.toml", "app = 'shop'\n", "fly.toml")]
+    [InlineData("api/hello.js", "export default (req, res) => res.json({})\n", "api/ functions")]
+    [InlineData("package.json", "{ not json", "Node.js (unreadable package.json)")]
+    public void A_project_gitberths_analyzer_cant_build_is_an_apps_too_and_its_code_is_never_listed(string file, string text, string kind)
+    {
+        var found = SiteFiles.Find(Folder((file, text), ("lib/secrets.txt", "x")), new ProjectAnalyzer());
+        Assert.Equal(new SiteContent(null, true, null, kind), found);
     }
 
     [Fact]
@@ -409,6 +427,32 @@ public sealed class SitesTests
     }
 
     [Fact]
+    public async Task A_folder_without_an_index_html_is_up_with_a_page_for_each_folder_and_only_its_own_files_counted_and_explored()
+    {
+        using var rig = new Rig();
+        await rig.DomainAsync();
+        var put = await rig.Sites.PutAsync(await rig.UploadAsync("stuff.zip", ("report.pdf", "%PDF"), ("photos/beach.jpg", "jpg"), ("manual/index.html", "<h1>manual</h1>"), (".env", "KEY=1")),
+            null, mayMakeApp: false);
+        Assert.True(put.Created);
+        Assert.Equal("stuff is up at https://stuff.example.net. It has no index.html, so it lists its files.", put.Message);
+        // manual/ has its own page, so it's served as it is.
+        Assert.Equal(["manual/", "manual/index.html", "photos/", "photos/beach.jpg", "report.pdf", "index.html", "photos/index.html"], rig.Edge.Files["stuff"]);
+        Assert.Equal((3, 4L + 3 + "<h1>manual</h1>".Length), (put.Site.Current!.Files, put.Site.Current.Size));
+
+        // Its explorer has what was uploaded, not the pages Gitberth made.
+        var tar = Assert.Single(Directory.GetFiles(Path.Combine(rig.Sites.Root, put.Site.Id.ToString()), "*.tar"));
+        Assert.Equal(["manual/index.html", "photos/beach.jpg", "report.pdf"], (await SiteBrowser.IndexAsync(tar)).Keys.Order(StringComparer.Ordinal));
+        Assert.Null(await SiteBrowser.ReadAsync(tar, "index.html"));
+        Assert.Equal("<h1>manual</h1>", (await SiteBrowser.ReadAsync(tar, "manual/index.html"))!.Text);
+
+        // The same files again change nothing; with a page of its own it's a site as any other.
+        Assert.True((await rig.Sites.PutAsync(await rig.UploadAsync("stuff.zip", ("report.pdf", "%PDF"), ("photos/beach.jpg", "jpg"), ("manual/index.html", "<h1>manual</h1>")), "stuff", mayMakeApp: false)).Unchanged);
+        var page = await rig.Sites.PutAsync(await rig.UploadAsync("stuff.zip", ("index.html", "<h1>mine</h1>"), ("report.pdf", "%PDF")), "stuff", mayMakeApp: false);
+        Assert.Equal("stuff serves the new version at https://stuff.example.net.", page.Message);
+        Assert.Equal(["index.html", "report.pdf"], rig.Edge.Files["stuff"]);
+    }
+
+    [Fact]
     public async Task With_random_names_a_drop_gets_four_hex_digits_a_name_given_is_kept_and_switching_back_keeps_them()
     {
         using var rig = new Rig();
@@ -467,8 +511,12 @@ public sealed class SitesTests
     {
         using var rig = new Rig();
         await rig.DomainAsync();
-        Assert.Equal(SiteFiles.NoIndex, (await Assert.ThrowsAsync<UploadRefusedException>(async () =>
-            await rig.Sites.PutAsync(await rig.UploadAsync("notes.zip", ("notes.txt", "hi")), null, mayMakeApp: false))).Message);
+        // Only what a site never serves.
+        Assert.Equal("There are no files in it to serve.", (await Assert.ThrowsAsync<UploadRefusedException>(async () =>
+            await rig.Sites.PutAsync(await rig.UploadAsync("notes.zip", (".env", "KEY=1"), (".config/app.json", "{}")), null, mayMakeApp: false))).Message);
+        Assert.Equal("This upload is a project (compose.yaml) that Gitberth builds and runs as an app, which takes Admin access.",
+            (await Assert.ThrowsAsync<UploadRefusedException>(async () =>
+                await rig.Sites.PutAsync(await rig.UploadAsync("shop.zip", ("compose.yaml", "services:\n  web:\n    image: nginx:1.27\n"), ("notes.txt", "x")), null, mayMakeApp: false))).Message);
         var project = await Assert.ThrowsAsync<UploadRefusedException>(async () =>
             await rig.Sites.PutAsync(await rig.UploadAsync("api.zip", ("package.json", """{"name":"api","scripts":{"start":"node s.js"},"dependencies":{"express":"^4"}}"""), ("s.js", "x")), null, mayMakeApp: false));
         Assert.EndsWith("that Gitberth builds and runs as an app, which takes Admin access.", project.Message);

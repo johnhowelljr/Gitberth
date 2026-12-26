@@ -126,7 +126,8 @@ site, after one question (for an app's site name, it takes the name off; the app
 A site is served as its files are: nothing is built.
 
 - **Its root** is the folder with its `index.html`: the upload's top, or else the first of `public/`, `www/`, `site/`,
-  `docs/`, `html/`, `src/`, `dist/` and `build/` that has one.
+  `docs/`, `html/`, `src/`, `dist/` and `build/` that has one. With none, it's the whole upload, which
+  [lists its files](#a-folder-without-an-indexhtml).
 - **A file** is served at its own address, and without `.html`: `/about` serves `about.html`.
 - **A folder** is served by its `index.html`, after a redirect that adds the slash.
 - **A missing address** gets the site's own `404.html`, when it has one, or a short **Nothing here** page. So does a name
@@ -136,7 +137,18 @@ A site is served as its files are: nothing is built.
 - **Every answer says to check back** (`Cache-Control: max-age=0, must-revalidate`), so Cloudflare and browsers see a new
   version at once.
 
-With no `index.html` anywhere, Gitberth says so and makes nothing.
+### A folder without an index.html
+
+A folder of photos, PDFs or downloads needs no page of its own. When there's no `index.html` for a site to start from and
+nothing to build, the site shows a list of the folder's files and folders, with their sizes: click a file to open or
+download it, and a folder to go in. A folder further down that has an `index.html` of its own shows that instead.
+
+Names that start with a dot and links aren't listed, as they aren't served. To show a page of your own instead of the
+list, add an `index.html` and drop the folder again as [a new version](#a-new-version).
+
+Anyone with the address sees the list and can open everything on it, so look through the folder first. Only what's at its
+top decides whether it's a project: a project in a folder further down is listed like the rest, its code and settings
+included. To keep a site to the people you choose, give it a [password](protection.md#protect-a-site).
 
 ## A site's page
 

@@ -171,16 +171,17 @@ public class UploadSourceComponentTests
         await Rig.UploadedAsync(cut, two);
         Looked(cut);
         rig.Page.Rig.Engine.BeforeRequest = null;
-        Says(cut, "This upload has 2 apps Gitberth can run. The most likely one is picked.");
+        Says(cut, "This upload has 2 apps Gitberth can run, or all its files can be served as they are. The most likely one is picked.");
+        Assert.Equal("Folder of files everything in it, served as files", PageRig.Text(cut.FindAll("[role=radiogroup] .gb-choice").Last()));
         Assert.Null(cut.Find("[aria-label='Host port, row 1'], .gb-ptbl input[type=number][aria-label*='Host port']")?.GetAttribute("value"));
         var picked = cut.Find("#upl-name").GetAttribute("value");
-        await cut.FindAll("[role=radiogroup] .gb-choice").Single(c => c.GetAttribute("aria-checked") == "false").PressAsync();
+        await cut.FindAll("[role=radiogroup] .gb-choice")[1].PressAsync();
         Looked(cut);
         cut.WaitForAssertion(() => Assert.NotEqual(picked, cut.Find("#upl-name").GetAttribute("value")), Wait);
         Says(cut, ", its folder ");
         // Gone from Gitberth meanwhile: looking again says why.
         rig.Store.Discard(two.Id);
-        await cut.FindAll("[role=radiogroup] .gb-choice").Single(c => c.GetAttribute("aria-checked") == "false").PressAsync();
+        await cut.FindAll("[role=radiogroup] .gb-choice")[0].PressAsync();
         cut.WaitForAssertion(() => Says(cut, "Gitberth didn't take it"), Wait);
         Assert.Empty(cut.FindAll("#upl-name"));
 
@@ -235,7 +236,7 @@ public class UploadSourceComponentTests
         var cut = rig.Show();
 
         // Nothing either can build: said, with the starter Dockerfile to write; without one there's nothing to deploy.
-        await Rig.UploadedAsync(cut, await rig.StageAsync("notes", ("README.md", "Nothing to build here.")));
+        await Rig.UploadedAsync(cut, await rig.StageAsync("notes", ("README.md", "Nothing to build here."), ("render.yaml", "services: []\n")));
         Looked(cut);
         Says(cut, "Gitberth can't tell what this is Gitberth can't tell what this is, so it can't build it.");
         Says(cut, "Railpack couldn't work out how to build it either");
@@ -287,11 +288,42 @@ public class UploadSourceComponentTests
     }
 
     [Fact]
+    public async Task A_folder_with_nothing_to_build_is_served_as_files_and_one_with_an_app_in_it_can_be_too()
+    {
+        await using var rig = new Rig();
+        var cut = rig.Show();
+
+        // Loose files: nothing to customize or choose, and Railpack isn't asked.
+        await Rig.UploadedAsync(cut, await rig.StageAsync("stuff", ("report.pdf", "%PDF"), ("photos/beach.jpg", "jpg")));
+        Looked(cut);
+        Says(cut, "How it will run: Folder of files");
+        Says(cut, "No index.html and nothing to build, so its files are served as they are, by nginx");
+        Assert.Empty(cut.FindAll("[role=radiogroup] .gb-choice"));
+        Assert.Empty(cut.FindAll($"button[role=switch][aria-label='{RailpackText.SwitchTitle}']"));
+        Assert.Equal("false", Switch(cut, "Customize the Dockerfile").GetAttribute("aria-checked"));
+        Assert.Empty(rig.Railpack.Requests);
+
+        // With an app in one of its folders, that's picked, and the whole folder is a click away.
+        await PageRig.Button(cut, "Upload another").PressAsync();
+        await Rig.UploadedAsync(cut, await rig.StageAsync("stuff", ("report.pdf", "%PDF"), ("shop/package.json", NodeApp), ("shop/server.js", "x")));
+        Looked(cut);
+        Says(cut, "This upload has 1 app Gitberth can run, or all its files can be served as they are. The most likely one is picked.");
+        Assert.Equal("stuff-shop", cut.Find("#upl-name").GetAttribute("value"));
+        await cut.FindAll("[role=radiogroup] .gb-choice")[1].PressAsync();
+        cut.WaitForAssertion(() => Assert.Equal("stuff", cut.Find("#upl-name").GetAttribute("value")), Wait);
+        Says(cut, "How it will run: Folder of files");
+        await PageRig.Button(cut, "Deploy").PressAsync();
+        cut.WaitForAssertion(() => Assert.Contains("/apps/", rig.Page.Nav.Uri), Wait);
+        var app = (await rig.Page.Rig.RowAsync(a => a.FromUpload))!;
+        Assert.Equal((Gitberth.Data.DockerfileMode.Auto, "Static", "Folder of files", 80, null), (app.DockerfileMode, app.DetectedKind, app.DetectedSummary, app.DetectedPort, app.Subdirectory));
+    }
+
+    [Fact]
     public async Task A_deploy_click_sent_before_deploy_was_hidden_creates_nothing_gitberth_cant_build()
     {
         await using var rig = new Rig();
         var cut = rig.Show();
-        var notes = await rig.StageAsync("notes", ("README.md", "Nothing to build here."));
+        var notes = await rig.StageAsync("notes", ("README.md", "Nothing to build here."), ("render.yaml", "services: []\n"));
         await Rig.UploadedAsync(cut, notes);
         Looked(cut);
 

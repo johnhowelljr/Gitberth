@@ -23,6 +23,9 @@ public sealed partial class ProjectAnalyzer
 
     private static readonly string[] DeployConfigs = ["vercel.json", "netlify.toml", "fly.toml", "render.yaml", "railway.json", "Procfile"];
 
+    /// <summary>A host's config in the folder (vercel.json, fly.toml, a Procfile…), which makes it a project of some kind; null when there's none.</summary>
+    internal static string? HostConfigIn(string folder) => DeployConfigs.FirstOrDefault(f => File.Exists(Path.Combine(folder, f)));
+
     /// <summary>
     /// Everything in the repo that Gitberth can run, best match first: the root app, every other folder with a
     /// package.json, a Dockerfile or another language's project file (up to three levels down, leaving out tests and

@@ -618,14 +618,14 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
                 if (!mayMakeApp) throw new UploadRefusedException($"This upload is a project ({content.Kind}) that Gitberth builds and runs as an app, which takes Admin access.");
                 return await MakeAppAsync(staged, name, domain, ct);
             }
-            if (content.Root is null) throw new UploadRefusedException(content.Problem ?? SiteFiles.NoIndex);
+            if (content.Problem is { } unread) throw new UploadRefusedException(unread);
             Directory.CreateDirectory(Root);
             var packing = Path.Combine(Root, $".packing-{staged.Id}.tar");
             try
             {
-                var packed = await SiteFiles.PackAsync(content.Root, packing, ct);
+                var packed = await SiteFiles.PackAsync(content.Root!, packing, ct, content.Listed);
                 if (packed.Files == 0) throw new UploadRefusedException("There are no files in it to serve.");
-                var put = await PlaceAsync(existing, name ?? await NewNameAsync(staged.Name, domain, ct), staged.Name, packing, packed, domain, ct);
+                var put = await PlaceAsync(existing, name ?? await NewNameAsync(staged.Name, domain, ct), staged.Name, packing, packed, domain, content.Listed, ct);
                 if (!put.Unchanged) Tell();
                 return put;
             }
@@ -670,7 +670,8 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
     }
 
     // The packed files as the site's newest version: kept, put in place in the edge, and the oldest beyond Kept removed.
-    private async Task<SitePut> PlaceAsync(SiteDefinition? existing, string name, string fileName, string packing, SiteFiles.Packed packed, string domain, CancellationToken ct)
+    private async Task<SitePut> PlaceAsync(SiteDefinition? existing, string name, string fileName, string packing, SiteFiles.Packed packed, string domain, bool listed,
+        CancellationToken ct)
     {
         await _gate.WaitAsync(ct);
         try
@@ -719,6 +720,7 @@ public sealed class SiteService(IDbContextFactory<GitberthDb> dbFactory, Setting
             var summary = (await SummariesAsync(db, [site], await DomainsAsync(ct), await LifetimeAsync(ct), ct))[0];
             var where = SiteNames.Address(site.Name, domain);
             var message = created ? $"{site.Name} is up at {where}." : $"{site.Name} serves the new version at {where}.";
+            if (listed) message += " It has no index.html, so it lists its files.";
             if (placed is not null) message += " Gitberth's edge doesn't have it yet: " + placed;
             return new SitePut(summary, created, Unchanged: false, null, message);
         }
