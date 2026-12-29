@@ -33,7 +33,7 @@ public sealed class MoveInMigrationTests
             db.Database.Migrate();
             // Add-only: every column there was is still there, and the two new ones (and AppFunctions' DetectedFunctions,
             // VercelSwitches' and BaseImageUpdates', after it).
-            Assert.Equal(before.Order(StringComparer.Ordinal).Concat(["BuildSettings", "DetectedFunctions", "MovedFrom", "VercelSwitches", "BaseImagePolicy", "BaseImages", "ThroughEdge", "Analytics", "EdgeHeld", "PasswordScope", "PasswordHash", "PasswordVersion", "PasswordDays", "BypassSecret", "ChecksGate", "RollingRelease", "Firewall", "PreviewHostAccess"]).Order(StringComparer.Ordinal),
+            Assert.Equal(before.Order(StringComparer.Ordinal).Concat(["BuildSettings", "DetectedFunctions", "MovedFrom", "VercelSwitches", "BaseImagePolicy", "BaseImages", "ThroughEdge", "Analytics", "EdgeHeld", "PasswordScope", "PasswordHash", "PasswordVersion", "PasswordDays", "BypassSecret", "ChecksGate", "RollingRelease", "Firewall", "PreviewHostAccess", "NotesProtected"]).Order(StringComparer.Ordinal),
                 OldAppRows.Columns(connection).Order(StringComparer.Ordinal));
             var app = db.Apps.Single();
             Assert.Equal(("shop", (string?)null, (string?)null), (app.Slug, app.BuildSettings, app.MovedFrom));

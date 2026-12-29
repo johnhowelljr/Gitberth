@@ -30,7 +30,7 @@ public sealed class AppFunctionsMigrationTests
         {
             db.Database.Migrate();
             // (VercelSwitches' column and BaseImageUpdates' two come after it.)
-            Assert.Equal(before.Append("DetectedFunctions").Concat(["VercelSwitches", "BaseImagePolicy", "BaseImages", "ThroughEdge", "Analytics", "EdgeHeld", "PasswordScope", "PasswordHash", "PasswordVersion", "PasswordDays", "BypassSecret", "ChecksGate", "RollingRelease", "Firewall", "PreviewHostAccess"]).Order(StringComparer.Ordinal), OldAppRows.Columns(connection).Order(StringComparer.Ordinal));
+            Assert.Equal(before.Append("DetectedFunctions").Concat(["VercelSwitches", "BaseImagePolicy", "BaseImages", "ThroughEdge", "Analytics", "EdgeHeld", "PasswordScope", "PasswordHash", "PasswordVersion", "PasswordDays", "BypassSecret", "ChecksGate", "RollingRelease", "Firewall", "PreviewHostAccess", "NotesProtected"]).Order(StringComparer.Ordinal), OldAppRows.Columns(connection).Order(StringComparer.Ordinal));
             var app = db.Apps.Single();
             Assert.Equal(("inkwell", (string?)null), (app.Slug, app.DetectedFunctions));
             app.DetectedFunctions = "3 from api/ (Node, Python)";

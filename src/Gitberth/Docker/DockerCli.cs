@@ -51,7 +51,7 @@ public sealed record ContainerDetails(
 /// <summary>A port a running container publishes on the host.</summary>
 public sealed record PublishedPort(string? HostIp, int HostPort, int ContainerPort, string Protocol);
 
-public sealed record ContainerState(bool Running, string Status, int ExitCode, int RestartCount, string? Health, bool OomKilled);
+public sealed record ContainerState(bool Running, string Status, int ExitCode, int RestartCount, string? Health, bool OomKilled, string? Id = null);
 
 public sealed record DockerInfo(string? ServerVersion, string? ClientVersion, string? Error);
 
@@ -476,7 +476,8 @@ public sealed partial class DockerCli(GitberthOptions options, Audit.ExpectedCha
                 s.GetProperty("ExitCode").GetInt32(),
                 c.TryGetProperty("RestartCount", out var rc) ? rc.GetInt32() : 0,
                 health,
-                s.TryGetProperty("OOMKilled", out var oom) && oom.GetBoolean());
+                s.TryGetProperty("OOMKilled", out var oom) && oom.GetBoolean(),
+                c.TryGetProperty("Id", out var id) ? id.GetString() : null);
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or IndexOutOfRangeException)
         {

@@ -1,0 +1,76 @@
+@* What's needed to sign in to an app, a row each: its name, the value (hidden until somebody asks for it), where it comes
+   from, and Show, Copy, Edit and Delete. A value that's hidden isn't on the page at all until it's shown. *@
+<div class="gb-signin @(Compact ? "gb-signin--compact" : null)" role="table" aria-label="Sign-in details">
+    @foreach (var r in Rows)
+    {
+        var hidden = r.Secret && !shown.Contains(r.Id);
+        <div class="gb-signin-row" role="row" @key="r.Id" data-signin="@r.Label">
+            <span class="gb-signin-label @(r.Variable ? "gb-mono" : null)" role="cell">@r.Label</span>
+            <span class="gb-signin-value" role="cell">
+                @if (r.Address is { } a)
+                {
+                    <AddressValue Text="@a.Text" Href="@a.Href" Live="a.Live" />
+                }
+                else if (hidden)
+                {
+                    <span class="gb-mask" aria-label="Hidden">••••••••••</span>
+                }
+                else
+                {
+                    <span class="gb-signin-text">@r.Value</span>
+                }
+            </span>
+            @if (!Compact)
+            {
+                <span class="gb-signin-from" role="cell">
+                    @if (r.Variable)
+                    {
+                        <a href="@($"{Href}/environment")" data-tip="app.notes.variable">@r.From</a>
+                    }
+                    else
+                    {
+                        @r.From
+                    }
+                </span>
+            }
+            <span class="gb-signin-actions" role="cell">
+                @if (r.Secret)
+                {
+                    <button type="button" class="gb-iconbtn" data-tip-text="@(hidden ? "Show" : "Hide")" aria-label="@($"{(hidden ? "Show" : "Hide")} {r.Label}")" @onclick="() => Toggle(r.Id)">
+                        <SvgIcon Icon="@(hidden ? Icons.Material.Outlined.Visibility : Icons.Material.Outlined.VisibilityOff)" />
+                    </button>
+                }
+                else if (!Compact)
+                {
+                    @* Where Show would be, so the buttons of every row stand in the same columns. *@
+                    <span class="gb-signin-noshow" aria-hidden="true"></span>
+                }
+                <CopyButton Value="@(r.Address?.Copy ?? r.Value)" Label="@(r.Address is null ? r.Label : r.Value)" />
+                @if (r.Detail is { } detail && !Compact && MayChange)
+                {
+                    <button type="button" class="gb-iconbtn" data-tip-text="Edit" aria-label="@($"Edit {r.Label}")" @onclick="() => OnEdit.InvokeAsync(detail)"><SvgIcon Icon="@Icons.Material.Outlined.Edit" /></button>
+                    <button type="button" class="gb-iconbtn" data-tip-text="Delete" aria-label="@($"Delete {r.Label}")" @onclick="() => OnDelete.InvokeAsync(detail)"><SvgIcon Icon="@Icons.Material.Outlined.Delete" /></button>
+                }
+            </span>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<SignInRow> Rows { get; set; } = [];
+    /// <summary>The app's page, for its variables' link.</summary>
+    [Parameter] public string Href { get; set; } = "";
+    /// <summary>The Overview's card: the values and Copy only.</summary>
+    [Parameter] public bool Compact { get; set; }
+    /// <summary>Whether the person may change the app's notes.</summary>
+    [Parameter] public bool MayChange { get; set; }
+    [Parameter] public EventCallback<Gitberth.Notes.NoteDetail> OnEdit { get; set; }
+    [Parameter] public EventCallback<Gitberth.Notes.NoteDetail> OnDelete { get; set; }
+
+    private readonly HashSet<string> shown = [];
+
+    private void Toggle(string id)
+    {
+        if (!shown.Remove(id)) shown.Add(id);
+    }
+}

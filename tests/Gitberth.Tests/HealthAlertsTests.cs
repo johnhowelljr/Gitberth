@@ -296,9 +296,9 @@ public class HealthAlertsTests
     [Fact]
     public void Each_range_reads_from_its_kind_and_draws_at_most_about_720_points()
     {
-        Assert.Equal(["1 hour", "6 hours", "24 hours", "7 days", "30 days", "90 days"], ChartRanges.All.Select(ChartRanges.Label));
+        Assert.Equal(["1 minute", "5 minutes", "15 minutes", "1 hour", "6 hours", "12 hours", "24 hours", "7 days", "30 days", "90 days"], ChartRanges.All.Select(ChartRanges.Label));
         Assert.All(ChartRanges.All, r => Assert.True(ChartRanges.Window(r) / ChartRanges.Step(r) <= 720, r.ToString()));
-        Assert.Equal([false, false, true, true, true, true], ChartRanges.All.Select(ChartRanges.Stored));
+        Assert.Equal([false, false, false, false, false, true, true, true, true, true], ChartRanges.All.Select(ChartRanges.Stored));
         Assert.Equal(TimeSpan.FromHours(3), ChartRanges.Step(ChartRange.Quarter));
     }
 

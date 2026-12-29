@@ -399,7 +399,7 @@ public class UpdateServiceTests : IDisposable
 
         Assert.Equal(["pg-copy"], badges.Keys);
         Assert.True(badges["pg-copy"].Available);
-        // Its own page still says what's known, and its own Check for update still asks.
+        // Its own page still says what's known, and its own Check for updates still asks.
         await _db.AddAsync(new AppDefinition { Name = "postgres", Slug = "postgres", Container = "postgres", Source = AppSource.Existing, ImageRef = "postgres:18", UpdatePolicy = UpdatePolicy.Off });
         Assert.True((await _updates.StatusAsync("postgres")).Available);
         _engine.Distribution["docker.io/library/postgres:18"] = () => JsonNode.Parse(ImageKit.Fixture("Images", "distribution-postgres-18.json"))!.AsObject();

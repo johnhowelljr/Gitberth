@@ -636,8 +636,16 @@ internal sealed class BackupTestEngine : IBackupEngine
     /// </summary>
     public bool Podman { get; set; }
 
+    /// <summary>What containers have in themselves, outside any mount, by path (an image's /etc/passwd): its archive as Docker gives it.</summary>
+    public Dictionary<string, byte[]> Own { get; } = new(StringComparer.Ordinal);
+
     public Task<Stream> GetArchiveAsync(string container, string path, CancellationToken ct = default)
     {
+        if (Own.TryGetValue(path, out var own))
+        {
+            Call($"get {container} {path}");
+            return Task.FromResult<Stream>(new MemoryStream(own));
+        }
         var volume = VolumeAt(container, path);
         Call($"get {container} {path} ({volume})");
         // A host folder with nothing in it: the folder alone.

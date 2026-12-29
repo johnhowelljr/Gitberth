@@ -68,6 +68,8 @@ public sealed class AgentToolTests : IDisposable
         ["set_domain_redirect"] = ApiAccess.Admin,
         // Engines (M6e1): an app moved from this host onto a server, its data included.
         ["move_app"] = ApiAccess.Admin,
+        // An app's Notes tab: written only, since no tool returns a password.
+        ["save_app_notes"] = ApiAccess.Admin,
         // An app's firewall at Cloudflare (its Network tab's Firewall card): reading it needs Read, changing it Admin.
         ["get_app_firewall"] = ApiAccess.Read, ["set_app_firewall"] = ApiAccess.Admin,
     };

@@ -1664,6 +1664,8 @@ public sealed partial class RestoreService
         row.ReleaseService = app.ReleaseService;
         // [B6] What Gitberth had put into its container from shared variables: an image app's container comes back with it.
         row.SharedApplied = app.SharedApplied;
+        // Its Notes tab. A backup without any (one from before it came, say) leaves what the app has now.
+        row.NotesProtected = app.NotesProtected ?? row.NotesProtected;
         row.UpdatedAt = DateTime.UtcNow;
     }
 

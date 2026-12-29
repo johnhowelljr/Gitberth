@@ -94,6 +94,12 @@ public sealed class DetectionResult
     public List<string> SettingsUsed { get; } = [];
 
     /// <summary>
+    /// The <see cref="Evidence"/> lines about what the repo itself decides where the app's build settings change nothing:
+    /// its Node.js version, and how it's installed (<see cref="RepoWords"/>). The deploy log says them too.
+    /// </summary>
+    public List<string> RepoSays { get; } = [];
+
+    /// <summary>
     /// The functions of its api/ folder that run beside its files, as on Vercel (a site Gitberth serves with nginx); none
     /// for any other app.
     /// </summary>

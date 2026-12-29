@@ -20,7 +20,8 @@ public static class AgentEndpoints
         "Start with list_apps; name an app in other tools by its key from there (gb-web), or its name. get_app shows everything about one app. " +
         "Deploys and updates run in the background: deploy_app returns a deployment_id at once (get_deployment follows it), or pass wait to get the outcome. " +
         "Tools that stop, delete, roll back or turn previews off need confirm set to the app's name (or the domain), to show it's meant. " +
-        "Every change is recorded in the audit log under this token's name (query_audit_log reads it). Secret values are never returned.";
+        "Every change is recorded in the audit log under this token's name (query_audit_log reads it). Secret values are never returned. " +
+        "Save the keys, passwords and first users you make while setting an app up with save_app_notes, so its owner finds them on its Notes tab.";
 
     /// <summary>The services, the token scheme and its policy, and the MCP server with every tool.</summary>
     public static IServiceCollection AddGitberthAgents(this IServiceCollection services)

@@ -3,6 +3,7 @@
 @inject AppCatalog Catalog
 @inject AppActions Actions
 @inject EngineContainerActions EngineActions
+@inject UpdateLooks Looks
 @inject ContainerService Containers
 @inject AddressBook Book
 @inject ContainerStatsCollector Stats
@@ -438,7 +439,7 @@ else
         var health = Stats.Current.Find(app.ReadingsKey);
         var cpu = health?.Recent.Select(p => p.Cpu).ToList() ?? [];
         return @<AppRow @key="app.Key" App="app" Kind="@kinds.GetValueOrDefault(app.Key)" Cpu="cpu" MemoryLimit="@health?.MemoryLimit"
-                        HostMemory="@Stats.Current.Host?.MemoryBytes" OnAction="a => RunAsync(app, a)" />;
+                        HostMemory="@Stats.Current.Host?.MemoryBytes" OnAction="a => RunAsync(app, a)" OnCheckUpdates="() => CheckUpdatesAsync(app)" />;
     }
 
     // The image a stack's runtime logo is drawn from.
@@ -476,6 +477,13 @@ else
     private async Task RunAsync(AppSummary app, ContainerAction action)
     {
         if (await AppCommands.RunAsync(app, action, Actions, Containers, Dialogs, Snackbar, EngineActions)) await LoadAsync();
+    }
+
+    // What it found shows on the row too (its Update tag).
+    private async Task CheckUpdatesAsync(AppSummary app)
+    {
+        await AppCommands.CheckForUpdatesAsync(app, Looks, Snackbar);
+        await LoadAsync();
     }
 
     // "Start 17 stopped": the ones stopped on purpose, one after another; the crashed ones are left to look at first.

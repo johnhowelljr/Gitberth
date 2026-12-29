@@ -145,6 +145,13 @@ public interface IDockerCli
     Task<ProcessResult> ExecLinesAsync(string container, IReadOnlyList<string> command, ProcessOptions? processOptions = null, CancellationToken ct = default) =>
         RunAsync(["exec", container, .. command], processOptions, ct);
 
+    /// <summary>docker events: how a container ended in the last hour (its die and oom events, one JSON object a line, the oldest first).</summary>
+    Task<ProcessResult> EndingsAsync(string containerId, CancellationToken ct = default) =>
+        RunAsync(["events", "--since", "1h", "--until", "0s", "--filter", $"container={containerId}", "--filter", "event=die", "--filter", "event=oom", "--format", "{{json .}}"], null, ct);
+
+    /// <summary>docker diff: what changed in the container's own files since it was made, a line each (A /data/app.db); its mounts aren't in it.</summary>
+    Task<ProcessResult> DiffAsync(string container, CancellationToken ct = default) => RunAsync(["diff", container], null, ct);
+
     /// <summary>docker rm -f -v: the containers go, with their anonymous volumes (a helper's).</summary>
     Task<ProcessResult> RemoveWithVolumesAsync(IReadOnlyList<string> containers, CancellationToken ct = default) =>
         RunAsync(["rm", "-f", "-v", .. containers], null, ct);

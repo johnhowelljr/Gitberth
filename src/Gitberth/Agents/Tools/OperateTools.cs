@@ -226,7 +226,7 @@ public sealed class OperateTools(AgentContext ctx, AppActions actions, AppServic
 
     [McpServerTool(Name = "check_updates", Title = "Check for updates", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true)]
     [ToolAccess(ApiAccess.Operate)]
-    [Description("Asks the registry whether a newer image is waiting for an app that runs a registry's tag, like Check for update on its page. Nothing is pulled or changed.")]
+    [Description("Asks the registry whether a newer image is waiting for an app that runs a registry's tag, like Check for updates on its page. Nothing is pulled or changed.")]
     public async Task<object> CheckUpdates(
         [Description("The app: its key, name or number.")] string app,
         CancellationToken ct = default)

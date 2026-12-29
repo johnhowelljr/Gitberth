@@ -28,4 +28,19 @@ regexes = [
     '''^ghp_abc123def456$''',                                           # a test's GitHub token in an ignored build step, too short to be one
     '''^tk-abcdef123456$''',                                            # a test's --token value in an ignored build step (the deploy log hides it)
     '''^gitberth-0123456789abcdef$''',                                  # not a secret: a test's Bitbucket build status key (Gitberth's own, the hex digits in order)
+    '''ej_3kXbQ9vT2mZc7RpL''',                                          # an app's sign-in key in the Notes tests
+    '''9f3kX2vQ7mT4''',                                                 # an app's first API key and an admin token (the Notes tests' samples of what apps print at their start, like the ones below)
+    '''w1KjT2nq8ZxP''',                                                 # a password as File Browser prints it
+    '''5f1c6a0f3e9b4d5e8a7c2b1d0e9f8a7b''',                             # a password as Jenkins prints it
+    '''lhQpLELkjkrawaBoaz0Q''',                                         # a password as Elasticsearch prints it
+    '''4bdaa3a9c1f04e6d8b7''',                                          # a token as Jupyter prints it, whole and cut short
+    '''1\+yv\+v5mz\+aSCK67X6slL3ECxb4U''',                              # an unseal key as Vault prints it
+    '''9\+yv\+v5mz\+aSCK67X6slL3ECxb4U''',                              # a second one
+    '''^s\.XmpNPoi9sRhYtdKHaQhkHP6x$''',                                # a root token as Vault prints it
+    '''JX3aDcRtYSW6Gm1F''',                                             # a password as ArangoDB prints it
+    '''8eFmz5VbQxT2''',                                                 # a password as Directus prints it
+    '''x8Vw5cF2QmZt''',                                                 # a password as Airflow prints it
+    '''fM1vBqXq1l6eQ5d8bW1tXo4f0a3rJmQk''',                             # a password as NiFi prints it
+    '''sk-x7Kq29LmPq83''',                                              # an outside service's key in a log line, which the notes must not take for the app's own
+    '''^eyJhbGciOiJIUzI1NiJ9$''',                                       # not a value: {"alg":"HS256"}, the head every such token starts with, alone
 ]

@@ -1,0 +1,1226 @@
+# What real tools wrote when small projects were made to fail, one after the other, on Docker 29 in December 2026, and what
+# Gitberth says about each. Cut to the lines that matter and a few around them.
+#
+# [name] the step of the Dockerfile that failed, or how the container ended
+#   what it wrote
+# ! BuildKit's error for the step, when it's BuildKit itself that stopped; !! its last line, without "failed to solve: "
+# = the finding: its ID, then its title
+# + what Gitberth does about it when it's asked, for an app whose image it builds by its own rules
+
+[npm-lock] RUN npm ci
+  npm error code EUSAGE
+  npm error
+  npm error `npm ci` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync. Please update your lock file with `npm install` before continuing.
+  npm error
+  npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-28T21_29_46_680Z-debug-0.log
+= lockfile: Its lock file doesn't fit its package.json
++ Install { Command = npm install }
+
+[npm-nolock] RUN npm ci
+  npm error code EUSAGE
+  npm error
+  npm error The `npm ci` command can only install with an existing package-lock.json or
+  npm error npm-shrinkwrap.json with lockfileVersion >= 1. Run an install with npm@5 or
+= lockfile: It has no package-lock.json
++ Install { Command = npm install }
+
+[npm-peers] RUN npm install
+  npm error code ERESOLVE
+  npm error ERESOLVE unable to resolve dependency tree
+  npm error Found: react@19.0.0
+  npm error node_modules/react
+  npm error Could not resolve dependency:
+  npm error peer react@"^18.2.0" from react-dom@18.2.0
+= peers: Its packages don't fit together
++ Install { Command = npm install --legacy-peer-deps }
+
+[npm-nopackage] RUN npm install
+  npm error code E404
+  npm error 404 Not Found - GET https://registry.npmjs.org/left-pad-that-is-not-there-9x - Not found
+  npm error 404
+  npm error 404  'left-pad-that-is-not-there-9x@1.0.0' is not in this registry.
+  npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-28T21_29_47_140Z-debug-0.log
+= package: There's no package called left-pad-that-is-not-there-9x
+
+[npm-noversion] RUN npm install
+  npm error code ETARGET
+  npm error notarget No matching version found for left-pad@99.0.0.
+  npm error notarget In most cases you or one of your dependencies are requesting
+  npm error notarget a package version that doesn't exist.
+  npm notice
+  npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-28T21_29_47_111Z-debug-0.log
+= package: There's no left-pad 99.0.0
+
+[npm-engine] RUN npm install
+  npm error code EBADENGINE
+  npm error engine Unsupported engine
+  npm error engine Not compatible with your version of node/npm: shop@1.0.0
+  npm error notsup Not compatible with your version of node/npm: shop@1.0.0
+  npm error notsup Required: {"node":">=99"}
+  npm error notsup Actual:   {"npm":"10.9.9","node":"v22.24.0"}
+  npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-28T21_29_47_013Z-debug-0.log
+= node-version: It needs Node.js 99
++ Node { Major = 99 }
+
+[npm-git] RUN npm install
+  npm error code ENOENT
+  npm error syscall spawn git
+  npm error path git
+  npm error errno -2
+= no-git: Its install needs git, which the image doesn't have
++ Install { Command = apt-get update && apt-get install -y --no-install-recommends git ca-certificates && npm install }
+
+[npm-noscript] RUN npm run build
+  npm error Missing script: "build"
+  npm error
+  npm error To see a list of scripts, run:
+  npm error   npm run
+  npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-28T21_29_51_860Z-debug-0.log
+= no-script: Its package.json has no build script
+
+[npm-nopackagejson] RUN npm install
+  npm error enoent Could not read package.json: Error: ENOENT: no such file or directory, open '/app/package.json'
+  npm error enoent This is related to npm not being able to find a file.
+  npm error enoent
+  npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-28T21_29_52_867Z-debug-0.log
+= no-project-file: There's no package.json where it builds
+
+[npm-host] RUN npm install
+  npm error code ENOTFOUND
+  npm error syscall getaddrinfo
+  npm error errno ENOTFOUND
+  npm error network request to http://npm.invalid/left-pad failed, reason: getaddrinfo ENOTFOUND npm.invalid
+  npm error network 'proxy' config is set properly.  See: 'npm help config'
+  npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-28T21_29_53_032Z-debug-0.log
+= download: It can't find npm.invalid
++ Deploy again
+
+[npm-gyp] RUN npm install
+  npm error code 1
+  npm error path /app/node_modules/cpu-features
+  npm error /app/node_modules/buildcheck/lib/index.js:115
+  npm error   throw new Error('Unable to detect compiler type');
+  npm notice To update run: npm install -g npm@12.2.3
+  npm notice
+  npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-28T21_29_53_174Z-debug-0.log
+= native-build: cpu-features has to be compiled, and the image has nothing to do it with
++ Install { Command = apt-get update && apt-get install -y --no-install-recommends python3 make g++ && npm install }
+
+[pnpm-lock] RUN pnpm install --frozen-lockfile
+  ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with "frozen-lockfile" because pnpm-lock.yaml is not up to date with <ROOT>/package.json
+  Note that in CI environments this setting is true by default. If you still need to run install in such cases, use "pnpm install --no-frozen-lockfile"
+  Failure reason:
+  specifiers in the lockfile ({}) don't match specs in package.json ({"left-pad":"1.3.0"})
+= lockfile: Its lock file doesn't fit its package.json
++ Install { Command = pnpm install --no-frozen-lockfile }
+
+[pnpm-nolock] RUN pnpm install --frozen-lockfile
+  ERR_PNPM_NO_LOCKFILE  Cannot install with "frozen-lockfile" because pnpm-lock.yaml is absent
+  Note that in CI environments this setting is true by default. If you still need to run install in such cases, use "pnpm install --no-frozen-lockfile"
+= lockfile: It has no pnpm-lock.yaml
++ Install { Command = pnpm install --no-frozen-lockfile }
+
+[pnpm-noscript] RUN pnpm run build
+  ERR_PNPM_NO_SCRIPT  Missing script: build
+  Command "build" not found.
+= no-script: Its package.json has no build script
+
+[yarn1-lock] RUN yarn install --frozen-lockfile
+  yarn install v1.22.22
+  [1/4] Resolving packages...
+  warning left-pad@1.3.0: use String.prototype.padStart()
+  error Your lockfile needs to be updated, but yarn was run with `--frozen-lockfile`.
+  info Visit https://yarnpkg.com/en/docs/cli/install for documentation about this command.
+= lockfile: Its lock file doesn't fit its package.json
++ Install { Command = yarn install }
+
+[yarn1-noscript] RUN yarn build
+  yarn run v1.22.22
+  error Command "build" not found.
+  info Visit https://yarnpkg.com/en/docs/cli/run for documentation about this command.
+= no-script: Its package.json has no build script
+
+[yarn1-engine] RUN yarn install
+  yarn install v1.22.22
+  info No lockfile found.
+  [1/5] Validating package.json...
+  error shop@1.0.0: The engine "node" is incompatible with this module. Expected version ">=99". Got "22.24.0"
+  error Found incompatible module.
+  info Visit https://yarnpkg.com/en/docs/cli/install for documentation about this command.
+= node-version: It needs Node.js 99
++ Node { Major = 99 }
+
+[yarn4-lock] RUN yarn install --immutable
+  ➤ YN0028: │ +    left-pad: "npm:1.3.0"
+  ➤ YN0000: │    languageName: unknown
+  ➤ YN0000: │    linkType: soft
+  ➤ YN0000: │
+  ➤ YN0028: │ The lockfile would have been modified by this install, which is explicitly forbidden.
+  ➤ YN0000: └ Completed
+  ➤ YN0000: · Failed with errors in 0s 151ms
+= lockfile: Its lock file doesn't fit its package.json
++ Install { Command = yarn install --no-immutable }
+
+[bun-lock] RUN bun install --frozen-lockfile
+  error: lockfile had changes, but lockfile is frozen
+  bun install v1.5.0 (9749a871a)
+= lockfile: Its lock file doesn't fit its package.json
++ Install { Command = bun install }
+
+[bun-noscript] RUN bun run build
+  error: Script not found "build"
+= no-script: Its package.json has no build script
+
+[tsc] RUN npm run build
+  > shop@1.0.0 build
+  > tsc
+  src/index.ts(1,7): error TS2322: Type 'string' is not assignable to type 'number'.
+= compile: The code doesn't compile
+
+[tsc-import] RUN npm run build
+  > shop@1.0.0 build
+  > tsc
+  src/index.ts(1,19): error TS2307: Cannot find module './Header' or its corresponding type declarations.
+  src/index.ts(2,15): error TS2307: Cannot find module 'not-installed' or its corresponding type declarations.
+= import: The build can't find ./Header
+
+[tsc-missing] RUN npm run build
+  > shop@1.0.0 build
+  > tsc
+  sh: line 0: tsc: not found
+= no-command: The build can't find tsc
+
+[vite-import] RUN npm run build
+  ✓ 3 modules transformed.
+  x Build failed in 79ms
+  error during build:
+  Could not resolve "./Header.js" from "src/main.js"
+  at file:///app/node_modules/rollup/dist/es/shared/node-entry.js:24001:26
+= import: The build can't find ./Header.js
+
+[vite-package] RUN npm run build
+  ✓ 2 modules transformed.
+  x Build failed in 91ms
+  error during build:
+  [vite]: Rollup failed to resolve import "not-installed" from "/app/src/main.js".
+  at ModuleLoader.handleInvalidResolvedId (file:///app/node_modules/rollup/dist/es/shared/node-entry.js:24043:26)
+  at file:///app/node_modules/rollup/dist/es/shared/node-entry.js:24001:26
+  at async Promise.all (index 0)
+= import: The build can't find not-installed
+
+[vite-syntax] RUN npm run build
+  ✓ 1 modules transformed.
+  x Build failed in 83ms
+  error during build:
+  [vite:build-html] src/main.js (1:10): Expression expected
+  at async ModuleLoader.addModuleSource (file:///app/node_modules/rollup/dist/es/shared/node-entry.js:23821:9)
+= compile: The code doesn't compile
+
+[next-types] RUN npm run build
+  ./app/page.tsx:1:7
+  Type error: Type 'string' is not assignable to type 'number'.
+  > 1 | const n: number = 'x';
+  |       ^
+  2 | export default function P() { return <p>{n}</p>; }
+  3 |
+= compile: The code doesn't compile
+
+[next-import] RUN npm run build
+  Failed to compile.
+  ./app/page.jsx
+  Module not found: Can't resolve './Header'
+  https://nextjs.org/docs/messages/module-not-found
+= import: The build can't find ./Header
+
+[next-env] RUN npm run build
+  [cause]: Error: DATABASE_URL is not set
+  at 7294 (.next/server/app/page.js:1:2607)
+  at Function.t (.next/server/webpack-runtime.js:1:127)
+  }
+  > Build error occurred
+  [Error: Failed to collect page data for /] { type: 'Error' }
+= database:DATABASE_URL: It has no database
++ Database { Kind = Postgres, Key = DATABASE_URL } + ToBuild { Key = DATABASE_URL, On = True }
+
+[next-node] RUN npm run build
+  > shop@1.0.0 build
+  > next build
+  You are using Node.js 16.20.2. For Next.js, Node.js version "^18.18.0 || ^19.8.0 || >= 20.0.0" is required.
+= node-version: It needs Node.js 24
++ Node { Major = 24 }
+
+[prisma-env] RUN npm run build
+  Error: Prisma schema validation - (get-config wasm)
+  Error code: P1012
+  error: Environment variable not found: DATABASE_URL.
+  -->  prisma/schema.prisma:3
+  Validation Error Count: 1
+  [Context: getConfig]
+  Prisma CLI Version : 6.1.0
+= database:DATABASE_URL: It has no database
++ Database { Kind = Postgres, Key = DATABASE_URL } + ToBuild { Key = DATABASE_URL, On = True }
+
+[eslint] RUN npm run build
+  ^
+  Error: Cannot find module './lib/missing'
+  Require stack:
+  - /app/build.js
+  }
+  Node.js v22.24.0
+= import: The build can't find ./lib/missing
+
+[node-heap] RUN node --max-old-space-size=20 -e "const a=[];for(;;)a.push(new Array(1e4).fill(Math.random()))"
+  <--- Last few GCs --->
+  [1:0x775c427c7000]       51 ms: Scavenge 17.8 (27.1) -> 17.3 (50.9) MB, pooled: 0 MB, 7.53 / 0.00 ms  (average mu = 1.000, current mu = 1.000) allocation failure;
+  [1:0x775c427c7000]       59 ms: Mark-Compact (reduce) 18.9 (50.9) -> 18.6 (21.9) MB, pooled: 0 MB, 6.17 / 0.00 ms  (+ 0.6 ms in 0 steps since start of marking, biggest step 0.0 ms, walltime since start of marking 8 ms) (average mu = 0.880, current mu = 0.
+  <--- JS stacktrace --->
+  FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory
+  ----- Native stack trace -----
+= memory: Its build ran out of memory
++ Variable { Key = NODE_OPTIONS, Value = --max-old-space-size=4096, BuildTime = True }
+
+[pip-none] RUN pip install -r requirements.txt
+  ERROR: Could not find a version that satisfies the requirement nosuchpackage-9x==1.0 (from versions: none)
+  [notice] A new release of pip is available: 25.0.1 -> 26.3.1
+  [notice] To update, run: pip install --upgrade pip
+  ERROR: No matching distribution found for nosuchpackage-9x==1.0
+= package: There's no package called nosuchpackage-9x
+
+[pip-version] RUN pip install -r requirements.txt
+  ERROR: Could not find a version that satisfies the requirement flask==99.0 (from versions: 0.1, 0.2, 0.3, 0.3.1, 0.4, 0.5, 0.5.1, 0.5.2, 0.6, 0.6.1, 0.7, 0.7.1, 0.7.2, 0.8, 0.8.1, 0.9, 0.10, 0.10.1, 0.11, 0.11.1, 0.12, 0.12.1, 0.12.2, 0.12.3, 0.12.4, 0.12.5, 1.0, 1.0.1, 1.0.2, 1.0.3, 1.0.4, 1.1.0, 1
+  [notice] A new release of pip is available: 25.0.1 -> 26.3.1
+  [notice] To update, run: pip install --upgrade pip
+  ERROR: No matching distribution found for flask==99.0
+= package: There's no flask 99.0
+
+[pip-psycopg] RUN pip install psycopg2==2.9.9
+  Collecting psycopg2==2.9.9
+  Downloading psycopg2-2.9.9.tar.gz (384 kB)
+  writing top-level names to psycopg2.egg-info/top_level.txt
+  Error: pg_config executable not found.
+  ╰─> See above for output.
+  note: This error originates from a subprocess, and is likely not a problem with pip.
+= native-build: psycopg2 has to be compiled, and the image has nothing to do it with
+
+[pip-nofile] RUN pip install -r requirements.txt
+  [notice] A new release of pip is available: 25.0.1 -> 26.3.1
+  [notice] To update, run: pip install --upgrade pip
+  ERROR: Could not open requirements file: [Errno 2] No such file or directory: 'requirements.txt'
+= no-project-file: There's no requirements.txt where it builds
+
+[dotnet-cs] RUN dotnet publish -c Release -o /out
+  Determining projects to restore...
+  Restored /src/Shop.csproj (in 98 ms).
+  /src/Program.cs(1,26): error CS0103: The name 'missing' does not exist in the current context [/src/Shop.csproj]
+= compile: The code doesn't compile
+
+[dotnet-sdk] RUN dotnet publish -c Release -o /out
+  Determining projects to restore...
+  /usr/share/dotnet/sdk/8.0.428/Sdks/Microsoft.NET.Sdk/targets/Microsoft.NET.TargetFrameworkInference.targets(166,5): error NETSDK1045: The current .NET SDK does not support targeting .NET 10.0.  Either target .NET 8.0 or lower, or use a version of the .NET SDK that supports .NET 10.0. Download the .N
+= toolchain: It needs .NET 10.0
+
+[dotnet-nuget] RUN dotnet restore
+  Determining projects to restore...
+  /src/Shop.csproj : error NU1101: Unable to find package No.Such.Package.Nine. No packages exist with this id in source(s): nuget.org
+  Failed to restore /src/Shop.csproj (in 446 ms).
+= package: There's no package called No.Such.Package.Nine
+
+[go-undefined] RUN go build -o /out .
+  # shop
+  ./main.go:3:15: undefined: serve
+= compile: The code doesn't compile
+
+[go-version] RUN go build -o /out .
+  go: go.mod requires go >= 1.25 (running go 1.22.12; GOTOOLCHAIN=local)
+= toolchain: It needs Go 1.25
+
+[go-sum] RUN go build -o /out .
+  main.go:3:8: missing go.sum entry for module providing package github.com/google/uuid (imported by shop); to add:
+  go get shop
+= lockfile: Its go.sum doesn't fit go.mod
+
+[composer] RUN composer install --no-dev
+  Your requirements could not be resolved to an installable set of packages.
+  Problem 1
+  - Root composer.json requires php ^7.0 but your php version (8.5.14) does not satisfy that requirement.
+  Running update with --no-dev does not mean require-dev is ignored, it just means the packages will not be installed. If dev requirements are blocking the update you have to resolve those problems.
+= toolchain: It needs PHP 7.0
+
+[copy-missing] COPY dist /srv
+! failed to calculate checksum of ref tw4zlfqa6srs0eb7pzje09nt7::1nimat0srsfywrtjogtxn6onf: "/dist": not found
+!! failed to compute cache key: failed to calculate checksum of ref tw4zlfqa6srs0eb7pzje09nt7::1nimat0srsfywrtjogtxn6onf: "/dist": not found
+= copy: The Dockerfile copies /dist, which isn't there
+
+[copy-from] COPY --from=build /app/dist /srv
+! failed to calculate checksum of ref tw4zlfqa6srs0eb7pzje09nt7::jzvzca1jo0t1qmm130th78vxp: "/app/dist": not found
+!! failed to compute cache key: failed to calculate checksum of ref tw4zlfqa6srs0eb7pzje09nt7::jzvzca1jo0t1qmm130th78vxp: "/app/dist": not found
+= copy: The build didn't make /app/dist
+
+[base-missing] load metadata for docker.io/library/node:99-nope
+! docker.io/library/node:99-nope: not found
+!! node:99-nope: failed to resolve source metadata for docker.io/library/node:99-nope: docker.io/library/node:99-nope: not found
+= base-image: There's no image node:99-nope
+
+[base-denied] load metadata for ghcr.io/left-pad-nobody/nothing-9x:1
+! failed to authorize: failed to fetch anonymous token: unexpected status from GET request to https://ghcr.io/token?scope=repository%3Aleft-pad-nobody%2Fnothing-9x%3Apull&service=ghcr.io: 403 Forbidden
+!! failed to fetch anonymous token: unexpected status from GET request to https://ghcr.io/token?scope=repository%3Aleft-pad-nobody%2Fnothing-9x%3Apull&service=ghcr.io: 403 Forbidden
+= base-image: Its registry doesn't give out ghcr.io/left-pad-nobody/nothing-9x:1
+
+[base-host] load metadata for registry.invalid/shop:1
+! failed to do request: Head "https://registry.invalid/v2/shop/manifests/1": dialing registry.invalid:443 container via direct connection because Docker Desktop has no HTTPS proxy: connecting to registry.invalid:443: dial tcp: lookup registry.invalid: no such host
+!! registry.invalid/shop:1: failed to resolve source metadata for registry.invalid/shop:1: failed to do request: Head "https://registry.invalid/v2/shop/manifests/1": dialing registry.invalid:443 container via direct connection because Docker Desktop has no HTTPS proxy: connecting to registry.invalid:443: dial tcp: lookup registry.invalid: no such host
+= base-image: It can't find registry.invalid
++ Deploy again
+
+[dockerfile-word]
+!! dockerfile parse error on line 1: unknown instruction: FORM (did you mean FROM?)
+= dockerfile: The Dockerfile has a mistake on line 1
+
+[dockerfile-arg]
+!! dockerfile parse error on line 2: COPY requires at least two arguments, but only one was provided. Destination could not be determined
+= dockerfile: The Dockerfile has a mistake on line 2
+
+[dockerfile-flag]
+!! dockerfile parse error on line 2: unknown flag: --mont (did you mean mount?)
+= dockerfile: The Dockerfile has a mistake on line 2
+
+[sh-notexec] RUN chmod -x build.sh && ./build.sh
+  /bin/sh: ./build.sh: Permission denied
+= not-executable: The build isn't allowed to run ./build.sh
+
+[sh-crlf] RUN chmod +x build.sh && ./build.sh
+  /bin/sh: ./build.sh: not found
+= no-command: The build can't run ./build.sh
+
+[sh-nocommand] RUN pnpm install
+  /bin/sh: pnpm: not found
+= no-command: There's no pnpm where it's built
+
+[apk-none] RUN apk add --no-cache nosuchpackage9
+  fetch https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86_64/APKINDEX.tar.gz
+  fetch https://dl-cdn.alpinelinux.org/alpine/v3.20/community/x86_64/APKINDEX.tar.gz
+  ERROR: unable to select packages:
+  nosuchpackage9 (no such package):
+  required by: world[nosuchpackage9]
+= system-package: There's no system package called nosuchpackage9
+
+[apt-none] RUN apt-get update && apt-get install -y nosuchpackage9
+  Reading package lists...
+  Building dependency tree...
+  Reading state information...
+  E: Unable to locate package nosuchpackage9
+= system-package: There's no system package called nosuchpackage9
+
+[apt-noupdate] RUN apt-get install -y curl
+  Reading package lists...
+  Building dependency tree...
+  Reading state information...
+  E: Unable to locate package curl
+= system-package: apt doesn't know the package curl
+
+[port-taken] The new container exited (code 1).
+  node:events:497
+  throw er; // Unhandled 'error' event
+  ^
+  Error: listen EADDRINUSE: address already in use :::3000
+= port-in-use: Port 3000 is taken inside its container
+
+[port-80-user] The new container exited (code 1).
+  node:events:497
+  throw er; // Unhandled 'error' event
+  ^
+  Error: listen EACCES: permission denied 0.0.0.0:80
+= low-port: It isn't allowed to listen on port 80
+
+[module] The new container exited (code 1).
+  node:internal/modules/cjs/loader:1433
+  throw err;
+  ^
+  Error: Cannot find module '/app/dist/index.js'
+  requireStack: []
+  }
+  Node.js v22.24.0
+= no-module: It can't find its file /app/dist/index.js
+
+[package] The new container exited (code 1).
+  node:internal/modules/cjs/loader:1433
+  throw err;
+  ^
+  Error: Cannot find module 'express'
+= no-module: It can't find the package express
+
+[esm] The new container exited (code 1).
+  node:internal/modules/package_json_reader:314
+  throw new ERR_MODULE_NOT_FOUND(packageName, fileURLToPath(base), null);
+  ^
+  Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'express' imported from /app/a.mjs
+  code: 'ERR_MODULE_NOT_FOUND'
+  }
+  Node.js v22.24.0
+= no-module: It can't find the package express
+
+[npm-start] The new container exited (code 1).
+  npm error Missing script: "start"
+  npm error
+  npm error Did you mean one of these?
+  npm error   npm star # Mark your favorite packages
+  npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-28T21_31_22_981Z-debug-0.log
+= no-script: Its package.json has no start script
+
+[npm-nofile] The new container exited (code 254).
+  npm error enoent Could not read package.json: Error: ENOENT: no such file or directory, open '/app/package.json'
+  npm error enoent This is related to npm not being able to find a file.
+  npm error enoent
+  npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-28T21_31_23_534Z-debug-0.log
+= no-project-file: There's no package.json in its image
+
+[next-missing] The new container exited (code 127).
+  > start
+  > next start
+  sh: line 0: next: not found
+= no-command: There's no next in its image
+
+[node-refused] The new container exited (code 1).
+  node:events:497
+  throw er; // Unhandled 'error' event
+  ^
+  Error: connect ECONNREFUSED 127.0.0.1:5432
+= database:DATABASE_URL: There's no Postgres where it looks for one
++ Database { Kind = Postgres, Key = DATABASE_URL }
+
+[node-host] The new container exited (code 1).
+  node:events:497
+  throw er; // Unhandled 'error' event
+  ^
+  Error: getaddrinfo ENOTFOUND db
+  hostname: 'db'
+  }
+  Node.js v22.24.0
+= host:db: It can't find db
+
+[node-env] The new container exited (code 1).
+  [eval]:1
+  if(!process.env.STRIPE_KEY)throw new Error('STRIPE_KEY is required')
+  ^
+  Error: STRIPE_KEY is required
+  Node.js v22.24.0
+= settings: It needs STRIPE_KEY
++ Ask { Key = STRIPE_KEY, Hidden = True, Hint = , BuildTime = False }
+
+[node-url] The new container exited (code 1).
+  node:internal/url:818
+  href = bindingUrl.parse(input, base, true);
+  ^
+  TypeError: Invalid URL
+  Node.js v22.24.0
+= address: It needs an address it wasn't given
+
+[node-eacces] The new container exited (code 1).
+  node:fs:1370
+  const result = binding.mkdir(
+  ^
+  Error: EACCES: permission denied, mkdir '/data'
+  path: '/data'
+  }
+  Node.js v22.24.0
+= folder:/data: It can't write to /data
++ Volume { Name = data, Target = /data }
+
+[node-eacces-app] The new container exited (code 1).
+  node:fs:2430
+  return binding.writeFileUtf8(
+  ^
+  Error: EACCES: permission denied, open '/app/app.db'
+  path: '/app/app.db'
+  }
+  Node.js v22.24.0
+= folder:/app: It can't write next to its own code
+
+[node-rofs] The new container exited (code 1).
+  node:fs:2430
+  return binding.writeFileUtf8(
+  ^
+  Error: EROFS: read-only file system, open '/data.txt'
+  path: '/data.txt'
+  }
+  Node.js v22.24.0
+= folder:/: It can't write at the top of its container
+
+[node-syntax] The new container exited (code 1).
+  file:///app/a.js:1
+  import x from "y"; const a = ;
+  ^
+  SyntaxError: Unexpected token ';'
+  at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:680:25)
+  Node.js v22.24.0
+= code: Its code has a mistake in it
+
+[node-reject] The new container exited (code 1).
+  [eval]:1
+  Promise.reject(new Error('Stripe said no'))
+  ^
+  Error: Stripe said no
+  Node.js v22.24.0
+= log: Gitberth doesn't know this one
++ Deploy again
+
+[node-heap-start] The new container exited (code 139).
+  <--- Last few GCs --->
+  [1:0x74b4fa2d1000]       59 ms: Scavenge 17.8 (27.4) -> 17.3 (50.9) MB, pooled: 0 MB, 7.71 / 0.00 ms  (average mu = 1.000, current mu = 1.000) allocation failure;
+  [1:0x74b4fa2d1000]       68 ms: Mark-Compact (reduce) 18.9 (50.9) -> 18.7 (21.9) MB, pooled: 0 MB, 7.29 / 0.00 ms  (+ 0.6 ms in 0 steps since start of marking, biggest step 0.0 ms, walltime since start of marking 9 ms) (average mu = 0.882, current mu = 0.
+  <--- JS stacktrace --->
+  FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory
+  ----- Native stack trace -----
+= memory: It ran out of memory
+
+[py-module] The new container exited (code 1).
+  Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  ModuleNotFoundError: No module named 'flask'
+= no-module: It can't find the package flask
+
+[py-key] The new container exited (code 1).
+  Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "<frozen os>", line 715, in __getitem__
+  KeyError: 'SECRET_KEY'
+= secrets: It has no SECRET_KEY
++ Secret { Key = SECRET_KEY, Shape = Hex, BuildTime = False }
+
+[py-refused] The new container exited (code 1).
+  Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/usr/local/lib/python3.12/socket.py", line 865, in create_connection
+  raise exceptions[0]
+  File "/usr/local/lib/python3.12/socket.py", line 850, in create_connection
+  sock.connect(sa)
+  ConnectionRefusedError: [Errno 111] Connection refused
+= unanswered: Something it needs doesn't answer
+
+[py-host] The new container exited (code 1).
+  socket.gaierror: [Errno -2] Name does not resolve
+= unanswered: It can't find something it needs
+
+[py-eacces] The new container exited (code 1).
+  Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  PermissionError: [Errno 13] Permission denied: '/data.txt'
+= folder:/: It can't write at the top of its container
+
+[py-sqlite] The new container exited (code 1).
+  Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  sqlite3.OperationalError: unable to open database file
+= folder:sqlite: It can't open its database file
+
+[py-port] The new container exited (code 1).
+  self.socket.bind(self.server_address)
+  OSError: [Errno 98] Address in use
+= port-in-use: The port it listens on is taken inside its container
+
+[sh-command] The new container exited (code 127).
+  sh: gunicorn: not found
+= no-command: There's no gunicorn in its image
+
+[no-command] docker run failed: docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "gunicorn": executable file not found in $PATH
+= no-command: There's no gunicorn in its image
+
+[no-file] docker run failed: docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "/app/server": stat /app/server: no such file or directory
+= no-command: There's no /app/server in its image
+
+[not-exec] docker run failed: docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "/etc/passwd": permission denied
+= not-executable: It isn't allowed to run /etc/passwd
+
+[sh-mkdir] The new container exited (code 1).
+  mkdir: can't create directory '/data/': Permission denied
+= folder:/data: It can't write to /data
++ Volume { Name = data, Target = /data }
+
+[sh-touch] The new container exited (code 1).
+  touch: /data.txt: Permission denied
+= folder:/: It can't write at the top of its container
+
+[sh-redirect] The new container exited (code 1).
+  sh: can't create /data.txt: Permission denied
+= folder:/: It can't write at the top of its container
+
+[bash-redirect] The new container exited (code 1).
+  bash: line 1: /data.txt: Permission denied
+= folder:/: It can't write at the top of its container
+
+[deb-mkdir] The new container exited (code 1).
+  mkdir: cannot create directory '/data': Permission denied
+= folder:/data: It can't write to /data
++ Volume { Name = data, Target = /data }
+
+[deb-cp] The new container exited (code 1).
+  cp: cannot create regular file '/data': Permission denied
+= folder:/data: It can't write to /data
++ Volume { Name = data, Target = /data }
+
+[killed] The new container ran out of memory.
+= memory: It ran out of memory
+
+[pnpm-nopackage] RUN pnpm install
+  ERR_PNPM_FETCH_404  GET https://registry.npmjs.org/left-pad-that-is-not-there-9x: Not Found - 404
+  This error happened while installing a direct dependency of /app
+  left-pad-that-is-not-there-9x is not in the npm registry, or you have no permission to fetch it.
+  No authorization header was set for the request.
+= package: There's no package called left-pad-that-is-not-there-9x
+
+[pnpm-noversion] RUN pnpm install
+  ERR_PNPM_NO_MATCHING_VERSION  No matching version found for left-pad@99.0.0
+  This error happened while installing a direct dependency of /app
+  The latest release of left-pad is "1.3.0".
+  If you need the full list of all 15 published versions run "$ pnpm view left-pad versions".
+= package: There's no left-pad 99.0.0
+
+[pnpm-nofile] RUN pnpm install
+  ERR_PNPM_NO_PKG_MANIFEST  No package.json found in /app
+= no-project-file: There's no package.json where it builds
+
+[pnpm-engine] RUN pnpm install
+  ERR_PNPM_UNSUPPORTED_ENGINE  Unsupported environment (bad pnpm and/or Node.js version)
+  Your Node version is incompatible with "/app".
+  Expected version: >=99
+  Got: v22.24.0
+  This is happening because the package's manifest has an engines.node field specified.
+  To fix this issue, install the required Node version.
+= node-version: It needs Node.js 99
++ Node { Major = 99 }
+
+[pnpm-git] RUN pnpm install
+  spawn git ENOENT
+  This error happened while installing a direct dependency of /app
+  pnpm: Command failed with ENOENT: git ls-remote https://github.com/left-pad/left-pad.git HEAD
+  spawn git ENOENT
+  at ChildProcess._handle.onexit (node:internal/child_process:285:19)
+  at onErrorNT (node:internal/child_process:483:16)
+  at process.processTicksAndRejections (node:internal/process/task_queues:89:21)
+= no-git: Its install needs git, which the image doesn't have
++ Install { Command = apt-get update && apt-get install -y --no-install-recommends git ca-certificates && pnpm install }
+
+[yarn1-nopackage] RUN yarn install
+  yarn install v1.22.22
+  info No lockfile found.
+  [1/4] Resolving packages...
+  error Error: https://registry.yarnpkg.com/left-pad-that-is-not-there-9x: Not found
+  at endReadableNT (node:internal/streams/readable:1698:12)
+  at process.processTicksAndRejections (node:internal/process/task_queues:89:21)
+  info Visit https://yarnpkg.com/en/docs/cli/install for documentation about this command.
+= package: There's no package called left-pad-that-is-not-there-9x
+
+[yarn1-noversion] RUN yarn install
+  yarn install v1.22.22
+  info No lockfile found.
+  [1/4] Resolving packages...
+  error Couldn't find any versions for "left-pad" that matches "99.0.0"
+  info Visit https://yarnpkg.com/en/docs/cli/install for documentation about this command.
+= package: There's no left-pad 99.0.0
+
+[yarn1-git] RUN yarn install
+  yarn install v1.22.22
+  info No lockfile found.
+  [1/4] Resolving packages...
+  error Couldn't find the binary git
+  info Visit https://yarnpkg.com/en/docs/cli/install for documentation about this command.
+= no-git: Its install needs git, which the image doesn't have
++ Install { Command = apt-get update && apt-get install -y --no-install-recommends git ca-certificates && yarn install }
+
+[yarn4-nopackage] RUN yarn install
+  ! Corepack is about to download https://repo.yarnpkg.com/4.5.0/packages/yarnpkg-cli/bin/yarn.js
+  ➤ YN0000: · Yarn 4.5.0
+  ➤ YN0000: ┌ Resolution step
+  ➤ YN0035: │ left-pad-that-is-not-there-9x@npm:1.0.0: Package not found
+  ➤ YN0000: · Failed with errors in 0s 236ms
+= package: There's no package called left-pad-that-is-not-there-9x
+
+[yarn4-noversion] RUN yarn install
+  ! Corepack is about to download https://repo.yarnpkg.com/4.5.0/packages/yarnpkg-cli/bin/yarn.js
+  ➤ YN0000: · Yarn 4.5.0
+  ➤ YN0000: ┌ Resolution step
+  ➤ YN0082: │ left-pad@npm:99.0.0: No candidates found
+  ➤ YN0000: └ Completed
+  ➤ YN0000: · Failed with errors in 0s 109ms
+= package: There's no left-pad 99.0.0
+
+[yarn4-nolock] RUN yarn install --immutable
+  ! Corepack is about to download https://repo.yarnpkg.com/4.5.0/packages/yarnpkg-cli/bin/yarn.js
+  ➤ YN0000: · Yarn 4.5.0
+  ➤ YN0028: · The lockfile would have been created by this install, which is explicitly forbidden.
+  ➤ YN0000: · Failed with errors in 0s 22ms
+= lockfile: It has no yarn.lock
++ Install { Command = yarn install --no-immutable }
+
+[bun-nopackage] RUN bun install
+  bun install v1.5.0 (9749a871a)
+  Resolving dependencies
+  Resolved, downloaded and extracted [1]
+  error: GET https://registry.npmjs.org/left-pad-that-is-not-there-9x - 404
+  error: left-pad-that-is-not-there-9x@1.0.0 failed to resolve
+= package: There's no package called left-pad-that-is-not-there-9x
+
+[bun-noversion] RUN bun install
+  bun install v1.5.0 (9749a871a)
+  Resolving dependencies
+  Resolved, downloaded and extracted [2]
+  error: No version matching "99.0.0" found for specifier "left-pad" (but package exists)
+  error: left-pad@99.0.0 failed to resolve
+= package: There's no left-pad 99.0.0
+
+[bun-nofile] RUN bun install
+  error: Bun could not find a package.json file to install from
+  note: Run "bun init" to initialize a project
+= no-project-file: There's no package.json where it builds
+
+[npm-401] RUN npm install
+  npm error code E404
+  npm error 404 Not Found - GET https://npm.pkg.github.com/@acme%2fui - npm package "ui" does not exist under owner "acme"
+  npm error 404
+  npm error 404  '@acme/ui@1.0.0' is not in this registry.
+  npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-28T21_45_36_303Z-debug-0.log
+= package: There's no package called @acme/ui
+
+[npm-node-gyp] RUN npm install --build-from-source
+  npm error path /app/node_modules/better-sqlite3
+  npm error command failed
+  npm error gyp ERR! find Python
+  npm error gyp ERR! find Python Python is not set from command line or npm configuration
+  npm notice
+  npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-28T21_45_36_293Z-debug-0.log
+= native-build: better-sqlite3 has to be compiled, and the image has nothing to do it with
++ Install { Command = apt-get update && apt-get install -y --no-install-recommends python3 make g++ && npm install --build-from-source }
+
+[rollup-musl] RUN npm run build
+  ^
+  Error: Cannot find module @rollup/rollup-linux-x64-musl. npm has a bug related to optional dependencies (https://github.com/npm/cli/issues/4828). Please try `npm i` again after removing both package-lock.json and node_modules directory.
+  at requireWithFriendlyError (/app/node_modules/rollup/dist/native.js:124:9)
+  at Object.<anonymous> (/app/node_modules/rollup/dist/native.js:133:22)
+  }
+  Node.js v22.24.0
+= platform-package: The part of a package made for Linux is missing
++ Install { Command = rm -f package-lock.json && npm install }
+
+[next-lint] RUN npm run build
+  ✓ Compiled successfully
+  Linting and checking validity of types ...
+  Failed to compile.
+  ./app/page.jsx
+  1:44  Error: `'` can be escaped with `&apos;`, `&lsquo;`, `&#39;`, `&rsquo;`.  react/no-unescaped-entities
+  info  - Need to disable some ESLint rules? Learn more here: https://nextjs.org/docs/app/api-reference/config/eslint#disabling-rules
+= lint: ESLint stops its build
+
+[next-syntax] RUN npm run build
+  Failed to compile.
+  ./app/page.jsx
+  Error:   x Expected '}', got '<eof>'
+  ,-[/app/app/page.jsx:1:1]
+= compile: The code doesn't compile
+
+[next-refused] RUN npm run build
+  Error: getaddrinfo ENOTFOUND gb-shop-db
+  at GetAddrInfoReqWrap.onlookupall [as oncomplete] (node:dns:122:26)
+  at GetAddrInfoReqWrap.callbackTrampoline (node:internal/async_hooks:130:17)
+  Export encountered an error on /page: /, exiting the build.
+  ⨯ Static worker exited with code: 1 and signal: null
+= build-host: Its build can't reach gb-shop-db
+
+[prisma-host] RUN npm run build
+  > shop@1.0.0 build
+  > prisma migrate deploy
+  Prisma schema loaded from prisma/schema.prisma
+  Datasource "db": PostgreSQL database "shop", schema "public" at "gb-shop-db:5432"
+  Error: P1001: Can't reach database server at `gb-shop-db:5432`
+  Please make sure your database server is running at `gb-shop-db:5432`.
+= build-database: Its build can't reach its database
+
+[npm-json] RUN npm install
+  npm error code EJSONPARSE
+  npm error path /app/package.json
+  npm error JSON.parse Expected double-quoted property name in JSON at position 18 (line 1 column 19) while parsing "{ \"name\": \"shop\", }\n"
+  npm error JSON.parse Failed to parse JSON data.
+  npm error JSON.parse Note: package.json must be actual JSON, not just JavaScript.
+  npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-28T21_45_49_387Z-debug-0.log
+= package-json: Its package.json has a mistake in it
+
+[pip-python] RUN pip install .
+  [notice] A new release of pip is available: 25.0.1 -> 26.3.1
+  [notice] To update, run: pip install --upgrade pip
+  ERROR: Package 'shop' requires a different Python: 3.12.16 not in '>=3.99'
+= toolchain: It needs Python 3.99
+
+[pip-git] RUN pip install git+https://github.com/left-pad/left-pad.git
+  Collecting git+https://github.com/left-pad/left-pad.git
+  Cloning https://github.com/left-pad/left-pad.git to /tmp/pip-req-build-nldi07jy
+  ERROR: Error [Errno 2] No such file or directory: 'git' while executing command git version
+  [notice] A new release of pip is available: 25.0.1 -> 26.3.1
+  [notice] To update, run: pip install --upgrade pip
+  ERROR: Cannot find command 'git' - do you have 'git' installed and in your PATH?
+= no-git: Its install needs git, which the image doesn't have
+
+[pip-gcc] RUN pip install --no-binary :all: markupsafe==2.1.5 pyyaml==5.3.1 regex==2024.11.6
+  gcc -fno-strict-overflow -Wsign-compare -DNDEBUG -g -O3 -Wall -fPIC -I/usr/local/include/python3.12 -c regex_3/_regex.c -o build/temp.linux-x86_64-cpython-312/regex_3/_regex.o
+  error: [Errno 2] No such file or directory: 'gcc'
+  [end of output]
+  note: This error originates from a subprocess, and is likely not a problem with pip.
+  ERROR: Failed building wheel for regex
+  Successfully built markupsafe pyyaml
+= native-build: regex has to be compiled, and the image has nothing to do it with
+
+[pip-conflict] RUN pip install flask==3.0.0 werkzeug==2.0.0
+  INFO: pip is looking at multiple versions of flask to determine which version is compatible with other requirements. This could take a while.
+  ERROR: Cannot install flask==3.0.0 and werkzeug==2.0.0 because these package versions have conflicting dependencies.
+  flask 3.0.0 depends on Werkzeug>=3.0.0
+  To fix this you could try to:
+  [notice] A new release of pip is available: 25.0.1 -> 26.3.1
+  [notice] To update, run: pip install --upgrade pip
+  ERROR: ResolutionImpossible: for help visit https://pip.pypa.io/en/latest/topics/dependency-resolution/#dealing-with-dependency-conflicts
+= peers: Its packages don't fit together
+
+[poetry-lock] RUN poetry install --no-root
+  Creating virtualenv shop-9TtSrW0h-py3.12 in /root/.cache/pypoetry/virtualenvs
+  Installing dependencies from lock file
+  pyproject.toml changed significantly since poetry.lock was last generated. Run `poetry lock` to fix the lock file.
+= lockfile: Its poetry.lock doesn't fit pyproject.toml
+
+[uv-lock] RUN uv sync --locked
+  Using CPython 3.12.16 interpreter at: /usr/local/bin/python3
+  Creating virtual environment at: .venv
+  Resolved 2 packages in 126ms
+  error: The lockfile at `uv.lock` needs to be updated, but `--locked` was provided.
+  cause: Requirements for `shop==1` differ; added: idna
+  hint: To update the lockfile, run `uv lock`.
+= lockfile: Its uv.lock doesn't fit pyproject.toml
+
+[uv-nolock] RUN uv sync --frozen
+  error: Unable to find lockfile at `uv.lock`, but `--frozen` was provided. To create a lockfile, run `uv lock` or `uv sync` without the flag.
+= lockfile: It has no uv.lock
+
+[uv-python] RUN uv sync --no-python-downloads
+  error: No interpreter found for Python >=3.99 in managed installations or search path
+= toolchain: It needs Python 3.99
+
+[nuget-lock] RUN dotnet restore --locked-mode
+  Determining projects to restore...
+  /src/Shop.csproj : error NU1004: The package references have changed for net8.0. Lock file's package references: None, project's package references: Newtonsoft.Json:[13.0.3, ).The packages lock file is inconsistent with the project dependencies so restore can't be run in locked mode. Disable the Res
+  Failed to restore /src/Shop.csproj (in 87 ms).
+= lockfile: Its packages.lock.json doesn't fit its project file
+
+[nuget-version] RUN dotnet restore
+  Determining projects to restore...
+  /src/Shop.csproj : error NU1102: Unable to find package Newtonsoft.Json with version (>= 99.0.3)
+  /src/Shop.csproj : error NU1102:   - Found 86 version(s) in nuget.org [ Nearest version: 14.0.1-beta2 ]
+  Failed to restore /src/Shop.csproj (in 469 ms).
+= package: There's no Newtonsoft.Json >= 99.0.3
+
+[dotnet-noproject] RUN dotnet publish -c Release
+  MSBUILD : error MSB1003: Specify a project or solution file. The current working directory does not contain a project or solution file.
+= no-project-file: There's no project or solution file where it builds
+
+[dotnet-nofile] RUN dotnet publish Shop/Shop.csproj -c Release
+  MSBUILD : error MSB1009: Project file does not exist.
+  Switch: Shop/Shop.csproj
+= no-project-file: There's no Shop/Shop.csproj where it builds
+
+[go-require] RUN go build -o /out .
+  main.go:3:8: no required module provides package github.com/google/uuid; to add it:
+  go get github.com/google/uuid
+= import: go.mod doesn't have github.com/google/uuid
+
+[go-nomod] RUN go build -o /out .
+  go: go.mod file not found in current directory or any parent directory; see 'go help modules'
+= no-project-file: There's no go.mod where it builds
+
+[go-private] RUN go build -o /out .
+  go: downloading github.com/left-pad-nobody/nothing v1.0.0
+  main.go:3:8: git init --bare in /go/pkg/mod/cache/vcs/ff82d418d5851879063ba7bf60c4f8db4ef6c04993075b4cc2d3a0b759156465: exec: "git": executable file not found in $PATH
+= no-git: Its install needs git, which the image doesn't have
+
+[composer-lock] RUN composer install --no-dev
+  - Required package "psr/log" is not present in the lock file.
+  This usually happens when composer files are incorrectly merged or the composer.json file is manually edited.
+  Read more about correctly resolving merge conflicts https://getcomposer.org/doc/articles/resolving-merge-conflicts.md
+  and prefer using the "require" command over editing the composer.json file directly https://getcomposer.org/doc/03-cli.md#require--r
+= lockfile: Its composer.lock doesn't fit composer.json
+
+[composer-nofile] RUN composer install
+  Composer could not find a composer.json file in /app
+  To initialize a project, please create a composer.json file. See https://getcomposer.org/basic-usage
+= no-project-file: There's no composer.json where it builds
+
+[composer-nopackage] RUN composer install
+  Your requirements could not be resolved to an installable set of packages.
+  Problem 1
+  - Root composer.json requires left-pad-nobody/nothing, it could not be found in any version, there may be a typo in the package name.
+  Potential causes:
+  Read <https://getcomposer.org/doc/articles/troubleshooting.md> for further common problems.
+= package: There's no package called left-pad-nobody/nothing
+
+[composer-ext] RUN composer install
+  Your requirements could not be resolved to an installable set of packages.
+  Problem 1
+  - Root composer.json requires PHP extension ext-gd * but it is missing from your system. Install or enable PHP's gd extension.
+  To enable extensions, verify that they are enabled in your .ini files:
+  You can also run `php --ini` in a terminal to see which files are used by PHP in CLI mode.
+  Alternatively, you can run Composer with `--ignore-platform-req=ext-gd` to temporarily ignore these required extensions.
+= php-extension: It needs PHP's gd extension
+
+[bundle-frozen] RUN bundle config set frozen true && bundle install
+  The dependencies in your gemfile changed, but the lockfile can't be updated
+  because frozen mode is set
+  You have added to the Gemfile:
+  * rack
+  Run `bundle install` elsewhere and add the updated Gemfile to version control.
+  If this is a development machine, remove the Gemfile.lock freeze by running
+  `bundle config set frozen false`.
+= lockfile: Its Gemfile.lock doesn't fit Gemfile
+
+[bundle-platform] RUN bundle config set deployment true && bundle install
+  Your bundle only supports platforms ["arm64-darwin-23"] but your local platform
+  is x86_64-linux-musl. Add the current platform to the lockfile with
+  `bundle lock --add-platform x86_64-linux-musl` and try again.
+= lockfile: Its Gemfile.lock is for another kind of computer
+
+[bundle-ruby] RUN bundle install
+  Your Ruby version is 3.3.14, but your Gemfile specified 3.1.0
+= toolchain: It needs Ruby 3.1.0
+
+[bundle-nofile] RUN bundle install
+  Could not locate Gemfile
+= no-project-file: There's no Gemfile where it builds
+
+[bundle-nogem] RUN bundle install
+  Fetching gem metadata from https://rubygems.org/.
+  Could not find gem 'left-pad-that-is-not-there-9x' in rubygems repository
+  https://rubygems.org/ or installed locally.
+= package: There's no package called left-pad-that-is-not-there-9x
+
+[bundle-native] RUN bundle install
+  Fetching pg 1.5.6
+  Installing pg 1.5.6 with native extensions
+  Gem::Ext::BuildError: ERROR: Failed to build gem native extension.
+  current directory: /usr/local/bundle/gems/pg-1.5.6/ext
+  /usr/local/bin/ruby extconf.rb
+  Calling libpq with GVL unlocked
+  pg
+= native-build: pg has to be compiled, and the image has nothing to do it with
+
+[cargo-lock] RUN cargo build --locked
+  Updating crates.io index
+  error: the lock file /app/Cargo.lock needs to be updated but --locked was passed to prevent this
+  If you want to try to generate the lock file without accessing the network, remove the --locked flag and use --offline instead.
+= lockfile: Its Cargo.lock doesn't fit Cargo.toml
+
+[cargo-rustc] RUN cargo build
+  error: package `shop v0.1.0 (/app)` cannot be built because it requires rustc 1.99 or newer, while the currently active rustc version is 1.75.0
+= toolchain: It needs Rust 1.99
+
+[cargo-nofile] RUN cargo build
+  error: could not find `Cargo.toml` in `/app` or any parent directory
+= no-project-file: There's no Cargo.toml where it builds
+
+[cargo-nocrate] RUN cargo build
+  Updating crates.io index
+  error: no matching package named `left-pad-that-is-not-there-9x` found
+  location searched: registry `crates-io`
+  required by package `shop v0.1.0 (/app)`
+= package: There's no package called left-pad-that-is-not-there-9x
+
+[cargo-code] RUN cargo build
+  Compiling shop v0.1.0 (/app)
+  error[E0308]: mismatched types
+  --> src/main.rs:1:26
+  |
+  For more information about this error, try `rustc --explain E0308`.
+  error: could not compile `shop` (bin "shop") due to previous error
+= compile: The code doesn't compile
+
+[maven-release] RUN mvn -q -B package
+  [ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.16.0:compile (default-compile) on project shop: Fatal error compiling: error: release version 21 not supported -> [Help 1]
+  [ERROR]
+  [ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+  [ERROR] Re-run Maven using the -X switch to enable full debug logging.
+  [ERROR]
+  [ERROR] For more information about the errors and possible solutions, please read the following articles:
+  [ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoExecutionException
+= toolchain: It needs Java 21
+
+[maven-nofile] RUN mvn -B package
+  [INFO] Total time:  0.175 s
+  [INFO] Finished at: 2026-12-28T21:46:54Z
+  [INFO] ------------------------------------------------------------------------
+  [ERROR] The goal you specified requires a project to execute but there is no POM in this directory (/app). Please verify you invoked Maven from the correct directory. -> [Help 1]
+  [ERROR] For more information about the errors and possible solutions, please read the following articles:
+  [ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MissingProjectException
+= no-project-file: There's no pom.xml where it builds
+
+[gradlew-crlf] RUN ./gradlew build
+  /bin/sh: ./gradlew: Permission denied
+= not-executable: The build isn't allowed to run ./gradlew
+
+[next-nobuild] The new container exited (code 1).
+  > shop@1.0.0 start
+  > next start
+  ▲ Next.js 15.1.0
+  - Local:        http://localhost:3000
+  - Network:      http://172.17.0.2:3000
+  ✓ Starting...
+  [Error: Could not find a production build in the '.next' directory. Try building your app with 'next build' before starting the production server. https://nextjs.org/docs/messages/production-start-no-build-id]
+= next-build: Its image has no build of the site
+
+[esm-import] The new container exited (code 1).
+  ^^^^^^
+  SyntaxError: Cannot use import statement outside a module
+  at wrapSafe (node:internal/modules/cjs/loader:1713:18)
+  at Module._compile (node:internal/modules/cjs/loader:1755:20)
+  at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)
+  at node:internal/main/run_main_module:36:49
+  Node.js v22.24.0
+= modules: Its code uses import where Node.js doesn't expect it
+
+[esm-require] The new container exited (code 1).
+  file:///app/a.js:1
+  const x = require('fs')
+  ^
+  ReferenceError: require is not defined in ES module scope, you can use import instead
+  at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5)
+  Node.js v22.24.0
+= modules: Its code uses require in an ES module
+
+[node-typeerror] The new container exited (code 1).
+  /app/a.js:2
+  a.b.c();
+  ^
+  TypeError: Cannot read properties of undefined (reading 'b')
+  Node.js v22.24.0
+= log: Gitberth doesn't know this one
++ Deploy again
+
+[node-url-value] The new container exited (code 1).
+  ^
+  TypeError: Invalid URL
+  at node:internal/main/eval_string:74:3 {
+  code: 'ERR_INVALID_URL',
+  input: 'shop.example'
+  }
+  Node.js v22.24.0
+= address: An address it was given isn't a whole one
+
+[node-other-refused] The new container exited (code 1).
+  at node:internal/deps/undici/undici:15503:13
+  at process.processTicksAndRejections (node:internal/process/task_queues:103:5) {
+  [cause]: Error: connect ECONNREFUSED 127.0.0.1:9200
+  at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16) {
+= unanswered: Nothing answers at 127.0.0.1:9200
+
+[py-syntax] The new container exited (code 1).
+  File "/app/a.py", line 1
+  def a(:
+  ^
+  SyntaxError: invalid syntax
+= code: Its code has a mistake in it
+
+[py-nofile] The new container exited (code 2).
+  python: can't open file '/app/manage.py': [Errno 2] No such file or directory
+= no-module: It can't find its file /app/manage.py
+
+[py-import] The new container exited (code 1).
+  Traceback (most recent call last):
+  File "/app/a.py", line 1, in <module>
+  from os import nothing
+  ImportError: cannot import name 'nothing' from 'os' (/usr/local/lib/python3.12/os.py)
+= log: Gitberth doesn't know this one
++ Deploy again
+
+[py-uvicorn] The new container exited (code 3).
+  ERROR:    Error loading ASGI app. Could not import module "main".
+= no-module: It can't find its file main
+
+[py-gunicorn] The new container exited (code 3).
+  File "/usr/local/lib/python3.12/site-packages/gunicorn/util.py", line 420, in import_app
+  mod = importlib.import_module(module)
+  File "<frozen importlib._bootstrap>", line 1324, in _find_and_load_unlocked
+  ModuleNotFoundError: No module named 'shop'
+  [2026-12-28 21:47:04 +0000] [1] [ERROR] Shutting down: Master
+  [2026-12-28 21:47:04 +0000] [1] [ERROR] Reason: Worker failed to boot.
+= no-module: It can't find its file shop
+
+[dotnet-nodll] The new container exited (code 1).
+  Could not execute because the specified command or file was not found.
+  Possible reasons for this include:
+  * You misspelled a built-in dotnet command.
+  * You intended to execute a .NET program, but dotnet-Shop.dll does not exist.
+  * You intended to run a global tool, but a dotnet-prefixed executable with this name could not be found on the PATH.
+= no-module: It can't find its file Shop.dll
+
+[java-nojar] The new container exited (code 1).
+  Error: Unable to access jarfile app.jar
+= no-module: It can't find its file app.jar
+
+[php-nofile] The new container exited (code 1).
+  Could not open input file: artisan
+= no-module: It can't find its file artisan
+
+[ruby-nofile] The new container exited (code 1).
+  ruby: No such file or directory -- server.rb (LoadError)
+= no-module: It can't find its file server.rb
+
+[ruby-nogem] The new container exited (code 1).
+  <internal:/usr/local/lib/ruby/3.3.0/rubygems/core_ext/kernel_require.rb>:136:in `require': cannot load such file -- sinatra (LoadError)
+  from <internal:/usr/local/lib/ruby/3.3.0/rubygems/core_ext/kernel_require.rb>:136:in `require'
+  from -e:1:in `<main>'
+= no-module: It can't find the package sinatra
+
+[ruby-port] The new container exited (code 1).
+  -e:1:in `initialize': Address in use - bind(2) for "0.0.0.0" port 3000 (Errno::EADDRINUSE)
+  from -e:1:in `new'
+  from -e:1:in `<main>'
+= port-in-use: Port 3000 is taken inside its container
+
+[nginx-user] The new container exited (code 1).
+  2026/12/28 21:47:03 [warn] 1#1: the "user" directive makes sense only if the master process runs with super-user privileges, ignored in /etc/nginx/nginx.conf:2
+  nginx: [warn] the "user" directive makes sense only if the master process runs with super-user privileges, ignored in /etc/nginx/nginx.conf:2
+  2026/12/28 21:47:03 [emerg] 1#1: mkdir() "/var/cache/nginx/client_temp" failed (13: Permission denied)
+  nginx: [emerg] mkdir() "/var/cache/nginx/client_temp" failed (13: Permission denied)
+= folder:/var/cache/nginx/client_temp: It can't write to /var/cache/nginx/client_temp
+
+[nginx-host] The new container exited (code 1).
+  2026/12/28 21:47:03 [emerg] 1#1: host not found in upstream "api" in /etc/nginx/nginx.conf:1
+  nginx: [emerg] host not found in upstream "api" in /etc/nginx/nginx.conf:1
+= host:api: It can't find api
+
+[nginx-conf] The new container exited (code 1).
+  2026/12/28 21:47:03 [emerg] 1#1: unknown directive "listn" in /etc/nginx/nginx.conf:1
+  nginx: [emerg] unknown directive "listn" in /etc/nginx/nginx.conf:1
+= nginx: Its nginx settings have a mistake
+
+[pg-nopassword] The new container exited (code 1).
+  Error: Database is uninitialized and superuser password is not specified.
+  You must specify POSTGRES_PASSWORD to a non-empty value for the
+  superuser. For example, "-e POSTGRES_PASSWORD=password" on "docker run".
+  You may also use "POSTGRES_HOST_AUTH_METHOD=trust" to allow all
+  connections without a password. This is *not* recommended.
+  See PostgreSQL documentation about "trust":
+  https://www.postgresql.org/docs/current/auth-trust.html
+= secrets: It has no POSTGRES_PASSWORD
++ Secret { Key = POSTGRES_PASSWORD, Shape = Hex, BuildTime = False }
+
+[pg-root-data] The new container exited (code 1).
+  initdb: error: could not change permissions of directory "/var/lib/postgresql/data": Operation not permitted
+  fixing permissions on existing directory /var/lib/postgresql/data ...
+= folder:/var/lib/postgresql/data: It can't write to /var/lib/postgresql/data
++ Volume { Name = data, Target = /var/lib/postgresql/data }
+
+[mysql-nopassword] The new container exited (code 1).
+  2026-12-28 21:47:07+00:00 [Note] [Entrypoint]: Entrypoint script for MariaDB Server 1:11.8.10+maria~ubu2404 started.
+  2026-12-28 21:47:07+00:00 [Warn] [Entrypoint]: /sys/fs/cgroup///memory.pressure not writable, functionality unavailable to MariaDB
+  2026-12-28 21:47:07+00:00 [Note] [Entrypoint]: Switching to dedicated user 'mysql'
+  2026-12-28 21:47:07+00:00 [Note] [Entrypoint]: Entrypoint script for MariaDB Server 1:11.8.10+maria~ubu2404 started.
+  2026-12-28 21:47:07+00:00 [ERROR] [Entrypoint]: Database is uninitialized and password option is not specified
+  You need to specify one of MARIADB_ROOT_PASSWORD, MARIADB_ROOT_PASSWORD_HASH, MARIADB_ALLOW_EMPTY_ROOT_PASSWORD and MARIADB_RANDOM_ROOT_PASSWORD
+= secrets: It has no MARIADB_ROOT_PASSWORD
++ Secret { Key = MARIADB_ROOT_PASSWORD, Shape = Hex, BuildTime = False }
+
+[redis-conf] The new container exited (code 1).
+  1:C 28 Dec 2026 21:47:07.262 # Fatal error, can't open config file '/etc/redis.conf': No such file or directory
+= no-file: It can't find /etc/redis.conf

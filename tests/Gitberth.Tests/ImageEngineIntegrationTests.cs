@@ -211,7 +211,7 @@ public sealed class ImageEngineIntegrationTests(ITestOutputHelper output) : IAsy
         Assert.Equal("unless-stopped", Str(made["HostConfig"]?["RestartPolicy"], "Name"));
         Assert.Contains(draft.Slug, ImageService.Strings(made["NetworkSettings"]?["Networks"]?[Network]?["Aliases"]));
 
-        // The tag moves on to v2, as a rebuild of it would. Check for update, as the owner presses it: a newer image of the
+        // The tag moves on to v2, as a rebuild of it would. Check for updates, as the owner presses it: a newer image of the
         // tag on the host, found without asking any registry. A fresh service: one that looked at the tag keeps what it
         // named for a while.
         await TagAsync(v2, "follow");

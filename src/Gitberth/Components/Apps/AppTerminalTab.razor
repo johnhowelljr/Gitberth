@@ -2,6 +2,8 @@
 @implements IAsyncDisposable
 @inject TerminalSessions Terminals
 @inject IJSRuntime JS
+@inject IDialogService Dialogs
+@inject ISnackbar Snackbar
 
 @*
     An app's Terminal tab (B3): a shell in its running container (bash, else sh), in the browser. Connect asks the server
@@ -10,6 +12,11 @@
 *@
 <SectionCard Id="gb-terminal-card" Title="Terminal" Icon="@Icons.Material.Outlined.Terminal" Sub="@Sub" Flush="true" Tip="terminal.card">
     <Actions>
+        @if (KeepsNotes && state is State.Connected or State.Ended)
+        {
+            @* A key or a password a command just made is said once: selected, it goes to the app's notes. *@
+            <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Needs="Security.Act.ChangeApps" Icon="@Icons.Material.Outlined.StickyNote2" OnClick="SaveToNotesAsync" Tip="terminal.save-to-notes">Save to Notes</Btn>
+        }
         @if (state == State.Connected)
         {
             <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Icon="@Icons.Material.Outlined.LinkOff" OnClick="DisconnectAsync" Tip="terminal.disconnect">Disconnect</Btn>
@@ -133,6 +140,25 @@
         catch (JSDisconnectedException)
         {
         }
+    }
+
+    // The app has a Notes tab (AppPage.HasNotes): not a preview, nor another engine's own container.
+    private bool KeepsNotes => View.Summary is { System: false } && (View.Summary.Engine is null || View.Summary.OnServer) && View.Row is not { IsPreview: true };
+
+    private async Task SaveToNotesAsync()
+    {
+        string? selected = null;
+        try
+        {
+            selected = await JS.InvokeAsync<string?>("gitberthTerminal.selection", "gb-term");
+        }
+        catch (JSException)
+        {
+            // The dialog opens without it.
+        }
+        var dialog = await Dialogs.ShowAsync<NoteDetailDialog>(null, new DialogParameters<NoteDetailDialog> { { d => d.AppKey, View.Summary.Key }, { d => d.Value, selected?.Trim() } },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        if (await dialog.Result is { Canceled: false, Data: string message }) Snackbar.Add($"{message} It's on the Notes tab.", Severity.Success);
     }
 
     private async Task FocusAsync()

@@ -29,6 +29,13 @@ The shell is `bash` when the image has it, else `sh`, with a terminal that's as 
 Type `exit`, or click **Disconnect**, to close it; leaving the tab closes it too. An image with no shell at all, such as
 one built `FROM scratch`, has no terminal, and the tab says so. A stopped app has none either: start it first.
 
+### Save to Notes
+
+Some apps make a key or a password when you run a command in their terminal, and show it once. Select it with the mouse and
+click **Save to Notes**, give it a name such as **Sign-in key**, and click **Add**: it's on the app's **Notes** tab from
+then on, encrypted (see [Notes](manage-apps.md#notes)). It works after the terminal closed too, while its text is still
+there.
+
 ### What's recorded
 
 Opening a terminal and closing it go in the [audit log](audit-log.md) and on the app's **Activity** tab: who opened it,

@@ -162,6 +162,29 @@ public sealed class HealthLeftoversTests : IDisposable
     }
 
     [Fact]
+    public async Task Twelve_hours_are_drawn_as_the_five_minute_averages_of_the_last_twelve_hours()
+    {
+        using var db = new ImageKit.Db();
+        var options = Working();
+        var store = new StatsStore(options);
+        var now = DateTime.UtcNow;
+        var points = new List<(string, StatsPoint)>();
+        for (var t = now.AddHours(-14); t <= now; t = t.AddSeconds(30)) points.Add(("web", new StatsPoint(t, 10, null, null, 100e6)));
+        await store.AddPointsAsync(points);
+        // Rolled up as time went by: one go reaches back 6 hours, as long as readings are kept.
+        foreach (var hoursAgo in new[] { 9, 4, 0 }) await store.RollUpAsync(now.AddHours(-hoursAgo));
+        var stats = Stats(new DockerApi("tcp://127.0.0.1:2375", new Engine((_, _) => EngineAnswers.Json("[]"))), options, Settings(db));
+
+        var half = (await stats.RangeAsync(ChartRange.HalfDay, "web"))["web"];
+        var day = (await stats.RangeAsync(ChartRange.Day, "web"))["web"];
+
+        Assert.InRange(half.Count, 140, 145);
+        Assert.All(half, p => Assert.True(p.Time >= now.AddHours(-12)));
+        Assert.All(half, p => Assert.Equal(10, p.Cpu, 3));
+        Assert.True(day.Count > half.Count);
+    }
+
+    [Fact]
     public async Task A_sample_that_fails_as_a_whole_is_said_and_the_next_one_is_still_taken()
     {
         var log = new LogLines<ContainerStatsCollector>();

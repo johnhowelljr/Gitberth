@@ -35,6 +35,12 @@ health.host.running:
     are listed under **Stopped**.
   more: guides/health-and-monitoring#the-health-page
 
+health.window.minutes:
+  title: The last minutes
+  text: >-
+    The last 1, 5 or 15 minutes, with every 5-second reading.
+  more: guides/health-and-monitoring#the-health-page
+
 health.window.hour:
   title: 1 hour
   text: >-
@@ -50,8 +56,8 @@ health.window.6h:
 health.window.longer:
   title: Longer ranges
   text: >-
-    24 hours as 5-minute averages, 7 and 30 days as hourly ones, 90 days as 3-hour ones. Gitberth works them out from the
-    readings as each 5 minutes end, and keeps them 14 and 90 days.
+    12 and 24 hours as 5-minute averages, 7 and 30 days as hourly ones, 90 days as 3-hour ones. Gitberth works them out
+    from the readings as each 5 minutes end, and keeps them 14 and 90 days.
   more: guides/health-and-monitoring#how-long-readings-are-kept
 
 health.order.busiest:

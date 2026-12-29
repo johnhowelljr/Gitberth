@@ -244,6 +244,11 @@ public sealed record UpdateStatus(ImageOrigin Origin, string? Tracked, bool Avai
 
     /// <summary>An app on a server whose image is pulled: Update is a deploy there, which pulls its tag again and ships it.</summary>
     public bool OnServer { get; init; }
+
+    /// <summary>The check's answer in a line: a local image that's up to date runs the newest build of its tag here.</summary>
+    public string Line => this is { Origin: ImageOrigin.Local, Available: false, Error: null, Tracked: not null } && Text.StartsWith("Up to date", StringComparison.Ordinal)
+        ? "Up to date: it runs the newest build of its tag on this host."
+        : Text;
 }
 
 /// <param name="Plan">The engine's plan for the update or rollback, ready for the dialog; null with Blocked.</param>

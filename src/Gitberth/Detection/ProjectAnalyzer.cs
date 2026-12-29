@@ -495,6 +495,7 @@ public sealed partial class ProjectAnalyzer
         r.Evidence.Insert(0, $"Found {RepoFiles.Join(appDir, "package.json")}; dependencies install with {installer.Name}{(installer.HasLockfile ? " from the lockfile" : "")}");
         r.Evidence.Insert(1, bunReason is null ? $"Node {node} ({nodeSource})" : $"Runs on Bun (oven/bun:{b.Bun}), because {bunReason}");
         if (bunReason is null && nodeSource == "its build settings") r.SettingsUsed.Add($"Node {node} ({nodeSource})");
+        else if (bunReason is null && nodeSource != NodeVersions.DefaultSource) r.RepoSays.Add(RepoWords.Node(node, nodeSource));
         if (!installer.HasLockfile)
             r.Warnings.Add(installer.IsBun ? "No bun.lock is committed, so each build may resolve different dependency versions."
                 : "No lockfile is committed, so each build may resolve different dependency versions.");
@@ -582,6 +583,13 @@ public sealed partial class ProjectAnalyzer
         PackageManager Manager(string folder, PackageJson p) => onBun ? PackageManager.Bun(folder) : PackageManager.Detect(folder, p);
         string? BunTag(bool used) => used || onBun ? BunVersions.Tag(pkg) : null;
 
+        // What the repo decides about its install, whatever the app's settings say: the deploy log says it too.
+        void Repo(string line)
+        {
+            r.Evidence.Add(line);
+            r.RepoSays.Add(line);
+        }
+
         // Where its build command came from: its vercel.json, its netlify.toml or its build settings (the last two said in the deploy log too).
         void BuildFrom(string command)
         {
@@ -593,11 +601,11 @@ public sealed partial class ProjectAnalyzer
         if (vercel?.InstallCommand is { } install)
         {
             if (!vercel.Settled(VercelConfig.InstallField) && !vercel.Settled(VercelConfig.BuildField) && !vercel.FromToml(VercelConfig.BuildField))
-                r.Evidence.Add("Installs and builds the way its vercel.json says");
+                Repo(RepoWords.VercelInstallsAndBuilds);
             else
             {
                 if (vercel.Settled(VercelConfig.InstallField)) Settled(r, $"Installs with the install command in its build settings, `{install}`");
-                else r.Evidence.Add("Installs the way its vercel.json says");
+                else Repo(RepoWords.VercelInstalls);
                 if (vercel.BuildCommand is { } settledBuild) BuildFrom(settledBuild);
             }
             var corepackNeeded = pm.UsesCorepack || install.Contains("pnpm", StringComparison.Ordinal) || install.Contains("yarn", StringComparison.Ordinal);
@@ -646,7 +654,8 @@ public sealed partial class ProjectAnalyzer
             bunUsed |= rootPm.IsBun;
             // A workspace member has no lockfile of its own, so it runs its scripts with the workspace's package manager.
             if (member) pm = rootPm;
-            r.Evidence.Add(member ? $"Part of the repo's {rootPm.Name} workspace, so it installs from the repo root" : "Installs the repo root's packages too, which the app uses");
+            if (member) r.Evidence.Add($"Part of the repo's {rootPm.Name} workspace, so it installs from the repo root");
+            else Repo(RepoWords.RootInstalls);
         }
         if (!member) installs.Add($"RUN {pm.CacheMount}{pm.InstallCommand}");
         var build = vercel?.BuildCommand ?? (pkg.Scripts.ContainsKey("build") ? pm.Run("build") : null);
@@ -662,7 +671,7 @@ public sealed partial class ProjectAnalyzer
             others.Add($"{dir}/");
         }
         if (others.Count > 0)
-            r.Evidence.Add($"The app also uses {string.Join(", ", others)}, which {(others.Count == 1 ? "has its" : "have their")} own dependencies; those are installed too");
+            Repo($"{RepoWords.OthersInstall}{string.Join(", ", others)}, which {(others.Count == 1 ? "has its" : "have their")} own dependencies; those are installed too");
         return new NodeBuild(pm, start, installs, build, corepack, BinOnPath: vercel?.BuildCommand is not null) { Bun = BunTag(bunUsed), OnBun = onBun };
     }
 

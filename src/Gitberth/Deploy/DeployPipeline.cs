@@ -139,7 +139,8 @@ public sealed partial class DeployPipeline(
     ImageResizing.ImageResizer? imageResizer = null,
     ChecksWaiter? checksWaiter = null,
     Analytics.AnalyticsStore? analytics = null,
-    Security.UserAccounts? users = null)
+    Security.UserAccounts? users = null,
+    VolumeKeeper? volumeKeeper = null)
 {
     // The ignored build step's runner (Vercel's Ignored Build Step); tests that don't give one get the home engine's.
     private IgnoredBuildStep IgnoreStep => ignoreStep ?? (_ownIgnoreStep ??= new IgnoredBuildStep(engines.Home,
@@ -631,16 +632,20 @@ public sealed partial class DeployPipeline(
                 {
                     // A new version's release command (B2) runs before it takes over; one that fails keeps the running version.
                     // (Not again for a rolling release that goes on after a restart: it ran before the release began.)
-                    if (!request.Resume && ReleaseCommands.Runs(app, request.Build, prepared.Image)) await ReleaseAsync(app, prepared.Image, runtimeEnv, prepared.Railpack, log, ct);
+                    var releases = !request.Resume && ReleaseCommands.Runs(app, request.Build, prepared.Image);
+                    var left = request.Resume ? [] : await ReadyVolumesAsync(app, prepared.Image, log);
+                    // Files that go into a new volume get there as the swap stops the old version: its release command waits for them.
+                    if (releases && left.Count == 0) await ReleaseAsync(app, prepared.Image, runtimeEnv, prepared.Railpack, log, ct);
                     outcome = await SwapAsync(app, prepared.Image, runtimeEnv, PortsFor(app, prepared.Port), (dep.Id, dep.Trigger), log, ct,
-                        railpack: prepared.Railpack, mayMove: prepared.Railpack, resume: request.Resume);
+                        railpack: prepared.Railpack, mayMove: prepared.Railpack, resume: request.Resume, toFill: left, releases: releases);
                     // It listens on one other port: the web port moves there, and the swap runs once more (plan D4).
                     if (outcome.ListensOn is int moved && PortRules.WebOf(PortsFor(app, prepared.Port)) is { } was)
                     {
                         log.Step(Railpack.RailpackText.PortMoves(moved, was.ContainerPort));
                         prepared = prepared with { Port = moved, DetectedPort = moved };
                         runtimeEnv = WithRailpackPort(unported, PortsFor(app, moved), log);
-                        outcome = await SwapAsync(app, prepared.Image, runtimeEnv, PortsFor(app, moved), (dep.Id, dep.Trigger), log, ct, railpack: true, mayMove: false);
+                        outcome = await SwapAsync(app, prepared.Image, runtimeEnv, PortsFor(app, moved), (dep.Id, dep.Trigger), log, ct, railpack: true, mayMove: false,
+                            toFill: left, releases: releases);
                     }
                 }
             }
@@ -1482,8 +1487,8 @@ public sealed partial class DeployPipeline(
                     dockerfilePath = WriteDockerfile(buildDir, context, made, detection.DockerIgnore, dep.Id, log, ownIgnore);
                     break;
             }
-            // What came from its build settings, where the repo said nothing.
-            foreach (var used in detection.SettingsUsed) log.Line(used);
+            // What came from its build settings, where the repo said nothing; and what the repo decides whatever they say.
+            foreach (var used in detection.SettingsUsed.Concat(detection.RepoSays)) log.Line(used);
             // An app in a sub-folder that reaches the rest of the repo (`cd ..`, "file:../server", COPY website/) builds from the root.
             if (appDir.Length > 0 && detection.BuildContext.Length == 0) log.Step($"Building {appDir}/ from the repo root, so it can use the rest of the repo");
         }
@@ -1964,8 +1969,11 @@ public sealed partial class DeployPipeline(
     /// <param name="railpack">The image is Railpack's (<see cref="SwapContext.Railpack"/>).</param>
     /// <param name="mayMove">The web port may move to the one other port a Railpack image's app listens on.</param>
     /// <param name="resume">The deploy's rolling release goes on where it was when Gitberth stopped (<see cref="DeployRequest.Resume"/>).</param>
+    /// <param name="toFill">New volumes that get what the old version keeps at their folders (<see cref="ReadyVolumesAsync"/>).</param>
+    /// <param name="releases">The deploy has a release command, which runs here when <paramref name="toFill"/> has any: after its files are there.</param>
     private async Task<SwapOutcome> SwapAsync(AppDefinition app, string image, List<EnvValue> env, IReadOnlyList<PortMapping> ports,
-        (int Id, DeployTrigger Trigger) deploy, DeployLog log, CancellationToken ct, bool railpack = false, bool mayMove = false, bool resume = false)
+        (int Id, DeployTrigger Trigger) deploy, DeployLog log, CancellationToken ct, bool railpack = false, bool mayMove = false, bool resume = false,
+        IReadOnlyList<VolumeAt>? toFill = null, bool releases = false)
     {
         // Not cancellable once started: a half-finished swap is worse than a finished one.
         using var _ = await locks.AcquireAsync(app.Id, CancellationToken.None);
@@ -2045,12 +2053,30 @@ public sealed partial class DeployPipeline(
                 }
             }
 
+            // What the old version kept in itself, where there's a volume now; then its release command, which had to wait for it.
+            var filled = new List<VolumeAt>();
+            var failure = hadOld && toFill is { Count: > 0 } ? await CarryAsync(app, previous, image, toFill, filled, log) : null;
+            if (failure is null && releases && toFill is { Count: > 0 })
+            {
+                try
+                {
+                    await ReleaseAsync(app, image, env, railpack, log, ct);
+                }
+                catch (DeployException ex)
+                {
+                    failure = ex.Message;
+                }
+            }
+
             var spec = Spec(app, image, env, ports, with);
-            log.Step("Starting the new container");
-            log.Line(spec.ToDisplayString());
-            var (args, processEnv) = spec.BuildRunCommand();
-            var run = await _docker.RunContainerAsync(args, new ProcessOptions { Environment = processEnv });
-            var failure = run.Ok ? null : "docker run failed: " + run.ErrorText;
+            if (failure is null)
+            {
+                log.Step("Starting the new container");
+                log.Line(spec.ToDisplayString());
+                var (args, processEnv) = spec.BuildRunCommand();
+                var run = await _docker.RunContainerAsync(args, new ProcessOptions { Environment = processEnv });
+                failure = run.Ok ? null : "docker run failed: " + run.ErrorText;
+            }
             failure ??= await VerifyAsync(app, spec, log, ct);
             // A Railpack image's app is told PORT, but nothing makes it listen there: visitors only go to a port it opened.
             int? listensOn = null;
@@ -2063,6 +2089,7 @@ public sealed partial class DeployPipeline(
 
             await ShowLastOutputAsync(name, log);
             await _docker.RemoveAsync(name);
+            await EmptyAgainAsync(filled, log);
             if (!hadOld) return new SwapOutcome(false, false, failure, ListensOn: listensOn);
 
             var restored = await _docker.RenameAsync(previous, name);
@@ -2666,12 +2693,24 @@ public sealed partial class DeployPipeline(
             await Task.Delay(StatePoll, CancellationToken.None);
             state = await _docker.InspectStateAsync(spec.Name);
             if (state is null) return "The new container disappeared.";
+            state = await AsItEndedAsync(state);
             if (state.OomKilled) return "The new container ran out of memory. Raise its memory limit.";
             if (!state.Running || state.RestartCount > 0) return $"The new container exited (code {state.ExitCode}).";
             if (state.Health == "unhealthy") return "The image's HEALTHCHECK reports unhealthy.";
             if (DateTime.UtcNow > until + HealthTimeout) return "The image's HEALTHCHECK never reported healthy.";
         }
         return await HealthPathAsync(app, spec.Name, spec.Ports, log, ct);
+    }
+
+    /// <summary>
+    /// The state with what the container ended with, when Docker has started it again since: a start clears the exit code and
+    /// the out of memory mark, so its crash would read as "exited (code 0)". The engine's events still have both.
+    /// </summary>
+    private async Task<ContainerState> AsItEndedAsync(ContainerState state)
+    {
+        if (state is not { RestartCount: > 0, ExitCode: 0, OomKilled: false, Id: { Length: > 0 } id }) return state;
+        var endings = (await _docker.EndingsAsync(id, CancellationToken.None)).StdOut.Split('\n').Select(DockerApi.ParseEvent).OfType<Health.ContainerEvent>().ToList();
+        return state with { ExitCode = endings.LastOrDefault(e => e.Action == "die")?.ExitCode ?? 0, OomKilled = endings.Any(e => e.Action == "oom") };
     }
 
     /// <summary>The app's health URL on the container's web port, when the app has one; null once it answers (or there's none).</summary>

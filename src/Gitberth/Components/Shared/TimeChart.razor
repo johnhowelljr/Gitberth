@@ -193,8 +193,11 @@
     // builder A: a window of days (the Health page's 7, 30 and 90) says days, and its points their date too.
     private string When(DateTime t) => Window > TimeSpan.FromHours(24) ? Format.Local(t) : Format.Clock(t);
 
-    private static string Ago(TimeSpan span) => span.TotalHours >= 48 ? $"{span.TotalDays:0} d ago" : span.TotalMinutes >= 120 ? $"{span.TotalHours:0} h ago" : $"{span.TotalMinutes:0} min ago";
+    // Half of a short window is a part of a minute: "30 s ago", "2.5 min ago".
+    private static string Ago(TimeSpan span) => span.TotalHours >= 48 ? $"{span.TotalDays:0} d ago" : span.TotalMinutes >= 120 ? $"{span.TotalHours:0} h ago"
+        : span.TotalMinutes < 1 ? $"{span.TotalSeconds:0} s ago" : string.Create(CultureInfo.InvariantCulture, $"{span.TotalMinutes:0.#} min ago");
 
     private static string Span(TimeSpan span) =>
-        span.TotalHours >= 48 ? $"{span.TotalDays:0} days" : span.TotalMinutes >= 120 ? $"{span.TotalHours:0} hours" : span == TimeSpan.FromHours(1) ? "hour" : $"{span.TotalMinutes:0} minutes";
+        span.TotalHours >= 48 ? $"{span.TotalDays:0} days" : span.TotalMinutes >= 120 ? $"{span.TotalHours:0} hours" : span == TimeSpan.FromHours(1) ? "hour"
+            : span == TimeSpan.FromMinutes(1) ? "minute" : $"{span.TotalMinutes:0} minutes";
 }

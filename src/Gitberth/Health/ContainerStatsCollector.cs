@@ -165,10 +165,10 @@ public sealed class ContainerStatsCollector(
         if (!ChartRanges.Stored(range))
             return Current.Containers.Concat(Current.Engines.SelectMany(e => e.Containers)).Where(c => container is null || c.Name == container)
                 .GroupBy(c => c.Name, StringComparer.Ordinal)
-                .ToDictionary(g => g.Key, g => range == ChartRange.Hour ? g.First().Recent : g.First().History, StringComparer.Ordinal);
+                .ToDictionary(g => g.Key, g => ChartRanges.Held(g.First(), range, now), StringComparer.Ordinal);
         try
         {
-            var rolled = await store.LoadRolledAsync(range != ChartRange.Day, now - ChartRanges.Window(range), container, ct);
+            var rolled = await store.LoadRolledAsync(ChartRanges.Step(range) >= StatsStore.OneHour, now - ChartRanges.Window(range), container, ct);
             return rolled.ToDictionary(r => r.Key, r =>
             {
                 var points = r.Value.Select(p => p.Average).ToList();

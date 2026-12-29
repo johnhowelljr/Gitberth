@@ -83,6 +83,7 @@ internal static class SavedApps
                 app.SpecProtected = AgainOrNull(app.SpecProtected);
                 app.ComposeYamlProtected = AgainOrNull(app.ComposeYamlProtected);
                 app.SharedApplied = AgainOrNull(app.SharedApplied); // [B6]
+                app.NotesProtected = AgainOrNull(app.NotesProtected);
                 foreach (var variable in app.EnvVars) variable.ProtectedValue = Again(variable.ProtectedValue);
                 var rows = new SavedAppRows
                 {

@@ -278,7 +278,7 @@ public sealed class EngineScreensComponentTests
         // Its addresses card, and nothing of this host's (no settings, no logs, no update).
         Assert.Contains("http://10.1.1.121:8080", PageRig.Text(cut.FindAll(".gb-card").First(c => PageRig.Text(c).StartsWith("Addresses", StringComparison.Ordinal))));
         Assert.Empty(cut.FindAll("a[href$='/settings'], a[href$='/logs']"));
-        Assert.DoesNotContain("Check for update", cut.Markup);
+        Assert.DoesNotContain("Check for updates", cut.Markup);
         Assert.DoesNotContain("pve-1~", PageRig.Text(cut.Find("section.gb-hero")));
         Assert.DoesNotContain("pve-1~", PageRig.Text(cut.Find(".gb-split")));
 

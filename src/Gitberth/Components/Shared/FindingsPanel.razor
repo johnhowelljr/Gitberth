@@ -1,0 +1,182 @@
+@* What's wrong with an app, as Gitberth reads it from a deploy's log, the container's output or its settings: each thing with
+   why, the line that says so, how a person fixes it, and what Gitberth does when it's asked to (Diagnosis.AppDoctor). On a
+   deploy that failed, and on the app's Overview. Nothing shows while nothing's wrong. *@
+@using Gitberth.Diagnosis
+@inject AppDoctor Doctor
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+@inject ILogger<FindingsPanel> Logger
+
+@if (found is { Any: true } f)
+{
+    <section class="gb-card gb-card--flush gb-findings" aria-labelledby="findings-title">
+        <div class="gb-card-head">
+            <div class="gb-card-title" id="findings-title">
+                <SvgIcon Icon="@Icons.Material.Outlined.Troubleshoot" />
+                @(f.Broken ? "What's wrong and how to fix it" : "Worth a look")
+                <Tip Key="deploy.findings" />
+                <span class="gb-card-sub gb-findings-source">@f.Source</span>
+            </div>
+            @if (All.Count > 1)
+            {
+                <div class="gb-card-actions">
+                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Primary" Needs="Act.ChangeApps" Icon="@Icons.Material.Outlined.AutoFixHigh" OnClick="() => FixAsync(All)" Busy="@(fixing == AllOfThem)"
+                         Disabled="@(fixing is not null || Unanswered(All))" Tip="deploy.findings.fix-all">Fix all</Btn>
+                </div>
+            }
+        </div>
+        @if (f.Note is not null)
+        {
+            <p class="gb-findings-note">@f.Note</p>
+        }
+        <ol class="gb-findings-list">
+            @foreach (var finding in f.Findings)
+            {
+                <li class="gb-finding" @key="finding.Id" data-finding="@finding.Id">
+                    <span class="gb-finding-icon gb-tone-@(finding.Level == FindingLevel.Problem ? "critical" : "warn")">
+                        <SvgIcon Icon="@(finding.Level == FindingLevel.Problem ? Icons.Material.Outlined.ErrorOutline : Icons.Material.Outlined.Lightbulb)" />
+                    </span>
+                    <div class="gb-finding-body">
+                        <h3 class="gb-finding-title">@finding.Title</h3>
+                        <p class="gb-finding-what">@finding.What</p>
+                        @if (finding.Line is not null)
+                        {
+                            <code class="gb-finding-line">@finding.Line</code>
+                        }
+                        <p class="gb-finding-how">
+                            <b>How to fix it</b>
+                            <span>
+                                @(finding.How + " ")
+                                @if (finding.Link is { } link)
+                                {
+                                    <a class="gb-finding-link" href="@link.Href">Open @link.Label<SvgIcon Icon="@Icons.Material.Outlined.ChevronRight" /></a>
+                                }
+                            </span>
+                        </p>
+                        @if (finding.Fix is { Asks.Count: > 0 } asking)
+                        {
+                            <div class="gb-finding-asks">
+                                @foreach (var ask in asking.Asks)
+                                {
+                                    var id = $"finding-{ask.Key}";
+                                    <div class="gb-field" @key="ask.Key">
+                                        <label class="gb-label gb-mono" for="@id">@ask.Key</label>
+                                        <input id="@id" class="gb-input gb-input--mono" type="@(ask.Hidden ? "password" : "text")" placeholder="@ask.Hint" autocomplete="off" spellcheck="false"
+                                               value="@answers.GetValueOrDefault(ask.Key)" @oninput="e => answers[ask.Key] = e.Value?.ToString() ?? string.Empty" disabled="@(fixing is not null)" />
+                                    </div>
+                                }
+                            </div>
+                        }
+                        @if (finding.Fix is not null || finding.Level == FindingLevel.Advice)
+                        {
+                            <div class="gb-finding-actions">
+                                @if (finding.Fix is { } fix)
+                                {
+                                    <Btn Size="BtnSize.Sm" Kind="@(All.Count > 1 || finding.Level == FindingLevel.Advice ? BtnKind.Secondary : BtnKind.Primary)" Needs="@(fix.Steps.Count > 0 ? Act.ChangeApps : Act.Operate)"
+                                         Icon="@(fix.Steps.Count > 0 ? Icons.Material.Outlined.AutoFixHigh : Icons.Material.Outlined.Replay)" OnClick="() => FixAsync([finding])"
+                                         Busy="@(fixing == finding.Id)" Disabled="@(fixing is not null || Unanswered([finding]))" Tip="deploy.findings.fix">@fix.Label</Btn>
+                                    <span class="gb-finding-does">@fix.Does</span>
+                                }
+                                @if (finding.Level == FindingLevel.Advice)
+                                {
+                                    <Btn Size="BtnSize.Sm" Kind="BtnKind.Ghost" Needs="Act.ChangeApps" OnClick="() => IgnoreAsync(finding)" Disabled="@(fixing is not null)" Tip="deploy.findings.ignore">Don't show again</Btn>
+                                }
+                            </div>
+                        }
+                    </div>
+                </li>
+            }
+        </ol>
+    </section>
+}
+
+@code {
+    /// <summary>The app's key, for what's wrong with it as it is now.</summary>
+    [Parameter] public string? AppKey { get; set; }
+    /// <summary>The deploy whose log is read, instead.</summary>
+    [Parameter] public int? DeploymentId { get; set; }
+    /// <summary>What it depends on, in one text (its state, its container, its last deploy): it's read again when that changes.</summary>
+    [Parameter] public string? Stamp { get; set; }
+    /// <summary>After a fix that has no deploy to follow.</summary>
+    [Parameter] public EventCallback OnFixed { get; set; }
+
+    // No finding's ID has a space in it.
+    private const string AllOfThem = "all of them";
+
+    private AppFindings? found;
+    private (string?, int?, string?)? read;
+    private readonly Dictionary<string, string> answers = new(StringComparer.Ordinal);
+    // The finding being fixed, or all of them; null while nothing is.
+    private string? fixing;
+
+    // What Fix all does: every problem Gitberth can fix, and the advice it can follow without asking.
+    private IReadOnlyList<Finding> All => found is null ? [] : [.. found.Findings.Where(f => f.Fix is { } fix && (f.Level == FindingLevel.Problem || fix.Asks.Count == 0))];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // The page draws often (its app's numbers come every few seconds); the log is only read when something happened.
+        if (read == (AppKey, DeploymentId, Stamp)) return;
+        read = (AppKey, DeploymentId, Stamp);
+        await ReadAsync();
+    }
+
+    private async Task ReadAsync()
+    {
+        try
+        {
+            found = DeploymentId is int id ? await Doctor.OfDeployAsync(id) : AppKey is { } key ? await Doctor.OfAppAsync(key) : null;
+        }
+        catch (Exception ex)
+        {
+            // It's a help, never what the page is for: without it the log and the settings are still there.
+            Logger.LogWarning(ex, "Couldn't tell what's wrong with {App}", AppKey ?? $"deploy #{DeploymentId}");
+            found = null;
+        }
+    }
+
+    private bool Unanswered(IReadOnlyList<Finding> findings) =>
+        findings.SelectMany(f => f.Fix?.Asks ?? []).Any(a => string.IsNullOrWhiteSpace(answers.GetValueOrDefault(a.Key)));
+
+    private async Task FixAsync(IReadOnlyList<Finding> findings)
+    {
+        if (fixing is not null || found is null) return;
+        fixing = findings.Count == 1 ? findings[0].Id : AllOfThem;
+        // Drawn busy before the work, which can take a while (a database is made).
+        StateHasChanged();
+        try
+        {
+            var done = await Doctor.FixAsync(found.Key, found.DeploymentId, [.. findings.Select(f => f.Id)], answers);
+            Snackbar.Add(done.Message, done.Ok ? Severity.Success : Severity.Error);
+            if (done is { Ok: true, DeploymentId: int deployment, AppId: int app })
+            {
+                answers.Clear();
+                Nav.NavigateTo($"apps/{app}/deployments/{deployment}");
+                return;
+            }
+            await ReadAsync();
+            if (done.Ok) await OnFixed.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            fixing = null;
+        }
+    }
+
+    private async Task IgnoreAsync(Finding finding)
+    {
+        if (found is null) return;
+        try
+        {
+            await Doctor.IgnoreAsync(found.Key, finding.Id);
+            await ReadAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
+}

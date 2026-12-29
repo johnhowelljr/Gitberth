@@ -27,6 +27,7 @@ namespace Gitberth.Logs;
 /// </summary>
 /// <param name="options">Which container is Gitberth's own, whose lines a destination for every app leaves out; without it (in tests) none is.</param>
 /// <param name="engines">The engines: this host's containers are followed through the home engine, and the other engines' Gitberth apps too.</param>
+/// <param name="signIns">What reads a container's first lines for its sign-in details; none in older tests.</param>
 public sealed class LogCollector(
     Engines.IEngines engines,
     LogStore store,
@@ -35,7 +36,8 @@ public sealed class LogCollector(
     ILogger<LogCollector> logger,
     ContainerEventWatcher? events = null,
     ImageService? images = null,
-    GitberthOptions? options = null) : BackgroundService
+    GitberthOptions? options = null,
+    Notes.SignInWatcher? signIns = null) : BackgroundService
 {
     // This host's containers, followed through the home engine.
     private readonly IDockerApi _docker = engines.Home.Api;
@@ -187,7 +189,10 @@ public sealed class LogCollector(
             var api = f.Api ?? _docker;
             if (await api.Containers.InspectAsync(f.Id, ContainerSnapshot.Followed, api.InspectContainerAsync, _stopping) is { } inspect && Time(inspect["State"]?["StartedAt"]) is { } started
                 && Restarted(f.Id, started, cursor: null))
+            {
                 Mark(f, started, "The container started again.");
+                lock (f) f.SignIns = signIns?.Begin(f.Source, started);
+            }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -329,7 +334,11 @@ public sealed class LogCollector(
                 // Docker gives the lines from the cursor on, that one included: those are kept already.
                 f.Resume = f.Last = cursor;
                 // It stopped and started again since Gitberth last looked: the History shows where.
-                if (started is { } s && Restarted(f.Id, s, cursor)) Mark(f, s, "The container started again.");
+                if (started is { } s && Restarted(f.Id, s, cursor))
+                {
+                    Mark(f, s, "The container started again.");
+                    f.SignIns = signIns?.Begin(f.Source, s);
+                }
             }
             else
             {
@@ -342,7 +351,11 @@ public sealed class LogCollector(
                 f.Last = at;
                 Mark(f, at, NewContainer(inspect, before));
                 // Its start is known from here on: the next one is a restart.
-                if (started is { } first) Restarted(f.Id, first, cursor: null);
+                if (started is { } first)
+                {
+                    Restarted(f.Id, first, cursor: null);
+                    if (!before) f.SignIns = signIns?.Begin(f.Source, first);
+                }
             }
             using var response = await api.FollowLogsAsync(f.Id, since, token);
             // Followed: a wait for its start (below) is over.
@@ -439,6 +452,10 @@ public sealed class LogCollector(
         var pending = new PendingLine(f.Source, f.Id, line.Time, line.Stream, line.Text);
         Enqueue(pending);
         shipper.Offer(pending);
+        if (f.SignIns is not { } start || start.Read(line)) return;
+        // Its first lines are read. A restart may have begun a new start meanwhile, which goes on.
+        lock (f)
+            if (ReferenceEquals(f.SignIns, start)) f.SignIns = null;
     }
 
     // The marker for lines skipped, once the flood is over (or the follow ends).
@@ -669,6 +686,9 @@ public sealed class LogCollector(
 
         /// <summary>The engine's API it's followed through, when it isn't this host's Docker (a Proxmox server's); null for this host's.</summary>
         public IDockerApi? Api { get; init; }
+
+        /// <summary>What reads the first lines of its start for the app's sign-in details; null once they're read.</summary>
+        public Notes.SignInWatch? SignIns;
 
         /// <summary>The cursor the follow started from: a line at or before it was kept before.</summary>
         public DateTime Resume;

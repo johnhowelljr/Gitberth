@@ -805,7 +805,7 @@ def space_rows(s, when="before the run"):
 
 def cache_text(s):
     """What the run kept for the next one (regression.sh keep_cache: rigcache.* in raw/space.txt), or "" when nothing
-    (--no-cache, --keep, a run from before the cache)."""
+    (without --keep-cache, or with --keep)."""
     kept = {k[len("rigcache.kept."):]: space_int(s, k) or 0 for k in s if k.startswith("rigcache.kept.")}
     dropped = {k[len("rigcache.dropped."):]: space_int(s, k) or 0 for k in s if k.startswith("rigcache.dropped.")}
     if not kept and not dropped:
@@ -817,7 +817,7 @@ def cache_text(s):
     for v, b in sorted(dropped.items()):
         parts.append(f"{v} went whole ({size_text(b)}, over its share)")
     cap = space_int(s, "rigcache.cap_gb")
-    return "; ".join(parts) + (f"; {cap} GB at most" if cap else "") + "; -Clean gives it back (-NoCache keeps none from a run)"
+    return "; ".join(parts) + (f"; {cap} GB at most" if cap else "") + "; -Clean gives it back (a run without -KeepCache keeps none)"
 
 
 def space_line(s, when="before the run"):

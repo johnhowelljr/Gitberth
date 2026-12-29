@@ -911,6 +911,24 @@ public sealed class ComposeDeployTests : IDisposable
         Assert.Contains("It uses the services it depends on as they run now", secondLog);
     }
 
+    [Theory]
+    [InlineData("137", true, "db ran out of memory. Raise its memory limit in the Compose file.")]
+    [InlineData("3", false, "db exited (code 3).")]
+    public async Task A_service_docker_started_again_is_said_with_what_it_ended_with(string code, bool oom, string error)
+    {
+        Files["compose.yaml"] = Yaml();
+        _docker.Config = _ => Model(("web", Service("nginx:1.27-alpine")), ("db", Service("postgres:17")));
+        // It crashed and runs again: its state says 0, the engine's events say what it was.
+        _docker.States["gb-shop_db"] = [State(restarts: 1).Replace("[{", "[{\"Id\":\"1f2e3d\",", StringComparison.Ordinal)];
+        static string Event(string action, string attributes) =>
+            "{\"Type\":\"container\",\"Action\":\"" + action + "\",\"Actor\":{\"ID\":\"1f2e3d\",\"Attributes\":{" + attributes + "\"name\":\"gb-shop_db\"}},\"time\":1798494370,\"timeNano\":1798494370842074634}\n";
+        _docker.Answer = a => a is ["events", ..] && a.Contains("container=1f2e3d") ? Ok((oom ? Event("oom", "") : "") + Event("die", $"\"exitCode\":\"{code}\",")) : null;
+
+        var (dep, _) = await DeployAsync(await GitAppAsync());
+
+        Assert.Equal((DeployStatus.Failed, error), (dep.Status, dep.Error));
+    }
+
     [Fact]
     public async Task A_web_service_that_cant_join_gitberths_network_takes_down_a_first_deploy()
     {

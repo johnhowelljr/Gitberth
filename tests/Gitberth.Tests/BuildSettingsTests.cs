@@ -137,6 +137,59 @@ public sealed class BuildSettingsTests
         Assert.Empty(pinned.SettingsUsed);
     }
 
+    [Fact]
+    public void What_the_repo_decides_whatever_its_settings_say_is_kept_for_the_deploys_log()
+    {
+        List<string> Says(TempRepo repo, BuildSettings? settings = null)
+        {
+            var r = Analyze(repo, settings);
+            Assert.All(r.RepoSays, l => Assert.Contains(l, r.Evidence));
+            return r.RepoSays;
+        }
+
+        using var repo = new TempRepo().With("package.json", ExpressPackage).With("server.js", "x");
+        // Gitberth's own default, and the app's settings: those can be changed in Gitberth.
+        Assert.Empty(Says(repo));
+        Assert.Empty(Says(repo, new BuildSettings { NodeVersion = "20", InstallCommand = "npm install" }));
+
+        repo.With(".nvmrc", "v22.11.0\n");
+        Assert.Equal(["Node 22 (.nvmrc: v22.11.0)"], Says(repo, new BuildSettings { NodeVersion = "20" }));
+        Assert.Equal(".nvmrc", RepoWords.NodeFile(Says(repo)[0]));
+
+        using var engines = new TempRepo().With("package.json", """{ "name": "shop", "scripts": { "start": "node server.js" }, "engines": { "node": "22.x" } }""").With("server.js", "x");
+        Assert.Equal("engines.node", RepoWords.NodeFile(Assert.Single(Says(engines))));
+
+        // Its vercel.json's install command, alone and beside a build command of the app's settings.
+        using var vercel = new TempRepo().With("package.json", VitePackage).With("vercel.json", """{ "installCommand": "npm install --force" }""");
+        Assert.Equal([RepoWords.VercelInstallsAndBuilds], Says(vercel, new BuildSettings { InstallCommand = "npm install" }));
+        Assert.Equal([RepoWords.VercelInstalls], Says(vercel, new BuildSettings { BuildCommand = "npm run build" }));
+
+        // The rest of the repo it uses is installed its own way.
+        using var others = new TempRepo()
+            .With("package.json", """{ "scripts": { "start": "node server.js", "build": "cd admin && npm run build" } }""").With("server.js", "x")
+            .With("admin/package.json", """{ "scripts": { "build": "tsc" } }""");
+        Assert.StartsWith(RepoWords.OthersInstall + "admin/, ", Assert.Single(Says(others)));
+    }
+
+    [Theory]
+    [InlineData("Node 18 (.nvmrc: v18.20.4)", ".nvmrc")]
+    [InlineData("Node 18 (.node-version: 18)", ".node-version")]
+    [InlineData("Node 18 (engines.node: 18.x)", "engines.node")]
+    [InlineData("Node 24 (Gitberth's default)", null)]
+    [InlineData("Node 20 (its build settings)", null)]
+    [InlineData("It says Node 18 (.nvmrc: v18.20.4)", null)]
+    public void The_file_that_says_its_node_version_is_read_back_from_the_log(string line, string? file) => Assert.Equal(file, RepoWords.NodeFile(line));
+
+    [Fact]
+    public void A_node_version_file_of_many_lines_is_one_line_of_the_log()
+    {
+        var line = RepoWords.Node(22, ".nvmrc: 22\r\n# " + new string('x', 200));
+
+        Assert.DoesNotContain('\n', line);
+        Assert.InRange(line.Length, 60, 100);
+        Assert.Equal(".nvmrc", RepoWords.NodeFile(line));
+    }
+
     // ---- the start command, in every Dockerfile Gitberth writes ----
 
     [Fact]

@@ -3884,6 +3884,16 @@ textarea.gb-input { height: auto; min-height: 84px; padding: 10px 12px; align-it
 
 .gb-seg-btn[disabled] { opacity: .45; cursor: not-allowed; }
 
+/* The charts' ten time ranges in a card's head (an app's Resources): beside the title where there's room, else on a line of
+   their own under it, as wide as the card and shared evenly. */
+.gb-card-head:has(> .gb-card-actions > .gb-seg--ranges) { flex-wrap: wrap; row-gap: 10px; }
+
+.gb-card-actions:has(> .gb-seg--ranges) { flex: 1 0 auto; max-width: 100%; margin-left: 0; }
+
+.gb-card-actions > .gb-seg--ranges { width: 100%; }
+
+.gb-card-actions > .gb-seg--ranges .gb-seg-btn { flex: 1 1 auto; justify-content: center; }
+
 .gb-seg-btn.on.gb-ac-lan, .gb-seg-btn.on.gb-ac-host, .gb-seg-btn.on.gb-ac-internal, .gb-seg-btn.on.gb-ac-public {
     background: color-mix(in srgb, var(--ac) 16%, var(--gb-surface-3)); color: color-mix(in srgb, var(--ac) 70%, white); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ac) 40%, transparent);
 }
@@ -3953,6 +3963,16 @@ textarea.gb-input { height: auto; min-height: 84px; padding: 10px 12px; align-it
 .gb-tab-badge { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; font-size: 11px; font-weight: 700; display: inline-grid; place-items: center; background: var(--gb-accent-soft); color: var(--gb-accent-text); }
 
 .gb-tab-badge--dot { min-width: 7px; width: 7px; height: 7px; padding: 0; background: var(--gb-accent); box-shadow: 0 0 8px var(--gb-accent); }
+
+/* A bar with more tabs than fit (an app with every kind of tab has 12): closer together, and on a laptop's width without
+   their icons, so the last tab is still on the bar. */
+.gb-tabbar--many .gb-tabbar-item { gap: 6px; padding: 0 9px; }
+
+.gb-tabbar--many .gb-tabbar-item.on::after { left: 7px; right: 7px; }
+
+@media (max-width: 1520px) {
+    .gb-tabbar--many .gb-tabbar-item > .gb-i { display: none; }
+}
 
 /* The More menu, for a phone only (below): its button is a tab (the active one's name when it's in the menu, underlined),
    its menu drops under it, at the bar's right. */
@@ -4819,7 +4839,7 @@ a.gb-arow-title:focus-visible::after { box-shadow: inset 0 0 0 2px var(--gb-acce
     .gb-phead { margin-bottom: 16px; }
 
     /* A page's actions never wider than the screen: a segmented control in them scrolls inside (.gb-seg, below), as the
-       Health page's six chart ranges and its Live pill would otherwise push the page sideways. */
+       filters of a list and what stands beside them would otherwise push the page sideways. */
     .gb-phead-actions { min-width: 0; max-width: 100%; }
 
     .gb-hoststrip, .gb-kpis2 { grid-template-columns: 1fr 1fr; }
@@ -4971,6 +4991,11 @@ a.gb-arow-title:focus-visible::after { box-shadow: inset 0 0 0 2px var(--gb-acce
     .gb-diff-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 
     .gb-seg { overflow-x: auto; scrollbar-width: none; }
+
+    /* The time ranges stand in lines of five rather than scroll out of sight. */
+    .gb-seg.gb-seg--ranges { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); width: 100%; }
+
+    .gb-seg--ranges .gb-seg-btn { justify-content: center; padding: 0 4px; }
 
     /* A card whose head holds a segmented control (an app's Activity filters, its Resources time ranges): the control
        can't shrink beside the title, which then ran under it (its info button sat over a choice). The control goes on a
