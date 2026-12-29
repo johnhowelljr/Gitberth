@@ -104,7 +104,7 @@ public class UpdateWatcherTests : IDisposable
         _engine.Distribution["docker.io/library/postgres:18"] = () =>
             throw new DockerApiException(403, "errors:\ndenied: requested access to the resource is denied\nunauthorized: authentication required\n");
 
-        // BG-3 (the backend fixer): the owner's Check for update asks first; the watcher then keeps asking, after a day.
+        // BG-3 (the backend fixer): the owner's Check for updates asks first; the watcher then keeps asking, after a day.
         await _updates.CheckAsync("postgres");
 
         await using (var db = _db.CreateDbContext())

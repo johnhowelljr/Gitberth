@@ -6,6 +6,7 @@
 @inject NavigationManager Nav
 @inject ISnackbar Snackbar
 @inject Gitberth.Templates.TemplateCatalog Templates
+@inject Gitberth.Notes.NotesService Notes
 
 @if (dep is null)
 {
@@ -92,12 +93,17 @@ else
     {
         @if (dep.Status == DeployStatus.RolledBack)
         {
-            <Banner Tone="warn" Title="Rolled back: the old version kept running" Tip="deploy.rolled-back">@dep.Error</Banner>
+            <Banner Tone="warn" Title="Rolled back: the old version kept running" Tip="deploy.rolled-back">@Reason(dep.Error)</Banner>
         }
         else
         {
-            <Banner Tone="critical" Title="The deploy failed" Tip="deploy.failed">@dep.Error</Banner>
+            <Banner Tone="critical" Title="The deploy failed" Tip="deploy.failed">@Reason(dep.Error)</Banner>
         }
+    }
+    @if (dep.Status is DeployStatus.Failed or DeployStatus.RolledBack)
+    {
+        @* What's wrong, how to fix it, and Gitberth's own fix. *@
+        <FindingsPanel DeploymentId="dep.Id" Stamp="@dep.Status.ToString()" />
     }
     @if (dep.Status == DeployStatus.Succeeded && LiveAt() is { Count: > 0 } live)
     {
@@ -106,6 +112,11 @@ else
                 @foreach (var a in live)
                 {
                     <AddressValue Key="@(a.Kind == AddressKind.Domain ? "Domain" : "LAN")" KeyTip="@TipKeys.Access(a.Kind)" Text="@AppFacts.Shown(a.Text)" Href="@a.Href" Copy="@a.Copy" ShowCopy="@(a.Kind != AddressKind.Domain)" />
+                }
+                @if (dep.Trigger == DeployTrigger.Created && noted)
+                {
+                    @* What it printed about signing in as it started, or what an agent saved. *@
+                    <a class="gb-card-link" href="@($"{AppHref}/notes")" data-tip="deploy.notes">How to sign in is on its Notes tab<SvgIcon Icon="@Icons.Material.Outlined.ChevronRight" /></a>
                 }
             </span>
         </Banner>
@@ -145,15 +156,44 @@ else
     // Where the app is reached, from AddressBook, as every other page shows it.
     private AppAddresses reached = AppAddresses.None(0);
     private Timer? timer;
+    // Its Notes tab has something for signing in: said on its first deploy.
+    private bool noted;
+    [CascadingParameter] public Who? Person { get; set; }
     // The deploy's rolling release, when it has one (read again every 2 seconds while it runs).
     private RolloutView? rollout;
 
     // The app's page is keyed by its container's name, like every other app's.
     private string AppHref => container is null ? $"apps/{AppId}" : "apps/" + Uri.EscapeDataString(container);
 
+    protected override void OnInitialized() => Notes.Changed += OnNotesChanged;
+
+    // What the app printed as it started is saved a moment after its deploy is over.
+    private void OnNotesChanged(int appId)
+    {
+        if (appId != AppId) return;
+        _ = InvokeAsync(async () =>
+        {
+            await LoadNotedAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async Task LoadNotedAsync()
+    {
+        try
+        {
+            noted = dep?.Trigger == DeployTrigger.Created && (Person is null || Rights.Allows(Person, Act.SeeSecrets)) && await Notes.ReadAsync(AppId) is { Details.Count: > 0 };
+        }
+        catch (RightsException)
+        {
+            noted = false;
+        }
+    }
+
     protected override async Task OnParametersSetAsync()
     {
         await ReloadAsync();
+        await LoadNotedAsync();
         timer?.Dispose();
         timer = new Timer(_ => InvokeAsync(async () =>
         {
@@ -196,6 +236,9 @@ else
     private static string ChecksNow(string? line) =>
         (line ?? "").StartsWith("Waiting for checks: ", StringComparison.Ordinal) ? line![20..].TrimEnd('.') : (line ?? "").TrimEnd('.');
 
+    // How it ended, as the end of its log says it: on this page the log is under it.
+    private static string Reason(string error) => error.Replace("the log above", "the log below", StringComparison.Ordinal);
+
     // Why a skipped deploy was skipped, as a sentence.
     private static string SkipLine(Deployment d) => d.SkipReason is { Length: > 0 } why ? why.TrimEnd('.') + "." : "This commit wasn't deployed.";
 
@@ -206,5 +249,9 @@ else
     private void Cancel() =>
         Snackbar.Add(Actions.CancelDeploy(AppId) ? "Cancelling the deploy…" : "The deploy already finished.", Severity.Info);
 
-    public void Dispose() => timer?.Dispose();
+    public void Dispose()
+    {
+        timer?.Dispose();
+        Notes.Changed -= OnNotesChanged;
+    }
 }

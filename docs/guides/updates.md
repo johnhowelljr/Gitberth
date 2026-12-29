@@ -4,7 +4,7 @@ Apps that run an image, rather than being built from Git, can be checked for a n
 
 ```mermaid
 flowchart TD
-    policy{"The app's Updates choice"} -->|"When I ask"| ask["Checked only when you click Check for update"]
+    policy{"The app's Updates choice"} -->|"When I ask"| ask["Checked only when you click Check for updates"]
     policy -->|"Tell me or Automatically"| check["Every 6 h, the registry is asked about its tag"]
     ask --> newer{"A newer image?"}
     check --> newer
@@ -34,12 +34,29 @@ Gitberth's own builds are never looked up in a registry.
 
 Every 6 hours by default, Gitberth asks the registry about each image it knows a registry has: one it pulled, or one a check found there. That's one request per image, however many apps use it. The first check runs 2 minutes after Gitberth starts. Set how often in **Settings › Updates** (1 to 168 hours).
 
-Apps set to **When I ask** are left out of these checks. Gitberth asks about their image only when you click **Check for update** on their page.
+Apps set to **When I ask** are left out of these checks. Gitberth asks about their image only when you click **Check for updates**.
 
-An image Gitberth hasn't seen in a registry, such as a container started outside Gitberth, is only compared with its tag on this host until you click **Check for update** on its page. If that check finds it in a registry, it's checked on the schedule from then on.
+An image Gitberth hasn't seen in a registry, such as a container started outside Gitberth, is only compared with its tag on this host until you click **Check for updates**. If that check finds it in a registry, it's checked on the schedule from then on.
 
 - A registry that has no such image means it's only on this host: **Only on this host: no registry has it.** Gitberth leaves it alone for a week.
 - A private image needs a sign-in in **Settings › Registries** (see [Gitberth's settings](../reference/gitberth-settings.md#registries)). A refused sign-in shows **Can't check: sign-in failed.** and is tried again after 24 hours.
+
+## Check for updates now
+
+**Check for updates** is in every app's **⋯** menu, in the **Apps** list and on the app's page. It looks at once, whatever
+the app's **Updates** choice is, and says what it found. What an update is depends on what the app is made from:
+
+| The app | What it looks for |
+|---|---|
+| Runs an image | A newer image under its tag, in its registry or on this host. |
+| Comes from a Git repository | A new commit on its branch. An app that deploys on push deploys it right away; for any other, **Deploy** does. Also a new build of an image its Dockerfile starts from. |
+| A Compose file | A newer image of each service that pulls one. **Deploy** pulls them (for a Compose file in a repository, **Deploy without the build cache**). |
+| Uploaded files | A new build of an image it's built on. |
+| Gitberth itself | A new version of Gitberth. |
+
+Nothing else is pulled or changed. How often Gitberth looks by itself is in **Settings › Updates** (**Check for updates
+every**) for images, and in **Settings › Deploys** (**Check for new commits every**) for commits. A container on a Proxmox
+server that Gitberth didn't deploy can't be checked, so its menu doesn't have it.
 
 ## See which apps have an update
 
@@ -47,11 +64,11 @@ An image Gitberth hasn't seen in a registry, such as a container started outside
 
   ![An app's Updates card with an update available](../images/update-available.webp)
 
-- The app's header has **Update** when there's an update, else **Check for update**. Its **More** menu (⋯) has **Check for update** too (**Check for a newer build** for an image Gitberth built).
+- The app's header has **Update** when there's an update, else **Check for updates**.
 - The **Apps** list tags each app that has one with **Update**, and its **Updates** filter shows only those.
 - The dashboard's **Updates** tile counts them.
 
-An app set to **When I ask** gets no **Update** tag in the Apps list, isn't counted by the **Updates** filter or the dashboard's tile, and isn't checked on the schedule, even when another app on the same image was checked. Its card says **Set to When I ask: Gitberth checks it only when you press Check now, and shows no badge for it.** **Check for update** on its page still asks the registry, and the page shows the answer, with **Update** in the header when there's a newer image.
+An app set to **When I ask** gets no **Update** tag in the Apps list, isn't counted by the **Updates** filter or the dashboard's tile, and isn't checked on the schedule, even when another app on the same image was checked. Its card says **Set to When I ask: Gitberth checks it only when you press Check now, and shows no badge for it.** **Check for updates** still asks the registry, and the page shows the answer, with **Update** in the header when there's a newer image.
 
 When the tag an app follows names another image on the host than the one its container runs (it was pulled or built again, or you rolled the app back), Gitberth still shows the app's image by that tag, such as `traefik/whoami:latest`, in the app's header, the Apps list, search, and the Network and Health pages, not as a digest. The **Container** card on the **Overview** adds **the tag has moved on**; point at it to see what that means.
 
@@ -61,7 +78,7 @@ Each app has an **Updates** choice in its **Settings › Image** section:
 
 | Choice | What Gitberth does |
 |---|---|
-| **When I ask** | Nothing's checked until you ask, and no badge shows. **Check for update** on the app's page asks, and you update it with **Update**. |
+| **When I ask** | Nothing's checked until you ask, and no badge shows. **Check for updates** in its menu asks, and you update it with **Update**. |
 | **Tell me** | Checks on the schedule. A badge appears on the app when there's a newer image, a [notification](notifications.md) says so once (**A new version is out**), and you update it with **Update**. |
 | **Automatically** | Checks on the schedule, and updates the app by itself in the hours set in **Settings › Updates**. |
 
@@ -155,7 +172,7 @@ into a new app.
 ## Apps on a Proxmox server
 
 An app from an image that runs on a [Proxmox server](proxmox-servers.md) has the same **Updates** choices, and its
-**Updates** card, badge and **Check for update** work as here. What's different is what it runs, and how it's updated:
+**Updates** card, badge and **Check for updates** work as here. What's different is what it runs, and how it's updated:
 
 - **What it runs** is the image its last deploy that worked pulled on this host, with Gitberth's agent added, shipped to the
   server as a template. That deploy keeps the image's digest in its registry, and that digest is what the registry's

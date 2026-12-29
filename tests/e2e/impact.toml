@@ -258,6 +258,10 @@ factor = 0.75
 # Ways to sign in (G3): two-step sign-in turned on from the account page, a sign-in with a code computed in the test, a
 # recovery code that works once; Sign in with GitHub through the stand-in for a linked user, refused for an unlinked one.
 "76" = { file = "test_76_sign_in_ways.py", minutes = 3, test_minutes = 2 }
+# What's wrong and how to fix it (the panel of a deploy and of the Overview): a folder without a volume, a setting it needs, a
+# database in the container itself, each fixed by its button; new volumes given to the app's user, and filled with what the
+# old version kept.
+"77" = { file = "test_77_findings.py", minutes = 5, test_minutes = 2.5 }
 
 [aliases]
 # The core smoke: sign in, and one app from GitHub deployed and answering. Always in an impact pass of a change outside
@@ -842,6 +846,16 @@ globs = ["src/Gitberth/Domains/Firewall.cs", "src/Gitberth/Domains/Countries.cs"
          "src/Gitberth/Components/Apps/FirewallCard.razor", "src/Gitberth/wwwroot/css/firewall.css", "src/Gitberth/Agents/Tools/FirewallTools.cs",
          "tests/e2e/scenarios/test_74_firewall.py"]
 groups = ["74"]
+
+# What's wrong with an app and how to fix it: the rules, the fixes, the panel; and the new volumes a deploy hands over and fills.
+[[rule]]
+globs = ["src/Gitberth/Diagnosis/**", "src/Gitberth/Components/Shared/FindingsPanel.razor", "src/Gitberth/wwwroot/css/findings.css",
+         "tests/e2e/scenarios/test_77_findings.py"]
+groups = ["77"]
+
+[[rule]]
+globs = ["src/Gitberth/Deploy/VolumeKeeper.cs", "src/Gitberth/Deploy/DeployPipeline.Volumes.cs"]
+groups = ["77", "19", "42"]
 
 # Environments that last (F1): their names and branches, the Environments tab and its dialog, the environment's banner.
 [[rule]]

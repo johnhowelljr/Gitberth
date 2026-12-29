@@ -131,10 +131,10 @@ public sealed class AppPageMoreComponentTests
         Assert.Equal("Apps sample-index", PageRig.Text(cut.Find(".gb-crumbs")));
         Assert.Empty(page.Said);
 
-        // Check for update reads it again: said, and the card is back.
-        await PickAsync(page, () => cut.Find("button[aria-label='More actions']"), "Check for update");
+        // Check for updates reads it again: said, and the card is back.
+        await PickAsync(page, () => cut.Find("button[aria-label='More actions']"), "Check for updates");
         cut.WaitForAssertion(() => Assert.True(HasUpdatesCard(cut)), Wait);
-        Assert.Single(page.Said);
+        Assert.Equal(2, page.Said.Count); // that it's looking, then what it found
 
         // Another app of the family, read as it should be: its breadcrumb goes through sample-*.
         cut.Render(p => p.Add(x => x.Key, "sample-bun-hono"));
@@ -158,31 +158,33 @@ public sealed class AppPageMoreComponentTests
         Assert.True(await AnyCheckAsync(page));
         Assert.Empty(page.Said);
 
-        // The More menu: Check for update says what it found; Roll back is there too.
-        var items = await PickAsync(page, () => cut.Find("button[aria-label='More actions']"), "Check for update");
+        // The More menu: Check for updates says what it found; Roll back is there too.
+        var items = await PickAsync(page, () => cut.Find("button[aria-label='More actions']"), "Check for updates");
         Assert.Contains(rollBack, items);
-        cut.WaitForAssertion(() => Assert.Single(page.Said), Wait);
-        Assert.NotEqual(Severity.Error, page.Said[^1].Severity);
+        cut.WaitForAssertion(() => Assert.Equal(2, page.Said.Count), Wait);
+        Assert.Equal((Severity.Normal, "Checking sample-index for updates…"), page.Said[0]);
+        // Its tag names no image here now: nothing to call up to date.
+        Assert.Equal((Severity.Normal, "nginx:stable-alpine isn't on this host any more."), page.Said[1]);
 
         // Docker fails the check, then the roll back's look at the container: each is said, and nothing changes.
         FailOnce(page, "/containers/sample-index/json");
-        await PickAsync(page, () => cut.Find("button[aria-label='More actions']"), "Check for update");
+        await PickAsync(page, () => cut.Find("button[aria-label='More actions']"), "Check for updates");
         cut.WaitForAssertion(() => Assert.Equal((Severity.Error, "Docker's socket was reset."), page.Said[^1]), Wait);
         FailOnce(page, "/containers/sample-index/json");
         await page.PressAsync(() => PageRig.Button(UpdatesCard(cut), rollBack));
-        cut.WaitForAssertion(() => Assert.Equal(3, page.Said.Count), Wait);
+        cut.WaitForAssertion(() => Assert.Equal(5, page.Said.Count), Wait);
         Assert.Equal((Severity.Error, "Docker's socket was reset."), page.Said[^1]);
         Assert.Empty(page.Layer.FindAll(".mud-dialog"));
 
         // The image it ran before was removed meanwhile: said, and Roll back goes from the card and the menu.
         page.Rig.Engine.Images.Remove(previous);
         await page.PressAsync(() => PageRig.Button(UpdatesCard(cut), rollBack));
-        cut.WaitForAssertion(() => Assert.Equal(4, page.Said.Count), Wait);
+        cut.WaitForAssertion(() => Assert.Equal(6, page.Said.Count), Wait);
         Assert.Equal(Severity.Warning, page.Said[^1].Severity);
         Assert.StartsWith("The image it ran before (", page.Said[^1].Text);
         Assert.EndsWith("isn't on this host any more.", page.Said[^1].Text);
         cut.WaitForAssertion(() => Assert.DoesNotContain(UpdatesCard(cut).QuerySelectorAll("button"), b => PageRig.Text(b).StartsWith("Roll back", StringComparison.Ordinal)), Wait);
-        items = await PickAsync(page, () => cut.Find("button[aria-label='More actions']"), "Check for update");
+        items = await PickAsync(page, () => cut.Find("button[aria-label='More actions']"), "Check for updates");
         Assert.DoesNotContain(items, i => i.StartsWith("Roll back", StringComparison.Ordinal));
     }
 
@@ -499,6 +501,25 @@ public sealed class AppPageMoreComponentTests
         await page.PressAsync(() => PageRig.Button(cut.Find(".gb-applybar"), "Apply"));
         Assert.Equal(Severity.Success, page.Said[^1].Severity);
         Assert.Equal("Index 2", (await page.Rig.Catalog.OptionsAsync("sample-index")).Name);
+    }
+
+    [Fact]
+    public async Task A_variable_that_only_goes_to_the_build_now_is_a_change_to_apply()
+    {
+        await using var page = new PageRig();
+        await page.Rig.AddAsync(new EnvVar { AppId = page.Rig.OrbId, Key = "CMS_REGION", ProtectedValue = page.Rig.Protector.Protect("eu-1") });
+        var cut = Shown(page, "gb-orb", "environment");
+        Quiet(cut);
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("button[aria-label='Build time for CMS_REGION']")), Wait);
+
+        await page.PressAsync(() => cut.Find("button[aria-label='Build time for CMS_REGION']"));
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll(".gb-applybar")), Wait);
+        await page.PressAsync(() => PageRig.Button(cut.Find(".gb-applybar"), "Apply"));
+
+        Assert.Equal((Severity.Success, "Saved. The next deploy builds it with the change."), page.Said[^1]);
+        await using var db = page.Rig.Db.CreateDbContext();
+        Assert.True((await db.EnvVars.SingleAsync(v => v.Key == "CMS_REGION")).BuildTime);
+        Assert.True((await db.Apps.SingleAsync(a => a.Id == page.Rig.OrbId)).RebuildPending);
     }
 
     // ---- Actions that fail ----

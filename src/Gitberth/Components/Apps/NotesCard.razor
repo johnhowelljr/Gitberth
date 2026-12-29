@@ -1,0 +1,84 @@
+@using Gitberth.Notes
+@implements IDisposable
+@inject NotesService Notes
+
+@* The Overview's card of what's on the Notes tab: what it takes to sign in, and the first lines of the notes. Nothing shows
+   while there's nothing. *@
+@if (rows.Count > 0 || text.Length > 0)
+{
+    <SectionCard Title="@(rows.Count > 0 ? "Signing in" : "Notes")" Icon="@(rows.Count > 0 ? Icons.Material.Outlined.Key : Icons.Material.Outlined.StickyNote2)" Flush="true" Tip="app.overview.notes">
+        <Actions><a class="gb-card-link" href="@($"{View.Summary.Href}/notes")">Notes<SvgIcon Icon="@Icons.Material.Outlined.ChevronRight" /></a></Actions>
+        <ChildContent>
+            @if (rows.Count > 0)
+            {
+                <SignInRows Rows="@rows.Take(Most).ToList()" Compact="true" />
+            }
+            @if (rows.Count > Most)
+            {
+                <a class="gb-notes-more" href="@($"{View.Summary.Href}/notes")">@(rows.Count - Most) more on its Notes tab</a>
+            }
+            @if (text.Length > 0)
+            {
+                <div class="gb-notes-body gb-notes-body--cut">@((MarkupString)UpdateGitberthRules.NotesHtml(text))</div>
+            }
+        </ChildContent>
+    </SectionCard>
+}
+
+@code {
+    [Parameter, EditorRequired] public AppView View { get; set; } = default!;
+    [Parameter] public SettingsView? Settings { get; set; }
+    [CascadingParameter] public Who? Person { get; set; }
+
+    // How many sign-in details the card shows.
+    private const int Most = 6;
+
+    private AppNotes? notes;
+    private int? readFor;
+    private bool disposed;
+
+    private bool MaySee => Person is null || Rights.Allows(Person, Act.SeeSecrets);
+
+    private IReadOnlyList<SignInRow> rows => MaySee ? SignInRow.Of(Settings, notes) : [];
+
+    private string text => MaySee ? notes?.Text ?? "" : "";
+
+    protected override void OnInitialized() => Notes.Changed += OnNotesChanged;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (readFor == View.Summary.AppId) return;
+        readFor = View.Summary.AppId;
+        await ReadAsync();
+    }
+
+    private async Task ReadAsync()
+    {
+        try
+        {
+            notes = MaySee ? await Notes.ReadAsync(View.Summary.AppId) : null;
+        }
+        catch (Exception)
+        {
+            // The card is a shortcut: the Notes tab says what's wrong.
+            notes = null;
+        }
+    }
+
+    private void OnNotesChanged(int appId)
+    {
+        if (disposed || View.Summary.AppId != appId) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (disposed) return;
+            await ReadAsync();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        Notes.Changed -= OnNotesChanged;
+    }
+}

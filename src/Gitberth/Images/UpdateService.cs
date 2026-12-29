@@ -205,6 +205,16 @@ public sealed partial class UpdateService : IHookUpdates
     }
 
     /// <summary>
+    /// One of a Compose app's services, asked of its registry now: the image its file names against the one its container
+    /// runs (<paramref name="imageId"/>, as the deploy kept it).
+    /// </summary>
+    internal async Task<UpdateStatus> CheckImageAsync(ImageReference reference, string? imageId, int? registryId, CancellationToken ct)
+    {
+        await CheckReferenceAsync(reference, registryId, ct);
+        return await StatusCoreAsync(new UpdateSubject(reference.Canonical, reference.Canonical, imageId, Git: false), await ChecksAsync(ct), false, ct);
+    }
+
+    /// <summary>
     /// The update badge of each app, from the last checks and the images on the host: no registry is asked. Git apps get
     /// none (a new commit is their update), nor do apps set to When I ask: a check of the same reference for another app
     /// is no news for them. One that can't be worked out gets none rather than an error.
@@ -469,20 +479,20 @@ public sealed partial class UpdateService : IHookUpdates
     /// RetryAfter, and not within <paramref name="every"/> of its last check. Asked every few hours, and only those: what a
     /// registry is known to have (a check found it, Gitberth pulled it), what the owner checked by hand, and what an app
     /// names a sign-in for. Never asked by itself: an image the host has with no such record (a local build such as
-    /// family-photos:dev stays local until the owner presses Check for update), Gitberth's own builds and the samples
+    /// family-photos:dev stays local until the owner presses Check for updates), Gitberth's own builds and the samples
     /// (<see cref="ImageOrigins.NeverAsked"/>), and what only apps set to When I ask follow. A local image's check is free
     /// and made whenever it's shown. A newer digest is written to the Activity of each app that isn't set to When I ask, once.
     /// </summary>
     /// <returns>The references checked.</returns>
     internal async Task<IReadOnlyList<string>> CheckDueAsync(TimeSpan every, CancellationToken ct)
     {
-        // An app set to When I ask is checked only when its owner presses Check for update.
+        // An app set to When I ask is checked only when its owner presses Check for updates.
         var followed = (await FollowedAsync(ct)).Where(f => f.Policy != UpdatePolicy.Off && !ImageOrigins.NeverAsked(f.Reference, f.Image)).ToList();
         var checks = await ChecksAsync(ct);
         var references = followed.Select(f => f.Reference.Canonical).Distinct(StringComparer.Ordinal).ToList();
         // Only what a registry is known to have, or what someone asked about: Gitberth pulled it or a check found it
         // (RemoteDigest), the owner checked it by hand (a check row that isn't "only on this host"), or the app names a
-        // sign-in for it. An image the host has with no such record is local until the owner presses Check for update.
+        // sign-in for it. An image the host has with no such record is local until the owner presses Check for updates.
         var known = references.Where(r => checks.GetValueOrDefault(r) is { } check && !ImageOrigins.OnlyOnHost(check)
                 || followed.Any(f => f.Reference.Canonical == r && f.RegistryId is not null))
             .ToList();

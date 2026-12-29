@@ -356,6 +356,12 @@ public partial class AppDefinition
     /// </summary>
     public string? BaseImages { get; set; }
     // ---- Base image updates end ----
+
+    /// <summary>
+    /// The app's Notes tab: what somebody wrote about it and its sign-in details (<see cref="Gitberth.Notes.AppNotes"/> as
+    /// JSON), encrypted with SecretProtector as a whole. Null: none. Written by <see cref="Gitberth.Notes.NotesService"/> alone.
+    /// </summary>
+    public string? NotesProtected { get; set; }
 }
 
 /// <summary>A port of an app: the container port, who reaches it (its Access), and the host port that leads to it when it's published.</summary>

@@ -1,4 +1,5 @@
 using Gitberth.Apps;
+using Gitberth.Images;
 using Gitberth.Services;
 using MudBlazor;
 
@@ -73,6 +74,31 @@ public static class AppCommands
         {
             snackbar.Add(ex.Message, Severity.Error);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Check for updates, from any app's menu: says it's looking, then what it found (<see cref="UpdateLooks"/>), each with
+    /// the app's name on a page that lists more than one.
+    /// </summary>
+    public static async Task CheckForUpdatesAsync(AppSummary app, UpdateLooks looks, ISnackbar snackbar, bool named = true)
+    {
+        var about = named ? app.Title + ": " : "";
+        var looking = snackbar.Add($"Checking {app.Title} for updates…", Severity.Normal, c => c.RequireInteraction = true);
+        try
+        {
+            var look = await looks.LookAsync(app);
+            // Longer than "Restarted web." stays: it's a sentence or two to read.
+            var severity = look.Problem ? Severity.Warning : look.Available ? Severity.Info : look.UpToDate ? Severity.Success : Severity.Normal;
+            snackbar.Add(about + look.Text, severity, c => c.VisibleStateDuration = 10_000);
+        }
+        catch (Exception ex)
+        {
+            snackbar.Add(about + ex.Message, Severity.Error);
+        }
+        finally
+        {
+            if (looking is not null) snackbar.Remove(looking);
         }
     }
 

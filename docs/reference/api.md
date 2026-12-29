@@ -464,7 +464,7 @@ Access: **Operate**
 
 ### `check_updates`
 
-Asks the registry whether a newer image is waiting for an app that runs a registry's tag, like Check for update on its page. Nothing is pulled or changed.
+Asks the registry whether a newer image is waiting for an app that runs a registry's tag, like Check for updates on its page. Nothing is pulled or changed.
 
 Access: **Operate** · idempotent
 
@@ -789,6 +789,19 @@ Access: **Admin** · idempotent
 | `app` | string | yes | The app: its key, name or number. |
 | `hostname` | string | yes | One of the app's domains: the zone's apex (example.com) or its www name. |
 | `on` | boolean | yes | true to redirect the other name here, false to stop. |
+
+### `save_app_notes`
+
+Saves how to sign in to an app, and anything its owner should know about it, on its Notes tab, where they find it later. Use it whenever you make or learn a key, a password or a first user while setting an app up: what's only in a chat or a terminal is lost. Its addresses are on the tab by themselves. Kept encrypted; no tool reads them back.
+
+Access: **Admin** · idempotent
+
+| Argument | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | The app: its key, name or number. |
+| `details` | array of objects | no | What's needed to sign in, one by one: a key, a user name, a password. |
+| `text` | string | no | Text for its notes, in Markdown: how to make another key, where its settings are. Added after what's there. No secrets in it: they go in details. |
+| `replace_text` | boolean | no | true to put text in the place of what's there instead of after it. |
 
 ### `set_app_protection`
 

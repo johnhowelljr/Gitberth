@@ -4,8 +4,9 @@
     rest fit the screen without scrolling: a <details> (gitberth.js closes it on a click outside and on Escape), whose
     button reads the active tab's name when it's one of them, underlined as a tab, and has a dot when one of them has
     unsaved changes. Its button and links have classes of their own, so what reads the bar's tabs reads only the tabs.
+    With more tabs than fit at their usual size, each takes less room, so the last ones aren't off the bar's end.
 *@
-<nav class="gb-tabbar @Class" aria-label="@Label">
+<nav class="gb-tabbar @(Tabs.Count > Roomy ? "gb-tabbar--many" : null) @Class" aria-label="@Label">
     @foreach (var tab in Tabs)
     {
         var on = tab.Key == Active;
@@ -62,6 +63,9 @@
     [Parameter] public string? Active { get; set; }
     [Parameter] public string Label { get; set; } = "Sections";
     [Parameter] public string? Class { get; set; }
+
+    // How many tabs a page's full width has room for at their usual size.
+    private const int Roomy = 10;
 
     // A tab's unsaved changes: their count, or a dot.
     private static RenderFragment Changes(TabItem tab) => __builder =>

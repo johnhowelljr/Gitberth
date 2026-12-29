@@ -390,7 +390,7 @@ def test_a_registry_update_and_its_roll_back_through_gitberth_are_never_outside_
         # container on it, then the roll back recreates it on the one it ran before.
         gitberth.open(page, f"/apps/{name}")
         hero = page.locator(".gb-hero-actions")
-        check = hero.get_by_role("button", name="Check for update", exact=True)
+        check = hero.get_by_role("button", name="Check for updates", exact=True)
         update = hero.get_by_role("button", name="Update", exact=True)
         # Gitberth may have read the tag while it named the next version above (it keeps a tag's image a minute between
         # container events): then it offers the update already, and there's nothing to check.

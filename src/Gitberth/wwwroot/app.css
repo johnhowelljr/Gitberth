@@ -3954,6 +3954,16 @@ textarea.gb-input { height: auto; min-height: 84px; padding: 10px 12px; align-it
 
 .gb-tab-badge--dot { min-width: 7px; width: 7px; height: 7px; padding: 0; background: var(--gb-accent); box-shadow: 0 0 8px var(--gb-accent); }
 
+/* A bar with more tabs than fit (an app with every kind of tab has 12): closer together, and on a laptop's width without
+   their icons, so the last tab is still on the bar. */
+.gb-tabbar--many .gb-tabbar-item { gap: 6px; padding: 0 9px; }
+
+.gb-tabbar--many .gb-tabbar-item.on::after { left: 7px; right: 7px; }
+
+@media (max-width: 1520px) {
+    .gb-tabbar--many .gb-tabbar-item > .gb-i { display: none; }
+}
+
 /* The More menu, for a phone only (below): its button is a tab (the active one's name when it's in the menu, underlined),
    its menu drops under it, at the bar's right. */
 .gb-tabbar-more { display: none; position: relative; flex: none; }

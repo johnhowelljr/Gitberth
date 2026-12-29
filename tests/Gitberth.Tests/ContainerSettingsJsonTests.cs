@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Gitberth.Apps;
+using Gitberth.Data;
 using Gitberth.Docker;
 using Gitberth.Network;
 
@@ -270,6 +271,22 @@ public sealed class ContainerSettingsJsonTests
         Assert.DoesNotContain(SettingField.Image, SettingsDiff.Changed(podman, live));
         Assert.DoesNotContain(SettingField.Image, SettingsDiff.Changed(live, podman));
         Assert.Equal([SettingField.Image], SettingsDiff.Changed(podman, live with { Image = "postgres:19" }));
+    }
+
+    [Fact]
+    public void A_variable_changes_by_its_value_or_by_whether_the_build_gets_it_in_each_environment()
+    {
+        static ContainerSettings With(params EnvSetting[] env) => new() { Env = env };
+        static (string, string?, string?)[] Lines(ContainerSettings a, ContainerSettings b) =>
+            [.. SettingsDiff.Lines(a, b, SettingsDiff.Changed(a, b), [], _ => ApplyKind.Deploy).Select(l => (l.Label, l.Before, l.After))];
+        EnvSetting region = new("REGION", "eu-1"), staging = new("API_URL", "https://a.test", Scope: EnvScope.Environment, Environment: "staging"), qa = staging with { Environment = "qa" };
+
+        Assert.Empty(SettingsDiff.Changed(With(region, staging, qa), With(region, staging, qa)));
+        Assert.Equal([("REGION", "eu-1", "eu-2")], Lines(With(region), With(region with { Value = "eu-2" })));
+        Assert.Equal([("REGION in the build", "no", "yes")], Lines(With(region), With(region with { BuildTime = true })));
+        Assert.Equal([("REGION", "eu-1", "eu-2"), ("REGION in the build", "yes", "no")], Lines(With(region with { BuildTime = true }), With(region with { Value = "eu-2" })));
+        // Two environments' values of one variable are two.
+        Assert.Equal([("API_URL (staging)", "https://a.test", "https://b.test")], Lines(With(staging, qa), With(staging with { Value = "https://b.test" }, qa)));
     }
 
     // The paths whose values differ: Config's keys at the top, HostConfig's as HostConfig.Key, and NetworkingConfig whole.

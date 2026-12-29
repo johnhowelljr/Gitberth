@@ -1031,6 +1031,7 @@ public sealed partial class DeployPipeline
                 if (done.Contains(service)) continue;
                 var state = await _docker.InspectStateAsync(member);
                 if (state is null) return $"The container of {service} disappeared.";
+                if (state.RestartCount > restartsBefore.GetValueOrDefault(service)) state = await AsItEndedAsync(state);
                 if (state.OomKilled) return $"{service} ran out of memory. Raise its memory limit in the Compose file.";
                 // A one-off job (a migration, a seed) that ended well, and that nothing restarts, has done its part.
                 var restart = Text(services[service]?["restart"]) ?? "unless-stopped";

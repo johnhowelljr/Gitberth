@@ -105,6 +105,7 @@ public static class ToolCatalog
     [
         typeof(Tools.AppReadTools), typeof(Tools.SystemReadTools), typeof(Tools.OperateTools), typeof(Tools.AppAdminTools),
         typeof(Tools.NetworkAdminTools), typeof(Tools.SettingsAdminTools), typeof(Tools.ProtectionTools), typeof(Tools.FirewallTools),
+        typeof(Tools.NotesTools),
     ];
 
     private static readonly Lazy<IReadOnlyList<AgentTool>> all = new(Build);

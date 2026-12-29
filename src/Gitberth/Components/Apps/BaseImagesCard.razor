@@ -81,17 +81,19 @@
     [Parameter, EditorRequired] public string Href { get; set; } = "";
     /// <summary>A preview follows its parent's Base image updates: no link to its own.</summary>
     [Parameter] public bool Preview { get; set; }
+    /// <summary>Changes when the page's Check for updates looked at the base images: read again.</summary>
+    [Parameter] public int Looked { get; set; }
     /// <summary>Told when a rebuild was queued (the page shows its deploy).</summary>
     [Parameter] public EventCallback Changed { get; set; }
 
     private BaseImageStatus? status;
-    private int? loadedFor;
+    private (int App, int Looked)? loadedFor;
     private bool busy, checking;
 
     protected override async Task OnParametersSetAsync()
     {
-        if (loadedFor == AppId) return;
-        loadedFor = AppId;
+        if (loadedFor == (AppId, Looked)) return;
+        loadedFor = (AppId, Looked);
         await LoadAsync();
     }
 

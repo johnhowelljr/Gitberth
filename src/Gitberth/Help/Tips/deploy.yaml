@@ -15,6 +15,12 @@ deploy.trigger:
     deploy.
   more: guides/deploys-and-rollbacks#when-a-deploy-happens
 
+deploy.notes:
+  title: How to sign in
+  text: >-
+    The app printed how to sign in to it when it started. Gitberth saved it on the app's **Notes** tab.
+  more: guides/manage-apps#notes
+
 deploy.requested-by:
   title: Who asked for it
   text: >-
@@ -81,6 +87,32 @@ deploy.failed:
     The build or the new container failed, for the reason shown; the log below has the details. A failed build never
     touches the version that runs.
   more: guides/troubleshooting#github-and-deploys
+
+deploy.findings:
+  title: What Gitberth found
+  text: >-
+    Gitberth read the log and the app's settings, and says what's wrong, why, and how to fix it. Where it can fix it
+    itself, a button does, and what it will do is written next to it.
+  more: guides/deploys-and-rollbacks#whats-wrong-and-how-to-fix-it
+
+deploy.findings.fix:
+  title: Let Gitberth fix it
+  text: >-
+    Does what's written next to it: it changes the app's settings as you would on its tabs, then deploys the app. The
+    change is in the audit log, and you can change it back.
+  more: guides/deploys-and-rollbacks#whats-wrong-and-how-to-fix-it
+
+deploy.findings.fix-all:
+  title: Fix all
+  text: >-
+    Does every fix below, then deploys the app once. Values only you know are typed in first.
+  more: guides/deploys-and-rollbacks#whats-wrong-and-how-to-fix-it
+
+deploy.findings.ignore:
+  title: Don't show again
+  text: >-
+    Puts this advice away for this app. Something that stops the app always shows, until it's fixed.
+  more: guides/deploys-and-rollbacks#whats-wrong-and-how-to-fix-it
 
 deploy.rolled-back:
   title: Rolled back

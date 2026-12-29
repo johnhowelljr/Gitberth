@@ -1,0 +1,63 @@
+/* What's wrong with an app and how to fix it (Shared/FindingsPanel.razor): on a deploy that failed, and on the app's
+   Overview. A row for each thing: why, the line of the log that says so, how a person fixes it, and what Gitberth does when
+   it's asked to. */
+
+.gb-findings { margin-bottom: 16px; }
+
+.gb-findings-source { font-weight: 400; letter-spacing: 0; }
+
+.gb-findings-note { margin: 0; padding: 11px 18px; font-size: 13px; color: var(--gb-text-2); border-bottom: 1px solid var(--gb-line-1); background: rgba(var(--gb-ink-rgb), .02); }
+
+.gb-findings-list { list-style: none; margin: 0; padding: 0; }
+
+.gb-finding { display: flex; align-items: flex-start; gap: 14px; padding: 18px; }
+
+.gb-finding + .gb-finding { border-top: 1px solid var(--gb-line-1); }
+
+.gb-finding-icon { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: color-mix(in srgb, var(--tone) 14%, transparent); color: var(--tone); }
+
+.gb-finding-icon .gb-i { width: 18px; height: 18px; }
+
+.gb-finding-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+
+/* The text never runs the whole width of the page: a line stays one the eye can follow. */
+.gb-finding-what, .gb-finding-how, .gb-finding-actions { max-width: 860px; }
+
+.gb-finding-title { margin: 0; font-size: 14.5px; line-height: 20px; font-weight: 600; letter-spacing: -.01em; color: var(--gb-text-1); overflow-wrap: anywhere; }
+
+.gb-finding-what { margin: -6px 0 0; font-size: 13.5px; line-height: 1.55; color: var(--gb-text-2); overflow-wrap: anywhere; }
+
+/* The log's own line, as it's in the log. */
+.gb-finding-line { display: block; padding: 9px 12px; border: 1px solid var(--gb-line-1); border-radius: var(--gb-r-sm); background: var(--gb-inset); color: var(--gb-text-code); font-family: var(--gb-mono); font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.gb-finding-how { margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--gb-text-2); overflow-wrap: anywhere; }
+
+.gb-finding-how b { display: block; margin-bottom: 1px; font-size: 12.5px; font-weight: 600; color: var(--gb-text-1); }
+
+.gb-finding-link { display: inline-flex; align-items: center; font-weight: 600; white-space: nowrap; vertical-align: bottom; }
+
+.gb-finding-link .gb-i { width: 16px; height: 16px; }
+
+.gb-finding-asks { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px 14px; max-width: 860px; padding-top: 2px; }
+
+.gb-finding-actions { display: flex; align-items: center; gap: 8px 12px; padding-top: 2px; }
+
+.gb-finding-actions .gb-btn { flex: none; }
+
+.gb-finding-does { flex: 1 1 auto; min-width: 0; font-size: 12.5px; line-height: 1.5; color: var(--gb-text-3); overflow-wrap: anywhere; }
+
+@media (max-width: 720px) {
+    .gb-findings .gb-card-title { flex-wrap: wrap; }
+
+    .gb-findings-source { flex-basis: 100%; }
+
+    .gb-finding { gap: 12px; padding: 16px 14px; }
+
+    .gb-finding-icon { width: 28px; height: 28px; border-radius: 8px; }
+
+    .gb-finding-title { padding-top: 4px; }
+
+    .gb-finding-actions { flex-wrap: wrap; }
+
+    .gb-finding-does { flex-basis: 100%; order: 1; }
+}

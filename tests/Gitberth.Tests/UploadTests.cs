@@ -724,6 +724,19 @@ public sealed class UploadTests : IDisposable
     }
 
     [Fact]
+    public async Task What_decides_how_its_built_is_in_the_log_its_settings_and_its_own_files()
+    {
+        (string, string)[] files = [("stuff/package.json", """{"name":"api","scripts":{"start":"node server.js"},"dependencies":{"express":"4.21.0"}}"""), ("stuff/server.js", "x")];
+
+        var (_, log, _, _) = await DeployAsync(a => a.BuildSettings = BuildSettings.ToJson(new BuildSettings { NodeVersion = "20" }), files);
+        Assert.Contains(" Node 20 (its build settings)", log);
+
+        (_, log, _, _) = await DeployAsync(a => a.BuildSettings = BuildSettings.ToJson(new BuildSettings { NodeVersion = "20" }), [.. files, ("stuff/.nvmrc", "22")]);
+        Assert.Contains(" Node 22 (.nvmrc: 22)", log);
+        Assert.DoesNotContain("Node 20", log);
+    }
+
+    [Fact]
     public async Task An_app_that_was_something_else_isnt_made_a_folder_of_files_by_the_wrong_upload()
     {
         var (dep, log, _, build) = await DeployAsync(a => (a.DetectedKind, a.DetectedSummary, a.DetectedPort) = ("NodeServer", "Node.js", 3000), ("stuff/report.pdf", "%PDF"));

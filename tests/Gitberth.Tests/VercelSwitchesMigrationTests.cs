@@ -30,7 +30,7 @@ public sealed class VercelSwitchesMigrationTests
         {
             db.Database.Migrate();
             // (BaseImageUpdates' two columns come after it.)
-            Assert.Equal(before.Append("VercelSwitches").Concat(["BaseImagePolicy", "BaseImages", "ThroughEdge", "Analytics", "EdgeHeld", "PasswordScope", "PasswordHash", "PasswordVersion", "PasswordDays", "BypassSecret", "ChecksGate", "RollingRelease", "Firewall", "PreviewHostAccess"]).Order(StringComparer.Ordinal), OldAppRows.Columns(connection).Order(StringComparer.Ordinal));
+            Assert.Equal(before.Append("VercelSwitches").Concat(["BaseImagePolicy", "BaseImages", "ThroughEdge", "Analytics", "EdgeHeld", "PasswordScope", "PasswordHash", "PasswordVersion", "PasswordDays", "BypassSecret", "ChecksGate", "RollingRelease", "Firewall", "PreviewHostAccess", "NotesProtected"]).Order(StringComparer.Ordinal), OldAppRows.Columns(connection).Order(StringComparer.Ordinal));
             var app = db.Apps.Single();
             Assert.Equal(("inkwell", (string?)null), (app.Slug, app.VercelSwitches));
             app.VercelSwitches = """{"git":{"deploymentEnabled":{"dev":false}}}""";

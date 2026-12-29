@@ -214,6 +214,8 @@ Ask in plain words; the agent picks the tools. For example:
 - "Install Miniflux for me." (`list_templates`, then `create_postgres_server` if there's no Postgres server yet, then
   `create_app` with `template` and its inputs)
 - "Set STRIPE_KEY on orders-api as a secret, for production only." (`set_env_vars`)
+- "Set up inkwell from its repository, and keep its admin password where I can find it." (`create_app`, then
+  `save_app_notes`, which fills the app's [Notes tab](manage-apps.md#notes))
 - "Deploy git.example.com/team/api from our Forgejo." (`list_git_hosts`, then `create_app` with the repository's URL)
 - "What did the nightly report token change this week?" (`query_audit_log`)
 

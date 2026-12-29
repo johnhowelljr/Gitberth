@@ -57,8 +57,10 @@ the row for its menu:
 - **Open its page**
 - **Open** and the app's address, when it has a web address and runs
 - **Restart** and **Stop**, or **Start** when it's stopped
+- **Check for updates**, which looks now for something newer than what it runs and says what it found (see
+  [Check for updates now](updates.md#check-for-updates-now))
 - **Logs**, **Settings** and **Network**, which open those tabs (a container on a Proxmox server that Gitberth didn't
-  deploy has none of them)
+  deploy has none of them, nor **Check for updates**)
 
 ![An Apps row's menu, open, with Open its page, Restart, Stop, Logs, Settings and Network](../images/apps-row-menu.webp)
 
@@ -110,11 +112,11 @@ The buttons are:
 
 - **Open**, when it has a web address; **Connect** for a database; otherwise **Logs**.
 - **Deploy** for a Git or Compose app. For an app that runs an image, **Update** when a newer image is available, else
-  **Check for update**.
+  **Check for updates**.
 - Restart, and stop or start.
 - **⋯** (More): **Deploy without the build cache** (a Git or Compose app), **Pin to the menu** (or **Unpin from the
-  menu**), **Rename…**, **Check for update** for an app that runs an image (**Check for a newer build** for one built on
-  this host), **Roll back to …** after an update (see [Roll back an update](updates.md#roll-back-an-update)), **On the
+  menu**), **Rename…**, **Check for updates** (see [Check for updates now](updates.md#check-for-updates-now)),
+  **Roll back to …** after an update (see [Roll back an update](updates.md#roll-back-an-update)), **On the
   Health page**, and **Remove…** (or **Forget…** for a record with no container).
 
 ![The app page's More menu, open](../images/app-more-menu.webp)
@@ -123,7 +125,7 @@ The buttons are:
 
 | Tab | What's on it |
 |---|---|
-| **Overview** | **Addresses**, with copy buttons and **Connect** for a database; a Compose app's **Services**, each with its **Log** and **Restart**; **Resources**, its CPU and memory over the last hour or 6 hours (**1 h**, **6 h**); **Container** (a Compose app's **Web service's container**): image, command, restart policy, health check, limits, environment, volumes, networks and ID; **Requests**, the last hour on its domains, for an app with a domain (see [Analytics](analytics.md#the-analytics-tab)); **Recent activity**; **Uptime**, its checks from outside (see [Uptime checks](uptime-and-status-page.md)); **Databases**, when it has any; **Updates** for an app that runs an image, with **Check now** and, after an update, **Roll back to …**; **Scheduled jobs** for a Git app that has any; and **Scheduled commands** (see [Scheduled commands](scheduled-jobs-and-restarts.md#scheduled-commands)). When the image's tag names another image on the host than the one the container runs (after a new pull or build, or a rollback), the **Container** card still shows the image by its tag, and adds **the tag has moved on**. |
+| **Overview** | **What's wrong and how to fix it**, when its last deploy failed or its container doesn't stay up (see [What's wrong and how to fix it](deploys-and-rollbacks.md#whats-wrong-and-how-to-fix-it)); **Addresses**, with copy buttons and **Connect** for a database; a Compose app's **Services**, each with its **Log** and **Restart**; **Resources**, its CPU and memory over the last hour or 6 hours (**1 h**, **6 h**); **Container** (a Compose app's **Web service's container**): image, command, restart policy, health check, limits, environment, volumes, networks and ID; **Requests**, the last hour on its domains, for an app with a domain (see [Analytics](analytics.md#the-analytics-tab)); **Recent activity**; **Uptime**, its checks from outside (see [Uptime checks](uptime-and-status-page.md)); **Databases**, when it has any; **Updates** for an app that runs an image, with **Check now** and, after an update, **Roll back to …**; **Scheduled jobs** for a Git app that has any; and **Scheduled commands** (see [Scheduled commands](scheduled-jobs-and-restarts.md#scheduled-commands)). When the image's tag names another image on the host than the one the container runs (after a new pull or build, or a rollback), the **Container** card still shows the image by its tag, and adds **the tag has moved on**. |
 | **Environment** | Its variables. See [Environment variables](environment-variables.md). |
 | **Network** | How it's reached, its ports, domains, networks and own LAN address. See [Networking](networking.md) and [Domains](domains.md). |
 | **Previews** | A Git app's previews of its pull requests and branches. See [Preview deployments](previews.md#the-previews-tab). |
@@ -133,8 +135,9 @@ The buttons are:
 | **Terminal** | A shell in its running container, in the browser. See [The terminal](terminal-and-files.md#the-terminal). |
 | **Files** | Its volumes and host folders: browse, download, upload, rename, delete, and edit small text files. See [The Files tab](terminal-and-files.md#the-files-tab). |
 | **Activity** | What happened to it, newest first: deploys, settings changes, updates, starts, stops and crashes. See [Deploys and rollbacks](deploys-and-rollbacks.md#the-activity-tab). |
+| **Notes** | How to sign in to it, and whatever you write down about it. See [Notes](#notes). |
 
-A [preview](previews.md)'s own page has no **Environment**, **Previews**, **Settings** or **Analytics** tab: its
+A [preview](previews.md)'s own page has no **Environment**, **Previews**, **Settings**, **Analytics** or **Notes** tab: its
 settings are its parent's.
 
 An app Gitberth deployed to a Proxmox server has every tab, and its header says **Runs on** and the
@@ -145,6 +148,31 @@ tabs. See [Proxmox VE servers](proxmox-servers.md).
 ![An app's Overview tab](../images/app-overview.webp)
 
 ![An app's Logs tab with its live output](../images/app-logs.webp)
+
+### Notes
+
+The **Notes** tab keeps how to sign in to an app, so nobody has to look for it in an old log, a terminal or a chat.
+**Signing in** lists:
+
+- **Its addresses**: its domains and its address on your network.
+- **What it printed when it started.** Many apps make a password or a key at their first start and write it in their log
+  once. Gitberth reads the first minutes of every start and saves what it finds here by itself: a password, a key, the
+  user name with it, a link with a sign-in token. The app's **Activity** says so, and so does the page of its first
+  deploy.
+- **What an AI agent saved** when it set the app up (see [AI agents and the API](ai-agents.md)).
+- **Its variables for signing in**, such as `ADMIN_USER` and `ADMIN_PASSWORD`, which you change on its **Environment** tab.
+- **What you add**: **Add a detail** saves a name and a value. To save a key you made in the app's terminal, select it
+  there and click **Save to Notes** (see [Save to Notes](terminal-and-files.md#save-to-notes)).
+
+Passwords and keys show as dots until you click **Show**; the copy button copies one without showing it. Change or delete
+a detail with the buttons in its row. One you delete doesn't come back when the app prints it again.
+
+**Notes** below is for anything else, in Markdown: how it was set up, who uses it, what to do when it stops. The
+**Overview** shows the sign-in details and the first lines of the notes too.
+
+Notes are encrypted with Gitberth's own key, and [backups](backups-and-restore.md) carry them. Only people who may see secrets have
+the tab: a Viewer doesn't. The [audit log](audit-log.md) records that a detail was saved, changed or deleted, never its
+value. A preview has no notes: they're its app's.
 
 ### Read an app's logs
 

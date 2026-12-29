@@ -35,7 +35,8 @@ public sealed record DatabaseView(int Id, DatabaseKind Kind, string Server, stri
 /// asked of its connection, kept with the database and added to its connection string wherever Gitberth gives it. Null: none.
 /// </param>
 /// <param name="Name">The name a MongoDB database would like (Move in: the old database's, so code that names it finds it), used when it's free.</param>
-public sealed record DatabaseRequest(DatabaseKind Kind, string Variable, string? Server = null, string? Options = null, string? Name = null);
+/// <param name="Later">An app Gitberth deploys takes it with its next deploy, which whoever asked starts itself, rather than with one of its own now.</param>
+public sealed record DatabaseRequest(DatabaseKind Kind, string Variable, string? Server = null, string? Options = null, string? Name = null, bool Later = false);
 
 /// <summary>What adding or removing a database did.</summary>
 /// <param name="AppId">The app's row (made just now for a container that had none).</param>
@@ -546,6 +547,7 @@ public sealed partial class DatabaseService(
             };
             if (app.Deployed)
             {
+                if (request.Later) return new DatabaseDone(true, $"{what}. {app.Name} takes it with its next deploy.", app.Id, row.Id);
                 var deployment = await ApplyGitAsync(app, ct);
                 return new DatabaseDone(true, $"{what}. {Taking(app, deployment)}", app.Id, row.Id, deployment);
             }

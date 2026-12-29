@@ -268,7 +268,9 @@ Storage that outlives the container. Recreating never deletes a volume.
 | **read and write** / **read-only** | Click to switch. | **read and write** | Recreate |
 
 **Named volume**, **Host folder** and **Temporary (tmpfs)** add a row. Add a volume for any data that must stay: without
-one, what the app writes goes when the container is recreated.
+one, what the app writes goes when the container is recreated. A volume that's new to a deployed app is given to the user
+the app runs as, and gets the files the app kept in that folder: see
+[A new volume](../guides/deploys-and-rollbacks.md#a-new-volume).
 
 A Git app's named volume is called `gb-<app>-<name>`, so one app's name can spell another's: `test-data` on `website`
 and `data` on `website-test` are both `gb-website-test-data`. Gitberth refuses to save a named volume whose name another app has

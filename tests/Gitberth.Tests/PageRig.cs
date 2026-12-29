@@ -347,6 +347,7 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton<UpdateService>();
         services.AddSingleton<IHookUpdates>(sp => sp.GetRequiredService<UpdateService>());
         services.AddSingleton<UpdateGitberth>();
+        services.AddSingleton<UpdateLooks>();
         services.AddSingleton<AppCreator>();
         services.AddSingleton<GitAppFactory>();
         services.AddSingleton<Gitberth.MoveIn.MoveInService>();
@@ -362,6 +363,9 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton<ReleaseCommands>();
         services.AddSingleton(sp => new Lazy<ReleaseCommands>(sp.GetRequiredService<ReleaseCommands>));
         services.AddSingleton<CommandJobs>();
+        // What's wrong with an app and its fixes.
+        services.AddSingleton<VolumeKeeper>();
+        services.AddSingleton<Gitberth.Diagnosis.AppDoctor>();
         services.AddSingleton(_ => new Gitberth.Workbench.WorkbenchTickets());
         services.AddSingleton<Gitberth.Workbench.TerminalSessions>();
         services.AddSingleton<Gitberth.Workbench.AppFiles>();
@@ -369,6 +373,8 @@ internal sealed class PageRig : BunitContext
         services.AddSingleton<Gitberth.Logs.LogStore>();
         services.AddSingleton<Gitberth.Logs.LogSettings>();
         services.AddSingleton<Gitberth.Logs.LogShipper>();
+        services.AddSingleton<Gitberth.Notes.NotesService>();
+        services.AddSingleton<Gitberth.Notes.SignInWatcher>();
         services.AddSingleton<Gitberth.Logs.LogCollector>();
         services.AddSingleton<Gitberth.SharedVariables.SharedStore>();
         services.AddSingleton<Gitberth.SharedVariables.SharedVariableService>();

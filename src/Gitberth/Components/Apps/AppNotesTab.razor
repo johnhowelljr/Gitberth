@@ -1,0 +1,213 @@
+@using Gitberth.Notes
+@implements IDisposable
+@inject NotesService Notes
+@inject Gitberth.Templates.TemplateCatalog Templates
+@inject IDialogService Dialogs
+@inject ISnackbar Snackbar
+
+@*
+    An app's Notes tab: everything it takes to sign in to it in one place (its address, what it printed when it first started,
+    what an agent or a person saved, its variables for signing in), and whatever is worth writing down about it.
+*@
+@if (loaded && notes is null)
+{
+    <Banner Tone="serious" Title="These notes can't be read" Class="gb-notes-unreadable">
+        <ChildContent>@NotesService.Unreadable(View.Summary.Title)</ChildContent>
+        <Actions><Btn Size="BtnSize.Sm" Needs="Act.ChangeApps" OnClick="StartOverAsync" Tip="app.notes.start-over">Start new notes</Btn></Actions>
+    </Banner>
+}
+
+<SectionCard Id="gb-signin-card" Title="Signing in" Icon="@Icons.Material.Outlined.Key" Tip="app.notes.signin" Flush="true">
+    <Actions>
+        @if (notes is not null)
+        {
+            <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Add" Needs="Act.ChangeApps" OnClick="() => EditAsync(null)" Tip="app.notes.add">Add a detail</Btn>
+        }
+    </Actions>
+    <ChildContent>
+        @if (!loaded)
+        {
+            <div class="gb-skel" style="height:96px;margin:18px"></div>
+        }
+        else
+        {
+            var rows = SignInRow.Of(View, Settings, notes);
+            @if (rows.Count > 0)
+            {
+                <SignInRows Rows="rows" Href="@View.Summary.Href" MayChange="MayChange" OnEdit="EditAsync" OnDelete="DeleteAsync" />
+            }
+            @if (rows.All(r => r.Address is not null))
+            {
+                <p class="gb-signin-none">Nothing's needed to sign in to @View.Summary.Title, as far as Gitberth knows. When it prints a password or a key as it starts, it's saved here.</p>
+            }
+        }
+    </ChildContent>
+    <Foot>
+        <span>Kept encrypted, in your backups too, and shown only to people who may see secrets.</span>
+    </Foot>
+</SectionCard>
+
+@if (loaded && notes is not null)
+{
+    <SectionCard Id="gb-notes-card" Title="Notes" Icon="@Icons.Material.Outlined.StickyNote2" Tip="app.notes.text">
+        <Actions>
+            @if (!Draft.Editing && notes.Text.Length > 0)
+            {
+                <Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Edit" Needs="Act.ChangeApps" OnClick="() => Draft.Begin(notes.Text)">Edit</Btn>
+            }
+        </Actions>
+        <ChildContent>
+            @if (Draft.Editing)
+            {
+                <textarea id="gb-notes-text" class="gb-input gb-notes-text" rows="@Math.Clamp(Draft.Text.Count(c => c == '\n') + 4, 10, 28)" aria-label="@($"{View.Summary.Title}'s notes")"
+                          maxlength="@NotesService.MaxText" @bind="Draft.Text" @bind:event="oninput"></textarea>
+                <div class="gb-notes-edit">
+                    <span class="gb-help">Markdown: <code>**bold**</code>, <code>`code`</code>, <code>- a list</code>, <code>[a link](https://…)</code>.</span>
+                    <Btn Kind="BtnKind.Ghost" Needs="Act.See" OnClick="CancelAsync" Disabled="saving">Cancel</Btn>
+                    <Btn Kind="BtnKind.Primary" Needs="Act.ChangeApps" OnClick="SaveAsync" Busy="saving" Disabled="@(!Draft.Unsaved)">Save</Btn>
+                </div>
+            }
+            else if (notes.Text.Length > 0)
+            {
+                <div class="gb-notes-body">@((MarkupString)UpdateGitberthRules.NotesHtml(notes.Text))</div>
+            }
+            else
+            {
+                <EmptyState Small="true" Title="Nothing written yet">
+                    <ChildContent>What the next person should know: how it was set up, who uses it, what to do when it stops.</ChildContent>
+                    <Actions><Btn Size="BtnSize.Sm" Icon="@Icons.Material.Outlined.Edit" Needs="Act.ChangeApps" OnClick="@(() => Draft.Begin(""))">Write a note</Btn></Actions>
+                </EmptyState>
+            }
+        </ChildContent>
+    </SectionCard>
+}
+
+@if (Templates.Find(View.Row?.TemplateId) is { Notes.Count: > 0 } template)
+{
+    <SectionCard Title="@($"First steps with {template.Name}")" Icon="@Icons.Material.Outlined.Flag" Tip="deploy.first-steps">
+        <ul class="gb-tpl-notes">
+            @foreach (var step in template.Notes)
+            {
+                <li>@step</li>
+            }
+        </ul>
+    </SectionCard>
+}
+
+@code {
+    [Parameter, EditorRequired] public AppView View { get; set; } = default!;
+    /// <summary>Its settings, for the variables it's signed in to with.</summary>
+    [Parameter] public SettingsView? Settings { get; set; }
+    /// <summary>What's being written, kept by the page across its tabs.</summary>
+    [Parameter] public NotesDraft Draft { get; set; } = new();
+    /// <summary>The first notes of a container Gitberth kept nothing about gave it a record: the page reads it again.</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+    [CascadingParameter] public Who? Person { get; set; }
+
+    private AppNotes? notes = AppNotes.None;
+    private bool loaded, saving, disposed;
+    private (string, int?)? readFor;
+
+    private bool MayChange => Person is null || Rights.Allows(Person, Act.ChangeApps);
+
+    protected override void OnInitialized() => Notes.Changed += OnNotesChanged;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // The page draws every few seconds; the notes are read when it's another app's, and when they change (OnNotesChanged).
+        if (readFor == (View.Summary.Key, View.Summary.AppId)) return;
+        readFor = (View.Summary.Key, View.Summary.AppId);
+        await ReadAsync();
+    }
+
+    private async Task ReadAsync()
+    {
+        try
+        {
+            notes = await Notes.ReadAsync(View.Summary.AppId);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        loaded = true;
+    }
+
+    // Changed here, by somebody else, by an agent, or by the app's own output.
+    private void OnNotesChanged(int appId)
+    {
+        if (disposed || (View.Summary.AppId is int id && id != appId)) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (disposed || (Person is not null && !Rights.Allows(Person, Act.SeeSecrets))) return;
+            await ReadAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async Task EditAsync(NoteDetail? detail)
+    {
+        var dialog = await Dialogs.ShowAsync<NoteDetailDialog>(null, new DialogParameters<NoteDetailDialog> { { d => d.AppKey, View.Summary.Key }, { d => d.Current, detail } },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        if (await dialog.Result is { Canceled: false, Data: string message }) await DoneAsync(new NotesOutcome(true, message));
+    }
+
+    private async Task DeleteAsync(NoteDetail detail)
+    {
+        if (await Dialogs.ShowMessageBoxAsync($"Delete {detail.Label}?",
+                $"Gitberth forgets it. {View.Summary.Title} itself doesn't change: whoever knows it can still sign in with it.", yesText: "Delete", cancelText: "Cancel") != true) return;
+        await DoAsync(() => Notes.RemoveDetailAsync(View.Summary.Key, detail.Id));
+    }
+
+    private async Task StartOverAsync()
+    {
+        if (View.Summary.AppId is not int id) return;
+        if (await Dialogs.ShowMessageBoxAsync("Start new notes?",
+                $"The ones {View.Summary.Title} has are deleted for good, even if the key they were encrypted with turns up again.", yesText: "Delete them", cancelText: "Cancel") != true) return;
+        await DoAsync(() => Notes.StartOverAsync(id));
+    }
+
+    private async Task CancelAsync()
+    {
+        if (Draft.Unsaved && await Dialogs.ShowMessageBoxAsync("Discard what you wrote?", "The notes stay as they were.", yesText: "Discard", cancelText: "Keep writing") != true) return;
+        Draft.End();
+    }
+
+    private async Task SaveAsync()
+    {
+        saving = true;
+        // What was typed stays until it's saved.
+        await DoAsync(async () =>
+        {
+            var outcome = await Notes.SaveTextAsync(View.Summary.Key, Draft.Text, Draft.Before);
+            if (outcome.Ok) Draft.End();
+            return outcome;
+        });
+        saving = false;
+    }
+
+    private async Task DoAsync(Func<Task<NotesOutcome>> change)
+    {
+        try
+        {
+            await DoneAsync(await change());
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
+
+    private async Task DoneAsync(NotesOutcome outcome)
+    {
+        Snackbar.Add(outcome.Message, outcome.Ok ? Severity.Success : Severity.Warning);
+        await ReadAsync();
+        if (outcome.Ok && View.Summary.AppId is null) await Changed.InvokeAsync();
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        Notes.Changed -= OnNotesChanged;
+    }
+}

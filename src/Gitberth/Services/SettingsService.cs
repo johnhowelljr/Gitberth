@@ -20,6 +20,8 @@ public static class SettingKeys
     public const string HealthSkipped = "health.skipped";
     /// <summary>Titles shown on the Health page for containers that aren't Gitberth apps: title by container name, as JSON (see ContainerTitles).</summary>
     public const string ContainerTitles = "health.titles";
+    /// <summary>Advice about apps that someone put away: "container advice" each, as JSON (see Diagnosis.AppDoctor).</summary>
+    public const string IgnoredAdvice = "diagnosis.ignored";
     /// <summary>Scheduled restarts: minutes by container name, as JSON (see RestartSchedules).</summary>
     public const string RestartSchedules = "restart.schedules";
     /// <summary>"true" when Gitberth manages apps' domains through Cloudflare. Optional: off until it's turned on in Settings.</summary>

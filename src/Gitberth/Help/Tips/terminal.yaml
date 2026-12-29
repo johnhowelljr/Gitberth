@@ -28,6 +28,12 @@ terminal.disconnect:
     Closes the terminal: the shell is hung up, and what it was running with it.
   more: guides/terminal-and-files#open-a-terminal
 
+terminal.save-to-notes:
+  title: Save to Notes
+  text: >-
+    Saves what you selected in the terminal, such as a key the app just made, on the app's **Notes** tab.
+  more: guides/terminal-and-files#save-to-notes
+
 terminal.service:
   title: Service
   text: >-

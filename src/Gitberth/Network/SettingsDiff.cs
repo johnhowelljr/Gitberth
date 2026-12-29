@@ -191,20 +191,21 @@ public static class SettingsDiff
     private static string Key(IReadOnlyDictionary<string, string> map) =>
         Key(map.Select(kv => kv.Key + "=" + kv.Value), sort: true);
 
-    // The variables by key: the last of a key counts, as Docker reads them. A Git app's variable scoped to production or
-    // previews is one of its own, named with its scope (API_URL (Preview)).
+    // The variables by key: the last of a key counts, as Docker reads them. A Git app's variable scoped to production,
+    // previews or an environment is one of its own, named with its scope (API_URL (Preview), API_URL (staging)); and one
+    // that goes to the build now, or no longer, changed as much as one with another value.
     private static (List<string> Added, List<string> Removed, List<string> Changed) EnvChanges(IReadOnlyList<EnvSetting> before, IReadOnlyList<EnvSetting> after)
     {
         var a = Values(before);
         var b = Values(after);
         return (b.Keys.Where(k => !a.ContainsKey(k)).ToList(), a.Keys.Where(k => !b.ContainsKey(k)).ToList(),
-            b.Keys.Where(k => a.TryGetValue(k, out var v) && v.Value != b[k].Value).ToList());
+            b.Keys.Where(k => a.TryGetValue(k, out var v) && (v.Value != b[k].Value || v.Build != b[k].Build)).ToList());
     }
 
-    private static Dictionary<string, (string Key, string Value)> Values(IReadOnlyList<EnvSetting> env)
+    private static Dictionary<string, (string Key, string Value, bool Build)> Values(IReadOnlyList<EnvSetting> env)
     {
-        var values = new Dictionary<string, (string Key, string Value)>(StringComparer.Ordinal);
-        foreach (var e in env) values[Apps.EnvScopes.Named(e.Key, e.Scope)] = (e.Key, e.Value);
+        var values = new Dictionary<string, (string Key, string Value, bool Build)>(StringComparer.Ordinal);
+        foreach (var e in env) values[Apps.EnvScopes.Named(e.Key, e.Scope, e.Environment)] = (e.Key, e.Value, e.BuildTime);
         return values;
     }
 
@@ -216,8 +217,12 @@ public static class SettingsDiff
         var b = Values(after);
         var (added, removed, changed) = EnvChanges(before, after);
         // Masked by the variable's own name: its scope isn't part of it.
-        string Shown((string Key, string Value) v) => Masking.Value(v.Key, v.Value, secretKeys);
-        var lines = changed.Select(k => new SettingLine(SettingField.Env, k, Shown(a[k]), Shown(b[k]), kind))
+        string Shown((string Key, string Value, bool Build) v) => Masking.Value(v.Key, v.Value, secretKeys);
+        var lines = changed.SelectMany(k => new[]
+            {
+                a[k].Value == b[k].Value ? null : new SettingLine(SettingField.Env, k, Shown(a[k]), Shown(b[k]), kind),
+                a[k].Build == b[k].Build ? null : new SettingLine(SettingField.Env, k + " in the build", a[k].Build ? "yes" : "no", b[k].Build ? "yes" : "no", kind),
+            }).OfType<SettingLine>()
             .Concat(added.Select(k => new SettingLine(SettingField.Env, "Added " + k, "", Shown(b[k]), kind)))
             .Concat(removed.Select(k => new SettingLine(SettingField.Env, "Removed " + k, Shown(a[k]), "", kind)))
             .ToList();

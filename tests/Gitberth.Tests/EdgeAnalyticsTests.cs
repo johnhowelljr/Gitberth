@@ -464,7 +464,7 @@ public sealed class EdgeAnalyticsTests : IDisposable
         using (var db = new GitberthDb(options))
         {
             db.Database.Migrate();
-            Assert.Equal(before.Concat(["ThroughEdge", "Analytics", "EdgeHeld", "PasswordScope", "PasswordHash", "PasswordVersion", "PasswordDays", "BypassSecret", "ChecksGate", "RollingRelease", "Firewall", "PreviewHostAccess"]).Order(StringComparer.Ordinal), OldAppRows.Columns(connection).Order(StringComparer.Ordinal));
+            Assert.Equal(before.Concat(["ThroughEdge", "Analytics", "EdgeHeld", "PasswordScope", "PasswordHash", "PasswordVersion", "PasswordDays", "BypassSecret", "ChecksGate", "RollingRelease", "Firewall", "PreviewHostAccess", "NotesProtected"]).Order(StringComparer.Ordinal), OldAppRows.Columns(connection).Order(StringComparer.Ordinal));
             var app = db.Apps.Single();
             Assert.Equal((true, true, (string?)null), (app.ThroughEdge, app.Analytics, app.EdgeHeld));
             app.ThroughEdge = false;

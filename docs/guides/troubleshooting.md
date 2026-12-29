@@ -155,7 +155,7 @@ banner, an expired token's and a refused one's can't be dismissed. **Check the t
 
 ## GitHub and deploys
 
-A failed deploy's page shows **The deploy failed**, or **Rolled back: the old version kept running**, with the reason. The log below it shows the details, and **Last output from the new container:** when the container started and stopped.
+A failed deploy's page shows **The deploy failed**, or **Rolled back: the old version kept running**, with the reason. **What's wrong and how to fix it** under it names the cause Gitberth read from the log, how to fix it, and, where Gitberth can, a button that fixes it for you (see [What's wrong and how to fix it](deploys-and-rollbacks.md#whats-wrong-and-how-to-fix-it)). The log below it shows the details, and **Last output from the new container:** when the container started and stopped.
 
 | Message | Cause | Fix |
 |---|---|---|
@@ -227,7 +227,7 @@ These show in the change dialog, in the **Ports** card, or as a banner on the ap
 | Activity: "Automatic update to … failed and was rolled back: … Updates are back to Tell me until you choose Automatically again." | An automatic update failed its checks. The old container is back, and the app's choice is now **Tell me**. | Look at the reason, then choose **Automatically** again in **Settings › Image**. |
 | Activity: "Automatic updates paused after a roll back: updates are back to Tell me until you choose Automatically again." | You rolled back an app set to **Automatically**, so the next window wouldn't update it again. | Choose **Automatically** again in **Settings › Image** when the newer image should run. |
 | "There's no earlier image to go back to: Gitberth hasn't updated it." or "The image it ran before (…) isn't on this host any more." | **Roll back** needs the image the app ran before its last update, and it's gone or never existed. | Go back by tag instead: see [Go back to an older version](updates.md#go-back-to-an-older-version). |
-| An app set to **When I ask** has no **Update** tag in the Apps list | That's the choice: no scheduled checks and no badge. | Click **Check for update** on its page, or choose **Tell me** in **Settings › Image**. |
+| An app set to **When I ask** has no **Update** tag in the Apps list | That's the choice: no scheduled checks and no badge. | Click **Check for updates** in its **⋯** menu, or choose **Tell me** in **Settings › Image**. |
 
 ## Docker Hub search and tags
 

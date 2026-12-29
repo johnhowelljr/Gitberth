@@ -66,6 +66,66 @@ app.tab.activity:
     crashes. A Git app rolls back to an earlier deploy from here.
   more: guides/deploys-and-rollbacks#the-activity-tab
 
+app.tab.notes:
+  title: Notes
+  text: >-
+    How to sign in to it (its address, user name, password or key) and whatever you write down about it. What it prints
+    when it first starts is saved here by itself.
+  more: guides/manage-apps#notes
+
+# ---- The Notes tab ----
+
+app.notes.signin:
+  title: Signing in
+  text: >-
+    Its address, and what it takes to get in: the password or key it printed when it started, what an AI agent or you
+    saved, and the variables that set its sign-in. Hidden ones show when you click **Show**.
+  more: guides/manage-apps#notes
+
+app.notes.add:
+  title: Add a detail
+  text: >-
+    Saves something needed to sign in, such as a key you made in the app's **Terminal**. It's kept encrypted.
+  more: guides/manage-apps#notes
+
+app.notes.text:
+  title: Notes
+  text: >-
+    Anything worth writing down about the app, in Markdown. Everybody who may see secrets here reads the same notes.
+  more: guides/manage-apps#notes
+
+app.notes.variable:
+  title: From its variables
+  text: >-
+    This one is an environment variable of the app: change it on its **Environment** tab. Many apps read it only the first
+    time they start, so a password changed in the app since is not this one.
+  more: guides/manage-apps#notes
+
+app.notes.start-over:
+  title: Start new notes
+  text: >-
+    Deletes the notes that can't be read, so new ones can be written. With Gitberth's old key folder back, they could still
+    be read.
+  more: guides/manage-apps#notes
+
+app.notes.detail.name:
+  title: What it is
+  text: >-
+    The name it shows under, such as Password or Sign-in key.
+  more: guides/manage-apps#notes
+
+app.notes.detail.hidden:
+  title: Hidden
+  text: >-
+    Shows as dots until somebody clicks **Show**. Turn it off for what's no secret, such as a user name.
+  more: guides/manage-apps#notes
+
+app.overview.notes:
+  title: From its Notes tab
+  text: >-
+    What it takes to sign in, and the first lines of its notes. Everything is on its **Notes** tab.
+  more: guides/manage-apps#notes
+
 # ---- The hero: where it comes from ----
 
 app.hero.branch:
@@ -195,11 +255,11 @@ app.update:
   more: guides/updates#update-an-app
 
 app.check-update:
-  title: Check for update
+  title: Check for updates
   text: >-
-    Asks the image's registry now whether its tag points at a newer image, instead of waiting for the next check. For
-    an image built on this host, it looks for a newer build of its tag here.
-  more: guides/updates#how-checks-work
+    Looks now instead of at the next check: for a newer image in its registry, a new commit on its branch, or a new build
+    of an image it's built on or runs. Nothing is changed, except that an app that deploys on push deploys its new commit.
+  more: guides/updates#check-for-updates-now
 
 app.menu.deploy-no-cache:
   title: Deploy without the build cache
@@ -1287,7 +1347,7 @@ app.settings.updates:
 app.settings.updates.off:
   title: When I ask
   text: >-
-    Left out of the scheduled checks: Gitberth looks for a newer image only when you click **Check for update** or
+    Left out of the scheduled checks: Gitberth looks for a newer image only when you click **Check for updates** or
     **Check now**, and shows no badge.
   more: guides/updates#update-choices
 

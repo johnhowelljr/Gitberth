@@ -208,6 +208,12 @@
     </div>
 
     <div>
+        @* What it takes to sign in to it, and the first lines of its notes: only when there are some. *@
+        @if (!App.System && View.Row is not { IsPreview: true })
+        {
+            <NotesCard View="View" Settings="Settings" />
+        }
+
         @* An uploaded app's source: its uploads, and a new version dropped here deploys at once. *@
         @if (View.Row is { FromUpload: true, IsPreview: false })
         {
@@ -315,7 +321,7 @@
         @* What an app Gitberth builds was built from, and whether one of those images has a new build (Base image updates). *@
         @if (App.Source is AppSource.Git or AppSource.Upload && App.AppId is int baseAppId)
         {
-            <BaseImagesCard AppId="baseAppId" Href="@App.Href" Preview="@(View.Row is { IsPreview: true })" Changed="Changed" />
+            <BaseImagesCard AppId="baseAppId" Href="@App.Href" Preview="@(View.Row is { IsPreview: true })" Looked="Looked" Changed="Changed" />
         }
 
         @if (App.Source is AppSource.Git or AppSource.Upload && App.AppId is int appId)
@@ -337,12 +343,14 @@
     /// <summary>The host's memory: Docker reports it as the limit of a container that has none.</summary>
     [Parameter] public ulong? HostMemory { get; set; }
     /// <summary>
-    /// Its update status, as the page keeps it: read again after the header's Check for update, an update or a rollback,
+    /// Its update status, as the page keeps it: read again after the header's Check for updates, an update or a rollback,
     /// and whenever its container changes. Null for none (a Git app, Gitberth itself).
     /// </summary>
     [Parameter] public UpdateStatus? Update { get; set; }
     /// <summary>Check now is under way.</summary>
     [Parameter] public bool Checking { get; set; }
+    /// <summary>How often the page's Check for updates looked: its base images' card reads what it found.</summary>
+    [Parameter] public int Looked { get; set; }
     /// <summary>Something else is under way on the page: Roll back waits.</summary>
     [Parameter] public bool Busy { get; set; }
     /// <summary>Check now: the page asks the registry, and the card follows.</summary>
@@ -458,11 +466,8 @@
     public static string TagMovedNote(string image) =>
         $"{image} names another image on this host now (it was pulled or built again). This container still runs the one it was created from.";
 
-    /// <summary>An update check's line: a local image that's up to date runs the newest build of its tag here.</summary>
-    public static string UpdateLine(UpdateStatus s) =>
-        s is { Origin: ImageOrigin.Local, Available: false, Error: null, Tracked: not null } && s.Text.StartsWith("Up to date", StringComparison.Ordinal)
-            ? "Up to date: it runs the newest build of its tag on this host."
-            : s.Text;
+    /// <summary>An update check's line (<see cref="UpdateStatus.Line"/>).</summary>
+    public static string UpdateLine(UpdateStatus s) => s.Line;
 
     private static string Command(ContainerDetails d) =>
         string.Join(' ', Security.Masking.Args([.. d.Entrypoint, .. d.Cmd]).Select(a => a.Contains(' ') ? $"\"{a}\"" : a)) is { Length: > 0 } c ? c : "The image's own";

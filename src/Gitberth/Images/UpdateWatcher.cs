@@ -49,7 +49,7 @@ public sealed record AutoWindow(TimeOnly From, TimeOnly To)
 /// minutes from 2 minutes after Gitberth starts (<see cref="UpdateService.CheckDueAsync"/>): one registry request per
 /// distinct reference, however many apps follow it, and only for what a registry is known to have (a check found it, or
 /// Gitberth pulled it), what the owner checked by hand, or what an app names a sign-in for. A reference no registry is
-/// known to have isn't asked about until the owner presses Check for update; nor are Gitberth's own builds and the samples,
+/// known to have isn't asked about until the owner presses Check for updates; nor are Gitberth's own builds and the samples,
 /// nor what only apps set to When I ask follow. What a check found no registry has is left alone (asked again after a week
 /// only when an app names a sign-in for it), and a refused sign-in waits 24 hours. There's no other cap: every reference
 /// that's due is asked on the same look. So it stays far below Docker Hub's anonymous limit. Inside the automatic-update

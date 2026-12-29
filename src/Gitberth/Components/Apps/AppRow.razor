@@ -144,6 +144,8 @@
     /// <summary>The host's memory, for the share a container without a limit uses.</summary>
     [Parameter] public ulong? HostMemory { get; set; }
     [Parameter] public EventCallback<ContainerAction> OnAction { get; set; }
+    /// <summary>Check for updates, in its menu.</summary>
+    [Parameter] public EventCallback OnCheckUpdates { get; set; }
     /// <summary>Name, state, address and actions only: for a half-width card.</summary>
     [Parameter] public bool Compact { get; set; }
 
@@ -191,6 +193,10 @@
         else if (CanStart)
         {
             <MudMenuItem Icon="@Icons.Material.Outlined.PlayArrow" OnClick="() => OnAction.InvokeAsync(ContainerAction.Start)" data-tip="apps.action.start">Start</MudMenuItem>
+        }
+        @if (OnCheckUpdates.HasDelegate && UpdateLooks.Can(App) && (Person is null || Rights.Allows(Person, Act.Operate)))
+        {
+            <MudMenuItem Icon="@Icons.Material.Outlined.CloudDownload" OnClick="() => OnCheckUpdates.InvokeAsync()" data-tip="app.check-update">Check for updates</MudMenuItem>
         }
         @if (HasLogs)
         {

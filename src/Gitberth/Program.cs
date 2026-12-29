@@ -331,6 +331,7 @@ builder.Services.AddSingleton<IHookUpdates>(sp => sp.GetRequiredService<UpdateSe
 // ---- builder A: Gitberth's own updates (Settings › Updates › Gitberth): its newest release every 6 hours, Update now and
 // the updater, and how the last update ended.
 builder.Services.AddSingleton<UpdateGitberth>();
+builder.Services.AddSingleton<UpdateLooks>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<UpdateGitberth>());
 builder.Services.AddSingleton<AppCreator>();
 // ---- Move in, the page and the mover (1c1): the factory create_app and Move in make a repo's apps with, and the mover
@@ -361,6 +362,7 @@ builder.Services.AddSingleton<Gitberth.Deploy.IgnoredBuildStep>();
 // Wait for checks before going live: a built deploy reads its commit's checks on its Git host until they pass.
 builder.Services.AddSingleton<Gitberth.Deploy.ICommitChecks, Gitberth.Deploy.CommitChecks>();
 builder.Services.AddSingleton<Gitberth.Deploy.ChecksWaiter>();
+builder.Services.AddSingleton<Gitberth.Deploy.VolumeKeeper>();
 builder.Services.AddSingleton<Gitberth.Deploy.ReleaseCommands>();
 builder.Services.AddSingleton(sp => new Lazy<Gitberth.Deploy.ReleaseCommands>(sp.GetRequiredService<Gitberth.Deploy.ReleaseCommands>));
 builder.Services.AddSingleton<Gitberth.Deploy.CommandJobs>();
@@ -382,6 +384,9 @@ builder.Services.AddSingleton<Gitberth.Logs.LogStore>();
 builder.Services.AddSingleton<Gitberth.Logs.LogSettings>();
 builder.Services.AddSingleton<Gitberth.Logs.LogShipper>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Gitberth.Logs.LogShipper>());
+// An app's Notes tab; what its containers print about signing in at their start is saved there.
+builder.Services.AddSingleton<Gitberth.Notes.NotesService>();
+builder.Services.AddSingleton<Gitberth.Notes.SignInWatcher>();
 builder.Services.AddSingleton<Gitberth.Logs.LogCollector>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Gitberth.Logs.LogCollector>());
 // ---- end of logs that last.
@@ -449,6 +454,7 @@ builder.Services.AddSingleton(sp => new Gitberth.Databases.StorageServer(
     http: sp.GetRequiredService<IHttpClientFactory>()));
 builder.Services.AddHostedService<Gitberth.Databases.StorageServerKeeper>();
 builder.Services.AddSingleton<Gitberth.Databases.DatabaseService>();
+builder.Services.AddSingleton<Gitberth.Diagnosis.AppDoctor>();
 builder.Services.AddSingleton(sp => new Lazy<Gitberth.Databases.DatabaseService>(sp.GetRequiredService<Gitberth.Databases.DatabaseService>));
 // Uploaded dumps no import came for, at startup and on a timer (not only by the next upload).
 builder.Services.AddHostedService<Gitberth.Databases.DumpSweeper>();

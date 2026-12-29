@@ -12,6 +12,7 @@
 @inject RestartSchedules Restarts
 @inject PortChanger Changer
 @inject UpdateService Updates
+@inject UpdateLooks Looks
 @inject ImageService Images
 @inject NetworkService Networks
 @inject DomainService DomainService
@@ -71,6 +72,11 @@ else
     var logoKind = LogoCatalog.KindOf(view.Row?.DetectedKind, view.Row?.DetectedSummary);
     var logo = LogoCatalog.Resolve(app.Image, app.Name, logoKind, app.Role == ContainerRole.Self);
     <PageTitle>@app.Title · Gitberth</PageTitle>
+    @if (notesDraft.Unsaved)
+    {
+        @* Notes being written are the page's, so its other tabs lose nothing; leaving the app asks first. *@
+        <NavigationLock ConfirmExternalNavigation="true" OnBeforeInternalNavigation="KeepNotesAsync" />
+    }
 
     <nav class="gb-crumbs" aria-label="Breadcrumb">
         <a href="apps">Apps</a><SvgIcon Icon="@Icons.Material.Outlined.ChevronRight" />
@@ -180,6 +186,9 @@ else
             case "activity":
                 <AppActivityTab View="view" Changed="ReloadAsync" />
                 break;
+            case "notes":
+                <AppNotesTab View="view" Settings="settings" Draft="notesDraft" Changed="ReloadAsync" />
+                break;
             case "analytics":
                 <AnalyticsView Scope="@($"a:{app.AppId}")" Subject="@app.Title" Range="@Range" RangeChanged="ShowRange"
                                NotCounting="@notCounting?.Why" NotCountingTitle="@notCounting?.Title" FixHref="@notCounting?.Href" FixText="@notCounting?.Action" />
@@ -191,15 +200,20 @@ else
                 <AppFilesTab View="view" Services="ComposeServices" />
                 break;
             default:
+                @if (!app.System)
+                {
+                    @* What's wrong with it, how to fix it, and Gitberth's own fix: its last deploy's log, or its container's. *@
+                    <FindingsPanel AppKey="@app.Key" Stamp="@FindingsStamp(view)" OnFixed="ReloadAsync" />
+                }
                 <AppOverviewTab View="view" Health="Health" Settings="settings" OnConnect="ConnectAsync" HostMemory="@Stats.Current.Host?.MemoryBytes"
-                                Update="update" Checking="checking" Busy="busy" OnCheck="() => CheckUpdateAsync(quiet: true)" OnRollBack="RollBackAsync" Changed="ReloadAsync" />
+                                Update="update" Checking="checking" Busy="busy" OnCheck="CheckUpdateAsync" Looked="looked" OnRollBack="RollBackAsync" Changed="ReloadAsync" />
                 break;
         }
     }
 }
 
 @code {
-    private static readonly string[] TabKeys = ["overview", "environment", "network", "environments", "previews", "settings", "logs", "analytics", "terminal", "files", "activity"];
+    private static readonly string[] TabKeys = ["overview", "environment", "network", "environments", "previews", "settings", "logs", "analytics", "terminal", "files", "activity", "notes"];
 
     [Parameter] public string Key { get; set; } = "";
     [Parameter] public string? Tab { get; set; }
@@ -401,6 +415,7 @@ else
         "previews" or "environments" when !HasPreviews => "overview",
         "terminal" or "files" when !HasWorkbench => "overview",
         "analytics" when !HasAnalytics => "overview",
+        "notes" when !HasNotes => "overview",
         { } t when TabKeys.Contains(t) => t,
         _ => "overview",
     };
@@ -420,6 +435,23 @@ else
 
     // The Terminal and Files tabs (B3): every app but Gitberth's own containers (itself, its tunnel, its helpers).
     private bool HasWorkbench => view is not null && Gitberth.Workbench.TerminalSessions.Offered(view.Summary) && (Person is null || Rights.Allows(Person, Act.Terminal));
+
+    // The Notes tab: every app's but Gitberth's own containers' and previews' (a preview's are its app's), for those who may see
+    // secrets: a sign-in is one.
+    private bool HasNotes => view?.Summary is { System: false } && !IsPreview && MaySeeSecrets;
+
+    // The notes being written, whatever tab shows.
+    private NotesDraft notesDraft = new();
+
+    // Leaving the app's page while its notes aren't saved: only when the person says so.
+    private async Task KeepNotesAsync(LocationChangingContext leaving)
+    {
+        var to = Nav.ToAbsoluteUri(leaving.TargetLocation).AbsolutePath;
+        var here = Nav.ToAbsoluteUri(BaseHref).AbsolutePath;
+        if (to == here || to.StartsWith(here + "/", StringComparison.Ordinal)) return;
+        if (await Dialogs.ShowMessageBoxAsync("Leave without saving?", $"What you wrote in {view?.Summary.Title}'s notes isn't saved.", yesText: "Leave", cancelText: "Stay") != true)
+            leaving.PreventNavigation();
+    }
 
     private string BaseHref => "apps/" + Uri.EscapeDataString(view?.Summary.Key ?? Key);
 
@@ -449,6 +481,7 @@ else
             new("files", "Files", Icons.Material.Outlined.FolderOpen, $"{BaseHref}/files", Tip: "files.tab", More: true),
         } : [],
         new("activity", "Activity", Icons.Material.Outlined.History, $"{BaseHref}/activity", Tip: "app.tab.activity", More: true),
+        .. HasNotes ? new TabItem[] { new("notes", "Notes", Icons.Material.Outlined.StickyNote2, $"{BaseHref}/notes", Tip: "app.tab.notes", More: true) } : [],
     ];
 
     // ---- Another engine's container: the tabs it has ----
@@ -491,6 +524,10 @@ else
     private string? serverRefusal;
     private string? serverRefusalFor;
 
+    // What the app's findings depend on: its settings as saved, its container and its state, its last deploy and how it went.
+    private static string FindingsStamp(AppView v) => string.Join('|', v.Row?.UpdatedAt.Ticks, v.Summary.ContainerId, v.Summary.State,
+        v.Git?.Deployments.FirstOrDefault()?.Id, v.Git?.Deployments.FirstOrDefault()?.Status);
+
     private async Task LoadServerRefusalAsync(AppView next)
     {
         if (next.Row is not { OnServer: true } row)
@@ -528,6 +565,7 @@ else
         {
             loadedKey = Key;
             (view, settings, draft, options, git, plan, notFound, settingsError) = (null, null, null, null, null, null, false, null);
+            notesDraft = new NotesDraft();
             // Its family is read again below, and another engine's container has none.
             (update, updateFor, familyPrefix) = (null, null, null);
             try { lanHost = await Book.LanHostAsync(Nav.BaseUri); }
@@ -554,7 +592,7 @@ else
                 });
             }, null, 5000, 5000);
         }
-        if (ActiveTab is "settings" or "environment" or "overview" && settings is null && !OnOtherEngine) await LoadSettingsAsync();
+        if (ActiveTab is "settings" or "environment" or "overview" or "notes" && settings is null && !OnOtherEngine) await LoadSettingsAsync();
         if (ActiveTab == "analytics") await LoadCountingAsync();
     }
 
@@ -890,7 +928,7 @@ else
         }
         else if (app.Origin is ImageOrigin.Registry or ImageOrigin.Local && app.Role != ContainerRole.Self && !BuiltHere(app))
         {
-            <Btn Icon="@Icons.Material.Outlined.CloudDownload" OnClick="() => CheckUpdateAsync()" Busy="@(busy || checking)" Tip="app.check-update">Check for update</Btn>
+            <Btn Icon="@Icons.Material.Outlined.CloudDownload" OnClick="CheckForUpdatesAsync" Busy="@(busy || checking)" Tip="app.check-update">Check for updates</Btn>
         }
         @if (app.Running)
         {
@@ -931,13 +969,13 @@ else
                 {
                     <MudMenuItem Icon="@Icons.Material.Outlined.DriveFileRenameOutline" Href="@($"{BaseHref}/settings#sec-general")" data-tip="app.menu.rename">Rename…</MudMenuItem>
                 }
-                @if (May(Act.Operate) && app.Source != AppSource.Git && (!Deployed || ServerImage) && app.Role != ContainerRole.Self)
+                @if (May(Act.Operate) && !IsPreview)
                 {
-                    <MudMenuItem Icon="@Icons.Material.Outlined.CloudDownload" OnClick="() => CheckUpdateAsync()" data-tip="app.check-update">@(BuiltHere(app) ? "Check for a newer build" : "Check for update")</MudMenuItem>
-                    @if (update?.Previous is { } previous)
-                    {
-                        <MudMenuItem Icon="@Icons.Material.Outlined.Undo" OnClick="RollBackAsync" Disabled="busy" data-tip="app.menu.rollback">Roll back to @previous</MudMenuItem>
-                    }
+                    <MudMenuItem Icon="@Icons.Material.Outlined.CloudDownload" OnClick="CheckForUpdatesAsync" Disabled="checking" data-tip="app.check-update">Check for updates</MudMenuItem>
+                }
+                @if (May(Act.Operate) && app.Source != AppSource.Git && (!Deployed || ServerImage) && app.Role != ContainerRole.Self && update?.Previous is { } previous)
+                {
+                    <MudMenuItem Icon="@Icons.Material.Outlined.Undo" OnClick="RollBackAsync" Disabled="busy" data-tip="app.menu.rollback">Roll back to @previous</MudMenuItem>
                 }
                 <MudMenuItem Icon="@Icons.Material.Outlined.MonitorHeart" Href="@($"health#hc-title-{app.Container}")">On the Health page</MudMenuItem>
                 @if (!May(Act.ChangeApps))
@@ -1635,9 +1673,30 @@ else
         }
     }
 
-    // Check for update (the header, the More menu, the Updates card's Check now): asks the registry, and the card and the
-    // header follow what it found at once. The card's own button says it there, not in a snackbar too.
-    private async Task CheckUpdateAsync(bool quiet = false)
+    // Check for updates (the header, the More menu): looks for whatever an update of this app is, says what it found, and
+    // the header and the cards follow it at once.
+    private async Task CheckForUpdatesAsync()
+    {
+        if (view is null || checking) return;
+        checking = true;
+        try
+        {
+            await AppCommands.CheckForUpdatesAsync(view.Summary, Looks, Snackbar, named: false);
+            looked++;
+            await LoadAsync();
+            await LoadUpdateAsync(force: true);
+        }
+        finally
+        {
+            checking = false;
+        }
+    }
+
+    // How often Check for updates looked, so the base images' card reads what it found.
+    private int looked;
+
+    // The Updates card's Check now: asks the registry, and says it there, not in a snackbar too.
+    private async Task CheckUpdateAsync()
     {
         if (view is null || checking) return;
         checking = true;
@@ -1645,8 +1704,6 @@ else
         {
             var status = await Updates.CheckAsync(view.Summary.Key);
             update = status;
-            if (!quiet)
-                Snackbar.Add(status.Error ?? AppOverviewTab.UpdateLine(status), status.Error is not null ? Severity.Warning : status.Available ? Severity.Info : Severity.Success);
             await LoadAsync();
         }
         catch (Exception ex)

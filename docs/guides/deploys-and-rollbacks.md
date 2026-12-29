@@ -262,7 +262,8 @@ checks: see [Wait for checks before going live](#wait-for-checks-before-going-li
 - While it runs, **Cancel** stops it. The running container isn't touched.
 - When it succeeds, a **Live** box shows where the app answers, and **Open** opens it.
 - When it fails, **The deploy failed** says why. **Rolled back: the old version kept running** means the build worked
-  but the new container didn't pass its checks.
+  but the new container didn't pass its checks. **What's wrong and how to fix it** below it names the cause, and a button
+  has Gitberth fix it: see [What's wrong and how to fix it](#whats-wrong-and-how-to-fix-it).
 - During a [rolling release](rolling-releases.md), **Rolling release** above the log shows its stage, each version's share
   and errors, **Advance** and **Roll back**, and how it ended once it's over.
 - When it was skipped, **Skipped: the running version stays** says why. See
@@ -289,6 +290,63 @@ The log shows each step, in order:
 - **Deploy succeeded**, and the app's domains, if it has any.
 
 To find an older deploy's log, click **Log** next to it on the app's **Activity** tab.
+
+## What's wrong and how to fix it
+
+When a deploy fails or is rolled back, Gitberth reads its log together with the app's settings and shows **What's wrong
+and how to fix it** above the log. Each thing it found says what's wrong and why, the line of the log that says so, and
+how to fix it yourself, with a link to the setting. Where Gitberth can fix it, there's a button too:
+
+- **Fix it** does what's written next to it: it changes the app's settings as you would on its tabs, then deploys the
+  app. The change is in the [audit log](audit-log.md), and you can change it back.
+- **Fix all** does every fix, then deploys the app once.
+- **Save and deploy** is for values only you know, such as a payment service's key: type them in, and Gitberth saves them
+  on the app's **Environment** tab. Those that look like secrets are marked **Secret**.
+- **Deploy again** is for what passes by itself, such as a download that broke off.
+
+What Gitberth can fix:
+
+| What's wrong | What Gitberth does |
+|---|---|
+| The app can't write to a folder, such as `/data`, because it has no volume there | Adds the volume |
+| The app has a volume there, and its files belong to another user, or it's read-only | Gives the files to the user the app runs as, or makes the volume **read and write** |
+| It writes next to its own code, and **Read-only root** is on | Turns **Read-only root** off |
+| A setting is missing | Makes up a long random value for a secret only the app uses, sets the app's own address to its main domain, passes a variable to the build that only the running app had, or asks you for the value |
+| A setting holds half an address, such as `shop.example.com` | Puts `https://` in front of it |
+| It has no database, or looks for one on `localhost` | Makes one and puts its address in the variable the app reads |
+| It asks its database for an encrypted connection, and the database has none | Sets `sslmode=disable` in the database's address |
+| Its database has no tables yet | Sets the framework's command (Prisma, Django, Rails, Laravel) as the [release command](#release-command) |
+| It listens on another port than its web port, only inside its container, or on a port under 1024 that its user may not open | Sets the web port, or the variable that has it listen for everyone |
+| A host port it publishes is taken | Picks a free one |
+| Its health URL answers 404, or asks for a sign-in | Takes the health URL away |
+| It ran out of memory | Doubles its memory limit, to at least 512 MB |
+| Its lock file is missing or doesn't fit `package.json`, its packages don't fit together, or it needs another Node.js version | Sets the install command or the Node.js version |
+| A package needs git or a compiler to install, and the build image has none | Has the build put them in first |
+| `NODE_ENV=production` or `CI` stops the build | Keeps `NODE_ENV` for the running app, or sets `CI` to `false` for the build |
+
+Some things only you can fix: code that doesn't compile, a package that isn't installed, a base image that doesn't exist,
+a wrong password, or anything about how your own Dockerfile builds. Those are shown with their line and what to do,
+without a button. When Gitberth doesn't know the failure, it shows the line of the log that looks most like the reason.
+
+A preview's settings are its app's, and a Compose app's are in its Compose file. For those two the panel says what's
+wrong and how to fix it, and you make the change there.
+
+An app's **Overview** shows the same while its last deploy failed, and when its container doesn't stay up, read from the
+container's output. While the app runs well, **Worth a look** there warns of what goes wrong later: files the app keeps in
+its container instead of a volume, which the next deploy would throw away, and variables that still have an example's
+value (`https://your-address`, `changeme`). **Don't show again** puts one away.
+
+A fix needs the Developer role, as changing the settings and deploying do; a Viewer sees what's wrong and how to fix it.
+See [Users and roles](users.md).
+
+### A new volume
+
+Docker makes a new volume empty, and only root can write in it. When a deploy brings a volume the app didn't have, and the
+app's image runs as another user, Gitberth gives the volume to that user before the app starts.
+
+When the running version kept files in that folder, inside its own container, the deploy copies them into the volume: after
+the old container has stopped, and before the new one starts. The release command runs after the copy. If the new version
+then fails its checks, the old one goes on with its own files, and the next deploy copies them again.
 
 ## What Gitberth checks before the new version takes over
 

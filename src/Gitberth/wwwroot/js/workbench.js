@@ -176,6 +176,8 @@
     }
 
     const terminals = new Map();
+    // The terminal each element shows, its shell ended or not: its text can still be selected.
+    const shown = new Map();
 
     function theme() {
         const css = getComputedStyle(document.documentElement);
@@ -262,6 +264,7 @@
             });
             observer.observe(el);
             terminals.set(elementId, { term, ws, observer });
+            shown.set(elementId, term);
         },
 
         // Closes the element's terminal (Disconnect, or the tab left): the shell is hung up.
@@ -275,6 +278,11 @@
 
         focus(elementId) {
             terminals.get(elementId)?.term.focus();
+        },
+
+        // What's selected in the element's terminal, in one whose shell has ended too; empty for nothing.
+        selection(elementId) {
+            return shown.get(elementId)?.getSelection() ?? '';
         }
     };
 

@@ -1,0 +1,92 @@
+@using Gitberth.Notes
+@inject NotesService Notes
+
+@* Adds a sign-in detail to an app's notes, or changes one (its Notes tab, and Save to Notes in its Terminal). A hidden value
+   that's saved isn't put back on the page: left empty, it stays. *@
+<MudDialog>
+    <TitleContent>
+        <div class="gb-dialog-title">
+            <MudIcon Icon="@Icons.Material.Outlined.Key" />
+            <span>@(Current is null ? "Add a sign-in detail" : $"Edit {Current.Label}")</span>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <div class="gb-stack" style="gap:14px">
+            <Field Label="What it is" For="note-label" Tip="app.notes.detail.name">
+                <input id="note-label" class="gb-input" list="note-labels" placeholder="Password" @bind="label" @bind:event="oninput" autocomplete="off" maxlength="@NotesService.MaxLabel" />
+                <datalist id="note-labels">
+                    @foreach (var suggestion in Suggestions)
+                    {
+                        <option value="@suggestion"></option>
+                    }
+                </datalist>
+            </Field>
+            <Field Label="Value" For="note-value" Help="@ValueHelp">
+                <textarea id="note-value" class="gb-input gb-input--mono gb-note-value" rows="2" placeholder="@(KeepsSaved ? "••••••••" : null)" @bind="value" @bind:event="oninput"
+                          spellcheck="false" autocomplete="off"></textarea>
+            </Field>
+            <SwitchRow Title="Hidden" Value="secret" ValueChanged="SetSecret" Sub="Shows as dots until somebody clicks Show." Tip="app.notes.detail.hidden" Needs="Security.Act.ChangeApps" />
+            @if (error is not null)
+            {
+                <Banner Tone="critical" Title="Not saved">@error</Banner>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="() => MudDialog.Cancel()">Cancel</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="saving">@(Current is null ? "Add" : "Save")</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    /// <summary>The app's key.</summary>
+    [Parameter, EditorRequired] public string AppKey { get; set; } = "";
+    /// <summary>The one being changed; null to add one.</summary>
+    [Parameter] public NoteDetail? Current { get; set; }
+    /// <summary>A new one's value to begin with: what was selected in the terminal.</summary>
+    [Parameter] public string? Value { get; set; }
+
+    private static readonly string[] Suggestions = ["Sign-in key", "User name", "Password", "API key", "Token", "Recovery code"];
+
+    private string label = "", value = "";
+    private bool secret = true, saving;
+    private string? error;
+
+    protected override void OnInitialized()
+    {
+        if (Current is { } c) (label, secret, value) = (c.Label, c.Secret, c.Secret ? "" : c.Value);
+        else value = Value ?? "";
+    }
+
+    // Changing a hidden one: left empty, the saved value stays.
+    private bool KeepsSaved => Current is { Secret: true } && value.Length == 0;
+
+    private string? ValueHelp => KeepsSaved ? "Leave empty to keep the saved one." : null;
+
+    // Made visible, the saved value is the one shown.
+    private void SetSecret(bool on)
+    {
+        if (!on && KeepsSaved) value = Current!.Value;
+        secret = on;
+    }
+
+    private async Task SaveAsync()
+    {
+        saving = true;
+        try
+        {
+            var outcome = await Notes.SaveDetailAsync(AppKey, Current?.Id, new DetailInput(label, KeepsSaved ? Current!.Value : value, secret));
+            if (outcome.Ok) MudDialog.Close(DialogResult.Ok(outcome.Message));
+            else error = outcome.Message;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+}
