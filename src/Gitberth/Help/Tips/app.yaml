@@ -609,8 +609,14 @@ app.overview.domain-live:
 app.overview.resources:
   title: Resources
   text: >-
-    Its CPU and memory over the last hour, every 5 seconds, or the last 6 hours, every 30 seconds. Deploys, restarts
-    and crashes are marked, and the time it was down is shaded.
+    Its CPU and memory over the time you pick, from the last minute to the last 90 days. Deploys, restarts and crashes
+    are marked, and the time it was down is shaded.
+  more: guides/health-and-monitoring#an-apps-own-charts
+
+app.overview.range.minutes:
+  title: The last minutes
+  text: >-
+    The last 1, 5 or 15 minutes, with every reading: one each 5 seconds. The charts move on as readings come in.
   more: guides/health-and-monitoring#an-apps-own-charts
 
 app.overview.range.hour:
@@ -628,8 +634,8 @@ app.overview.range.six-hours:
 app.overview.range.longer:
   title: Longer ranges
   text: >-
-    24 hours as 5-minute averages, 7 and 30 days as hourly ones, 90 days as 3-hour ones, from what Gitberth keeps of its
-    readings.
+    12 and 24 hours as 5-minute averages, 7 and 30 days as hourly ones, 90 days as 3-hour ones, from what Gitberth keeps
+    of its readings.
   more: guides/health-and-monitoring#how-long-readings-are-kept
 
 app.overview.chart.cpu:

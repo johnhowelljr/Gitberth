@@ -30,10 +30,13 @@
 
         <SectionCard Title="Resources" Icon="@Icons.Material.Outlined.Speed" Tip="app.engine.resources" Sub="@ChartRanges.Sub(range)">
             <Actions>
-                <Seg T="ChartRange" Options="WindowOptions" Value="range" ValueChanged="SetRangeAsync" Label="Time range" />
+                <Seg T="ChartRange" Options="WindowOptions" Value="range" ValueChanged="SetRangeAsync" Label="Time range" Class="gb-seg--ranges" />
             </Actions>
             <ChildContent>
-                @if (Health is null || (Points.Count == 0 && !App.Running))
+                @{
+                    var points = Points;
+                }
+                @if (Health is null || (points.Count == 0 && !App.Running))
                 {
                     <EmptyState Small="true" Title="@(App.Running ? "No readings yet" : "Not running")">
                         @(App.Running ? $"Gitberth reads its CPU, memory and network through {Engine.Name} every 5 seconds." : $"{App.Title} has no readings while it's stopped.")
@@ -41,20 +44,20 @@
                 }
                 else
                 {
-                    var times = Points.Select(p => p.Time).ToList();
+                    var times = points.Select(p => p.Time).ToList();
                     var window = ChartRanges.Window(range);
                     var gap = ChartRanges.Gap(range);
-                    var latest = Points.Count > 0 ? Points[^1] : (StatsPoint?)null;
+                    var latest = points.Count > 0 ? points[^1] : (StatsPoint?)null;
                     <div class="gb-grid-2 gb-engine-charts">
                         <TimeChart @key="@($"cpu-{range}")" Title="CPU" Tip="app.overview.chart.cpu" Subject="@App.Title" Times="times" End="DateTime.UtcNow" Window="window" MaxGap="gap"
-                                   Series="@([new ChartSeries("CPU", 1, Points.Select(p => (double?)p.Cpu).ToArray())])" Current="[latest?.Cpu]"
+                                   Series="@([new ChartSeries("CPU", 1, points.Select(p => (double?)p.Cpu).ToArray())])" Current="[latest?.Cpu]"
                                    ValueFormat="Format.Cpu" Floor="5" Area="true" />
                         <TimeChart @key="@($"memory-{range}")" Title="Memory" Tip="app.overview.chart.memory" Subject="@App.Title" Times="times" End="DateTime.UtcNow" Window="window" MaxGap="gap"
-                                   Series="@([new ChartSeries("Memory", 2, Points.Select(p => p.Memory).ToArray())])"
+                                   Series="@([new ChartSeries("Memory", 2, points.Select(p => p.Memory).ToArray())])"
                                    Current="[Health.MemoryBytes is { } bytes ? (double)bytes : null]" ValueNote="@(Health.MemoryLimit is ulong limit and > 0 ? $"of {Format.Memory(limit)}" : null)"
                                    ValueFormat="Format.Memory" Floor="@(64.0 * 1024 * 1024)" BinaryAxis="true" Area="true" />
                         <TimeChart @key="@($"network-{range}")" Title="Network" Tip="health.chart.network" Subject="@App.Title" Times="times" End="DateTime.UtcNow" Window="window" MaxGap="gap"
-                                   Series="@([new ChartSeries("In", 1, Points.Select(p => p.RxRate).ToArray()), new ChartSeries("Out", 2, Points.Select(p => p.TxRate).ToArray())])"
+                                   Series="@([new ChartSeries("In", 1, points.Select(p => p.RxRate).ToArray()), new ChartSeries("Out", 2, points.Select(p => p.TxRate).ToArray())])"
                                    Current="[latest?.RxRate, latest?.TxRate]" ValueFormat="Format.Rate" Floor="10000" />
                     </div>
                 }
@@ -94,7 +97,7 @@
     /// <summary>Its readings, as the stats read them through its engine, under its key; null before the first.</summary>
     [Parameter] public ContainerHealth? Health { get; set; }
 
-    private ChartRange range;
+    private ChartRange range = ChartRange.Hour;
     private IReadOnlyList<StatsPoint>? stored;
     private DateTime storedAt;
     // The container the range and the roll-ups are for: another one (the same page, another key) starts from the hour.
@@ -108,8 +111,12 @@
 
     private static readonly IReadOnlyList<SegOption<ChartRange>> WindowOptions =
     [
+        new(ChartRange.Minute, "1 m", Tip: "app.overview.range.minutes"),
+        new(ChartRange.FiveMinutes, "5 m", Tip: "app.overview.range.minutes"),
+        new(ChartRange.QuarterHour, "15 m", Tip: "app.overview.range.minutes"),
         new(ChartRange.Hour, "1 h", Tip: "app.overview.range.hour"),
         new(ChartRange.SixHours, "6 h", Tip: "app.overview.range.six-hours"),
+        new(ChartRange.HalfDay, "12 h", Tip: "app.overview.range.longer"),
         new(ChartRange.Day, "24 h", Tip: "app.overview.range.longer"),
         new(ChartRange.Week, "7 d", Tip: "app.overview.range.longer"),
     ];
@@ -117,12 +124,10 @@
     // Its own address for each port it's known to listen on, or the address alone.
     private List<Address> AddressRows => (View.Addresses?.Addresses ?? []).DistinctBy(a => a.Text).ToList();
 
-    private IReadOnlyList<StatsPoint> Points => Health is null ? [] : range switch
-    {
-        ChartRange.Hour => Health.Recent,
-        ChartRange.SixHours => Health.History,
-        _ => StoredPoints(),
-    };
+    // Read once for each drawing: the last minutes' readings go by the moment they're asked for.
+    private IReadOnlyList<StatsPoint> Points => Health is null ? []
+        : ChartRanges.Stored(range) ? StoredPoints()
+        : ChartRanges.Held(Health, range, DateTime.UtcNow);
 
     protected override void OnParametersSet()
     {

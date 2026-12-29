@@ -57,9 +57,12 @@
 
         <SectionCard Title="Resources" Icon="@Icons.Material.Outlined.Speed" Tip="app.overview.resources" Sub="@ChartRanges.Sub(range)">
             <Actions>
-                <Seg T="ChartRange" Options="WindowOptions" Value="range" ValueChanged="SetRangeAsync" Label="Time range" />
+                <Seg T="ChartRange" Options="WindowOptions" Value="range" ValueChanged="SetRangeAsync" Label="Time range" Class="gb-seg--ranges" />
             </Actions>
             <ChildContent>
+                @{
+                    var points = Points;
+                }
                 @if (!HealthSettings.IsGathered(App.Container))
                 {
                     <EmptyState Small="true" Title="Stats aren't gathered for it">
@@ -67,7 +70,7 @@
                         <Actions><Btn Size="BtnSize.Sm" Href="@($"{App.Href}/settings#sec-general")" Icon="@Icons.Material.Outlined.Tune">Turn it on in Settings</Btn></Actions>
                     </EmptyState>
                 }
-                else if (Health is null || (Points.Count == 0 && !App.Running))
+                else if (Health is null || (points.Count == 0 && !App.Running))
                 {
                     <EmptyState Small="true" Title="@(App.Running ? "No readings yet" : "Not running")">
                         @(App.Running ? "Gitberth reads CPU and memory every 5 seconds once stats are gathered for it." : $"{App.Title} has no readings while it's stopped.")
@@ -75,15 +78,15 @@
                 }
                 else
                 {
-                    var times = Points.Select(p => p.Time).ToList();
+                    var times = points.Select(p => p.Time).ToList();
                     var window = ChartRanges.Window(range);
                     var gap = ChartRanges.Gap(range);
                     <div class="gb-grid-2">
                         <TimeChart @key="@($"cpu-{range}")" Title="CPU" Tip="app.overview.chart.cpu" Subject="@App.Title" Times="times" End="DateTime.UtcNow" Window="window" MaxGap="gap"
-                                   Series="@([new ChartSeries("CPU", 1, Points.Select(p => (double?)p.Cpu).ToArray())])" Current="[Points.LastOrDefault().Cpu]"
+                                   Series="@([new ChartSeries("CPU", 1, points.Select(p => (double?)p.Cpu).ToArray())])" Current="[points.Count > 0 ? points[^1].Cpu : null]"
                                    ValueFormat="Format.Cpu" Floor="5" Area="true" Marks="Health.Marks" Down="Health.Down" MarkLabels="true" />
                         <TimeChart @key="@($"memory-{range}")" Title="Memory" Tip="app.overview.chart.memory" Subject="@App.Title" Times="times" End="DateTime.UtcNow" Window="window" MaxGap="gap"
-                                   Series="@([new ChartSeries("Memory", 2, Points.Select(p => p.Memory).ToArray())])"
+                                   Series="@([new ChartSeries("Memory", 2, points.Select(p => p.Memory).ToArray())])"
                                    Current="[Health.MemoryBytes is { } bytes ? (double)bytes : null]" ValueNote="@(Health.MemoryLimit is ulong limit and > 0 && limit < (HostMemory ?? ulong.MaxValue) ? $"of {Format.Memory(limit)}" : "no limit")"
                                    ValueFormat="Format.Memory" Floor="@(64.0 * 1024 * 1024)" BinaryAxis="true" Area="true" Marks="Health.Marks" Down="Health.Down" />
                     </div>
@@ -362,7 +365,7 @@
 
     private IReadOnlyList<ActivityItem>? activity;
     // ---- builder A: the charts' range, and the longer ranges' points from stats.db's roll-ups (read again each minute) ----
-    private ChartRange range;
+    private ChartRange range = ChartRange.Hour;
     private IReadOnlyList<StatsPoint>? stored;
     private DateTime storedAt;
     private string? loadedFor;
@@ -373,20 +376,22 @@
 
     private static readonly IReadOnlyList<SegOption<ChartRange>> WindowOptions =
     [
+        new(ChartRange.Minute, "1 m", Tip: "app.overview.range.minutes"),
+        new(ChartRange.FiveMinutes, "5 m", Tip: "app.overview.range.minutes"),
+        new(ChartRange.QuarterHour, "15 m", Tip: "app.overview.range.minutes"),
         new(ChartRange.Hour, "1 h", Tip: "app.overview.range.hour"),
         new(ChartRange.SixHours, "6 h", Tip: "app.overview.range.six-hours"),
+        new(ChartRange.HalfDay, "12 h", Tip: "app.overview.range.longer"),
         new(ChartRange.Day, "24 h", Tip: "app.overview.range.longer"),
         new(ChartRange.Week, "7 d", Tip: "app.overview.range.longer"),
         new(ChartRange.Month, "30 d", Tip: "app.overview.range.longer"),
         new(ChartRange.Quarter, "90 d", Tip: "app.overview.range.longer"),
     ];
 
-    private IReadOnlyList<StatsPoint> Points => Health is null ? [] : range switch
-    {
-        ChartRange.Hour => Health.Recent,
-        ChartRange.SixHours => Health.History,
-        _ => StoredPoints(),
-    };
+    // Read once for each drawing: the last minutes' readings go by the moment they're asked for.
+    private IReadOnlyList<StatsPoint> Points => Health is null ? []
+        : ChartRanges.Stored(range) ? StoredPoints()
+        : ChartRanges.Held(Health, range, DateTime.UtcNow);
 
     // The roll-ups, read when the range is picked and again once a minute has passed (the page draws on every reading).
     private IReadOnlyList<StatsPoint> StoredPoints()

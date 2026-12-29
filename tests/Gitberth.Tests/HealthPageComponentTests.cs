@@ -94,6 +94,16 @@ public sealed class HealthPageComponentTests
         Assert.Equal("No readings in the last 6 hours", PageRig.Text(Body(cut, "old-stop").QuerySelector(".gb-chart-empty")!));
         await PageRig.Button(cut, "24 hours").PressAsync();
         Assert.StartsWith("No readings in ", PageRig.Text(Body(cut, "old-stop").QuerySelector(".gb-chart-empty")!));
+
+        // The last minutes: a table of their readings, with the events of the last hour beside each name.
+        await PageRig.Button(Body(cut, "web-1"), "As a table").PressAsync();
+        int Rows() => Body(cut, "web-1").QuerySelectorAll(".gb-mini-table:not(.gb-mini-table--events) tbody tr").Length;
+        await PageRig.Button(cut, "5 min").PressAsync();
+        Assert.Equal(6, Rows());
+        Assert.Contains("Last hour", cut.Find(".gb-arow-head").TextContent);
+        Assert.Equal("No readings in the last 5 minutes", PageRig.Text(Body(cut, "old-stop").QuerySelector(".gb-chart-empty")!));
+        await PageRig.Button(cut, "12 hours").PressAsync();
+        Assert.Equal("No readings in the last 12 hours", PageRig.Text(Body(cut, "old-stop").QuerySelector(".gb-chart-empty")!));
         Assert.True(now <= DateTime.UtcNow);
     }
 

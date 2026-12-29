@@ -9,7 +9,7 @@ Click **Health** in the sidebar. The page lists every container that runs on the
 ![The Health page](../images/health.webp)
 
 - **The header** shows the host's name, its CPUs, its memory and how many containers run. **Live** with the time of the last reading means the page is current. **Not updating** means Gitberth can't read Docker right now, and the last readings stay on screen.
-- **1 hour** shows every reading. **6 hours** shows 30-second averages. **24 hours** shows 5-minute averages, **7 days** and **30 days** hourly ones, and **90 days** 3-hour ones (see [How long readings are kept](#how-long-readings-are-kept)).
+- **1 min**, **5 min**, **15 min** and **1 hour** show every reading. **6 hours** shows 30-second averages. **12 hours** and **24 hours** show 5-minute averages, **7 days** and **30 days** hourly ones, and **90 days** 3-hour ones (see [How long readings are kept](#how-long-readings-are-kept)).
 - **Find a container** searches by name, title or image. **Busiest first** and **A to Z** set the order.
 - The twelve busiest show first. **Show the other …** lists the rest.
 - **Each row** shows the container's name (and its image), its state, a CPU sparkline with the latest reading, its memory, and what happened to it in the time shown, like `1 deploy · 2 restarts`. An app that's [checked from outside](uptime-and-status-page.md) also shows how that stands, like **Uptime: up**.
@@ -85,7 +85,7 @@ Turn off **Gather stats** above a container's charts. It moves to **Not gatherin
 
 ## An app's own charts
 
-An app's **Overview** tab has a **Resources** card with its **CPU** and **Memory** charts. **1 h** shows the last hour, every 5 seconds; **6 h** shows the last 6 hours, every 30 seconds; **24 h**, **7 d**, **30 d** and **90 d** show the averages Gitberth keeps for longer. The card says how long the app was last down, and **Open in Health** opens its row on the Health page.
+An app's **Overview** tab has a **Resources** card with its **CPU** and **Memory** charts. **1 m**, **5 m**, **15 m** and **1 h** show the last 1, 5 and 15 minutes and the last hour, every 5 seconds; **6 h** shows the last 6 hours, every 30 seconds; **12 h**, **24 h**, **7 d**, **30 d** and **90 d** show the averages Gitberth keeps for longer. The card says how long the app was last down, and **Open in Health** opens its row on the Health page.
 
 ![An app's Overview tab](../images/app-overview.webp)
 
@@ -94,8 +94,8 @@ When stats aren't gathered for the app, the card says **Stats aren't gathered fo
 
 | What | Kept | Shown by |
 |---|---|---|
-| Every 5-second reading | 6 hours | **1 hour** (as they are) and **6 hours** (30-second averages) |
-| 5-minute averages and peaks of CPU and memory, and network averages | 14 days | **24 hours** |
+| Every 5-second reading | 6 hours | **1 min**, **5 min**, **15 min** and **1 hour** (as they are), and **6 hours** (30-second averages) |
+| 5-minute averages and peaks of CPU and memory, and network averages | 14 days | **12 hours** and **24 hours** |
 | 1-hour averages and peaks | 90 days | **7 days**, **30 days**, and **90 days** (3-hour averages) |
 
 Gitberth works the averages out from the readings as each 5 minutes ends, in its `stats.db`. A chart of days shows each point's date and time, and its axis counts days. The marks for deploys, restarts and crashes go back 6 hours.

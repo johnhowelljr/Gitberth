@@ -32,7 +32,7 @@
         }
     </ChildContent>
     <Actions>
-        <Seg T="ChartRange" Options="RangeOptions" Value="range" ValueChanged="SetRangeAsync" Label="How much of the charts to show" />
+        <Seg T="ChartRange" Options="RangeOptions" Value="range" ValueChanged="SetRangeAsync" Label="How much of the charts to show" Class="gb-seg--ranges" />
         @if (snapshot.SampledAt is { } at)
         {
             <span class="gb-pill2 @(snapshot.Error is null ? "gb-tone-good" : "gb-tone-warn")" data-tip="health.live">
@@ -88,7 +88,7 @@ else
     <div class="gb-alist" role="list" aria-label="Containers">
         <div class="gb-hrow gb-arow-head" aria-hidden="true">
             <span style="padding-left:44px">Container</span><span data-tip="health.column.state">State</span><span data-tip="health.column.cpu">CPU</span><span data-tip="health.column.memory">Memory</span>
-            @if (range != ChartRange.Hour)
+            @if (range > ChartRange.Hour)
             {
                 <span class="gb-c-ev" data-tip="health.column.events-6h">Last 6 hours</span>
             }
@@ -194,7 +194,7 @@ else
     // The rows opened to their charts.
     private readonly HashSet<string> open = new(StringComparer.Ordinal);
     // builder A: how much the charts show, and the longer ranges' points as stats.db rolled them up (read again each minute).
-    private ChartRange range;
+    private ChartRange range = ChartRange.Hour;
     private IReadOnlyDictionary<string, IReadOnlyList<StatsPoint>>? stored;
     private DateTime storedAt;
     private bool byName, showAll, stoppedOpen;
@@ -203,24 +203,24 @@ else
 
     private static readonly IReadOnlyList<SegOption<ChartRange>> RangeOptions =
     [
+        new(ChartRange.Minute, "1 min", Tip: "health.window.minutes"),
+        new(ChartRange.FiveMinutes, "5 min", Tip: "health.window.minutes"),
+        new(ChartRange.QuarterHour, "15 min", Tip: "health.window.minutes"),
         new(ChartRange.Hour, "1 hour", Tip: "health.window.hour"),
         new(ChartRange.SixHours, "6 hours", Tip: "health.window.6h"),
+        new(ChartRange.HalfDay, "12 hours", Tip: "health.window.longer"),
         new(ChartRange.Day, "24 hours", Tip: "health.window.longer"),
         new(ChartRange.Week, "7 days", Tip: "health.window.longer"),
         new(ChartRange.Month, "30 days", Tip: "health.window.longer"),
         new(ChartRange.Quarter, "90 days", Tip: "health.window.longer"),
     ];
 
-    // A range's points for a container: what the sampler holds for the hour and the 6 hours, else the roll-ups.
-    private IReadOnlyList<StatsPoint> PointsOf(ContainerHealth c) => range switch
-    {
-        ChartRange.Hour => c.Recent,
-        ChartRange.SixHours => c.History,
-        _ => stored?.GetValueOrDefault(c.Name) ?? [],
-    };
+    // A range's points for a container: what the sampler holds for up to 6 hours, else the roll-ups.
+    private IReadOnlyList<StatsPoint> PointsOf(ContainerHealth c, DateTime end) =>
+        ChartRanges.Stored(range) ? stored?.GetValueOrDefault(c.Name) ?? [] : ChartRanges.Held(c, range, end);
 
-    // The events go back 6 hours at most.
-    private TimeSpan EventsWindow => range == ChartRange.Hour ? ContainerStatsCollector.RecentWindow : ContainerStatsCollector.Kept;
+    // The events go back an hour at least, and 6 hours at most.
+    private TimeSpan EventsWindow => range <= ChartRange.Hour ? ContainerStatsCollector.RecentWindow : ContainerStatsCollector.Kept;
 
     private async Task SetRangeAsync(ChartRange next)
     {
@@ -384,7 +384,7 @@ else
 
     private RenderFragment Charts(ContainerHealth c, string title, DateTime end, TimeSpan window, StatsPoint? latest, bool other = false)
     {
-        var points = PointsOf(c);
+        var points = PointsOf(c, end);
         var times = points.Select(p => p.Time).ToArray();
         // Averages are a step apart, so a line only breaks where a whole step is missing.
         var gap = ChartRanges.Gap(range);
